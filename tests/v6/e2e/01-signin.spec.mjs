@@ -130,6 +130,8 @@ test('web: Welcome → Google → Home, reload keeps the session, sign out remov
   await page.click('#btn-drive-menu-logout');
   await expect(page.locator('#welcome-view')).toBeVisible();
   await expect(page.locator('#drive-home')).toBeHidden();
+  await expect(page.locator('#welcome-view .brand-name')).toBeVisible();
+  await expect.poll(() => page.locator('#welcome-view img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.__gis.revoked)).toEqual([]);
   expect(await page.evaluate(() => localStorage.getItem('inhouse-notes-oauth-v1:signed-out'))).toBe('1');
   expect(Object.values(await stored(page))).toEqual(KEYS.map(() => null));

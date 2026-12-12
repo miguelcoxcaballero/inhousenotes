@@ -1553,8 +1553,9 @@ class ApkBuilderApp(tk.Tk):
     def patch_oauth_persistence(self, project_dir: Path, package_id: str):
         self.patch_display_performance(project_dir, package_id)
         java_root = project_dir / "android" / "app" / "src" / "main" / "java" / Path(*package_id.split("."))
-        pdf_source = (ROOT / "native" / "InhousePdfExport.java").read_text(encoding="utf-8")
-        (java_root / "InhousePdfExport.java").write_text(pdf_source.replace("__PACKAGE__", package_id), encoding="utf-8")
+        for name in ("InhousePdfExport.java", "InhouseCookieStore.java"):
+            source = (ROOT / "native" / name).read_text(encoding="utf-8")
+            (java_root / name).write_text(source.replace("__PACKAGE__", package_id), encoding="utf-8")
         main_src_root = project_dir / "android" / "app" / "src" / "main"
         java_file = main_src_root / "java" / Path(*package_id.split(".")) / "MainActivity.java"
         kotlin_file = main_src_root / "kotlin" / Path(*package_id.split(".")) / "MainActivity.kt"
@@ -1614,7 +1615,6 @@ public class MainActivity extends BridgeActivity {{
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
         cookieManager.setAcceptThirdPartyCookies(webView, true);
-        cookieManager.flush();
 
         webView.addJavascriptInterface(new InhouseNativeBridge(), "InhouseNative");
         handleAppCallback(getIntent());
@@ -1910,13 +1910,13 @@ public class MainActivity extends BridgeActivity {{
     @Override
     public void onPause() {{
         if (displayPerformance != null) displayPerformance.pause();
-        CookieManager.getInstance().flush();
+        InhouseCookieStore.requestFlush();
         super.onPause();
     }}
 
     @Override
     public void onStop() {{
-        CookieManager.getInstance().flush();
+        InhouseCookieStore.requestFlush();
         super.onStop();
     }}
 }}
@@ -1968,7 +1968,6 @@ class MainActivity : BridgeActivity() {{
         CookieManager.getInstance().apply {{
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
-            flush()
         }}
 
         webView.addJavascriptInterface(InhouseNativeBridge(), "InhouseNative")
@@ -2123,12 +2122,12 @@ class MainActivity : BridgeActivity() {{
 
     override fun onPause() {{
         displayPerformance?.pause()
-        CookieManager.getInstance().flush()
+        InhouseCookieStore.requestFlush()
         super.onPause()
     }}
 
     override fun onStop() {{
-        CookieManager.getInstance().flush()
+        InhouseCookieStore.requestFlush()
         super.onStop()
     }}
 }}

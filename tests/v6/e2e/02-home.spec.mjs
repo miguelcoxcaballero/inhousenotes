@@ -577,3 +577,30 @@ test('recents and files reconcile a renamed PDF, insertions and removals in a si
   expect(await ids(page, recent)).not.toContain(journal);
   expect(problems).toEqual([]);
 });
+
+test('signed-in startup keeps the first placeholders and skips the hidden welcome illustration', async ({ page, context, mock, problems }) => {
+  const requests = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/icons/welcome-pages.svg') requests.push(request.url());
+  });
+  await page.addInitScript(() => {
+    window.startupCards = {};
+    new MutationObserver(records => {
+      for (const { target, addedNodes } of records) {
+        if (!['drive-recents', 'drive-shared', 'drive-starred', 'drive-folders', 'drive-folder-files'].includes(target.id)) continue;
+        for (const node of addedNodes) {
+          if (node.matches?.('.drive-card-skeleton, .drive-folder-card-skeleton')) {
+            window.startupCards[target.id] = (window.startupCards[target.id] || 0) + 1;
+          }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await open(page, context, mock);
+  expect.soft(await page.evaluate(() => window.startupCards)).toEqual({
+    'drive-recents': 6, 'drive-starred': 6, 'drive-shared': 6, 'drive-folders': 4, 'drive-folder-files': 8
+  });
+  expect(requests).toEqual([]);
+  await expect(page.locator('#drive-home .drive-card-skeleton')).toHaveCount(0);
+  expect(problems).toEqual([]);
+});

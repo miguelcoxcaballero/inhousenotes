@@ -450,10 +450,12 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     nav::restore_tab(app, host);
     pull::init(app, host);
     scroll::init(app, host);
-    // boot.js may have drawn skeleton cards into these grids (signed-in first paint); the first render of each
-    // sweeps them, as 5.18.0's diffRenderDriveList removes children that are not cards.
-    for slot in [Slot::Recents, Slot::Starred, Slot::Shared, Slot::Folders, Slot::Files] {
-        app.st.home.slots[slot as usize].skeletons = true;
+    // boot.js has already painted the signed-in Home grids. Keep these
+    // nodes and their animation timelines until actual cards replace them.
+    if app.cfg.has(shell::fx::BOOT_SIGNED_IN) {
+        for slot in [Slot::Recents, Slot::Starred, Slot::Shared, Slot::Folders, Slot::Files] {
+            app.st.home.slots[slot as usize].skeletons = true;
+        }
     }
     // v5: InhouseOfflineLibrary.init — the library of the account remembered on this device.
     app.st.home.account = auth::known_account(host);

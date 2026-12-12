@@ -365,9 +365,12 @@ pub(super) fn update_status_counts(app: &mut App, host: &mut dyn Host) {
 // ---- rendering --------------------------------------------------------------------------------------------------
 
 fn fill_skeletons(app: &mut App, host: &mut dyn Host, slot: Slot, count: usize, html: &str) {
+    // A slot always uses the same placeholder shape and count.
+    if count > 0 && app.st.home.slots[slot as usize].skeletons { return; }
     clear_slot(app, host, slot);
+    if count == 0 { return; }
     host.out().html(slot.node(), &html.repeat(count));
-    app.st.home.slots[slot as usize].skeletons = count > 0;
+    app.st.home.slots[slot as usize].skeletons = true;
 }
 
 /// Empties a grid and forgets its cards.

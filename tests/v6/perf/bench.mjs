@@ -20,7 +20,7 @@
 //             BENCH_PEN_DPR=2 also exercises high-density backing stores and reports preview size.
 //             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
-//             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
+//             BENCH_PRODUCTION=1 runs boot and editor scenes on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
 //             BENCH_JOURNAL=1 times the IndexedDB commit callbacks with 30 imported history entries.
 //             BENCH_HISTORY_WORK=1 times history planning across timers and worker replies with BENCH_PEN_GAP_MS=1650.
 //   erase / lasso  the same for the eraser and a lasso loop + release on the dense page
@@ -483,7 +483,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       const rows = [];
       for (let i = 0; i < runs; i++) {
         const s = await session({ library: true });
-        await s.page.goto(`${server.url}/?e2e=1`);
+        await s.page.goto(`${server.url}/${process.env.BENCH_PRODUCTION ? '' : '?e2e=1'}`);
         const home = await poll(s.page, () => { const c = document.querySelector('#drive-recents .drive-card'); return c && c.offsetParent ? performance.now() : 0; }, 60_000);
         const marks = await s.page.evaluate(() => Object.fromEntries(performance.getEntriesByType('mark').map(m => [m.name, m.startTime])));
         const res = await s.page.evaluate(() => { const e = performance.getEntriesByType('resource'); return { requests: e.length, kb: Math.round(e.reduce((n, r) => n + (r.encodedBodySize || r.transferSize || 0), 0) / 1024) }; });

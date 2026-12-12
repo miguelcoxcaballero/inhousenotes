@@ -50,15 +50,18 @@
     function revealInitialView() {
         const welcome = documentRef.getElementById('welcome-view');
         const home = documentRef.getElementById('drive-home');
-        if (welcome) {
-            if (root.__INHOUSE_BOOT_SIGNED_IN__) welcome.classList.add('hidden');
+        if (!root.__INHOUSE_BOOT_SIGNED_IN__) {
+            if (!welcome) return;
             const reveal = () => welcome.classList.add('fonts-ready');
-            if (documentRef.fonts?.load) documentRef.fonts.load('600 2.25rem Comfortaa').then(reveal, reveal);
-            else reveal();
-            setTimeout(reveal, 3000);
+            if (documentRef.fonts?.load) {
+                const fallback = setTimeout(reveal, 3000);
+                const ready = () => { clearTimeout(fallback); reveal(); };
+                documentRef.fonts.load('600 2.25rem Comfortaa').then(ready, ready);
+            } else reveal();
+            return;
         }
-        if (!root.__INHOUSE_BOOT_SIGNED_IN__) return;
-        welcome?.classList.add('hidden');
+        // On logout CSS loads the logo font when Welcome becomes visible.
+        welcome?.classList.add('hidden', 'fonts-ready');
         home?.classList.remove('hidden');
 
         const cardMarkup = '<div class="drive-card-skeleton" aria-hidden="true"><div class="skeleton-bar title"></div><div class="skeleton-preview"></div></div>';
