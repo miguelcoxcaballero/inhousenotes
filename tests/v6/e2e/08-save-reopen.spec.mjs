@@ -268,3 +268,20 @@ test('green waits for both the sealed strokes and the PDF containing the last ed
     await fresh.context.close();
   }
 });
+
+test('two solo edits autosave the PDF and strokes while the editor stays open', async ({ context, page, mock }) => {
+  await seedSession(context, mock);
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  await openDoc(page, id);
+  for (const y of [190, 380]) {
+    const before = revisions(mock, id);
+    await stroke(page, line(120, y));
+    await expect(page.locator('#save-indicator')).not.toHaveClass(/\bsaved\b/);
+    await expect(page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 15_000 });
+    expect(revisions(mock, id)).toBeGreaterThan(before);
+    expect((await collab(page)).unsealed).toBe(0);
+    expect((await container(mock.drive.content(id))).inked[0]).toBe(true);
+  }
+  await expect(page.locator('#editor-view')).toBeVisible();
+});

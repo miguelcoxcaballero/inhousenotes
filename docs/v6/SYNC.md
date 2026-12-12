@@ -454,7 +454,7 @@ The popup (`Actividad del documento`) transport line uses 5.18.0's texts: `This 
 
 | Mode | Condition | Poll | Relay flush delay | Record refresh |
 |---|---|---|---|---|
-| **Alone** | no other present editor, no peers | 20 s; 60 s after 5 min without local input | 5 s after the last batch, ≤ 30 s while writing | none (written with flushes) |
+| **Alone** | no other present editor, no peers | 20 s; 60 s after 5 min without local input | 1.5 s after the last batch, ≤ 15 s while writing | none (written with flushes) |
 | **Company** | ≥ 1 present editor without an open channel, or a handshake in progress | 500 ms | 150 ms | every 60 s |
 | **Linked** | every present editor has an open channel | 10 s | 2 s idle, ≤ 10 s while writing | every 60 s |
 | **Relay-only pair** | a present editor is P2P-unreachable (§10.4) and no other reason for Company | 1 s | 150 ms | every 60 s |
@@ -654,7 +654,7 @@ and properties cannot be read anonymously without one. Signed-out readers theref
 exactly (`spec/home.md` §8.3–8.4): download through `drive.usercontent.google.com` then `drive.google.com/uc`
 (`credentials:'omit'`, `%PDF-` check), open read-only from the export snapshot, poll every 2.5 s while visible by
 re-downloading the PDF and applying it when its fingerprint changed (`load_snapshot`), iframe preview as the fallback.
-They see edits after the next export (scribe idle 10 s, at most every 60 s). They never read relay files, so nothing
+They see edits after the next export (see §14.1). They never read relay files, so nothing
 in v6 depends on an API key. (If the user later provisions a referrer-restricted key — open question in BUILD-PLAN —
 the same code adds `key=` to the §8.6 poll and relay reads; no other change.)
 
@@ -701,12 +701,13 @@ retry loop.
 
 - **Scribe** = the smallest `inst` among present editor installations (self, present records, open peers), excluding
   records with `l`. Alone ⇒ you are the scribe. While others are present only the scribe exports automatically.
-- The scribe exports when its VV is not covered by the last known export VV **and** this device has had no local input
-  for 10 s; at most once per 60 s; during continuous remote activity at most every 5 min; never during pen contact
-  (accepted canvas contact aborts the job, as 5.18.0 aborts saves).
+- The scribe exports when the last known export VV does not cover its VV. A new pen contact cancels preparation.
+  A lone editor waits 2.5 seconds after input. In the same session, repeated automatic exports are spaced by the
+  previous PDF size at 64 KiB/s, bounded between 6 and 60 seconds. With other editors present the scribe waits
+  10 seconds after local input and spaces exports by 60 seconds, or 5 minutes during continuous remote activity.
 - **Leaving** (Home, close, hidden 60 s): a device that is **alone** exports if needed; a device leaving company sends
   `Bye` and leaves the export to the new scribe (its batches are already sealed in its relay file).
-- **Forced export**: any editor, ignoring the scribe rule and the 60 s spacing, when (a) the user runs Export to the
+- **Forced export**: any editor, ignoring the scribe rule and automatic spacing, when (a) the user runs Export to the
   user (ARCHITECTURE §8.5) or (b) the Android headless page finds `export_pending`. Same loop (§14.2).
 - Drive "modified by" therefore shows the scribe's account for automatic exports (B-Y6).
 - The headless page exports documents with `export_pending` or with own sealed batches not covered by a known export.
@@ -973,7 +974,7 @@ Done before W2.7 starts, by the Wave-1 spike W1.5 (BUILD-PLAN), not as a pre-rel
 | Vouching window (receiver-local) | 10 min |
 | Poll: Alone / Alone idle 5 min / Company / Relay-only pair / Linked | 20 s / 60 s / 500 ms / 1 s / 10 s |
 | Viewer poll | 1 s / 5 s / 20 s (editors changed ≤ 120 s / ≤ 30 min / otherwise) |
-| Relay flush delay: Alone / Company / Linked | 5 s (max 30 s) / 150 ms / 2 s (max 10 s) |
+| Relay flush delay: Alone / Company / Linked | 1.5 s (max 15 s) / 150 ms / 2 s (max 10 s) |
 | Relay write cap (file + record) | 1 per 2 s per device (exit flushes exempt) |
 | Record refresh in Company/Linked | 60 s |
 | Epoch rotation | archive rotation, first write per UTC day, `permissionIds` change; old file deleted after 10 s |
@@ -993,7 +994,8 @@ Done before W2.7 starts, by the Wave-1 spike W1.5 (BUILD-PLAN), not as a pre-rel
 | Frame size / bulk high-water / low threshold | 64 KiB / 256 KiB / 128 KiB |
 | Part reassembly | ≤ 4 per peer, ≤ 64 MiB, TTL 60 s |
 | Hidden → suspend | 60 s |
-| Export: idle / min interval / max interval under remote activity | 10 s / 60 s / 5 min |
+| Solo export idle / spacing | 2.5 s / 6–60 s |
+| Collaborative export: idle / min interval / max interval under remote activity | 10 s / 60 s / 5 min |
 | Export loops / same-head fast retries | 3 / 10 |
 | HLC observation clamp | wall + 24 h |
 | Record GC threshold / age | > 24 records / 30 days |

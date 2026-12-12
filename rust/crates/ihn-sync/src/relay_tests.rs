@@ -649,3 +649,26 @@ fn degraded_storage_seals_from_memory_and_a_reload_loses_nothing() {
     assert!(sent.iter().chain(&more).all(|x| has(&sim, b, x)));
     assert!(record(&sim, &doc, a).unwrap().gen > gen, "a gen was reused");
 }
+
+#[test]
+fn lone_short_edits_reach_both_drive_copies_promptly() {
+    let (mut sim, doc, devices) = world(54, &[ANN], false);
+    let a = devices[0];
+    sim.open(a, &doc);
+    go(&mut sim, 10_000.0);
+    let mut elapsed = Vec::new();
+    for _ in 0..2 {
+        let start = sim.now;
+        sim.edit(a);
+        assert!(until(&mut sim, 70_000.0, |s| s.sync(a).status().unsealed_local == 0));
+        let sealed = sim.now - start;
+        assert!(until(&mut sim, 70_000.0, |s| {
+            let device = &s.devs[a];
+            device.stored.export_vv().is_some_and(|vv| vv.covers(&device.replica.doc.vv))
+        }));
+        elapsed.push((sealed, sim.now - start));
+    }
+    eprintln!("Milliseconds to seal strokes and confirm the PDF: {elapsed:?}");
+    assert!(elapsed.iter().all(|(sealed, _)| *sealed <= 3000.0));
+    assert!(elapsed[0].1 <= 4000.0 && elapsed[1].1 <= 9000.0);
+}

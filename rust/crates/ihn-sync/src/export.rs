@@ -8,6 +8,8 @@ use crate::*;
 use ihn_core::doc::ExportPhase;
 use ihn_core::id::fnv1a64;
 
+const SOLO_IDLE_MS: f64 = 2_500.0;
+const SOLO_MIN_INTERVAL_MS: f64 = 6_000.0;
 pub const IDLE_MS: f64 = 10_000.0;
 pub const MIN_INTERVAL_MS: f64 = 60_000.0;
 pub const BUSY_INTERVAL_MS: f64 = 300_000.0;
@@ -131,6 +133,7 @@ pub struct Export {
     remote_at: f64,
     /// Monotonic timestamp, valid only for the current engine.
     last_put_at: f64,
+    last_pdf_bytes: usize,
     seen: u64,
     /// Unknown head and the local time it was first seen.
     unknown: Option<(String, f64)>,
@@ -153,6 +156,7 @@ impl Default for Export {
             leaving: false,
             remote_at: f64::NEG_INFINITY,
             last_put_at: f64::NEG_INFINITY,
+            last_pdf_bytes: 0,
             seen: 0,
             unknown: None,
         }
@@ -234,6 +238,7 @@ impl Export {
 
     fn done(&mut self, cx: &mut Core, head: String, etag: &str, r: &dyn Replica) {
         self.last_put_at = cx.now;
+        self.last_pdf_bytes = self.bytes.len();
         let vv = std::mem::take(&mut self.vv);
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.now.max(0.0) as u64 });
@@ -247,6 +252,20 @@ impl Export {
         self.bytes = Vec::new();
         self.leaving = false;
         self.idle(cx);
+    }
+
+    fn auto_at(&self, cx: &Core) -> f64 {
+        // A full PDF costs much more than a stroke batch. After a successful solo upload,
+        // space the next one by its size at 64 KiB/s, up to the usual one-minute interval.
+        let (idle, interval) = if cx.mode == Mode::Alone {
+            let spacing = self.last_pdf_bytes as f64 * 1000.0 / 65_536.0;
+            (SOLO_IDLE_MS, spacing.clamp(SOLO_MIN_INTERVAL_MS, MIN_INTERVAL_MS))
+        } else if cx.now - self.remote_at < IDLE_MS {
+            (IDLE_MS, BUSY_INTERVAL_MS)
+        } else {
+            (IDLE_MS, MIN_INTERVAL_MS)
+        };
+        (self.last_put_at + interval).max(cx.last_input_at + idle)
     }
 
     /// §14.1: start an export or a download when one is due.
@@ -280,14 +299,10 @@ impl Export {
             cx.export.force = false;
             return;
         }
-        let auto = || {
-            let interval = if cx.now - self.remote_at < IDLE_MS { BUSY_INTERVAL_MS } else { MIN_INTERVAL_MS };
-            (self.last_put_at + interval).max(cx.last_input_at + IDLE_MS)
-        };
         let at = if cx.export.force || (self.leaving && needed && cx.mode == Mode::Alone) {
             cx.now
         } else if needed && cx.is_scribe() && cx.visible {
-            auto()
+            self.auto_at(cx)
         } else {
             return;
         };

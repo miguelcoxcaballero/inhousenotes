@@ -199,7 +199,7 @@ impl Cadence {
     pub fn of(mode: Mode, idle_ms: f64) -> Cadence {
         let c = |poll, flush, flush_max, refresh| Cadence { poll, flush, flush_max, refresh };
         match mode {
-            Mode::Alone => c(if idle_ms >= ALONE_IDLE_AFTER_MS { 60_000.0 } else { 20_000.0 }, 5_000.0, 30_000.0, None),
+            Mode::Alone => c(if idle_ms >= ALONE_IDLE_AFTER_MS { 60_000.0 } else { 20_000.0 }, 1_500.0, 15_000.0, None),
             Mode::Company => c(500.0, 150.0, 150.0, Some(RECORD_REFRESH_MS)),
             Mode::Linked => c(10_000.0, 2_000.0, 10_000.0, Some(RECORD_REFRESH_MS)),
             Mode::RelayOnly => c(1_000.0, 150.0, 150.0, Some(RECORD_REFRESH_MS)),
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn cadence_table() {
         let c = Cadence::of(Mode::Alone, 0.0);
-        assert_eq!((c.poll, c.flush, c.flush_max, c.refresh), (20_000.0, 5_000.0, 30_000.0, None));
+        assert_eq!((c.poll, c.flush, c.flush_max, c.refresh), (20_000.0, 1_500.0, 15_000.0, None));
         assert_eq!(Cadence::of(Mode::Alone, ALONE_IDLE_AFTER_MS).poll, 60_000.0);
         let c = Cadence::of(Mode::Company, 0.0);
         assert_eq!((c.poll, c.flush, c.refresh), (500.0, 150.0, Some(60_000.0)));
@@ -358,10 +358,10 @@ mod tests {
         assert_eq!((c.poll, c.flush, c.flush_max), (10_000.0, 2_000.0, 10_000.0));
         assert_eq!(Cadence::of(Mode::RelayOnly, 0.0).poll, 1_000.0);
         assert_eq!([0.0, 120_000.0, 120_001.0, 1_800_000.0, 1_800_001.0].map(|idle| Cadence::of(Mode::Viewer, idle).poll), [1000.0, 1000.0, 5000.0, 5000.0, 20_000.0]);
-        // Alone: 5 s after the last batch, at most 30 s after the first; always ≥ 2 s after the previous write.
+        // Alone: 1.5 s after the last batch, at most 15 s after the first; always ≥ 2 s after the previous write.
         let alone = Cadence::of(Mode::Alone, 0.0);
-        assert_eq!(alone.flush_at(1000.0, 1000.0, -1e9), 6000.0);
-        assert_eq!(alone.flush_at(1000.0, 29_000.0, -1e9), 31_000.0);
+        assert_eq!(alone.flush_at(1000.0, 1000.0, -1e9), 2500.0);
+        assert_eq!(alone.flush_at(1000.0, 15_000.0, -1e9), 16_000.0);
         let company = Cadence::of(Mode::Company, 0.0);
         assert_eq!(company.flush_at(1000.0, 1000.0, -1e9), 1150.0);
         assert_eq!(company.flush_at(1000.0, 1000.0, 900.0), 2900.0);
