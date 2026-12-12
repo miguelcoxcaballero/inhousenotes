@@ -186,16 +186,13 @@ fn facts_ready(app: &mut App, host: &mut dyn Host) {
         w.u64(time);
         let id = j.f.file.id.clone();
         log(app, &id, "worker".into());
-        start_worker(app, host);
+        start_worker(&mut app.st.doc_v5open, host);
         // The Keywords (megabytes) go straight into the out-buffer: no message buffer of their size.
         let (kw, out) = (&app.st.doc_v5open.job.as_ref().unwrap().f.opened.keywords, host.out());
-        let m = out.w.rec(fam::FX, fx::WORKER_POST);
-        out.w.u32(0);
-        out.room(w.buf.len() + kw.len() + 8);
-        out.w.u32((w.buf.len() + 4 + kw.len()) as u32);
-        out.w.raw(&w.buf);
-        out.w.str(kw);
-        out.w.end(m);
+        write_post(out, 0, w.buf.len() + kw.len() + 4, |payload| {
+            payload.raw(&w.buf);
+            payload.str(kw);
+        });
         return;
     }
     import_here(app, host, actor, time);
@@ -204,23 +201,32 @@ fn facts_ready(app: &mut App, host: &mut dyn Host) {
 /// Posts a message to the export worker, starting it once; shared with the export role (`export::pdf`, W5.4).
 pub fn worker_send(app: &mut App, host: &mut dyn Host, obj: u32, bytes: &[u8]) { post(app, host, obj, bytes) }
 
-fn start_worker(app: &mut App, host: &mut dyn Host) {
-    if !std::mem::replace(&mut app.st.doc_v5open.worker, true) {
+pub(super) fn start_worker(state: &mut State, host: &mut dyn Host) {
+    if !std::mem::replace(&mut state.worker, true) {
         host.out().fx0(fx::WORKER_START);
     }
 }
 
 fn post(app: &mut App, host: &mut dyn Host, obj: u32, bytes: &[u8]) {
-    start_worker(app, host);
+    start_worker(&mut app.st.doc_v5open, host);
     worker_post(host.out(), obj, bytes);
 }
 
 pub(crate) fn worker_post(out: &mut OutBuf, obj: u32, bytes: &[u8]) {
-    let m = out.w.rec(fam::FX, fx::WORKER_POST);
+    write_post(out, obj, bytes.len(), |w| w.raw(bytes));
+}
+
+/// Encode directly into the host buffer. Both lengths use the actual
+/// output size. The estimate only avoids reallocating for large snapshots.
+pub(super) fn write_post(out: &mut OutBuf, obj: u32, estimate: usize, write: impl FnOnce(&mut Writer)) {
+    let record = out.w.rec(fam::FX, fx::WORKER_POST);
     out.w.u32(obj);
-    out.room(bytes.len() + 4);
-    out.w.bytes(bytes);
-    out.w.end(m);
+    out.room(estimate + 4);
+    out.w.u32(0);
+    let payload = out.w.buf.len();
+    write(&mut out.w);
+    out.w.end(payload);
+    out.w.end(record);
 }
 
 fn put_facts(w: &mut Writer, f: &PdfFacts) {
@@ -571,9 +577,9 @@ fn worker_msg(app: &mut App, host: &mut dyn Host, obj: u32, data: &[u8]) {
     }
 }
 
-/// The export role has no other job in flight. Never interrupt an import
+/// The caller has ruled out competing PDF work. Never interrupt an import
 /// sharing the worker. start_worker lazily creates the replacement.
-pub(crate) fn interrupt_export(app: &mut App, host: &mut dyn Host) -> bool {
+pub(crate) fn interrupt_worker(app: &mut App, host: &mut dyn Host) -> bool {
     if app.st.doc_v5open.job.is_some() { return false; }
     stop_worker(app, host);
     true
@@ -582,6 +588,7 @@ pub(crate) fn interrupt_export(app: &mut App, host: &mut dyn Host) -> bool {
 fn stop_worker(app: &mut App, host: &mut dyn Host) {
     if std::mem::take(&mut app.st.doc_v5open.worker) {
         host.out().fx0(fx::WORKER_STOP);
+        super::versions::prepare::interrupted(app, host);
     }
 }
 
@@ -739,6 +746,35 @@ mod tests {
         w.u64(3);
         w.str(keywords);
         w.buf
+    }
+
+    #[test]
+    fn direct_worker_payload_backfills_both_lengths_after_prior_records() {
+        let mut host = crate::host::FakeHost::default();
+        let out = host.out();
+        out.fx0(fx::WORKER_START);
+        let prefix = out.w.buf.clone();
+        let bytes = vec![3; 700_000];
+        for estimate in [0, bytes.len() + 100] {
+            out.w.buf.truncate(prefix.len());
+            write_post(out, 45, estimate, |w| {
+                w.u8(worker_role::HISTORY);
+                w.u32(257);
+                w.raw(&bytes);
+            });
+            assert!(out.w.buf.starts_with(&prefix));
+            let mut r = Reader::new(&out.w.buf[prefix.len()..]);
+            assert_eq!(r.u8(), Some(fam::FX));
+            assert_eq!(r.u8(), Some(fx::WORKER_POST));
+            let mut payload = Reader::new(r.bytes().unwrap());
+            assert!(r.is_empty());
+            assert_eq!(payload.u32(), Some(45));
+            let mut message = Reader::new(payload.bytes().unwrap());
+            assert!(payload.is_empty());
+            assert_eq!(message.u8(), Some(worker_role::HISTORY));
+            assert_eq!(message.u32(), Some(257));
+            assert_eq!(message.buf, bytes.as_slice());
+        }
     }
 
     #[test]

@@ -338,6 +338,7 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     host.out().pointer_capture(canvas, p.pointer_id, true);
     app.st.editor_input.contact = Some(c);
     app.sched.set_busy(Mod::EditorInput, true);
+    crate::doc::versions::prepare::on_contact(app, host);
     if app.st.editor_viewport.pen_writing { app.sched.clear(host.out(), T_PEN_IDLE); }
     note_pen(app);
     let (x, y) = c.page_xy(&p.raw);

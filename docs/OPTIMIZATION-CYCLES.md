@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.83
+## Measurements through 6.2.84
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -97,5 +97,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Automatic history after writing on a 2,400-stroke page | Main-thread planning timer median 44.05 → 20.6 ms, peak 102.7 → 25.6 ms. The worker reply now uses another callback, median 8 ms, peak 10 ms. Four plans before and five after, one obsolete reply discarded. | 6.2.81 → 6.2.82, three alternating pairs in Chromium at 4× CPU slowdown, shipping wasm, Drive mock, BENCH_PRESSURE=1 BENCH_HISTORY_WORK=1 BENCH_PEN_COUNT=3 BENCH_PEN_GAP_MS=1650. The number of plans depends on whether a new contact interrupts the first save. |
 | Writing during the same runs | Median CPU per step 21.52 → 17.36 ms. Intervals above 25 ms during contact 13/276 → 11/277. Peak 133.3 → 150.1 ms. Median of each run's worst CDP press round trip 26.45 → 37.18 ms. | The history timer improved. Peak input latency remains unresolved. Separate tests check the saved revision after a late answer, a pagehide or a worker timeout. Two clean build paths produced identical files. |
 | Long dense editing session, four coalesced revisions followed by another edit | With all previous assets counted, 6.2.82 fell back to the main thread. In three repeats on 6.2.83 the worker received one 1,437,636-byte request each time. The resulting delta was saved with the expected one-stroke summary. | Chromium, 2,400-stroke fixture in 16-timeline.spec.mjs. The test advances revision timestamps, so this measures dispatch and correctness. The 2 MiB input budget remains active for the selected history chains. Multi-page history still uses local planning. |
+| Pen contact at the start of dense automatic history | In 6.2.83 the obsolete worker ran for another 15.3 ms median. In 6.2.84 all five runs requested termination, median 0.7 ms after press, max 0.9 ms. Median press handler 0.9 → 1.2 ms. Median peak callback interval 17.4 → 18.7 ms. | Five alternating pairs, Chromium with BENCH_HISTORY_WORK=1 tests/v6/perf/interrupt-pdf.mjs. Measures termination request, not completion. The blocked-worker regression failed before the change, then retained both edits. Shared imports and manual exports are protected. |
+| Three contacts with 1,650 ms pauses on 2,400 existing strokes | Median worst press round trip 31.73 → 24.3 ms. Intervals above 25 ms during writing 6/280 → 4/279. Peak 50 → 33.4 ms. Median history send timer 20 → 20.4 ms and reply 6.15 → 9.4 ms. | 6.2.83 → 6.2.84, three alternating pairs in Chromium at 4× CPU slowdown with BENCH_HISTORY_WORK=1. The direct writer saves a temporary message allocation. Timer timings do not show consistent speed gains. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

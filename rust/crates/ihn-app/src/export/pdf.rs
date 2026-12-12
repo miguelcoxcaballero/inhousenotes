@@ -151,6 +151,9 @@ fn header(w: &mut Writer, o: u8, job: u32) {
 
 pub fn busy(app: &App) -> bool { app.st.export_pdf.job.is_some() || !app.st.export_pdf.queue.is_empty() }
 
+/// History and PDF jobs share the same worker, including background source rebuilds.
+pub(crate) fn using_worker(app: &App) -> bool { busy(app) || app.st.export_pdf.rebuild.is_some() }
+
 /// Starts (or queues) a build of the open document for `purpose`. One build runs at a time.
 pub fn start(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
     let st = &mut app.st.export_pdf;
@@ -176,7 +179,7 @@ pub fn reconcile_desk(app: &mut App, host: &mut dyn Host, wanted: Option<u32>) {
     // A worker cannot read CANCEL while synchronous PDF generation is
     // running. Stop that CPU work at contact unless an import or source
     // rebuild shares the instance. Those must be allowed to finish.
-    if st.rebuild.is_some() || !crate::doc::v5open::interrupt_export(app, host) {
+    if st.rebuild.is_some() || !crate::doc::v5open::interrupt_worker(app, host) {
         let mut w = Writer::default();
         header(&mut w, op::CANCEL, j.id);
         post(app, host, 0, &w.buf);
@@ -786,6 +789,7 @@ mod tests {
         host.out().w.buf.clear();
         for purpose in [Purpose::User, Purpose::Create, Purpose::Desk(9)] {
             app.st.export_pdf.job = Some(job(purpose));
+            assert!(using_worker(&app));
             reconcile_desk(&mut app, &mut host, Some(9));
             assert_eq!(app.st.export_pdf.job.as_ref().unwrap().purpose, purpose);
             assert!(host.out().w.buf.is_empty());
@@ -796,10 +800,12 @@ mod tests {
         });
         reconcile_desk(&mut app, &mut host, None);
         assert!(app.st.export_pdf.job.is_none() && app.st.export_pdf.rebuild.is_some());
+        assert!(using_worker(&app));
         assert_eq!(host.out().w.buf[1], fx::WORKER_POST);
         assert_eq!(host.out().w.buf[15], op::CANCEL);
         host.out().w.buf.clear();
         app.st.export_pdf.rebuild = None;
+        assert!(!using_worker(&app));
         app.st.export_pdf.job = Some(job(Purpose::Desk(10)));
         reconcile_desk(&mut app, &mut host, None);
         assert_eq!(&host.out().w.buf, &[fam::FX, fx::WORKER_STOP, 0, 0, 0, 0]);

@@ -366,3 +366,51 @@ test('long editing sessions keep automatic history off the pen thread after coal
   expect(jobs[0]).toBeLessThan(2 * 1024 * 1024);
   expect(problems).toEqual([]);
 });
+
+test('a fresh pen contact interrupts a blocked history worker and saves both strokes', async ({ page, context, mock, problems }) => {
+  await page.addInitScript(() => {
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', e => {
+          if (!e.data?.historyProbe) return;
+          e.stopImmediatePropagation();
+          if (e.data.historyProbe === 'start') window.historyWorker = this;
+          if (e.data.historyProbe === 'end') window.finishedOldPlan = true;
+        });
+      }
+      postMessage(data, ...args) {
+        if (data?.bytes?.[0] === 2 && !window.historyWorker) data.delayPlan = true;
+        super.postMessage(data, ...args);
+      }
+      terminate() {
+        if (window.historyWorker === this) window.interruptedHistory = true;
+        super.terminate();
+      }
+    };
+  });
+  // Stop the worker just before the first history request reaches Rust.
+  await context.route('**/host/export-worker.js*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: `
+      self.addEventListener('message', event => {
+        if (!event.data?.delayPlan) return;
+        postMessage({ historyProbe: 'start' });
+        Atomics.wait(new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer), 0, 0, 3000);
+        postMessage({ historyProbe: 'end' });
+      });
+      ${await response.text()}` });
+  });
+  await openScene(page, context, mock, 'dense-page');
+  await edit(page);
+  await expect.poll(async () => (await cmd(page, 'editor.pages.state')).rows[0]?.drawn).toBe(true);
+  await draw(page);
+  await page.waitForFunction(() => !!window.historyWorker, null, { timeout: 12_000 });
+  await draw(page, 40);
+  expect(await page.evaluate(() => [!!window.interruptedHistory, !!window.finishedOldPlan])).toEqual([true, false]);
+  await expect.poll(async () => (await versions(page)).captures, { timeout: 12_000 }).toBe(1);
+  const state = await versions(page);
+  expect(state.dirty).toBe(false);
+  expect(state.entries.at(-1)).toMatchObject({ stored: true, cached: true, summary: '+2 strokes' });
+  expect(problems).toEqual([]);
+});

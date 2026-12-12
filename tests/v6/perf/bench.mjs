@@ -16,6 +16,7 @@
 //             BENCH_CHECKPOINT_WORK=1 with BENCH_PEN_GAP_MS=1500 samples timers near the 1200 ms local checkpoint.
 //             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
 //             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
+//             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
 //             BENCH_JOURNAL=1 times the IndexedDB commit callbacks with 30 imported history entries.
@@ -389,6 +390,61 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
   }
   const mouse = async (s, type, x, y, buttons) => (await s.attach(), s.cdp).send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1, pointerType: 'pen',
     ...(process.env.BENCH_PRESSURE ? { force: buttons ? 0.5 + 0.3 * Math.sin(x / 8) : 0 } : {}) });
+  // Driven by a clock outside the renderer. Awaiting each CDP response would
+  // slow the simulated pen exactly when the renderer is falling behind.
+  // Measure dispatch and rAF separately. Neither proves display latency.
+  async function timedPen(s, r, count, pause, hz, pressTimes) {
+    if (!Number.isFinite(hz) || hz < 1 || hz > 500) throw new Error('Invalid pen frequency');
+    await s.page.evaluate(() => {
+      const rows = window.penContacts = [];
+      let current;
+      window.addEventListener('pointerdown', e => {
+        if (e.pointerType !== 'pen') return;
+        const row = current = { dispatch: performance.now() - e.timeStamp };
+        rows.push(row);
+        requestAnimationFrame(() => { row.frame = performance.now() - e.timeStamp; });
+      }, true);
+      for (const kind of ['pointerup', 'pointercancel']) window.addEventListener(kind, e => {
+        if (!current || e.pointerType !== 'pen') return;
+        current.complete = kind === 'pointerup';
+        current.beforeLift = current.frame != null;
+        current = null;
+      }, true);
+    });
+    const steps = 15, ms = 1000 / hz;
+    const times = [];
+    const pen = await phase(s, 'pointermove', count * steps, drive);
+    const rows = await s.page.evaluate(() => window.penContacts);
+    const stats = ns => ({ p50: r2(pct(ns, 0.5)), p95: r2(pct(ns, 0.95)), max: r2(Math.max(...ns)) });
+    if (rows.length !== count || rows.some(row => !row.complete || row.frame == null)) {
+      throw Error('A timed pen contact was lost, cancelled or never reached an animation frame');
+    }
+    pen.cadence = { hz, contacts: rows.length, withoutFrameBeforeLift: rows.filter(row => !row.beforeLift).length,
+      driverLateness: stats(times), dispatchDelay: stats(rows.map(row => row.dispatch)), firstFrame: stats(rows.map(row => row.frame)) };
+    return pen;
+
+    async function drive() {
+      const tasks = [];
+      const start = performance.now();
+      for (let n = 0; n < count; n++) {
+        const x = r.x + r.w * (0.1 + (n % 6) * 0.13);
+        const y = r.y + r.h * (0.15 + (Math.floor(n / 6) % 8) * 0.09);
+        for (let k = 0; k <= steps + 1; k++) {
+          const due = start + n * ((steps + 1) * ms + pause) + k * ms;
+          const delay = due - performance.now();
+          if (delay > 0) await sleep(delay);
+          times.push(performance.now() - due);
+          const type = k === 0 ? 'mousePressed' : k > steps ? 'mouseReleased' : 'mouseMoved';
+          const sent = performance.now();
+          const response = mouse(s, type, x + k * 3, y + Math.sin(k / 2.5) * 10, k > steps ? 0 : 1);
+          tasks.push(k === 0 && pressTimes ? response.then(() => { pressTimes[n] = r2(performance.now() - sent); }) : response);
+        }
+      }
+      await Promise.all(tasks);
+      await sleep(pause);
+    }
+  }
+
   async function strokes(s, r, count, points, { dx = 2.2, dy = 12, pause = 60, pressTimes } = {}) {
     for (let n = 0; n < count; n++) {
       const sx = r.x + r.w * (0.1 + (n % 6) * 0.13), sy = r.y + r.h * (0.15 + (Math.floor(n / 6) % 8) * 0.09);
@@ -506,7 +562,9 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         // CDP round trip includes browser scheduling and IPC. It does not measure screen latency.
         const count = Number(process.env.BENCH_PEN_COUNT || 12);
         const pressTimes = process.env.BENCH_PEN_GAP_MS ? [] : null;
-        out.pen = await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
+        out.pen = process.env.BENCH_PEN_HZ
+          ? await timedPen(s, r, count, pause, Number(process.env.BENCH_PEN_HZ), pressTimes)
+          : await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
         if (trace) out.pen.trace = await trace();
         if (process.env.BENCH_JOURNAL) out.pen.journal = (await s.page.evaluate(() => self.__journalTimes)).map(r2);
         if (process.env.BENCH_INK_MESSAGES) out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);

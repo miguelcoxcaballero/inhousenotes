@@ -29,33 +29,58 @@ pub(super) struct Inputs {
 pub(super) fn start(app: &mut App, host: &mut dyn Host) -> bool {
     if st(app).task.is_some() { return true; }
     if std::mem::take(&mut st(app).local) { return false; }
-    let Some(s) = session::get(app).filter(|s| s.can_plan_history()) else { return false };
+    let Some(s) = session::get(app) else { return false };
+    let Some(page_size) = s.history_page_size() else { return false };
     let Some(author) = s.author.as_ref() else { return false };
     let actor = author.actor;
     let Some(inputs) = app.st.doc_versions.inputs.as_ref().filter(|i| i.vv == s.doc.vv) else { return false };
-    let Some(cache) = ihn_core::history::capture_assets(&inputs.roots, &|h| super::bytes(app, h), 2 * 1024 * 1024)
+    let roots = inputs.roots;
+    let req = app.req(Mod::DocVersions);
+    let versions = &app.st.doc_versions;
+    let Some(cache) = ihn_core::history::capture_assets(&roots, &|h| versions.cached(h), 2 * 1024 * 1024)
         else { return false };
 
-    let mut w = Writer::default();
-    w.u8(HISTORY);
-    w.u32(0); // request id
-    w.u64(actor.0);
-    w.f64(host.time());
+    // One allocation for the checkpoint and all referenced versions. Never
+    // assemble a second copy of this message on the input thread.
+    let estimate = page_size + cache.iter().map(|(_, b)| b.len() + 36).sum::<usize>();
     let (email, name, photo) = who(app);
-    for text in [email, name, photo] { w.str(&text); }
-    w.u32(cache.len() as u32);
-    for (hash, bytes) in &cache {
-        w.raw(hash);
-        w.bytes(bytes);
-    }
-    s.write_snapshot(&mut w);
+    let now = host.time();
+    crate::doc::v5open::start_worker(&mut app.st.doc_v5open, host);
+    let Some(s) = session::get(app) else { return false };
+    crate::doc::v5open::write_post(host.out(), 0, estimate, |w| {
+        w.u8(HISTORY);
+        w.u32(req);
+        w.u64(actor.0);
+        w.f64(now);
+        for text in [email, name, photo] { w.str(&text); }
+        w.u32(cache.len() as u32);
+        for (hash, bytes) in cache {
+            w.raw(&hash);
+            w.bytes(bytes);
+        }
+        s.write_snapshot(w);
+    });
     let vv = s.doc.vv.clone();
-    let req = app.req(Mod::DocVersions);
-    w.buf[1..5].copy_from_slice(&req.to_le_bytes());
     st(app).task = Some(Task { req, vv });
     app.sched.timer(host.out(), T_PLAN, 2000.0);
-    crate::doc::v5open::worker_send(app, host, 0, &w.buf);
     true
+}
+
+/// Terminate synchronous work before it can compete with the new stroke.
+/// A manual export, source reconstruction or import must keep its worker.
+pub(crate) fn on_contact(app: &mut App, host: &mut dyn Host) {
+    if app.st.doc_versions.task.is_some() && !crate::export::pdf::using_worker(app) {
+        crate::doc::v5open::interrupt_worker(app, host);
+    }
+}
+
+/// A deliberate stop is not a worker failure. Keep the edit dirty and
+/// retry in the worker after the last contact, never on the pen thread.
+pub(in crate::doc) fn interrupted(app: &mut App, host: &mut dyn Host) {
+    if app.st.doc_versions.task.is_some() {
+        cancel(app, host);
+        app.sched.defer(W_CAPTURE, QUIET_MS, true);
+    }
 }
 
 pub(super) fn cancel(app: &mut App, host: &mut dyn Host) {
@@ -63,7 +88,7 @@ pub(super) fn cancel(app: &mut App, host: &mut dyn Host) {
     st(app).local = false;
 }
 
-/// The PDF worker may be retired when ink interrupts an export.
+/// A failed or unresponsive worker gets one local retry after quiet.
 pub(super) fn failed(app: &mut App) {
     if st(app).task.take().is_some() {
         st(app).local = true;

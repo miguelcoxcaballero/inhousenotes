@@ -290,9 +290,11 @@ impl Session {
     }
 
     /// Only offload when there is already a substantial checkpoint to reuse.
-    pub(super) fn can_plan_history(&self) -> bool {
-        self.writable() && !self.batches_pending() && self.doc.order().len() == 1
-            && self.checkpoint.as_ref().is_some_and(|c| c.data().1.len() >= 64 * 1024 && c.covers_items(&self.doc))
+    pub(super) fn history_page_size(&self) -> Option<usize> {
+        if !self.writable() || self.batches_pending() || self.doc.order().len() != 1 { return None; }
+        let c = self.checkpoint.as_ref()?;
+        let size = c.data().1.len();
+        (size >= 64 * 1024 && c.covers_items(&self.doc)).then_some(size)
     }
 
     /// Export can reuse the page just encoded by local compaction. Reads

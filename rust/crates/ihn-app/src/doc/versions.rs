@@ -77,8 +77,14 @@ pub struct State {
 
 fn st(app: &mut App) -> &mut State { &mut app.st.doc_versions }
 
+impl State {
+    fn cached(&self, h: &Hash) -> Option<&[u8]> {
+        self.cache.iter().find(|e| e.0 == *h).map(|e| e.1.as_slice())
+    }
+}
+
 /// The bytes of a snapshot asset, if this tab holds them.
-pub fn bytes<'a>(app: &'a App, h: &Hash) -> Option<&'a [u8]> { app.st.doc_versions.cache.iter().find(|e| e.0 == *h).map(|e| e.1.as_slice()) }
+pub fn bytes<'a>(app: &'a App, h: &Hash) -> Option<&'a [u8]> { app.st.doc_versions.cached(h) }
 
 /// The materialised snapshot of a version (`None` while an asset of its chain is not here).
 pub fn snapshot(app: &App, h: &Hash) -> Option<Snapshot> { history::materialize(h, &|x| bytes(app, x)) }

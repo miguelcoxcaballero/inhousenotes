@@ -1,5 +1,6 @@
 // Run with IHN_CHROMIUM=/path/to/chromium node tests/v6/perf/interrupt-pdf.mjs [overlay].
-// Start a new stroke at the beginning of a real, synchronous PDF plan. The
+// Set BENCH_HISTORY_WORK=1 for automatic history instead of the PDF plan.
+// Start a new stroke at the beginning of synchronous worker processing. The
 // worker still runs the production wasm. The probe adds two message sends.
 import { resolve } from 'node:path';
 import { chromium } from '@playwright/test';
@@ -8,6 +9,7 @@ import { createMock } from '../mock/google.mjs';
 import { addScene, addAccounts, ANA } from '../mock/fixtures.mjs';
 import { chromiumExecutable } from '../parity/matrix.mjs';
 
+const history = process.env.BENCH_HISTORY_WORK === '1';
 const server = await startServer({ root: process.cwd(), overlay: resolve(process.argv[2] || 'build') });
 const browser = await chromium.launch({ executablePath: chromiumExecutable() });
 try {
@@ -21,7 +23,8 @@ try {
     const code = await response.text();
     const target = 'call(ex.ihn_worker, bytes);';
     if (!code.includes(target)) throw Error('Cannot instrument the worker');
-    const report = label => `if (bytes[0] === 1 && bytes[1] === 2) postMessage({ probe: '${label}', at: performance.timeOrigin + performance.now() });`;
+    const condition = history ? 'bytes[0] === 2' : 'bytes[0] === 1 && bytes[1] === 2';
+    const report = label => `if (${condition}) postMessage({ probe: '${label}', at: performance.timeOrigin + performance.now() });`;
     await route.fulfill({ response, body: code.replaceAll(target, report('start') + target + report('end')) });
   });
   await context.addInitScript(entries => {
@@ -54,7 +57,12 @@ try {
             ink('pointerdown', 130, 340);
             times.handled = now();
             let step = 0;
+            let previous = times.down;
+            times.peakGap = 0;
             const move = () => {
+              const t = now();
+              times.peakGap = Math.max(times.peakGap, t - previous);
+              previous = t;
               ink('pointermove', 130 + ++step * 4, 340 + 4 * Math.sin(step));
               if (step < 30) return requestAnimationFrame(move);
               ink('pointerup', 250, 340);
@@ -77,8 +85,8 @@ try {
   await page.waitForSelector('#editor-view:not(.read-only)');
   await page.evaluate(() => window.firstStroke());
   await page.waitForFunction(() => window.probe.up && (window.probe.stop || window.probe.end), null, { timeout: 30000 });
-  const { start, down, handled, stop, end, up } = await page.evaluate(() => window.probe);
-  console.log(JSON.stringify({ stop: !!stop, planStartToPen: down - start, penHandler: handled - down,
+  const { start, down, handled, stop, end, up, peakGap } = await page.evaluate(() => window.probe);
+  console.log(JSON.stringify({ history, peakGap, stop: !!stop, planStartToPen: down - start, penHandler: handled - down,
     penToStopOrReturn: (stop ?? end) - down, contact: up - down }));
 } finally {
   await browser.close();
