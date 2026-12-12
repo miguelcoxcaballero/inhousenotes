@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.35
+## Measurements through 6.2.36
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -23,5 +23,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First-party JS including worker and test API | 143,889 → 92,795 bytes before compression | `npm run build`, 6.2.32 → 6.2.35 |
 | Six positions delivered in one pen update | Curve absent on 6.2.33, present on 6.2.34 | Chromium synthetic input and bitmap check in `04d-pen-pressure.spec.mjs` |
 | Two isolated edits with an idle pause between saves, solo Rust simulator, seed 54 | First seal 5,510 → 2,010 ms, first PDF 10,900 → 3,370 ms. Second seal 5,550 → 590 ms, second PDF 60,620 → 6,810 ms | `lone_short_edits_reach_both_drive_copies_promptly`, 6.2.34 → 6.2.35. Includes simulated Drive latency. |
+| Dense document, native release build, Xeon Platinum 8573C | 21,000-stroke snapshot encode 58.39 → 47.91 ms, single page 68.00 → 24.17 ms, snapshot decode and index 27.92 → 29.23 ms. 20,000-operation batch encode and decode 49.53 → 34.02 ms | Nine alternating runs per revision of `cargo test --manifest-path rust/Cargo.toml --release -p ihn-core perf_probe -- --ignored --nocapture`, 6.2.35 → 6.2.36, medians. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

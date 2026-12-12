@@ -142,15 +142,22 @@ pub fn put_body(w: &mut Writer, b: &Body) {
             w.f64(*width);
             let n = xy.len() / 2;
             w.leb(n as u64);
-            w.buf.reserve(n * 16);
-            for v in &xy[..n * 2] {
-                w.f64(*v);
+            // Grow once per array. Fixed-size destinations let the compiler copy adjacent
+            // little-endian samples together without testing capacity for every coordinate.
+            let start = w.buf.len();
+            w.buf.resize(start + n * 16, 0);
+            for (dst, value) in w.buf[start..].chunks_exact_mut(8).zip(xy) {
+                dst.copy_from_slice(&value.to_le_bytes());
             }
             // Pressure is kept only when there is one value per point.
             match p.as_ref().filter(|p| p.len() == n) {
                 Some(p) => {
                     w.u8(1);
-                    p.iter().for_each(|v| w.f32(*v));
+                    let start = w.buf.len();
+                    w.buf.resize(start + n * 4, 0);
+                    for (dst, value) in w.buf[start..].chunks_exact_mut(4).zip(p) {
+                        dst.copy_from_slice(&value.to_le_bytes());
+                    }
                 }
                 None => w.u8(0),
             }
@@ -475,14 +482,22 @@ pub fn encode_chunk_into(doc: &Doc, page: Id, w: &mut Writer) {
 /// The whole document: header and every chunk.
 pub fn encode(doc: &Doc) -> EncodedSnapshot {
     let mut w = Writer::default();
+    encode_into(doc, &mut w);
+    EncodedSnapshot(w.buf)
+}
+
+/// Append the snapshot to an existing message, reusing one scratch buffer across pages.
+pub fn encode_into(doc: &Doc, w: &mut Writer) {
     w.u8(CODEC_VERSION);
-    put_bytes(&mut w, &encode_header(doc));
+    put_bytes(w, &encode_header(doc));
     let pages = doc.chunk_pages();
     w.leb(pages.len() as u64);
+    let mut scratch = Writer::default();
     for page in pages {
-        put_bytes(&mut w, &encode_chunk(doc, page));
+        scratch.buf.clear();
+        encode_chunk_into(doc, page, &mut scratch);
+        put_bytes(w, &scratch.buf);
     }
-    EncodedSnapshot(w.buf)
 }
 
 /// Builds a `Doc` from a header and chunks (the session's load path and `decode`). Each call is all-or-nothing.
@@ -716,6 +731,27 @@ mod tests {
         let tail: Vec<u8> = [&[9u8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3][..], &[0, 1, 0, 0x00, 0xaa, 0xff, 0x00], &16f64.to_le_bytes(), &[1], &1f64.to_le_bytes(), &2f64.to_le_bytes(), &[1], &0.5f32.to_le_bytes()].concat();
         assert_eq!(w.buf[0], 0x05);
         assert_eq!(&w.buf[33..], &tail[..]);
+    }
+
+    #[test]
+    fn stroke_arrays_match_the_scalar_wire_format() {
+        let mut rng = Rng::new(54);
+        for n in [0, 1, 2, 127, 128, 4096] {
+            let xy: Vec<f64> = (0..n * 2).map(|_| f64::from_bits(rng.next())).collect();
+            let pressure: Vec<f32> = (0..n).map(|_| f32::from_bits(rng.next() as u32)).collect();
+            let mut expected = Writer::default();
+            expected.u8(0);
+            expected.u8(Tool::Pen as u8);
+            put_color(&mut expected, &Color::Hex(0));
+            expected.f64(1.0);
+            expected.leb(n);
+            for &v in &xy { expected.f64(v); }
+            expected.u8(1);
+            for &v in &pressure { expected.f32(v); }
+            let mut actual = Writer::default();
+            put_body(&mut actual, &Body::Stroke { tool: Tool::Pen, color: Color::Hex(0), width: 1.0, xy, p: Some(pressure) });
+            assert_eq!(actual.buf, expected.buf);
+        }
     }
 
     #[test]

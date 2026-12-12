@@ -182,7 +182,8 @@ test('a viewer gets the read-only banner; a broken container fails the open with
   await expect(page.locator('#readonly-banner-message')).toHaveText("View Only You don't have permission to edit this file.");
   await expect(page.locator('#mode-toggle-btn')).toBeHidden();
   expect(await cmd(page, 'doc.session.stroke')).toBe(false);
-  expect(await cmd(page, 'doc.save_state.state')).toMatchObject({ phase: 'saved', shortLabel: 'Local', drive: 'Not connected' });
+  expect(await cmd(page, 'doc.save_state.state')).toMatchObject({ phase: 'paused', shortLabel: 'Local', drive: 'Not connected' });
+  await expect(page.locator('#save-indicator')).not.toHaveClass(/\bsaved\b/);
 
   await open(page, '/?drive=broken&e2e=1');
   await opened(page, 'broken', false);

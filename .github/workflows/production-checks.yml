@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  V5_COMMIT: 35d0f22 # 5.19.0, the parity reference
+  V5_COMMIT: 35d0f22d22084289292a8753c40d7380a38aa4c9 # 5.19.0, the parity reference
 
 jobs:
   checks:
@@ -39,7 +39,9 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 14b-sw-upgrade and the parity harness serve 5.19.0 from history
+          fetch-depth: 0
+      - name: Fetch the pinned 5.19.0 reference outside the current branch history
+        run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -121,6 +123,8 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'v6' || github.ref }}
           fetch-depth: 0
+      - name: Fetch the pinned 5.19.0 reference outside the current branch history
+        run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -185,6 +189,8 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'v6' || github.ref }}
           fetch-depth: 0
+      - name: Fetch the pinned 5.19.0 reference outside the current branch history
+        run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -171,7 +171,9 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
     let mut keys = Keys::default();
     let mut blobs: Vec<(u32, u32)> = Vec::new();
     let mut plan = Writer::default();
-    let order: Vec<Id> = doc.order().to_vec();
+    let job_id = app.st.export_pdf.next + 1;
+    header(&mut plan, op::BUILD, job_id);
+    let order = doc.order();
     plan.u32(order.len() as u32);
     let mut missing: Vec<Hash> = Vec::new();
     let asset_key = |keys: &mut Keys, blobs: &mut Vec<(u32, u32)>, h: Hash| -> Option<u32> {
@@ -184,7 +186,7 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         blobs.push((keys.next, blob));
         Some(keys.next)
     };
-    for &id in &order {
+    for &id in order {
         let Some(page) = doc.pages.get(&id) else { continue };
         let (w, h) = page.size.v;
         plan.raw(&id.0.to_le_bytes());
@@ -261,23 +263,18 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         plan.u32(*k);
     }
     let vv = doc.vv.clone();
-    let snap = snapshot::encode(doc).0;
     let doc_id = s.doc_id.clone();
     if !missing.is_empty() {
         // A PDF page whose source this device lacks: it is rebuilt from the latest export first.
         finish(app, host, purpose, None, "a PDF background source is missing".into());
         return rebuild(app, host, missing);
     }
+    snapshot::encode_into(doc, &mut plan);
     let st = &mut app.st.export_pdf;
-    st.next += 1;
-    let id = st.next;
-    let mut build = Writer::default();
-    header(&mut build, op::BUILD, id);
-    build.raw(&plan.buf);
-    build.raw(&snap);
-    st.job = Some(Job { id, purpose, doc: doc_id, vv, tpl_wait: Vec::new(), owned: Vec::new(), build: build.buf });
+    st.next = job_id;
+    st.job = Some(Job { id: job_id, purpose, doc: doc_id, vv, tpl_wait: Vec::new(), owned: Vec::new(), build: plan.buf });
     for (key, blob) in blobs {
-        send_blob(app, host, id, key, blob);
+        send_blob(app, host, job_id, key, blob);
     }
     // v5: drawTemplateBackground(null, w, h, 1, kind) → canvasToBlobSafe(tplCanvas, 'image/jpeg', 0.85), the
     // encoding cached per template canvas across consecutive saves.
@@ -299,7 +296,7 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         });
         let Some(surf) = surf else { continue };
         if let Some(&(_, blob)) = app.st.export_pdf.tpl_jpegs.iter().find(|e| e.0 == surf) {
-            send_blob(app, host, id, key, blob);
+            send_blob(app, host, job_id, key, blob);
             continue;
         }
         pages::with_gfx(app, |_, g| g.cmds.to_blob(surf, req, "image/jpeg", TEMPLATE_JPEG_QUALITY));

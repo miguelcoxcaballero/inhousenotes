@@ -494,6 +494,9 @@ impl Doc {
     /// Live items of a page in draw order.
     pub fn page_items(&self, page: Id) -> Vec<Id> { self.draw_list(page).iter().map(|r| r.id).collect() }
 
+    /// Deleted items also keep a page chunk alive until compaction drops them.
+    pub fn has_chunk(&self, page: Id) -> bool { self.members.get(&page).is_some_and(|ids| !ids.is_empty()) }
+
     /// Every item whose page register names `page` (live or deleted), ascending: the content of its chunk.
     pub fn chunk_items(&self, page: Id) -> Vec<Id> {
         let mut ids: Vec<Id> = self.members.get(&page).into_iter().flatten().copied().collect();

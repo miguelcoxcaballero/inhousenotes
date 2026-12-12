@@ -834,15 +834,16 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
     if journal.e.is_empty() {
         journal.e = Vec::new();
     }
-    // The page chunks are encoded twice into one reused buffer: once for their sizes, so that the transaction (a
-    // whole snapshot after an import: megabytes) is reserved once at its size instead of doubling to twice that.
+    // Size a large multi-page transaction before reserving it. For the common single-page
+    // edit the sizing pass already has the exact bytes that go into the transaction.
+    let single_page = pages.len() == 1;
     let mut scratch = ihn_core::codec::Writer::default();
     let header_bytes = snapshot::encode_header(&s.doc);
     let mut size = header_bytes.len() + 512 + s.record.vv.len() + through.len() * (s.doc_id.len() + 64);
     let mut writes = Vec::with_capacity(pages.len());
     for page in pages {
         let at = s.chunks.iter().position(|c| c.0 == page);
-        if s.doc.chunk_items(page).is_empty() {
+        if !s.doc.has_chunk(page) {
             if let Some(at) = at {
                 writes.push((page, Some(s.chunks.swap_remove(at).1), false));
             }
@@ -875,8 +876,10 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
             s.chunks.push((page, s.next_chunk - 1));
             s.next_chunk - 1
         });
-        scratch.buf.clear();
-        snapshot::encode_chunk_into(&s.doc, page, &mut scratch);
+        if !single_page {
+            scratch.buf.clear();
+            snapshot::encode_chunk_into(&s.doc, page, &mut scratch);
+        }
         t.chunk_put(&s.doc_id, chunk, &scratch.buf);
     }
     drop(scratch);
