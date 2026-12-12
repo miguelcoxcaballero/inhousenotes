@@ -24,8 +24,9 @@ const T_START: u32 = tag(Mod::ExportHeadless, 2);
 const POLL_MS: f64 = 250.0;
 /// One document may take this long before the runner gives up on it.
 const DOC_LIMIT_MS: f64 = 90_000.0;
-/// Foreground: the connection must have been back for this long first.
-const FOREGROUND_DELAY_MS: f64 = 3_000.0;
+/// Coalesce the reconnect and auth notifications without delaying the
+/// first upload for three seconds. Navigation cancels this timer.
+const FOREGROUND_DELAY_MS: f64 = 200.0;
 
 struct Current {
     doc: String,
@@ -44,6 +45,8 @@ pub struct State {
     handed_off: bool,
     account: String,
     scan_req: u32,
+    /// Replies may still own JS blob handles when navigation wins a race.
+    discarded_scans: Vec<u32>,
     queue: Vec<String>,
     cur: Option<Current>,
     errors: Vec<String>,
@@ -201,6 +204,26 @@ fn poll(app: &mut App, host: &mut dyn Host) {
     app.sched.timer(host.out(), T_POLL, POLL_MS);
 }
 
+/// The editor owns the session from the moment navigation starts. Comparing
+/// only document IDs is unsafe: opening the same document replaces the session
+/// just as opening a different document does. A pending scan, load callback or
+/// export poll must never advance the queue or close the user's new session.
+fn interrupt_foreground(app: &mut App, host: &mut dyn Host) {
+    if headless(app) { return; }
+    app.sched.clear(host.out(), T_START);
+    let st = &mut app.st.export_headless;
+    if st.running {
+        if st.scan_req != 0 {
+            st.discarded_scans.push(std::mem::take(&mut st.scan_req));
+        }
+        st.resume_from_library = true;
+        st.running = false;
+        st.cur = None;
+        st.queue.clear();
+        app.sched.clear(host.out(), T_POLL);
+    }
+}
+
 /// The connection came back: documents left pending are finished from Home a little later.
 fn back_online(app: &mut App, host: &mut dyn Host) {
     if !headless(app) && auth::token(app).is_some() && !app.st.export_headless.running {
@@ -250,15 +273,26 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
         }
         Event::Timer(T_POLL) => poll(app, host),
-        Event::Io(io) if io.req == app.st.export_headless.scan_req => {
+        Event::Io(io) if app.st.export_headless.discarded_scans.contains(&io.req) => {
+            app.st.export_headless.discarded_scans.retain(|req| *req != io.req);
+            let mut reply = Reply::new(&io);
+            if reply.ok() {
+                let mut handles = Vec::new();
+                for (_, value) in reply.rows() { value.handles(&mut handles); }
+                for h in handles { host.out().obj_release(h); }
+            }
+        }
+        Event::Io(io) if io.req != 0 && io.req == app.st.export_headless.scan_req => {
             app.st.export_headless.scan_req = 0;
             scanned(app, host, &io);
         }
         Event::Io(io) if app.st.export_headless.cur.as_ref().is_some_and(|c| c.load_req == io.req && !c.loaded) => loaded(app, host, io.status),
+        Event::Msg(m) if m.chan == shell::sig::VIEW && m.data == b"editor" => interrupt_foreground(app, host),
         Event::Msg(m) if m.chan == shell::sig::NETWORK && m.data == b"1" => back_online(app, host),
         Event::Msg(m) if app.st.export_headless.resume_from_library
             && (m.chan == shell::sig::AUTH || m.chan == shell::sig::VIEW && m.data == b"home") => back_online(app, host),
         Event::Msg(m) if m.chan == shell::sig::SIGNED_OUT => {
+            interrupt_foreground(app, host);
             app.st.export_headless.resume_from_library = false;
             app.st.export_headless.handed_off = false;
             if app.cfg.has(mode::APP) && !headless(app) {
@@ -292,5 +326,52 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
             Some("true".into())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::testkit::{boot, io, timer};
+
+    #[test]
+    fn late_home_scan_cannot_finish_the_next_run() {
+        let (mut app, mut host) = boot(0, |_| {});
+        let stale = app.req(Mod::ExportHeadless);
+        let fresh = app.req(Mod::ExportHeadless);
+        let st = &mut app.st.export_headless;
+        st.running = true;
+        st.scan_req = stale;
+        shell::show_view(&mut app, &mut host, View::Editor);
+        assert!(!running(&app));
+        assert!(app.st.export_headless.resume_from_library);
+        assert_eq!(app.st.export_headless.discarded_scans, [stale]);
+
+        let st = &mut app.st.export_headless;
+        st.running = true;
+        st.scan_req = fresh;
+        io(&mut app, &mut host, stale, -1, &[]);
+        assert!(app.st.export_headless.discarded_scans.is_empty());
+        assert!(app.st.export_headless.errors.is_empty());
+        assert!(running(&app));
+        assert_eq!(app.st.export_headless.scan_req, fresh);
+    }
+
+    #[test]
+    fn a_late_load_or_poll_cannot_resume_after_editor_navigation() {
+        let (mut app, mut host) = boot(0, |_| {});
+        let load_req = app.req(Mod::ExportHeadless);
+        let st = &mut app.st.export_headless;
+        st.running = true;
+        st.cur = Some(Current { doc: "same".into(), started: 0.0, load_req, loaded: false, forced: false });
+        st.queue.push("next".into());
+        shell::show_view(&mut app, &mut host, View::Editor);
+        io(&mut app, &mut host, load_req, LOADED_EMPTY, &[]);
+        timer(&mut app, &mut host, T_POLL);
+        let st = &app.st.export_headless;
+        assert!(st.cur.is_none() && st.queue.is_empty() && st.errors.is_empty());
+        assert!(!st.running && st.resume_from_library);
+        shell::signal(&mut app, &mut host, shell::sig::SIGNED_OUT, "");
+        assert!(!app.st.export_headless.resume_from_library);
     }
 }

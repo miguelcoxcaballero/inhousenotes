@@ -74,7 +74,7 @@ test('offline edits and an offline document reach Drive when the connection is b
   expect(problems).toEqual([]);
 });
 
-test('online Home cold start resumes edits left offline without opening the editor', async ({ context, page, mock }) => {
+async function restartWithOfflineStroke(context, page, mock, holdUpload = false) {
   await seedSession(context, mock);
   addScene(mock, 'template');
   const id = sceneId('template');
@@ -84,16 +84,48 @@ test('online Home cold start resumes edits left offline without opening the edit
   await page.click('#mode-toggle-btn');
   await context.setOffline(true);
   mock.offline = true;
+  await expect(page.locator('canvas.page-canvas[data-has-page-draw="1"]').first()).toBeVisible();
+  const live = (await session(page)).live + 1;
   await stroke(page, 0, line(120, 280));
+  await expect.poll(async () => (await session(page)).live).toBe(live);
   await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
   await page.close();
   mock.offline = false;
   await context.setOffline(false);
   const revisions = mock.drive.file(id).revisions.length;
+  if (holdUpload) mock.inject({ method: 'PATCH', hold: true, times: Infinity });
   const home = await context.newPage();
   await home.goto('/?e2e=1');
   await expect(home.locator('#drive-home')).toBeVisible();
+  return { home, id, revisions, live };
+}
+
+test('online Home cold start resumes edits left offline without opening the editor', async ({ context, page, mock }) => {
+  const { home, id, revisions } = await restartWithOfflineStroke(context, page, mock);
   await expect.poll(() => mock.drive.file(id).revisions.length, { timeout: 60000 }).toBeGreaterThan(revisions);
   await expect.poll(async () => (await cmd(home, 'export.headless.state')).done, { timeout: 30000 }).toContain(id);
   await expect(home.locator('#editor-view')).toBeHidden();
+});
+
+test('opening the same file takes the session away from a running Home upload', async ({ context, page, mock }) => {
+  const { home, id, live } = await restartWithOfflineStroke(context, page, mock, true);
+  const runner = () => cmd(home, 'export.headless.state');
+  // Give the editor a chance to open while the outbox still owns this ID.
+  try {
+    await expect.poll(async () => (await runner()).running && (await session(home)).docId, { timeout: 15000 }).toBe(id);
+    await home.locator(`#drive-recents [data-drive-item-id="${id}"]`).click();
+    await expect(home.locator('#editor-view')).toBeVisible();
+    await expect.poll(async () => (await cmd(home, 'doc.open.state')).log.some(e => e[0] === id && e[1])).toBe(true);
+    await expect.poll(async () => (await runner()).running, { timeout: 1500 }).toBe(false);
+  } finally {
+    mock.clearInjections();
+    mock.release();
+  }
+  await expect.poll(async () => (await cmd(home, 'doc.save_state.state')).phase, { timeout: 30000 }).toBe('saved');
+  expect((await session(home)).live).toBe(live);
+  await expect(home.locator('canvas.page-canvas[data-has-page-draw="1"]').first()).toBeVisible();
+  if (await home.locator('#editor-view.read-only').count()) await home.click('#mode-toggle-btn');
+  await stroke(home, 0, line(140, 400));
+  await expect.poll(async () => (await session(home)).live).toBe(live + 1);
+  await expect.poll(async () => (await cmd(home, 'doc.save_state.state')).phase, { timeout: 30000 }).toBe('saved');
 });

@@ -55,7 +55,7 @@ your work unit. `BUILD-PLAN.md` says which files you own; `TESTING.md` says how 
    export-worker.js : pdf-lib + a second instance of ihn.wasm (PDF assembly, §8)
    export-worker.js also runs large 5.x imports/migration parsing (§9.1) so their memory is released afterwards
    service-worker.js: shell cache only (same URL, classic script, same policy as 5.18.0; §12)
-   ?offline-worker  : same page, headless mode (Android WorkManager contract, §12)
+   /sync.html       : headless mode (Android WorkManager contract, §12)
 ```
 
 One compiled `WebAssembly.Module` is shared: the page instantiates it, then `postMessage`s the module to the export
@@ -954,6 +954,13 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   supports the original headless mode. For each
   document with `relay_pending`, `export_pending` or not created, take `ihn6-net`, flush the relay, create/export
   (forced export, SYNC §14.1); report `{busy, pending, errors}` to `InhouseBackground.complete`.
+- **Android static resources** share an application-scoped `InhouseAssetStore`. Foreground and background
+  WebViews read the signed APK manifest lazily on the request thread. The loader only handles static GET
+  subresources matching both the production origin and the manifest digest. Each response owns its stream.
+  A newer release with different bytes falls back to the normal service worker or network.
+- **Home uploads** wait 200 ms to coalesce connectivity events before scanning. Entering the editor
+  interrupts the foreground queue before loading the new session, even when both document IDs match.
+  A superseded scan releases its blob handles. A new scan on return to Home reads durable flags again.
 - **Lifecycle** (`export/lifecycle.rs`): Home button waits only for local durability (`'Saving on this device…'`
   overlay while a batch is uncommitted; in degraded mode, until sealed), then shows Home and lets sync/export
   continue; `pagehide`/hidden → flush journal + view state + keepalive relay flush; `beforeunload` prompts

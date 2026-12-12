@@ -36,7 +36,11 @@ public final class InhouseSyncWorker extends Worker {
                 webView.getSettings().setAllowFileAccess(false);
                 webView.getSettings().setAllowContentAccess(false);
                 webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " InhouseNotesApp/Background");
+                Context app = getApplicationContext();
                 webView.setWebViewClient(new WebViewClient() {
+                    @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                        return InhouseAssetStore.intercept(app, request);
+                    }
                     @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                         if (request.isForMainFrame()) done.countDown();
                     }

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.50
+## Measurements through 6.2.51
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -38,5 +38,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Dense pinch including the final canvas replacement, same Chromium setup | Peak interval 933 → 467 ms and 983 → 500 ms. Release to sharp page 1,288 → 1,310 ms and 1,397 → 1,014 ms. P95 regressed from 16.8 to 33.4 ms in both pairs. At 2,382 × 3,369 the direct bullet template avoids a 30.6 MiB RGBA copy. | 6.2.47 → 6.2.48, two alternating pairs with `BENCH_ZOOM_SETTLE=1`. The previous short window missed the last repaint. Pixel comparison at 300% matched 6.2.47 exactly. Browser tests also check ink continuity and a pen stroke on the replacement canvas. |
 | Android background sync entry | Uncompressed HTML 380,287 → 24,295 bytes. No requests for stylesheets, fonts, welcome art or the updater. | 6.2.49, `10-exit-upload.spec.mjs`. With a simulated native channel and Drive, a fresh device read both strokes from the uploaded PDF. The installed worker URL used the new shell under service worker control and offline Home still loaded. The direct entry in Java needs a future APK. |
 | Folder lid, 241 PDFs, 24 transitions per release at 4× CPU slowdown | Median peak interval from tap to 200 ms after landing 92.9 → 86.55 ms. Opening 150.5 → 92.1 ms, nested opening 80.25 → 83.1 ms, return 121.6 → 82.65 ms, close to root 74.8 → 77 ms. Worst individual interval 261.1 → 328.1 ms. Intermediate intervals above 25 ms went from 46 to 37. | 6.2.49 → 6.2.50. Two alternating runs of `tests/v6/perf/folder-motion.mjs <overlay> 4 240`. Small samples and outliers preclude a frame rate claim. At 390 × 824 and 1060 × 670 the lid now clears the first column by halfway and the final interior aligns to within one CSS pixel. |
+| Cold Home after one offline stroke, Chromium 156 and simulated Drive | Elapsed from fresh Home navigation to the first newer PDF revision, sampled every 20 ms, was 5,300 / 5,316 / 5,283 ms on 6.2.49 and 1,224 / 1,198 / 1,326 ms on 6.2.51. | Three alternating pairs of the `09-offline.spec.mjs` restart scenario. The wait before starting the queue dropped from 3,000 to 200 ms. The same-document regression failed on 6.2.50 when Drive writes were held. On 6.2.51 the editor takes over, keeps the offline stroke and saves another. |
+| Android APK subresource access | 32 concurrent requests returned independent copies of the correct JavaScript with one manifest read. Wrong origin, stale digest, navigation, mutation and unlisted HTML all fell through. | `tests/test_android_assets.py`, Android API compilation and JDK 21 with `JSON_JAR` pointing to org.json. The worker and foreground share the same bundled asset index in the next requested APK. Power and physical startup cost remain unmeasured. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
