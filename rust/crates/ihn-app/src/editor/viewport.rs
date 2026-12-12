@@ -1081,7 +1081,13 @@ mod tests {
     /// 90 ms after the gesture settled.
     #[test]
     fn gesture_budget_no_resizes_and_at_most_three_layout_reads() {
+        check_gesture_budget(1.0, false);
+        check_gesture_budget(2.0, true);
+    }
+
+    fn check_gesture_budget(dpr: f64, should_resize: bool) {
         let (mut app, mut host) = boot();
+        app.cfg.dpr = dpr;
         let active = |app: &App| app.st.editor_pages.rows.iter().filter(|r| r.active.is_some()).count();
         assert_eq!(active(&app), 1, "page 1 fills the viewport at 100 %");
         assert_eq!((app.st.editor_viewport.zoom, app.st.editor_viewport.pan_x, app.st.editor_viewport.pan_y), (1.0, 213.0, 20.0));
@@ -1115,7 +1121,8 @@ mod tests {
         timer(&mut app, &mut host, T_GESTURE);
         host.advance(100.0);
         timer(&mut app, &mut host, T_RESYNC);
-        assert!(app.st.editor_pages.resizes > resizes, "the resync follows the gesture");
+        assert_eq!(app.st.editor_pages.resizes - resizes, u32::from(should_resize),
+            "only resize when the settled zoom needs more physical pixels at DPR {dpr}");
     }
 
     #[test]

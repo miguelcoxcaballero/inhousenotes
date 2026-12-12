@@ -220,11 +220,13 @@ pub fn is_pc(app: &mut App) -> bool {
     pc
 }
 
-/// v5: `getTargetPageCanvasScale(w, h, zoom)`.
-pub fn target_scale(w: f64, h: f64, zoom: f64, pc: bool) -> f64 {
+/// Keep the normal 2× backing for fine ink. Above it, match the panel's physical
+/// resolution. High-density displays retain the existing scale and memory limits.
+pub fn target_scale(w: f64, h: f64, zoom: f64, pc: bool, dpr: f64) -> f64 {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let zoom = if zoom.is_finite() { zoom.max(0.5) } else { 1.0 };
-    let desired = CANVAS_SCALE * zoom.max(1.0);
+    let density = if dpr.is_finite() && dpr > 0.0 { dpr.clamp(1.0, CANVAS_SCALE) } else { CANVAS_SCALE };
+    let desired = density * zoom.max(1.0);
     let (max_scale, max_pixels) = if pc { (6.0, 28.0 * 1024.0 * 1024.0) } else { (4.5, 16.0 * 1024.0 * 1024.0) };
     let bound = (max_pixels / (w * h)).sqrt();
     let capped = js_max(CANVAS_SCALE, js_min(js_min(desired, max_scale), bound));
@@ -233,8 +235,8 @@ pub fn target_scale(w: f64, h: f64, zoom: f64, pc: bool) -> f64 {
 }
 
 /// v5: `getTargetPageCanvasBackingSize(w, h, zoom)`: backing pixels and the applied scale.
-pub fn backing(w: f64, h: f64, zoom: f64, pc: bool) -> ((u32, u32), f64) {
-    let scale = target_scale(w, h, zoom, pc);
+pub fn backing(w: f64, h: f64, zoom: f64, pc: bool, dpr: f64) -> ((u32, u32), f64) {
+    let scale = target_scale(w, h, zoom, pc, dpr);
     let tw = js_max(1.0, ihn_core::jsmath::round(w * scale));
     let applied = tw / w;
     let th = js_max(1.0, ihn_core::jsmath::round(h * applied));
@@ -794,7 +796,7 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
         (r.w, r.h, r.wrapper)
     };
     let (zoom, pc) = (app.st.editor_viewport.zoom, is_pc(app));
-    let (px, scale) = backing(w, h, zoom, pc);
+    let (px, scale) = backing(w, h, zoom, pc, app.cfg.dpr);
     let (ls, cs) = (overlay_scale(zoom, true), overlay_scale(zoom, false));
     let (lpx, cpx) = (overlay_px(w, h, ls), overlay_px(w, h, cs));
     let out = host.out();
@@ -894,7 +896,7 @@ fn resize(app: &mut App, host: &mut dyn Host, id: Id, force: bool) {
     let Some(i) = index(app, id) else { return };
     let (w, h) = (app.st.editor_pages.rows[i].w, app.st.editor_pages.rows[i].h);
     let (zoom, pc) = (app.st.editor_viewport.zoom, is_pc(app));
-    let (px, _) = backing(w, h, zoom, pc);
+    let (px, _) = backing(w, h, zoom, pc, app.cfg.dpr);
     let Some(a) = app.st.editor_pages.rows[i].active.as_ref() else { return };
     if !force && a.px == px {
         return;
@@ -1654,14 +1656,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backing_sizes_follow_v5() {
+    fn backing_matches_display_density_and_handles_missing_metrics() {
+        for pc in [true, false] {
+            assert_eq!(backing(794.0, 1123.0, 3.0, pc, 1.0), ((2382, 3369), 3.0));
+            assert_eq!(target_scale(794.0, 1123.0, 1.75, pc, 1.0), 2.0);
+            assert_eq!(target_scale(794.0, 1123.0, 2.0, pc, 1.5), 3.0);
+            for dpr in [0.0, -1.0, f64::NAN, f64::INFINITY, 2.0, 3.5] {
+                assert_eq!(target_scale(794.0, 1123.0, 2.0, pc, dpr), 4.0);
+            }
+        }
+    }
+
+    #[test]
+    fn high_density_backing_sizes_follow_v5() {
         // A4 at 100 %: 1588 × 2246; zoom 3 on PC is capped by the 28 MiB pixel budget.
-        assert_eq!(backing(794.0, 1123.0, 1.0, true), ((1588, 2246), 2.0));
-        assert_eq!(backing(794.0, 1123.0, 0.5, true).0, (1588, 2246));
-        assert_eq!(target_scale(794.0, 1123.0, 2.0, true), 4.0);
-        assert_eq!(target_scale(794.0, 1123.0, 3.0, true), 5.5);
-        assert_eq!(target_scale(794.0, 1123.0, 3.0, false), 4.25);
-        assert_eq!(target_scale(559.0, 794.0, 3.0, false), 4.5);
+        assert_eq!(backing(794.0, 1123.0, 1.0, true, 2.0), ((1588, 2246), 2.0));
+        assert_eq!(backing(794.0, 1123.0, 0.5, true, 2.0).0, (1588, 2246));
+        assert_eq!(target_scale(794.0, 1123.0, 2.0, true, 2.0), 4.0);
+        assert_eq!(target_scale(794.0, 1123.0, 3.0, true, 2.0), 5.5);
+        assert_eq!(target_scale(794.0, 1123.0, 3.0, false, 2.0), 4.25);
+        assert_eq!(target_scale(559.0, 794.0, 3.0, false, 2.0), 4.5);
         assert_eq!(overlay_scale(1.0, false), 1.25);
         assert_eq!(overlay_scale(3.0, false), 1.8);
         assert_eq!(overlay_scale(2.0, true), 1.8);

@@ -1,11 +1,11 @@
 // internal-editor-view (BUILD-PLAN W3.2): the editor view against the real host — page rows, at most three active
-// canvases with 5.18.0's backing sizes, zoom and pan through the wheel, the resolution resync after the gesture,
+// canvases with density-aware backing sizes, zoom and pan through the wheel, the resolution resync after the gesture,
 // Read/Edit, pull-to-add-page and the fast-scroll thumb — on a v6 container opened through the shared link (the
 // container is built as in internal-doc.spec.mjs; 5.x fixtures need W3.4).
 import zlib from 'node:zlib';
 import { test, expect, seedSession, ANA } from '../mock/fixtures.mjs';
 
-test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+test.use({ serviceWorkers: 'block', deviceScaleFactor: 2, viewport: { width: 1280, height: 800 } });
 
 const ASSET = '6a'.repeat(32);
 // A 1×1 PNG: the bytes of the photo asset.
@@ -146,4 +146,29 @@ test('rows, active canvases, zoom resync, read/edit and pull-to-add', async ({ p
   expect((await cmd(page, 'doc.session.state')).pages).toBe(4);
   await page.screenshot({ path: test.info().outputPath('added.png') });
   expect(problems).toEqual([]);
+});
+
+test.describe('standard density', () => {
+  test.use({ deviceScaleFactor: 1 });
+  test('300% zoom gives one backing pixel per screen pixel', async ({ page, context, mock, problems }) => {
+    await seedSession(context, mock);
+    await seedContainer(page, mock);
+    await open(page, '/?drive=v6-doc&e2e=1');
+    await opened(page, 'v6-doc');
+    await settled(page);
+    const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+    await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+    await page.mouse.move(640, 400);
+    await page.keyboard.down('Control');
+    for (let i = 0; i < 21; i++) await page.mouse.wheel(0, -100);
+    await page.keyboard.up('Control');
+    await expect.poll(async () => (await view(page)).zoom).toBe(3);
+    await expect.poll(async () => (await state(page)).rows[0].px).toEqual([2382, 3369]);
+    const size = await canvas.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return [el.width - Math.round(box.width), el.height - Math.round(box.height)];
+    });
+    expect(size).toEqual([0, 0]);
+    expect(problems).toEqual([]);
+  });
 });
