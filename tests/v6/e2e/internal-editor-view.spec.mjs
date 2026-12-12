@@ -197,6 +197,31 @@ test('adjacent dense pages both finish painting and keep their ink after a zoom'
     }
   };
   await checkInk();
+  // Every frame during a dense zoom must show the old ink or its
+  // replacement. Neither page should be read back and stretched first.
+  await page.evaluate(() => {
+    const pages = [0,1].map(i => document.querySelector('canvas.page-canvas[data-page="'+i+'"]'));
+    const status = window.zoomPaint = { copies:0, blank:0, samples:0, running:true };
+    for (const C of [CanvasRenderingContext2D, globalThis.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
+      const draw = C.prototype.drawImage;
+      C.prototype.drawImage = function(src, ...args) {
+        if (status.running && pages.includes(src)) status.copies++;
+        return draw.call(this, src, ...args);
+      };
+    }
+    const sample = () => {
+      if (!status.running) return;
+      for (const canvas of pages) {
+        if (!canvas.isConnected) continue;
+        const scale = canvas.width / 794;
+        const pixel = canvas.getContext('2d').getImageData(50 * scale, 240 * scale, 1, 1).data;
+        status.samples++;
+        if (pixel[3] < 255 || Math.max(...pixel.slice(0,3)) >= 80) status.blank++;
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
   await page.mouse.move(640, 1050);
   await page.keyboard.down('Control');
   for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -100);
@@ -204,5 +229,11 @@ test('adjacent dense pages both finish painting and keep their ink after a zoom'
   await expect.poll(async () => (await state(page)).rows.slice(0, 2).every(r => r.scale > 2)).toBe(true);
   await expect.poll(complete, { timeout: 10000 }).toBe(true);
   await checkInk();
+  const paint = await page.evaluate(() => {
+    window.zoomPaint.running = false;
+    return window.zoomPaint;
+  });
+  expect(paint.samples).toBeGreaterThan(2);
+  expect(paint).toMatchObject({copies:0, blank:0});
   expect(problems).toEqual([]);
 });

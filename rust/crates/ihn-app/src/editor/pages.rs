@@ -66,6 +66,9 @@ pub struct Active {
     pub remote_surf: Surf,
     /// Backing size of the page canvas and its `dataset.renderScale`.
     pub px: (u32, u32),
+    /// The desired backing. Keep the actual size and scale until the
+    /// replacement is ready so the pen always draws into the displayed bitmap.
+    target_px: (u32, u32),
     pub scale: f64,
     pub lasso_px: (u32, u32),
     pub lasso_scale: f64,
@@ -831,6 +834,7 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
         cursor_surf,
         remote_surf,
         px,
+        target_px: px,
         scale: px.0 as f64 / w.max(1.0),
         lasso_px: lpx,
         lasso_scale: lpx.0 as f64 / w.max(1.0),
@@ -901,20 +905,14 @@ fn resize(app: &mut App, host: &mut dyn Host, id: Id, force: bool) {
     let (zoom, pc) = (app.st.editor_viewport.zoom, is_pc(app));
     let (px, _) = backing(w, h, zoom, pc, app.cfg.dpr);
     let Some(a) = app.st.editor_pages.rows[i].active.as_ref() else { return };
-    if !force && a.px == px {
+    if !force && a.target_px == px {
         return;
     }
-    let (old, drawn, canvas, surf) = (a.px, a.drawn, a.canvas, a.surf);
+    let resized = a.target_px != px;
     let (lpx, cpx) = (overlay_px(w, h, overlay_scale(zoom, true)), overlay_px(w, h, overlay_scale(zoom, false)));
     let (lasso, cursor, remote) = (a.lasso_surf, a.cursor_surf, a.remote_surf);
     let (lnode, cnode, rnode, lold, cold) = (a.lasso, a.cursor, a.remote, a.lasso_px, a.cursor_px);
-    let resized = old != px;
-    let scale = px.0 as f64 / w.max(1.0);
     with_gfx(app, |_, g| {
-        if resized {
-            rpage::resize(&mut g.cmds, surf, drawn.then_some(old), px);
-        }
-        rpage::context_defaults(&mut g.cmds, surf, scale);
         if lold != lpx {
             g.cmds.size(lasso, lpx.0, lpx.1);
         }
@@ -925,21 +923,18 @@ fn resize(app: &mut App, host: &mut dyn Host, id: Id, force: bool) {
     });
     flush(app, host);
     let out = host.out();
-    out.attr(canvas, "data-render-scale", Some(&num(scale)));
     out.attr(lnode, "data-overlay-scale", Some(&num(lpx.0 as f64 / w.max(1.0))));
     for n in [cnode, rnode] {
         out.attr(n, "data-overlay-scale", Some(&num(cpx.0 as f64 / w.max(1.0))));
     }
     if let Some(a) = app.st.editor_pages.rows[i].active.as_mut() {
-        a.px = px;
-        a.scale = scale;
+        a.target_px = px;
         a.lasso_px = lpx;
         a.lasso_scale = lpx.0 as f64 / w.max(1.0);
         a.cursor_px = cpx;
         a.cursor_scale = cpx.0 as f64 / w.max(1.0);
     }
     if resized {
-        app.st.editor_pages.resizes += 1;
         app.st.editor_pages.rows[i].needs_redraw = true;
         repaint(app, host, id);
     }
@@ -976,10 +971,19 @@ pub fn request_repaint(app: &mut App, host: &mut dyn Host, id: Id) {
     }
 }
 
+/// Only change the live backing in the same command batch as its full
+/// repaint or final blit. A resize clears the canvas, including context state.
+fn prepare_backing(g: &mut Gfx, surf: Surf, old: (u32, u32), px: (u32, u32), scale: f64) {
+    if old != px {
+        g.cmds.size(surf, px.0, px.1);
+        rpage::context_defaults(&mut g.cmds, surf, scale);
+    }
+}
+
 /// v5: `redrawPage(i)`: synchronous, or staged on a processing canvas for dense pages.
 pub fn repaint(app: &mut App, host: &mut dyn Host, id: Id) {
     let Some(a) = active(app, id) else { return };
-    let (surf, px, scale) = (a.surf, a.px, a.scale);
+    let (surf, old, px) = (a.surf, a.px, a.target_px);
     if app.st.editor_viewport.pen_writing {
         // v5: a repaint waits for the pen to lift (polled every 40 ms).
         if !std::mem::replace(&mut app.st.editor_pages.repaint_armed, true) {
@@ -1004,7 +1008,9 @@ pub fn repaint(app: &mut App, host: &mut dyn Host, id: Id) {
     enum Paint { Ready, Running(Staged), Queued }
     let busy = app.st.editor_pages.staged.is_some();
     let paint = with_view(app, id, |g, view| {
+        let scale = px.0 as f64 / view.w.max(1.0);
         if !rpage::is_staged(&view.items.strokes) {
+            prepare_backing(g, surf, old, px, scale);
             rpage::repaint(&mut g.cmds, &mut g.tpl, &mut g.paths, surf, px, view, scale);
             Paint::Ready
         } else if busy {
@@ -1044,16 +1050,23 @@ fn painted(app: &mut App, host: &mut dyn Host, id: Id) {
     let Some(r) = row_mut(app, id) else { return };
     r.needs_redraw = false;
     let Some(a) = r.active.as_mut() else { return };
+    let resized = a.px != a.target_px;
+    if resized {
+        a.px = a.target_px;
+        a.scale = a.px.0 as f64 / r.w.max(1.0);
+        host.out().attr(a.canvas, "data-render-scale", Some(&num(a.scale)));
+    }
     if !std::mem::replace(&mut a.drawn, true) {
         host.out().attr(a.canvas, "data-has-page-draw", Some("1"));
     }
+    if resized { app.st.editor_pages.resizes += 1; }
     clear_preview(app, host, id);
 }
 
 fn staged_slice(app: &mut App, host: &mut dyn Host) {
     let Some(mut job) = app.st.editor_pages.staged.take() else { return };
     let id = job.page;
-    let valid = row(app, id).is_some_and(|r| r.gen == job.gen) && active(app, id).is_some_and(|a| a.px == job.px);
+    let valid = row(app, id).is_some_and(|r| r.gen == job.gen) && active(app, id).is_some_and(|a| a.target_px == job.px);
     if !valid {
         with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
         flush(app, host);
@@ -1085,9 +1098,12 @@ fn staged_slice(app: &mut App, host: &mut dyn Host) {
         app.sched.timer(host.out(), T_STAGED, 0.0);
         return;
     }
-    let surf = active(app, id).map(|a| a.surf);
-    with_gfx(app, |_, g| match surf {
-        Some(s) => job.staged.blit(&mut g.cmds, s),
+    let backing = row(app, id).and_then(|r| r.active.as_ref().map(|a| (a.surf, a.px, r.w)));
+    with_gfx(app, |_, g| match backing {
+        Some((s, old, w)) => {
+            prepare_backing(g, s, old, job.px, job.px.0 as f64 / w.max(1.0));
+            job.staged.blit(&mut g.cmds, s);
+        }
         None => job.staged.discard(&mut g.cmds),
     });
     flush(app, host);

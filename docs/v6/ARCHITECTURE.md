@@ -554,6 +554,12 @@ strokes: offscreen canvas, ≤4 ms slices, atomic blit, generation guard) and re
 5.18.0 functions named in `spec/editor.md` §6 with identical call sequences. Numbers are the same IEEE f64 maths
 (+, −, ×, ÷, `sqrt` are correctly rounded in both); every other `Math.*` goes through `jsmath` (§6.5).
 
+After a zoom, `Active.target_px` is the requested backing size. The displayed `px` and pen scale continue
+to describe the last complete frame. A synchronous paint resizes and repaints in one command batch. A dense
+page renders into its target offscreen and checks generation and target dimensions again before resizing
+and blitting in one batch. The browser scales the existing bitmap until then. No full-size copy of the old
+canvas is needed. A pen gesture can still interrupt the redraw and invalidate its generation.
+
 Draw order per page is 5.18.0's `redrawPage` order (app-v5.js:13008-13019): legacy cover strokes, then all images,
 then all other strokes; inside each kind, items are sorted by `(Z, Id)`. `Doc::draw_list` returns these three runs;
 lasso selection, hit testing and thumbnails/exports use the same order.
