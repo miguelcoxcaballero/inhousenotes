@@ -15,7 +15,7 @@
 //             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
 //             BENCH_CHECKPOINT_WORK=1 with BENCH_PEN_GAP_MS=1500 samples timers near the 1200 ms local checkpoint.
 //             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
-//             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
+//             BENCH_INK_MESSAGES=1 counts live points, presence and committed batches over BroadcastChannel.
 //             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
@@ -571,7 +571,10 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           : await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
         if (trace) out.pen.trace = await trace();
         if (process.env.BENCH_JOURNAL) out.pen.journal = (await s.page.evaluate(() => self.__journalTimes)).map(r2);
-        if (process.env.BENCH_INK_MESSAGES) out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);
+        if (process.env.BENCH_INK_MESSAGES) {
+          out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);
+          out.pen.syncBroadcasts = await s.page.evaluate(() => window.inkSync);
+        }
         if (process.env.BENCH_PRESSURE) {
           const times = await s.page.evaluate(() => __bench.contactIntervals);
           out.pen.contact = { frames: times.length, p95: r2(pct(times, 0.95)), max: r2(Math.max(...times)),

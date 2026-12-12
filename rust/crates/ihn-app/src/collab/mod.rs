@@ -101,6 +101,25 @@ pub struct Run {
 impl Run {
     /// The engine is leaving its document (Home / close): it still flushes, says goodbye and may export.
     pub fn leaving(&self) -> bool { self.leaving }
+
+    fn live_audience(&self) -> bool {
+        self.heard_tab || self.sync.core.presence.remotes.iter().any(|(_, r)| r.link == ihn_sync::mode::Link::Open)
+    }
+
+    /// Keep Hello current even before the first peer or sibling tab arrives.
+    /// Only a live recipient needs a separate Presence frame and a wakeup.
+    fn save_presence(&mut self, phase: u8) -> bool {
+        self.phase_code = phase;
+        self.sync.core.profile.save_phase = phase;
+        let presence = own_presence(phase);
+        if self.live_audience() {
+            self.sync.presence(presence);
+            true
+        } else {
+            self.sync.core.own_presence = Some(presence);
+            false
+        }
+    }
 }
 
 /// This module's state, stored in `App::st`.
@@ -366,9 +385,11 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
     let m = host.out().w.rec(fam::FX, op::BC_OPEN);
     host.out().w.str(&bc);
     host.out().w.end(m);
-    let phase_code = save_state::phase(app).code();
+    let phase_code = cfg.profile.save_phase;
     let st = &mut app.st.collab;
-    st.run = Some(Box::new(Run { sync: Sync::new(cfg), gen: st.gen, doc, account, bc, heard_tab: false, detached: None, want_lock: false, leaving: false, hidden: false, phase_code }));
+    let mut sync = Sync::new(cfg);
+    sync.core.own_presence = Some(own_presence(phase_code));
+    st.run = Some(Box::new(Run { sync, gen: st.gen, doc, account, bc, heard_tab: false, detached: None, want_lock: false, leaving: false, hidden: false, phase_code }));
     // Batches committed before the engine existed (the open itself, an edit while the keys were read).
     let early = session::drain_local(app);
     let now = host.now();
@@ -376,7 +397,6 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
         for b in &early {
             sync.local_batch(b);
         }
-        sync.presence(own_presence(phase_code));
         sync.tick(now, r)
     });
 }
@@ -615,7 +635,7 @@ fn after(app: &mut App, host: &mut dyn Host) {
     let live_ver = run.sync.core.live.version;
     // Drive exchanges committed batches. Only another tab or an open
     // data channel can consume the transient per-frame coordinates.
-    let audience = run.heard_tab || run.sync.core.presence.remotes.iter().any(|(_, r)| r.link == ihn_sync::mode::Link::Open);
+    let audience = run.live_audience();
     if closed {
         stop(app, host);
         return;
@@ -842,9 +862,9 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                         if hidden || !s.core.visible {
                             s.core.flush = s.core.flush.max(ihn_sync::Flush::Keepalive);
                         }
-                        let mut e = s.at(now).on_io(SyncIo::Lifecycle(Lifecycle::Input), r);
-                        e.extend(s.tick(now, r));
-                        e
+                        // on_io already drains the queued batches and arms the
+                        // next deadline. Only a fired timer needs a fresh tick.
+                        s.at(now).on_io(SyncIo::Lifecycle(Lifecycle::Input), r)
                     });
                 }
             }
@@ -858,12 +878,11 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             session::sig::STATE => {
                 let code = save_state::phase(app).code();
                 let Some(run) = app.st.collab.run.as_mut().filter(|r| !r.leaving && r.phase_code != code) else { return 0 };
-                run.phase_code = code;
-                run.sync.core.profile.save_phase = code;
-                // Queued, not pumped here: this signal can come from inside `session::edit`, before the pen's
-                // `InkEnd` is out, and a pump would send the new batch ahead of it.
-                run.sync.presence(own_presence(code));
-                app.sched.timer(host.out(), T_TICK, 0.0);
+                // session::edit may still owe InkEnd. Defer the pump so the
+                // journal batch cannot overtake the live stroke.
+                if run.save_presence(code) {
+                    app.sched.timer(host.out(), T_TICK, 0.0);
+                }
             }
             shell::sig::VIEW if m.data != b"editor" => leave(app, host),
             shell::sig::SIGNED_OUT => stop(app, host),

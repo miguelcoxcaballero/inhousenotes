@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.85
+## Measurements through 6.2.86
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -103,5 +103,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First contact in an idle solo session, 6.2.84 → 6.2.85 | The sync engine can mark the press without opening the document replica or running the Drive loop. In a pending edit simulation, 120 live point packets preserved the timer, no properties or PDF write began during 5 seconds of contact, and both were confirmed after lift. | 12 alternating pairs of 50,000 presses on the same virtual clock in the Rust release simulator, Xeon Platinum 8573C, median 167 → 26 ns per press including timing overhead. Excludes real network, rendering and lift. Existing PDF work and queued packets still take the full path. |
 | Dense page, 96 contacts per release, 6.2.84 → 6.2.85 | Press listeners median 2.15 → 1.75 ms and P95 6.25 → 4.90 ms. Lift median 3.45 → 3.50 ms. First animation callback median 13.0 → 11.4 ms, P95 33.2 → 32.15 ms. Contacts ending before the first callback 2 → 0. Intervals above 25 ms 28/709 → 23/737. Worst during contact 283.3 → 100 ms. | Four alternating-order pairs in shipping Chromium with the same 120 Hz input workload above and mock Drive. Medians of run statistics. The display simulation runs at 60 Hz. Variation in driver scheduling and rendering affects peak intervals. |
 | Template page, 24 independent pixel probes per release | 24/24 lines appeared before lift in both versions, no disappearing ink in 250 → 253 sampled frames. First point median 47 → 44.5 ms, P95 91 → 99 ms, maximum 173 → 224 ms. Line median 17.5 → 19 ms, P95 43 → 36 ms. | Two pairs with ink-frames.mjs at 4× CPU slowdown. Screencast timing includes CDP overhead. No consistent display latency gain in this sample. |
+| Finding the last committed 192-byte batch in a sorted journal, 6.2.85 → 6.2.86 | Median per lookup for 128 entries 669 → 87 ns. At 2,400 entries 10,760 → 108 ns. At 24,000 entries 121,746 → 123 ns. | Eleven alternating pairs with a temporary Rust release test calling Rep::batches_since 1,000 times per size on a single actor, Xeon Platinum 8573C. The range can be wider for several actors. Tests cover gaps above the budget, out-of-order sequences, receiver ahead and oversized first entry. |
+| Solo editor with 2,400 strokes and 96 new contacts | Presence broadcasts 188 → 0, committed batch broadcasts 96 → 96. Zero-delay timers observed during contact 16 → 0. Lift listener median 2.75 → 2.60 ms, P95 7.25 → 4.80 ms. Journal acknowledgement median 1.00 → 1.25 ms, P95 1.90 → 4 ms. Intervals above 25 ms 12/719 → 14/734, peak 383.4 → 150 ms. | Four alternating pairs in Chromium at 4× CPU slowdown with BENCH_PEN_HZ=120 BENCH_PEN_GAP_MS=42 BENCH_PEN_COUNT=24 BENCH_JOURNAL=1 BENCH_INK_MESSAGES=1 BENCH_PRESSURE=1. The solo-to-second-tab test previously saw two unnecessary status frames. Both tabs now see the second edit. No consistent frame rate or acknowledgement speed gain here. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

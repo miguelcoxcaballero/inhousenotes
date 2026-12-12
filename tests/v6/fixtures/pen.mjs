@@ -32,9 +32,12 @@ export function liftLongPen(node) {
 export function trackInkBroadcasts() {
   const send = BroadcastChannel.prototype.postMessage;
   window.inkFrames = [];
+  window.inkSync = { presence: 0, batches: 0 };
   BroadcastChannel.prototype.postMessage = function (bytes) {
     if (this.name.startsWith('ihn6:') && bytes instanceof ArrayBuffer) {
       const kind = new Uint8Array(bytes)[0];
+      if (kind === 0x18) window.inkSync.presence++;
+      if (kind === 0x03) window.inkSync.batches++;
       if (kind >= 0x10 && kind <= 0x13) window.inkFrames.push(kind);
     }
     return send.apply(this, arguments);

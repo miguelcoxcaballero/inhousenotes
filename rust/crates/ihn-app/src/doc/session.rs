@@ -85,7 +85,6 @@ struct Journal {
 
 impl Journal {
     fn find(&self, actor: u64, seq: u32) -> Result<usize, usize> { self.e.binary_search_by(|e| (e.actor, e.seq).cmp(&(actor, seq))) }
-    fn has(&self, actor: u64, seq: u32) -> bool { self.find(actor, seq).is_ok() }
     fn put(&mut self, actor: u64, seq: u32, clock: u64, bytes: Vec<u8>) {
         self.bytes += bytes.len();
         let entry = Entry { actor, seq, clock, bytes };
@@ -539,11 +538,19 @@ impl Replica for Rep<'_> {
 
     fn batches_since(&self, have: &VersionVector, max_bytes: usize) -> Result<Vec<EncodedBatch>, Compacted> {
         let (s, mut out, mut size, vv) = (&*self.s, Vec::new(), 0, self.version_vector());
-        let pairs = vv.iter().flat_map(|(a, top)| (have.get(a) + 1..=top).map(move |seq| (a, seq))).chain(vv.extras());
-        if pairs.filter(|&(a, seq)| !have.contains(a, seq)).any(|(a, seq)| !s.journal.has(a.0, seq)) {
-            return Err(Compacted);
+        // Validate every missing sequence before applying the byte budget.
+        // Reuse the binary searches to bound the ordered scan. A single
+        // new stroke then visits one journal entry even after a long session.
+        // Extras can precede the contiguous ranges of another actor.
+        let pairs = vv.iter().flat_map(|(a, top)| (have.get(a)..top).map(move |n| (a, n + 1))).chain(vv.extras());
+        let (mut first, mut end) = (usize::MAX, 0);
+        for (actor, seq) in pairs.filter(|&(a, seq)| !have.contains(a, seq)) {
+            let at = s.journal.find(actor.0, seq).map_err(|_| Compacted)?;
+            first = first.min(at);
+            end = end.max(at + 1);
         }
-        for e in &s.journal.e {
+        if end == 0 { return Ok(out); }
+        for e in &s.journal.e[first..end] {
             if have.contains(ActorId(e.actor), e.seq) || !vv.contains(ActorId(e.actor), e.seq) {
                 continue;
             }
@@ -1424,6 +1431,36 @@ mod tests {
             out.push(snapshot::encode_batch(&b));
         }
         out
+    }
+
+    #[test]
+    fn journal_range_preserves_actor_order_and_checks_gaps_past_the_budget() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        let s = get_mut(&mut app).unwrap();
+        let (a, b) = (ActorId(11), ActorId(22));
+        let mut have = VersionVector::default();
+        for (actor, seq, byte) in [(b, 3, 5), (a, 1, 1), (b, 2, 4), (a, 7, 2), (b, 1, 3)] {
+            s.journal.put(actor.0, seq, 0, vec![byte; 2]);
+            s.doc.vv.add(actor, seq);
+        }
+        // An extra of actor A sorts before B's contiguous range. The
+        // receiver already has B:2 and should not receive it again.
+        have.raise(a, 1);
+        have.add(b, 2);
+        let read = |r: &dyn Replica, have: &VersionVector, budget| {
+            r.batches_since(have, budget).map(|v| v.into_iter().map(|b| b.0[0]).collect::<Vec<_>>())
+        };
+        with_replica(&mut app, &mut host, |r| {
+            assert_eq!(read(r, &have, 1), Ok(vec![2]));
+            assert_eq!(read(r, &have, 4), Ok(vec![2, 3]));
+            assert_eq!(read(r, &have, 99), Ok(vec![2, 3, 5]));
+            let mut ahead = r.version_vector().clone();
+            ahead.raise(b, u32::MAX);
+            assert_eq!(read(r, &ahead, 1), Ok(vec![]));
+        }).unwrap();
+        get_mut(&mut app).unwrap().doc.vv.add(b, 4);
+        assert_eq!(with_replica(&mut app, &mut host, |r| read(r, &have, 1)), Some(Err(Compacted)));
     }
 
     #[test]

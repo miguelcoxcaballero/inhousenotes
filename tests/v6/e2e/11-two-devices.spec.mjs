@@ -398,6 +398,29 @@ async function penInput(a) {
     pointerType: 'pen', force: 0.6, clickCount: 1 });
 }
 
+test('a solo commit sends the journal without broadcasting save status, then a second tab gets the next edit', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(trackInkBroadcasts);
+    await openDoc(a.page);
+    const base = (await session(a.page)).live;
+    const cdp = await a.context.newCDPSession(a.page);
+    await stroke(a.page, cdp, line(101, 200));
+    await expect.poll(() => a.page.evaluate(() => window.inkSync.batches)).toBeGreaterThan(0);
+    expect(await a.page.evaluate(() => window.inkSync.presence)).toBe(0);
+    const tab = await a.context.newPage();
+    await openDoc(tab, { edit: false });
+    await expect.poll(async () => (await session(tab)).live).toBe(base + 1);
+    await stroke(a.page, cdp, line(101, 235));
+    await expect.poll(async () => (await session(tab)).live).toBe(base + 2);
+    await expect.poll(() => a.page.evaluate(() => window.inkSync.presence)).toBeGreaterThan(0);
+    expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
+
 test('solo ink skips broadcasts and a second tab sees the in-progress stroke from its first point', async ({ browser, page, mock, problems }) => {
   await seedDoc(page, mock);
   const a = await device(browser, mock);
