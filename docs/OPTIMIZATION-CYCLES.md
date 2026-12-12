@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.89
+## Measurements through 6.2.90
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -112,5 +112,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Save indicator during 96 strokes, dense page, Chromium with 4× CPU slowdown | 1,116 → 48 trigger mutations and 186 → 0 colour transitions. A deliberately delayed IndexedDB acknowledgement still shows local saving after the 180 ms quiet deadline. | Four alternating pairs, 6.2.87 → 6.2.89, `BENCH_SAVE_PAINT=1 BENCH_STALLS=1` plus the 6.2.88 workload and `--throttle 4`. `08-save-reopen` checks six rapid strokes, the journal, the Drive upload and the green indicator. |
 | Same runs, pressure input at 120 samples/s | Contact intervals above 25 ms 12/728 → 4/758, worst 183.3 → 116.7 ms. Median CPU per step 6.32 → 4.47 ms. One → zero contacts without a frame callback before lift. Median per-run P95 press listener time 4.7 → 2.5 ms, lift 3.85 → 6.9 ms. | Pressure simulation with a local Drive mock. Both the worst interval and release cost need further work. Callback timing cannot establish screen refresh or physical pen latency. |
 | Compositor pixel checks, 24 contacts per version | Line visible before lift 24/24, no disappearing ink on either build. Median first point 32.5 → 39.5 ms, worst 146 → 229 ms. Median first segment after movement 20 → 16.5 ms. | `BENCH_HOVER=1 BENCH_INK_TIMING=1` on `ink-frames.mjs`, 6.2.87 → 6.2.89, Chromium. CDP returned 240 → 106 PNG frames across two runs each. First-point latency remains open. |
+| Pen contact after moving among three template pages | 6 → 1 independent surfaces created. 5 → 0 transfers to OffscreenCanvas during presses. Already bound on 4/9 → 9/9 contacts. | 6.2.89 → 6.2.90 Chromium production probe on pages 1,2,3,2,1,2,3,2,1 with 600 ms to settle after scrolling. Counts only. `05-pages` checks live pixels before lift and saved stroke counts across a round trip. |
+| First-point alternatives on 6.2.89 | Rejected isolating the live tile with strict containment and transform promotion. All 24 lines appeared only after lift. Clipping the background dot, desynchronized tip, suppressing the gradient and a separate marker did not consistently improve initial latency. | Exploratory CSS and canvas variants, 24 pixel probes each. No rendering flags changed in 6.2.90. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

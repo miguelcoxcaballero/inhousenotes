@@ -252,3 +252,41 @@ test('pressing any unloaded page activates its canvas immediately in edit mode o
   expect(await counts()).toEqual(expected);
   expect(problems).toEqual([]);
 });
+
+test('the live pen surface follows the visible page before contact and survives a round trip', async ({ page, context, mock, problems }) => {
+  await openTemplate(page, context, mock);
+  const tile = page.locator('canvas.pen-tile');
+  await expect(tile).toHaveCount(0);
+  await page.click('#mode-toggle-btn');
+  await expect(tile).toHaveCount(1);
+  await tile.evaluate(el => { window.originalTip = el; });
+  const base = (await doc(page)).pages.map(p => p.strokes.length);
+  await page.mouse.move(640, 350);
+  // Pan a page at a time. Test before the pen lands so a lazy allocation
+  // inside the contact cannot masquerade as prewarming.
+  for (const index of [1, 0]) {
+    for (let i = 0; i < 12; i++) await page.mouse.wheel(0, index ? 120 : -120);
+    const wrapper = page.locator(`.page-wrapper[data-page="${index}"]`);
+    await expect(wrapper.locator('.page-canvas')).toBeInViewport();
+    await expect(wrapper.locator('.pen-tile')).toBeAttached({ timeout: 3000 });
+    await expect(tile).toHaveCount(1);
+    expect(await tile.evaluate(el => el === window.originalTip)).toBe(true);
+    await expect(tile).toBeHidden();
+    const cdp = await page.context().newCDPSession(page);
+    const send = (type, x, buttons) => cdp.send('Input.dispatchMouseEvent', { type, x, y: 350, button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.6 });
+    await send('mousePressed', 560, 1);
+    await send('mouseMoved', 610, 1);
+    await expect(tile).toBeVisible();
+    await expect.poll(() => tile.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(el, (585 - r.x) * el.width / r.width, (350 - r.y) * el.height / r.height, 1, 1, 0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 1, 1).data[3];
+    })).toBeGreaterThan(0);
+    await send('mouseReleased', 610, 0);
+    await cdp.detach();
+    base[index]++;
+    expect((await doc(page)).pages.map(p => p.strokes.length)).toEqual(base);
+  }
+  expect(problems).toEqual([]);
+});

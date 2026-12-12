@@ -914,23 +914,34 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
     // painted() clears the preview only after the new pixels are on screen.
 }
 
-/// Set up just the current sheet on entering edit mode, before the first
-/// press. Other sheets still allocate only when they receive actual ink.
+/// Prepare one surface before the first press, including on entering edit mode.
 pub(super) fn prepare_pen(app: &mut App, host: &mut dyn Host) {
-    let page = app.st.editor_pages.active_page;
+    prepare_tip(app, host, app.st.editor_pages.active_page);
+}
+
+fn prepare_tip(app: &mut App, host: &mut dyn Host, page: Id) {
     if active(app, page).is_some_and(|a| a.pen_tile.is_none()) {
         pen_tile(app, host, page);
         flush(app, host);
     }
 }
 
-/// Reuse across strokes until the page is released.
+/// There is one drawing contact. Move its fixed-size overlay between sheets
+/// without rebinding the canvas or losing the independent 2D context. Each
+/// contact clears the tile and sets its transform for the new page density.
 pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<(Node, Surf)> {
     let r = row(app, id)?;
     let a = r.active.as_ref()?;
     if let Some(tile) = a.pen_tile { return Some(tile); }
+    let (wrapper, cursor) = (r.wrapper, a.cursor);
+    let previous = app.st.editor_pages.rows.iter_mut().find_map(|r| r.active.as_mut()?.pen_tile.take());
+    if let Some(tile) = previous {
+        host.out().insert(wrapper, cursor, tile.0);
+        row_mut(app, id)?.active.as_mut()?.pen_tile = Some(tile);
+        return Some(tile);
+    }
     let edge = ihn_core::render::live::TILE_PX;
-    let node = host.out().insert_html(r.wrapper, a.cursor, &format!(
+    let node = host.out().insert_html(wrapper, cursor, &format!(
         r#"<canvas class="pen-tile" data-independent-ink width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
     let surf = with_gfx(app, |_, g| g.cmds.bind(node.0));
     let tile = Some((node, surf));
@@ -1352,6 +1363,14 @@ fn update_visible(app: &mut App, host: &mut dyn Host, force: bool) {
     for &i in &visible {
         if !ordered.contains(&i) {
             apply_preview(app, host, ids[i]);
+        }
+    }
+    // Direct pages are already ordered by distance to the viewport centre.
+    // Reparent before releasing the previous sheet. Never move a live tip
+    // during a forced visibility pass, or allocate one for a read-only view.
+    if !view::read_only(app) && !viewport::smooth(app) {
+        if let Some(&i) = direct.first() {
+            prepare_tip(app, host, ids[i]);
         }
     }
     let stale: Vec<Id> = app.st.editor_pages.rows.iter().enumerate().filter(|(i, r)| r.active.is_some() && !ordered.contains(i)).map(|(_, r)| r.id).collect();

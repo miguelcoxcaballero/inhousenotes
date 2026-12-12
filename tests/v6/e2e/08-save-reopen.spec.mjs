@@ -172,12 +172,17 @@ test('412 with an unchanged head re-sends the same bytes; 412 with a new head me
 
   // A foreign plain PDF found when the document opens (`doc::v5open` keeps the v6 state and records it): the copy
   // is written before the next export.
-  mock.drive.handle({ method: 'PATCH', url: `https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, headers: { authorization: `Bearer ${mock.drive.accounts.get(ANA).token}`, 'content-type': 'application/pdf' }, body: blankPdf() });
+  // Make the second PDF distinguishable without changing xref offsets.
+  const secondPdf = Buffer.from(blankPdf().toString('latin1').replace('595.28', '612.00'), 'latin1');
+  mock.drive.handle({ method: 'PATCH', url: `https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, headers: { authorization: `Bearer ${mock.drive.accounts.get(ANA).token}`, 'content-type': 'application/pdf' }, body: secondPdf });
   await openDoc(A.page, id);
-  // The cached copy shows first ("Restoring document..."); the Drive check that finds the foreign head follows.
-  await expect.poll(async () => (await cmd(A.page, 'doc.v5open.state')).recoveries.length, { timeout: 30_000 }).toBe(1);
+  // The upload desk can consume the pending recovery before our first
+  // poll. Check its recorded detection and the copies actually on Drive.
+  await expect.poll(async () => (await cmd(A.page, 'doc.v5open.state')).log, { timeout: 30_000 }).toContainEqual([id, 'recovery']);
   await writeAndLeave(A.page, mock, id, [line(320, 640)]);
-  await expect.poll(() => [...mock.drive.files.values()].filter(f => f.name === 'inline-images (recovered Drive version).pdf').length, { timeout: 20_000 }).toBe(2);
+  const copies = () => [...mock.drive.files.values()].filter(f => f.name === 'inline-images (recovered Drive version).pdf');
+  await expect.poll(() => copies().length, { timeout: 20_000 }).toBe(2);
+  expect(copies().map(f => f.revisions.at(-1).data)).toEqual(expect.arrayContaining([blankPdf(), secondPdf]));
   await expect.poll(async () => (await container(mock.drive.content(id))).keywords.startsWith('STROKES_Z:!;IHN6:'), { timeout: 30_000 }).toBe(true);
   expect([...A.problems, ...problems]).toEqual([]);
   await A.context.close();
