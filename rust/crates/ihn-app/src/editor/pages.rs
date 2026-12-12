@@ -238,11 +238,15 @@ pub fn is_pc(app: &mut App) -> bool {
     pc
 }
 
-/// Keep the normal 2× backing for fine ink. Above it, match the panel's physical
-/// resolution. High-density displays retain the existing scale and memory limits.
+/// A full backing can be composited at both pen-down and lift. Keep at least
+/// 20% oversampling on small projections, then use the normal 2× backing
+/// and zoom limits. Never infer low density from missing display metrics.
 pub fn target_scale(w: f64, h: f64, zoom: f64, pc: bool, dpr: f64) -> f64 {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let zoom = if zoom.is_finite() { zoom.max(0.5) } else { 1.0 };
+    if dpr.is_finite() && dpr > 0.0 && dpr.max(1.0) * zoom <= 1.25 {
+        return 1.5;
+    }
     let density = if dpr.is_finite() && dpr > 0.0 { dpr.clamp(1.0, CANVAS_SCALE) } else { CANVAS_SCALE };
     let desired = density * zoom.max(1.0);
     let (max_scale, max_pixels) = if pc { (6.0, 28.0 * 1024.0 * 1024.0) } else { (4.5, 16.0 * 1024.0 * 1024.0) };
@@ -2002,6 +2006,19 @@ mod tests {
     }
 
     #[test]
+    fn small_projections_keep_a_margin_for_fine_ink() {
+        for pc in [true, false] {
+            let at = |zoom, dpr| backing(794.0, 1123.0, zoom, pc, dpr);
+            for (zoom, dpr) in [(1.0, 1.0), (1.25, 1.0), (1.0, 1.25), (0.625, 2.0), (0.5, 2.5)] {
+                assert_eq!(at(zoom, dpr), ((1191, 1685), 1.5));
+            }
+            for (zoom, dpr) in [(1.26, 1.0), (1.0, 1.5), (0.5, 3.0), (0.5, 0.0), (0.5, f64::NAN)] {
+                assert_eq!(at(zoom, dpr), ((1588, 2246), 2.0));
+            }
+        }
+    }
+
+    #[test]
     fn backing_matches_display_density_and_handles_missing_metrics() {
         for pc in [true, false] {
             assert_eq!(backing(794.0, 1123.0, 3.0, pc, 1.0), ((2382, 3369), 3.0));
@@ -2017,7 +2034,7 @@ mod tests {
     fn high_density_backing_sizes_follow_v5() {
         // A4 at 100 %: 1588 × 2246; zoom 3 on PC is capped by the 28 MiB pixel budget.
         assert_eq!(backing(794.0, 1123.0, 1.0, true, 2.0), ((1588, 2246), 2.0));
-        assert_eq!(backing(794.0, 1123.0, 0.5, true, 2.0).0, (1588, 2246));
+        assert_eq!(backing(794.0, 1123.0, 0.75, true, 2.0).0, (1588, 2246));
         assert_eq!(target_scale(794.0, 1123.0, 2.0, true, 2.0), 4.0);
         assert_eq!(target_scale(794.0, 1123.0, 3.0, true, 2.0), 5.5);
         assert_eq!(target_scale(794.0, 1123.0, 3.0, false, 2.0), 4.25);

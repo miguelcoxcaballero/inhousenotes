@@ -28,8 +28,18 @@ final class InhouseRefreshRatePolicy {
         private int width, height, current;
         private int modeId;
         private float rate;
+        private boolean pending;
+
+        // Preserve a gesture that starts while the display query is queued.
+        void invalidate() {
+            clear();
+            pending = true;
+        }
+
+        boolean canBoost() { return pending || modeId != 0; }
 
         void clear() {
+            pending = false;
             modeId = 0;
             rate = 0f;
         }
@@ -43,7 +53,10 @@ final class InhouseRefreshRatePolicy {
 
         void consider(int id, int w, int h, float hz) {
             if (width != w || height != h) return;
-            if (Float.isNaN(hz) || Float.isInfinite(hz) || hz <= 0f || hz > 120.01f) return;
+            // Only request a high refresh rate. Forcing a 60 Hz mode and
+            // clearing it again on idle can trigger two window updates per
+            // writing burst without any frame-rate benefit.
+            if (!(hz > 60.01f && hz <= 120.01f)) return;
             // Keep the current mode when two configurations expose the same rate.
             if (modeId == 0 || hz > rate + 0.01f || (Math.abs(hz - rate) <= 0.01f && id == current)) {
                 modeId = id;

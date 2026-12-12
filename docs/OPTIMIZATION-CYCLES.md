@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.91
+## Measurements through 6.2.92
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -116,5 +116,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First-point alternatives on 6.2.89 | Rejected isolating the live tile with strict containment and transform promotion. All 24 lines appeared only after lift. Clipping the background dot, desynchronized tip, suppressing the gradient and a separate marker did not consistently improve initial latency. | Exploratory CSS and canvas variants, 24 pixel probes each. No rendering flags changed in 6.2.90. |
 | First ink on template page 1 with page 2 buffered, 48 strokes per release | Median first visible point 45.5 → 31.5 ms, P95 185 → 115 ms, maximum 256 → 177 ms. All four paired medians improved. Median first segment after movement 17 → 16 ms. Both builds showed 48/48 lines before lift without disappearing pixels. | 6.2.90 → 6.2.91, four alternating pairs of `BENCH_HOVER=1 BENCH_INK_TIMING=1 node tests/v6/perf/ink-frames.mjs build 4`, shipping wasm. Chromium CDP PNGs (215 → 211 samples) include recording overhead. Four of 48 new first points still exceeded 100 ms. |
 | Compositing with one adjacent sheet outside the viewport | 90 → 64 main-thread canvas resource production events in a separate 12-contact trace. Neighbour canvas identity preserved across scrolling. The frame probe found no hidden ink when pages entered the viewport during scrolling or resizing. | `BENCH_CANVAS_TRACE=1` on the same scenario, `05-pages` and `internal-editor-view` Chromium regressions. Screen only. The first movement restores visibility before the transform, without reallocating the bitmap. |
+| Pen contact and lift at 1× density, four alternating pairs of 12 strokes per build | Median press 21.24 → 17.98 ms, lift 20.35 → 16.75 ms. P95 press 49.04 → 41.06 ms, lift 77.56 → 42.97 ms. Both medians improved in all four pairs, worst new event 86.63 ms | Chromium 156 at 4× CPU slowdown, 6.2.91 → 6.2.92. BENCH_INK_LATENCY=1 in tests/v6/perf/ink-frames.mjs counts EventLatency with display IDs, with PNG recording off. Independent canvas movement may finish without a display ID and is excluded. Headless results include tracing overhead. |
+| A4 at 100% on a 1× screen or 50% on a 2× screen | 1588 × 2246 → 1191 × 1685 backing, 44% fewer pixels. 24/24 lines appeared before lift, zero disappearances in 104 screencast frames. Rejected independent full-page transfer because ink vanished at lift | Separate compositor runs. Desktop editor-view/zoom-1 zero-tolerance comparison with 5.19.0 already failed on 6.2.91 (116,165 differing pixels), still fails with new antialiasing (121,564). The two v6 captures differ only inside the page, mean absolute RGB channel deltas 0.08, 0.09, 0.13 out of 255. No change to export or stroke data. |
+| Native high-refresh policy on fixed-rate and power-limited screens | Removed the 60 Hz window request and idle reset while retaining unbuffered stylus input. On a 60 Hz panel the new no-boost test failed before the change. 9 native tests passed including Android SDK compilation | Java policy and generated hosts, 6.2.92 source only. No APK or on-device energy measurement. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

@@ -78,7 +78,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return;
         if (action == MotionEvent.ACTION_HOVER_EXIT) {
             proximity.exited();
-        } else if (proximity.entered(event.getEventTime(), interactive)) {
+        } else if (modes.canBoost() && proximity.entered(event.getEventTime(), interactive)) {
             // Let the display switch before tip-down. A real touch takes
             // over the idle deadline and keeps unbuffered dispatch.
             beginInteraction();
@@ -96,6 +96,10 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
                 content.requestUnbufferedDispatch(event);
             }
         }
+        // Unbuffered stylus dispatch above remains active on every panel.
+        // Skip boost/idle callbacks on fixed 60 Hz displays or in power save.
+        // A pending refresh must still see an interaction that started before it ran.
+        if (!interactive && !modes.canBoost()) return;
         if (action == MotionEvent.ACTION_DOWN) {
             main.removeCallbacks(idleTask);
             if (!interactive) {
@@ -140,7 +144,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     void refresh() {
         if (!resumed) return;
         // Invalidate immediately on power/display changes. Coalesce repeated callbacks.
-        modes.clear();
+        modes.invalidate();
         main.removeCallbacks(boostTask);
         main.removeCallbacks(refreshTask);
         main.post(refreshTask);
@@ -149,6 +153,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     /** Query Android on resume or configuration change, outside hover and touch dispatch. */
     private void readDisplay() {
         if (!resumed) return;
+        modes.clear();
         Display display = content.getDisplay();
         PowerManager power = (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
         if (display != null && content.isAttachedToWindow()

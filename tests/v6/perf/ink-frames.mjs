@@ -1,4 +1,6 @@
 // IHN_CHROMIUM=/usr/bin/chromium node tests/v6/perf/ink-frames.mjs [overlay] [cpu-slowdown]
+// BENCH_INK_LATENCY=1 measures press and lift through Chromium's EventLatency
+// without PNG recording. Run again without it to check the actual pixels.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
 // Compare timings separately without tracing, which adds renderer overhead.
 // Sample displayed pixels from Chromium's compositor, including the handoff on lift.
@@ -15,6 +17,13 @@ import { chromiumExecutable } from '../parity/matrix.mjs';
 const server = await startServer({ root: process.cwd(), overlay: resolve(process.argv[2] || 'build') });
 const browser = await chromium.launch({ executablePath: chromiumExecutable() });
 try {
+  await run();
+} finally {
+  await browser.close();
+  await server.close();
+}
+
+async function run() {
   const context = await browser.newContext({ viewport: { width: 1100, height: 820 }, serviceWorkers: 'block' });
   const mock = createMock({ drive: { now: () => Date.now() } });
   addAccounts(mock);
@@ -62,7 +71,15 @@ try {
       }, true);
     }
   });
+  const latency = !!process.env.BENCH_INK_LATENCY;
+  if (latency && process.env.BENCH_CANVAS_TRACE) throw Error('Run the two traces separately');
   const trace = [];
+  if (latency) {
+    cdp.on('Tracing.dataCollected', e => {
+      for (const event of e.value) if (event.name === 'EventLatency') trace.push(event);
+    });
+    await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['input'] } });
+  }
   if (process.env.BENCH_CANVAS_TRACE) {
     cdp.on('Tracing.dataCollected', e => {
       for (const event of e.value) {
@@ -78,9 +95,9 @@ try {
     frames.push({ t: e.metadata.timestamp * 1000, data: e.data });
     void cdp.send('Page.screencastFrameAck', { sessionId: e.sessionId });
   });
-  await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
+  if (!latency) await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
   await sleep(350);
-  if (!frames.length) throw new Error('No reference frame before the first press');
+  if (!latency && !frames.length) throw new Error('No reference frame before the first press');
   const strokes = [];
   for (let i = 0; i < 12; i++) {
     const x = Math.round(rect.x + rect.width * (0.21 + 0.19 * (i % 4)));
@@ -98,12 +115,19 @@ try {
     await sleep(130);
     strokes.push({ x, y, down, move, up, end: Date.now() });
   }
-  await cdp.send('Page.stopScreencast');
-  let canvasResources;
-  if (process.env.BENCH_CANVAS_TRACE) {
+  if (!latency) await cdp.send('Page.stopScreencast');
+  if (latency || process.env.BENCH_CANVAS_TRACE) {
     const complete = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
     await cdp.send('Tracing.end');
     await complete;
+  }
+  if (latency) {
+    console.log(JSON.stringify({ presentationMs: presentationTimes(trace, strokes.length) }));
+    return;
+  }
+
+  let canvasResources;
+  if (process.env.BENCH_CANVAS_TRACE) {
     const presses = trace.filter(e => e.name === 'EventDispatch');
     if (presses.length !== strokes.length) throw Error('Incomplete pen trace');
     const produced = trace.filter(e => e.name !== 'EventDispatch' && e.pid === presses[0].pid && e.tid === presses[0].tid);
@@ -172,7 +196,27 @@ try {
   }
   console.log(JSON.stringify({ frames: frames.length, hover, canvasResources, results }));
   if (results.some(r => r.first === null || !r.beforeLift || r.dropped)) process.exitCode = 1;
-} finally {
-  await browser.close();
-  await server.close();
+}
+
+// CDP sends the stylus as mouse input with pointerType=pen. Drag events
+// often end without a display frame (independent canvas). Counting those
+// as presented underreports latency, so only pair displayed presses/lifts.
+function presentationTimes(trace, count) {
+  const starts = new Map(), times = { down: [], up: [] };
+  for (const e of trace.sort((a, b) => a.ts - b.ts)) {
+    const key = e.pid + '/' + e.id2?.local;
+    if (e.ph === 'b') starts.set(key, e);
+    if (e.ph !== 'e') continue;
+    const start = starts.get(key);
+    starts.delete(key);
+    const info = start?.args?.event_latency;
+    if (info?.display_trace_id == null) continue;
+    const ms = (e.ts - start.ts) / 1000;
+    if (info.event_type === 'MOUSE_PRESSED') times.down.push(ms);
+    if (info.event_type === 'MOUSE_RELEASED') times.up.push(ms);
+  }
+  if (times.down.length !== count || times.up.length !== count) {
+    throw Error('Missing display frame in Chromium input trace: ' + JSON.stringify(times));
+  }
+  return times;
 }

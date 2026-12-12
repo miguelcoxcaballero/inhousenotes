@@ -75,6 +75,8 @@ class AndroidRefreshRateTests(unittest.TestCase):
 public class RefreshRatePolicyTest {
     private static void expect(int expected, int current, int[] ids, int[] widths, int[] heights, float[] rates) {
         InhouseRefreshRatePolicy.Modes modes = new InhouseRefreshRatePolicy.Modes();
+        modes.invalidate();
+        if (!modes.canBoost()) throw new AssertionError("Lost interaction during pending refresh");
         modes.begin(1440, 3200, current);
         for (int i = 0; i < ids.length; ++i) {
             modes.consider(ids[i], widths[i], heights[i], rates[i]);
@@ -82,17 +84,24 @@ public class RefreshRatePolicyTest {
         int id = expected < 0 ? 0 : ids[expected];
         float rate = expected < 0 ? 0f : rates[expected];
         for (int i = 0; i < 7500; i++) {
+            if (modes.canBoost() != (id != 0)) throw new AssertionError("Unnecessary interaction callback");
             if (modes.modeId() != id || modes.rate() != rate) throw new AssertionError("Expected mode " + id);
         }
         modes.clear();
-        if (modes.modeId() != 0 || modes.rate() != 0f) throw new AssertionError("Stale display mode");
+        if (modes.canBoost() || modes.modeId() != 0 || modes.rate() != 0f) throw new AssertionError("Stale display mode");
     }
     public static void main(String[] args) {
         expect(2, 1, new int[]{1,2,3,4}, new int[]{1440,1440,1440,1440},
             new int[]{3200,3200,3200,3200}, new float[]{60,90,120,144});
         expect(1, 1, new int[]{1,2,3}, new int[]{1440,1440,1080},
             new int[]{3200,3200,2400}, new float[]{60,90,120});
-        expect(0, 1, new int[]{1}, new int[]{1440}, new int[]{3200}, new float[]{60});
+        // Avoid forcing an ordinary or slower rate on pen-down and releasing it on idle.
+        expect(-1, 1, new int[]{1}, new int[]{1440}, new int[]{3200}, new float[]{60});
+        expect(-1, 1, new int[]{1,2,3}, new int[]{1440,1440,1440},
+            new int[]{3200,3200,3200}, new float[]{59.94f,48,30});
+        expect(-1, 1, new int[]{1,2}, new int[]{1440,1080}, new int[]{3200,2400}, new float[]{60,120});
+        expect(-1, 1, new int[]{1,2}, new int[]{1440,1440}, new int[]{3200,3200}, new float[]{144,60});
+        expect(1, 1, new int[]{1,2}, new int[]{1440,1440}, new int[]{3200,3200}, new float[]{60,72});
         expect(1, 1, new int[]{1,2}, new int[]{1440,1440}, new int[]{3200,3200}, new float[]{60,90});
         expect(1, 2, new int[]{1,2}, new int[]{1440,1440}, new int[]{3200,3200}, new float[]{120,120});
         expect(0, 1, new int[]{1,2}, new int[]{1440,1440}, new int[]{3200,3200}, new float[]{120,120});

@@ -128,9 +128,9 @@ test('rows, active canvases, zoom resync, read/edit and pull-to-add', async ({ p
   // Back to 0.5: clamped.
   for (let i = 0; i < 40; i++) { await page.keyboard.down('Control'); await page.mouse.wheel(0, 100); await page.keyboard.up('Control'); }
   await expect.poll(async () => (await view(page)).zoom).toBe(0.5);
-  // Page 1 and its neighbour are active (directly visible + 1); the canvas is back at the 100 % backing size.
+  // At 50% on a 2× display each page unit covers one physical pixel, with a 1.5× backing.
   await expect.poll(async () => (await state(page)).rows.filter(r => r.active).length).toBe(2);
-  await expect.poll(async () => (await state(page)).rows[0].scale).toBe(2);
+  await expect.poll(async () => (await state(page)).rows[0].scale).toBe(1.5);
 
   // Edit mode: the toggle, then a long scroll down past the end pulls a new page in.
   await page.click('#mode-toggle-btn');
@@ -158,6 +158,7 @@ test.describe('standard density', () => {
     await settled(page);
     const canvas = page.locator('canvas.page-canvas[data-page="0"]');
     await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+    await expect.poll(async () => (await state(page)).rows[0].px).toEqual([1191, 1685]);
     await canvas.evaluate(el => {
       const draw = CanvasRenderingContext2D.prototype.drawImage;
       window.templateCopies = 0;
