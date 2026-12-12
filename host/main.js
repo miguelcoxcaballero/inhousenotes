@@ -623,7 +623,22 @@ vp.addEventListener('pointerdown',e=>{if(!iz&&e.pointerType==='touch'){ts.add(e.
 vp.addEventListener('pointermove',blk,{capture:true,passive:false});
 const dt=e=>{if(!iz&&e.pointerType==='touch')ts.delete(e.pointerId);};addEventListener('pointerup',dt,true);addEventListener('pointercancel',dt,true);
 const ev=document.getElementById('editor-view');
-new MutationObserver(()=>{sync();if(lk&&canA4()&&!iz&&!la&&ev&&!ev.classList.contains('hidden')&&ct.querySelector('.page-wrapper')&&Math.abs(rz()/a4z()-1)>.02){la=1;requestAnimationFrame(()=>{la=0;if(lk&&canA4()&&ev&&!ev.classList.contains('hidden'))apply(a4z(),1);});}}).observe(ct,{attributes:true,attributeFilter:['style'],childList:true});
+// A pan changes the transform on every input sample while its zoom stays constant.
+let observedZoom = rz();
+new MutationObserver(records => {
+  const zoom = rz();
+  const scaleChanged = zoom !== observedZoom;
+  observedZoom = zoom;
+  if (scaleChanged) sync();
+  if (!lk || iz || la || !ev || ev.classList.contains('hidden')) return;
+  if (!scaleChanged && !records.some(record => record.type === 'childList')) return;
+  if (!canA4() || !ct.querySelector('.page-wrapper') || Math.abs(zoom / a4z() - 1) <= .02) return;
+  la = 1;
+  requestAnimationFrame(() => {
+    la = 0;
+    if (lk && canA4() && !ev.classList.contains('hidden')) apply(a4z(), 1);
+  });
+}).observe(ct, { attributes: true, attributeFilter: ['style'], childList: true });
 if(ev)new MutationObserver(()=>{if(!ev.classList.contains('hidden')){sync();if(lk&&canA4())setTimeout(()=>apply(a4z(),1),180);}else setOpen(false);}).observe(ev,{attributes:true,attributeFilter:['class','style']});
 const onLayout=()=>{
 const nowA4=canA4()&&lk;

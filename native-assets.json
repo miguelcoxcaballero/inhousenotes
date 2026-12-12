@@ -32,8 +32,8 @@
       "mime": "application/javascript"
     },
     "/host/main.js": {
-      "sha256": "74a909e3eb6398060498659e7bbdb04413519bc252ff48522c5357f9cf7ccc87",
-      "size": 36807,
+      "sha256": "4d9a14cf7bc575573536403d44ff3ef949bf543426105d9a8067b9aa0685c8ea",
+      "size": 37200,
       "mime": "application/javascript"
     },
     "/host/pdf.js": {
