@@ -4,17 +4,6 @@
 const DOM = 1 << 8;
 const KIND_DOM = 1, KIND_POINTER = 2;
 const POINTER_TYPE = { mouse: 1, pen: 2, touch: 3 };
-const HAS_LINEAR = typeof CSS !== 'undefined' && CSS.supports?.('animation-timing-function', 'linear(0, 1)');
-const SPRING_OPEN = HAS_LINEAR
-  ? 'linear(0,0.0311,0.1083,0.2117,0.3265,0.4422,0.5519,0.6511,0.7375,0.8104,0.87,0.9173,0.9536,0.9805,0.9996,1.0123,1.0201,1.0241,1.0254,1.0247,1.0229,1.0203,1.0174,1.0145,1.0116,1.0091,1.0069,1.005,1.0034,1.0022,1.0013,1.0006,1.0001,0.9997,0.9995,0.9994,0.9994,0.9994,0.9994,0.9995,1)'
-  : 'cubic-bezier(0.22, 1.08, 0.32, 1)';
-const SPRING_CLOSE = HAS_LINEAR
-  ? 'linear(0,0.0285,0.0987,0.1923,0.2963,0.4014,0.5018,0.5937,0.6752,0.7456,0.8049,0.854,0.8938,0.9253,0.9499,0.9685,0.9824,0.9923,0.9992,1.0037,1.0065,1.008,1.0085,1.0084,1.0079,1.0071,1.0062,1.0053,1.0045,1.0037,1.0029,1.0023,1.0018,1.0013,1.001,1.0007,1.0005,1.0003,1.0002,1.0001,1)'
-  : 'cubic-bezier(0.22, 1.03, 0.30, 1)';
-const SPRING_SHEETS = HAS_LINEAR
-  ? 'linear(0,0.038,0.1324,0.2583,0.3966,0.5333,0.6594,0.7691,0.86,0.9316,0.985,1.0223,1.0459,1.0587,1.0632,1.0617,1.0563,1.0486,1.0399,1.0312,1.0231,1.0159,1.0099,1.0051,1.0015,0.999,0.9973,0.9964,0.996,0.9961,0.9964,0.9968,0.9974,0.9979,0.9984,0.9989,0.9993,0.9996,0.9999,1,1)'
-  : 'cubic-bezier(0.20, 1.15, 0.32, 1)';
-
 export default function install(host) {
   // Handles are chosen by Rust: 1..4 fixed, 16.. the ids of index.html, 1024.. dynamic.
   const nodes = [null, document, window, document.documentElement, document.body];
@@ -258,85 +247,10 @@ export default function install(host) {
     [DOM | 19]: r => scrollTo(nodes[r.u32()], r.f64(), r.f64(), r.u8()),
     [DOM | 20]: r => {
       const h = r.u32(), node = nodes[r.u32()];
-      let keyframes = JSON.parse(r.str()), options = JSON.parse(r.str());
-      const ghost = node?.classList?.contains('drive-folder-ghost') ? node : node?.closest?.('.drive-folder-ghost');
-      if (ghost) {
-        const opening = ghost.dataset.direction !== 'close';
-        const dur = opening ? 560 : 500;
-        if (node === ghost) {
-          options = { ...options, duration: dur, easing: opening ? SPRING_OPEN : SPRING_CLOSE };
-          if (opening) {
-            const c = ghost.querySelector(':scope > .drive-folder-contents');
-            if (c) c.style.opacity = '0';
-          }
-          const sheets = ghost.querySelector(':scope > .drive-folder-sheets');
-          if (sheets) {
-            const slot = document.createElement('div');
-            slot.className = 'drive-folder-sheets-slot';
-            sheets.parentNode.insertBefore(slot, sheets);
-            slot.appendChild(sheets);
-            ghost._sheetsAnim = sheets.animate(
-              opening
-                ? [
-                    { transform: 'translateY(0%)', offset: 0, easing: 'cubic-bezier(0.32, 0, 0.2, 1)' },
-                    { transform: 'translateY(60%)', offset: 0.44 },
-                    { transform: 'translateY(60%)', offset: 1 }
-                  ]
-                : [
-                    { transform: 'translateY(60%)', offset: 0 },
-                    { transform: 'translateY(60%)', offset: 0.52, easing: SPRING_SHEETS },
-                    { transform: 'translateY(0%)', offset: 1 }
-                  ],
-              { duration: dur, fill: 'both' }
-            );
-          }
-        } else if (node.classList.contains('drive-folder-cover')) {
-          const closedT = (opening ? keyframes?.[0]?.transform : keyframes?.[1]?.transform) || 'rotateY(0deg)';
-          keyframes = opening
-            ? [
-                { transform: closedT, offset: 0, easing: 'cubic-bezier(0.28, 0, 0.46, 1)' },
-                { transform: 'rotateY(-92deg)', offset: 0.64 },
-                { transform: 'rotateY(-92deg)', offset: 1 }
-              ]
-            : [
-                { transform: 'rotateY(-92deg)', offset: 0 },
-                { transform: 'rotateY(-92deg)', offset: 0.30, easing: 'cubic-bezier(0.20, 1.06, 0.28, 1)' },
-                { transform: closedT, offset: 1 }
-              ];
-          options = { duration: dur, fill: 'both' };
-        } else if (node.classList.contains('drive-folder-print') || node.classList.contains('drive-card-menu')) {
-          set(h, null);
-          return;
-        } else if (node.classList.contains('drive-folder-view')) {
-          const contents = node.parentElement;
-          const bg = node.style.getPropertyValue('--folder-color');
-          if (contents?.classList?.contains('drive-folder-contents')) {
-            if (bg) contents.style.setProperty('--contents-bg', bg);
-            if (opening) {
-              keyframes = [{ opacity: 1 }, { opacity: 1 }];
-              options = { ...options, duration: dur };
-            } else {
-              ghost._contentsAnim = contents.animate(
-                [{ offset: 0, opacity: 1 }, { offset: 0.36, opacity: 0 }, { offset: 1, opacity: 0 }],
-                { duration: dur, easing: 'linear', fill: 'both' }
-              );
-              set(h, null);
-              return;
-            }
-          }
-        }
-      }
+      const keyframes = JSON.parse(r.str()), options = JSON.parse(r.str());
       set(h, node?.animate?.(keyframes, options));
     },
-    [DOM | 21]: r => {
-      const animation = nodes[r.u32()];
-      quiet(() => {
-        const ghost = animation?.effect?.target;
-        if (ghost?._sheetsAnim) { ghost._sheetsAnim.cancel(); ghost._sheetsAnim = null; }
-        if (ghost?._contentsAnim) { ghost._contentsAnim.cancel(); ghost._contentsAnim = null; }
-        animation?.cancel();
-      });
-    },
+    [DOM | 21]: r => { const animation = nodes[r.u32()]; quiet(() => animation?.cancel()); },
     [DOM | 22]: r => { const animation = nodes[r.u32()]; quiet(() => animation?.finish()); },
     [DOM | 23]: r => {
       const node = nodes[r.u32()], id = r.i32(), on = r.u8() !== 0;
@@ -354,25 +268,6 @@ export default function install(host) {
     [DOM | 30]: r => {
       const animation = nodes[r.u32()], play = r.u8(), keyframes = r.ostr(), sync = nodes[r.u32()];
       quiet(() => {
-        const target = animation?.effect?.target;
-        const ghost = target?.classList?.contains('drive-folder-view') ? target.closest('.drive-folder-ghost[data-direction="open"]') : null;
-        if (ghost && keyframes !== null) {
-          const contents = target.parentElement;
-          const elapsed = sync ? Math.max(0, Math.min(1, (Number(sync.currentTime) || 0) / 560)) : 0;
-          const from = Math.min(0.82, Math.max(0.16, elapsed + 0.02));
-          const to = Math.min(1, Math.max(0.54, from + 0.20));
-          const kf = [{ offset: 0, opacity: 0 }, { offset: from, opacity: 0 }, { offset: to, opacity: 1 }, { offset: 1, opacity: 1 }];
-          animation.effect.setKeyframes([{ opacity: 1 }, { opacity: 1 }]);
-          if (play === 1) animation.play();
-          if (sync) animation.startTime = sync.startTime;
-          if (contents?.classList?.contains('drive-folder-contents')) {
-            if (ghost._contentsAnim) ghost._contentsAnim.cancel();
-            const cAnim = contents.animate(kf, { duration: 560, easing: 'linear', fill: 'both' });
-            if (sync && sync.startTime != null) cAnim.startTime = sync.startTime;
-            ghost._contentsAnim = cAnim;
-          }
-          return;
-        }
         if (keyframes !== null) animation?.effect?.setKeyframes(JSON.parse(keyframes));
         if (play === 1) animation?.play();
         else if (play === 2) animation?.pause();

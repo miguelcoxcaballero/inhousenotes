@@ -3,7 +3,7 @@
 
 use super::cards::{self, esc};
 use super::{lists, nav, scroll, Card, Slot};
-use crate::abi::{listen, mode, observe};
+use crate::abi::{mode, observe};
 use crate::dom::{AnimPlay, Prop, Scroll};
 use crate::host::Metric;
 use crate::{shell, App, Host, Mod, Node, Rect, Ui};
@@ -65,8 +65,6 @@ pub struct Anim {
     dest_art: Node,
     /// The snapshot of the outgoing interior (closing), mounted in the ghost.
     previous: Node,
-    /// Opening: the interior's crossfade, held invisible until it joins the zoom's timeline.
-    fade: Node,
     prepared: bool,
     pub(super) preparing: bool,
     live_moved: bool,
@@ -94,7 +92,7 @@ pub struct Plan {
 }
 
 const VIEW_SLOTS: [Slot; 2] = [Slot::ViewFolders, Slot::ViewFiles];
-const VIEW_PROPS: [&str; 9] = ["top", "left", "right", "bottom", "width", "height", "transform", "transform-origin", "opacity"];
+const VIEW_PROPS: [&str; 8] = ["top", "left", "right", "bottom", "width", "height", "transform", "transform-origin"];
 fn px(v: f64) -> String { format!("{}px", num(v)) }
 
 pub(super) fn view_open(app: &App) -> bool { app.st.home.view_open }
@@ -434,6 +432,8 @@ pub(super) fn open_from_card(app: &mut App, host: &mut dyn Host, slot: Slot, ind
             host.out().release(art);
             return;
         }
+        // The parent stays visible behind a nested opening, including its original breadcrumbs.
+        st.shown_stack = Some(st.stack.clone());
         st.stack.push(entry.clone());
     } else {
         st.stack = vec![Crumb::root(), entry.clone()];
@@ -609,8 +609,8 @@ fn interior_style(m: &Motion, bounds: &Box4, hidden: bool) -> String {
     )
 }
 
-fn timing(m: &Motion, easing: &str, delay: f64) -> String {
-    format!("{{\"duration\":{},\"fill\":\"both\",\"easing\":\"{easing}\"{}}}", num(m.duration()), if delay != 0.0 { format!(",\"delay\":{}", num(delay)) } else { String::new() })
+fn timing(m: &Motion, easing: &str) -> String {
+    format!(r#"{{"duration":{},"fill":"both","easing":"{easing}"}}"#, num(m.duration()))
 }
 
 // v5: app-v5.js:createDriveFolderGhost `sizeGhost`
@@ -618,7 +618,7 @@ fn ghost_size(m: &Motion, rect: &Box4, bounds: &Box4) -> [(&'static str, String)
     let s = m.scale();
     [
         ("left", px(rect.left - bounds.left)), ("top", px(rect.top - bounds.top)), ("width", px(rect.width * s)), ("height", px(rect.height * s)),
-        ("perspective", px(1100.0 * s)), ("--ghost-scale", num(s)),
+        ("perspective", px(m.perspective())), ("--ghost-scale", num(s)),
     ]
 }
 
@@ -685,7 +685,11 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     let out = host.out();
     let layer = out.insert_html(Ui::DRIVE_HOME, Node::NONE, &layer_html);
     let ghost = out.child(layer, &[0]);
+    let sheets = out.child(ghost, &[1]);
     let surface = out.child(ghost, &[2]);
+    // The part outside the viewport-sized view must have exactly the same tint.
+    let color = if backwards { &app.st.home.view_color } else { &entry.color };
+    out.style(surface, "--contents-bg", Some(&palette::view_palette(color, night).color));
     let cover = out.child(ghost, &[3]);
     if !art.is_none() {
         out.style(art, "visibility", Some("hidden"));
@@ -702,19 +706,19 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
         }
     }
     // The lid and the zoom are one movement on one timeline, created together in the tap's task.
-    let zoom = out.animate(ghost, &m.zoom_frames(), &timing(&m, &m.easing(), 0.0));
-    let mut anims = vec![out.animate(cover, &m.hinge_frames(&closed), &timing(&m, &m.hinge_easing(), 0.0))];
+    let zoom = out.animate(ghost, &m.zoom_frames(), &timing(&m, &m.easing()));
+    let mut anims = vec![out.animate(cover, &m.hinge_frames(&closed), &timing(&m, &m.hinge_easing()))];
     let print = out.child(cover, &[0, 0]);
-    anims.push(out.animate(print, &m.label_frames(), &timing(&m, "linear", 0.0)));
-    let mut nodes = vec![cover, print];
+    anims.push(out.animate(print, &m.label_frames(), &timing(&m, "linear")));
+    let mut nodes = vec![cover, print, sheets];
     if source.is_some() {
         let menu = out.child(cover, &[0, 1]);
-        anims.push(out.animate(menu, &m.label_frames(), &timing(&m, "linear", 0.0)));
+        anims.push(out.animate(menu, &m.label_frames(), &timing(&m, "linear")));
         nodes.push(menu);
     }
-    if !previous.is_none() {
-        let frames = motion::folder_fade(0.0, true).unwrap_or_default();
-        anims.push(out.animate(previous, &motion::fade_frames(&frames), &timing(&m, "linear", 0.0)));
+    // Start every effect together, even if mounting the live cards takes a frame.
+    for (node, frames) in [(sheets, motion::paper(backwards)), (surface, motion::interior(backwards))] {
+        anims.push(out.animate(node, &motion::fade_frames(frames), &timing(&m, "linear")));
     }
     let st = &mut app.st.home;
     st.next_dyn = (st.next_dyn + 2) & 0x0f_fffe;
@@ -722,7 +726,7 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     out.listen(zoom, "finish", zoom_listener, 0);
     st.anim = Some(Box::new(Anim {
         backwards, swap: Some(what), entry, layer, ghost, surface, zoom, zoom_listener, anims, nodes, rect, bounds, motion: m, art, dest_art: Node::NONE,
-        previous, fade: Node::NONE, prepared: false, preparing: false, live_moved: false,
+        previous, prepared: false, preparing: false, live_moved: false,
         focus_before, focus_target: Node::NONE, refresh: None, pending_contents: None,
     }));
     // Right after the first frame, the next screen is built underneath the turning lid.
@@ -759,6 +763,9 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
         // A nested opening keeps the old parent behind the scene.
         if let Some((html, scroll_top)) = snapshot(app, host) {
             let Some(anim) = app.st.home.anim.as_mut() else { return };
+            // Leave the source slot occupied, without a second lid under the moving one.
+            let marker = format!(r#"data-drive-item-id="{}""#, esc(&anim.entry.id));
+            let html = html.replacen(&marker, &format!(r#"{marker} style="visibility:hidden""#), 1);
             let node = mount_previous(host, anim, &html, scroll_top, anim.layer, anim.ghost, " drive-folder-transition-backdrop", " top: 0px; left: 0px; right: 0px; bottom: 0px;");
             anim.nodes.push(node);
         }
@@ -812,7 +819,7 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
         let scroll_top = host.metric(Ui::DRIVE_FOLDER_VIEW_SCROLL, Metric::ScrollTop);
         let m = &anim.motion;
         let out = host.out();
-        for (name, value) in [("top", px(-m.final_top())), ("left", px(-m.final_left())), ("right", "auto".into()), ("bottom", "auto".into()), ("width", px(anim.bounds.width)), ("height", px(anim.bounds.height)), ("transform-origin", "0 0".into()), ("transform", "none".into()), ("opacity", "0".into())] {
+        for (name, value) in [("top", px(-m.final_top())), ("left", px(-m.final_left())), ("right", "auto".into()), ("bottom", "auto".into()), ("width", px(anim.bounds.width)), ("height", px(anim.bounds.height)), ("transform-origin", "0 0".into()), ("transform", "none".into())] {
             out.style(Ui::DRIVE_FOLDER_VIEW, name, Some(&value));
         }
         out.insert(anim.surface, Node::NONE, Ui::DRIVE_FOLDER_VIEW);
@@ -821,27 +828,7 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
         }
         anim.live_moved = true;
         hydrate_visible(app, host);
-        // Held invisible (paused) until it joins the running movement.
-        let Some(anim) = app.st.home.anim.as_mut() else { return };
-        let out = host.out();
-        anim.fade = out.animate(Ui::DRIVE_FOLDER_VIEW, "[{\"opacity\":0},{\"opacity\":0}]", &timing(&anim.motion, "linear", 0.0));
-        out.anim_set(anim.fade, AnimPlay::Pause, None, Node::NONE);
-        anim.anims.push(anim.fade);
     }
-    // v5: `zoom.ready.then(joinMotion)`
-    let Some(anim) = app.st.home.anim.as_ref() else { return };
-    host.out().listen(anim.zoom, "ready", anim.zoom_listener, listen::ONCE);
-}
-
-/// The zoom's first frame has its start time: the interior's crossfade joins the movement's own timeline, invisible
-/// where it arrives and fully in by 70 % of the zoom.
-// v5: app-v5.js:playDriveFolderTransition `joinMotion`
-pub(super) fn join_motion(app: &mut App, host: &mut dyn Host) {
-    let Some(anim) = app.st.home.anim.as_ref().filter(|a| !a.backwards && !a.fade.is_none()) else { return };
-    let (zoom, fade, duration) = (anim.zoom, anim.fade, anim.motion.duration());
-    let elapsed = (host.metric(zoom, Metric::AnimCurrentTime) / duration).clamp(0.0, 1.0);
-    let frames = motion::folder_fade(elapsed, false).unwrap_or_default();
-    host.out().anim_set(fade, AnimPlay::Play, Some(&motion::fade_frames(&frames)), zoom);
 }
 
 // v5: app-v5.js:finishDriveFolderAnimation

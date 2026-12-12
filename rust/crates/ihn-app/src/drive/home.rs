@@ -184,6 +184,21 @@ struct Remembered {
     id: String,
     revision: String,
     url: String,
+    decoded_size: Option<(f64, f64)>,
+}
+
+/// The dimensions live exactly as long as the cached blob URL. A replacement
+/// revision must decode again, even when it has the same Drive file id.
+pub fn decoded_size(app: &App, url: &str) -> Option<(f64, f64)> {
+    app.st.drive_home.memory.iter().find(|m| m.url == url)?.decoded_size
+}
+
+pub fn remember_size(app: &mut App, url: &str, width: f64, height: f64) {
+    if width > 0.0 && height > 0.0 {
+        if let Some(media) = app.st.drive_home.memory.iter_mut().find(|m| m.url == url) {
+            media.decoded_size = Some((width, height));
+        }
+    }
 }
 
 enum Stage {
@@ -281,7 +296,7 @@ fn finish(app: &mut App, host: &mut dyn Host, at: usize, url: Option<String>) {
         if let Some(i) = st.memory.iter().position(|m| m.id == job.id) {
             retire(st.memory.remove(i));
         }
-        st.memory.push(Remembered { id: job.id.clone(), revision: job.revision.clone(), url: url.clone() });
+        st.memory.push(Remembered { id: job.id.clone(), revision: job.revision.clone(), url: url.clone(), decoded_size: None });
         if st.memory.len() > MEMORY {
             retire(st.memory.remove(0));
         }

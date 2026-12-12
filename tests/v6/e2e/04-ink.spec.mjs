@@ -142,6 +142,8 @@ test('pen, highlighter, undo/redo and reopen', async ({ page, context, mock, pro
   await settled(page);
   await expect.poll(async () => (await session(page)).live).toBe(base + 2);
   expect((await session(page)).snapshot).toBe(before.snapshot);
+  // Session restore can finish before the first visible frame attaches the canvas.
+  await expect(page.locator('canvas.page-canvas[data-page="0"]')).toHaveAttribute('data-has-page-draw', '1');
   await expect.poll(() => pixel(page, 380, 430)).not.toBe(blank.pen);
   await expect.poll(() => pixel(page, 300, 605)).not.toBe(blank.marker);
   expect(await history(page)).toMatchObject({ steps: 0, done: 0 });

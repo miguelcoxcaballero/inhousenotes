@@ -214,3 +214,76 @@ test('offline: cached lists, the offline line and badges from the docs flags', a
   await expect(page.locator('#drive-folder-files [data-drive-item-id="lib-doc-ideas"] .document-sync-status')).toHaveText('Saved offline');
   expect(problems).toEqual([]);
 });
+
+test('folder timeline keeps the parent, turns the lid and covers the viewport without overshoot', async ({ page, context, mock, problems }) => {
+  await page.setViewportSize({ width: 390, height: 824 });
+  await open(page, context, mock);
+  await page.click('#home-nav [data-home-tab="files"]');
+  await expect(page.locator('#drive-recents .drive-card-preview.is-loaded img')).toHaveCount(5);
+  // Pause only the scene's Web Animations. Seek the actual effects to inspect the
+  // motion without depending on how many frames the CI machine can present.
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if (this.closest('.drive-folder-transition')) animation.pause();
+      return animation;
+    };
+  });
+  const scene = page.locator('.drive-folder-transition');
+  async function check(backwards, parent = '') {
+    await expect(scene.locator('.drive-folder-contents > .drive-folder-view')).toHaveCount(1);
+    if (parent) await expect(scene.locator('.drive-folder-transition-backdrop h2')).toHaveText(parent);
+    if (!backwards) {
+      // The decoded Recents image has to be present while the cover is still moving.
+      await expect(scene.locator('.drive-folder-contents .drive-card-preview.is-loaded img')).toHaveCount(1);
+    }
+    const result = await scene.evaluate((layer, back) => {
+      const ghost = layer.querySelector('.drive-folder-ghost');
+      const surface = ghost.querySelector(':scope > .drive-folder-contents');
+      const cover = ghost.querySelector(':scope > .drive-folder-cover');
+      const paper = ghost.querySelector(':scope > .drive-folder-sheets');
+      const content = surface.firstElementChild;
+      const effects = [ghost, cover, paper, surface].map(el => el.getAnimations()[0]);
+      const duration = effects[0].effect.getTiming().duration;
+      const all = layer.getAnimations({subtree:true});
+      const seek = t => { for (const a of all) a.currentTime = a.effect.getTiming().duration * t; };
+      const widths = [];
+      for (let i = 0; i <= 20; i++) {
+        seek((back ? 20-i : i) / 20);
+        widths.push(ghost.getBoundingClientRect().width);
+      }
+      const box = layer.getBoundingClientRect(), end = content.getBoundingClientRect();
+      const alignment = ['left', 'top', 'right', 'bottom'].map(k => Math.abs(box[k] - end[k]));
+      const tint = getComputedStyle(surface).getPropertyValue('--contents-bg').trim();
+      const inside = getComputedStyle(content).getPropertyValue('--folder-color').trim();
+      seek(back ? 0.63 : 0.32);
+      const hinge = new DOMMatrix(getComputedStyle(cover).transform);
+      const revealed = +getComputedStyle(surface).opacity;
+      const paperOpacity = +getComputedStyle(paper).opacity;
+      return { aligned: Math.max(...alignment), sameTint: !!inside && tint === inside,
+        balanced: effects.every(a => a.effect.getTiming().duration === duration),
+        monotonic: widths.every((w, i) => !i || w >= widths[i-1]),
+        turning: Math.abs(hinge.m13), revealed, paperOpacity };
+    }, backwards);
+    expect(result).toMatchObject({ sameTint: true, balanced: true, monotonic: true, paperOpacity: 0 });
+    expect(result.aligned).toBeLessThan(1);
+    expect(result.turning).toBeGreaterThan(0.35);
+    expect(result.revealed).toBeGreaterThan(0);
+    await scene.evaluate(layer => layer.getAnimations({subtree:true}).forEach(a => a.finish()));
+    await expect(scene).toHaveCount(0);
+  }
+  await page.locator('#drive-folders [data-drive-item-id="lib-folder-school"]').click();
+  await check(false);
+  await page.locator('#drive-view-folders [data-drive-item-id="lib-folder-maths"]').click();
+  await check(false, 'School');
+  await page.keyboard.press('Escape');
+  await check(true);
+  await page.click('#btn-folder-view-back');
+  await check(true);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#drive-folders [data-drive-item-id="lib-folder-school"]').click();
+  await expect(page.locator('#drive-folder-view')).toBeVisible();
+  await expect(scene).toHaveCount(0);
+  expect(problems).toEqual([]);
+});

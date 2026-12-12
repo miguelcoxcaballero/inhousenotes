@@ -618,7 +618,12 @@ fn thumb_url(app: &mut App, host: &mut dyn Host, slot: Slot, id: &str, ticket: u
     if card_index(app, slot, id).is_none_or(|i| app.st.home.slots[slot as usize].cards[i].ticket != ticket) {
         return;
     }
-    // Decode off screen; the displayed image is never removed while its replacement loads.
+    // A thumbnail already shown in Recents can be mounted in the same task as the
+    // folder's first layout, instead of swapping a placeholder after the lid lands.
+    if let Some((width, height)) = drive::decoded_size(app, &url) {
+        return show_thumb(app, host, Decoded { slot, id: id.into(), ticket, url, width, height });
+    }
+    // Decode off screen, keeping the displayed image while its replacement loads.
     let st = &mut app.st.home;
     // Two ids: a listener id names one listener (`listener` for `load`, `listener + 1` for `error`).
     st.next_dyn = (st.next_dyn + 2) & 0x0f_fffe;
@@ -640,6 +645,7 @@ pub(super) fn decode_event(app: &mut App, host: &mut dyn Host, e: &DomEvent) -> 
     host.out().unlisten(d.listener);
     host.out().unlisten(d.listener + 1);
     host.out().release(d.img);
+    drive::remember_size(app, &d.url, width, height);
     let decoded = Decoded { slot: d.slot, id: d.id, ticket: d.ticket, url: d.url, width, height };
     // v5: applyDrivePreviewTone samples the sheet and then never applies the result (it asks whether the preview
     // contains the off-screen image, which it never does), so there is no label tone to port.
