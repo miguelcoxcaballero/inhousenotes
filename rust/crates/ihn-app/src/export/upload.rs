@@ -31,6 +31,16 @@ use ihn_sync::export::{push_name, recovered_name, vv_tag};
 use ihn_sync::SyncRecord;
 
 const T_RETRY: u32 = tag(Mod::ExportUpload, 1);
+const W_MERGE: u32 = tag(Mod::ExportUpload, 2);
+
+/// Only one Drive revision can be in flight. Each step owns its input
+/// until the next quiet slot, including replies to work started before
+/// the latest pen-down. The PDF handle itself stays with `Merge`.
+enum MergeStep {
+    Start,
+    Opened(pdfjs::Opened),
+    Snapshot(EncodedSnapshot),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
@@ -72,6 +82,7 @@ pub struct State {
     pending_pdf: Option<u32>,
     merge_job: (u32, u32),
     merge: Option<Merge>,
+    deferred: Option<MergeStep>,
     /// A recovered copy written before the build `(gen, job)`: its request.
     recovery: Option<(u32, String)>,
     /// Foreign heads already saved as a recovered copy: a merge of one of them only answers.
@@ -232,6 +243,15 @@ fn release_pdf(app: &mut App, host: &mut dyn Host) {
 pub fn stop(app: &mut App, host: &mut dyn Host) {
     pdf::reconcile_desk(app, host, None);
     release_pdf(app, host);
+    cancel_merge(app, host);
+}
+
+fn cancel_merge(app: &mut App, host: &mut dyn Host) {
+    app.sched.cancel(W_MERGE);
+    app.st.export_upload.deferred = None;
+    if let Some(old) = app.st.export_upload.merge.take() {
+        end_merge(host, old);
+    }
 }
 
 /// Looks at the engine's desk after every engine call and answers what is new.
@@ -264,13 +284,14 @@ pub fn desk(app: &mut App, host: &mut dyn Host) {
         pdf::start(app, host, Purpose::Desk(job));
     }
     if let Some(job) = merge.filter(|j| app.st.export_upload.merge_job != (g, *j)) {
+        cancel_merge(app, host);
         app.st.export_upload.merge_job = (g, job);
         let head = collab::with_sync(app, |s| s.core.export.merge.as_ref().map(|m| m.1.clone())).flatten().unwrap_or_default();
         if app.st.export_upload.preserved.contains(&head) {
             collab::with_sync(app, |s| s.core.export.merged = Some((job, Some(VersionVector::default()))));
             collab::kick(app, host);
         } else {
-            start_merge(app, host, g, job);
+            schedule_merge(app, host, MergeStep::Start);
         }
     }
     if done.is_some() && done != app.st.export_upload.done {
@@ -311,10 +332,9 @@ pub fn pushed_name(app: &mut App, host: &mut dyn Host, name: String, actor: ihn_
 }
 
 fn start_merge(app: &mut App, host: &mut dyn Host, gen: u32, job: u32) {
-    let Some(bytes) = collab::with_sync(app, |s| s.core.export.merge.as_ref().map(|m| m.3.clone())).flatten() else { return };
-    if let Some(old) = app.st.export_upload.merge.take() {
-        end_merge(host, old);
-    }
+    // The engine needs only the head and job to acknowledge this revision.
+    // Move the payload once instead of retaining a second PDF through the merge.
+    let Some(bytes) = collab::with_sync(app, |s| s.core.export.merge.as_mut().map(|m| std::mem::take(&mut m.3))).flatten() else { return };
     let blob = sfx::new_obj(app);
     sfx::blob_new(host.out(), blob, "application/pdf", &bytes);
     let req = app.req(Mod::ExportUpload);
@@ -345,61 +365,87 @@ fn merged(app: &mut App, host: &mut dyn Host, vv: Option<VersionVector>) {
     collab::kick(app, host);
 }
 
+fn schedule_merge(app: &mut App, host: &mut dyn Host, step: MergeStep) {
+    let writing = app.sched.is_busy() || app.st.editor_viewport.pen_writing;
+    if writing && app.st.collab.run.as_ref().is_some_and(|r| !r.leaving())
+        && app.sched.defer(W_MERGE, 180.0, true) {
+        app.st.export_upload.deferred = Some(step);
+    } else {
+        run_merge(app, host, step);
+    }
+}
+
+fn run_merge(app: &mut App, host: &mut dyn Host, step: MergeStep) {
+    let (generation, job) = app.st.export_upload.merge_job;
+    if gen(app) != generation { return; }
+    match step {
+        MergeStep::Start => start_merge(app, host, generation, job),
+        MergeStep::Opened(opened) => {
+            let Some(blob) = app.st.export_upload.merge.as_ref().map(|m| m.blob) else { return };
+            let (kind, payload) = open::classify(&opened.keywords);
+            app.st.export_upload.log.push(format!("merge:{kind:?}"));
+            match kind {
+                Kind::V6 => {
+                    let Some(bytes) = b64_decode(payload.as_bytes()) else {
+                        merged(app, host, None);
+                        return;
+                    };
+                    let req = app.req(Mod::ExportUpload);
+                    let m = app.st.export_upload.merge.as_mut().unwrap();
+                    m.inflate_req = req;
+                    m.attach = opened.attachments.into_iter().map(|(name, _)| ([0; 32], name)).collect();
+                    sfx::deflate(host.out(), req, deflate_flag::INFLATE | deflate_flag::ZLIB, Src::Bytes(&bytes));
+                }
+                Kind::Plain if session::get(app).is_some_and(|s| !s.doc.order().is_empty()) => {
+                    // SYNC §15.1: keep the v6 state; save the foreign revision next to the document first.
+                    let name = recovered_name(&session::get(app).map_or(String::new(), |s| s.record.name.clone()));
+                    let parents = parents(app);
+                    let req = revisions::recovered_copy(app, host, Mod::ExportUpload, &name, &parents, blob);
+                    app.st.export_upload.merge.as_mut().unwrap().copy_req = req;
+                    collab::kick(app, host);
+                }
+                // A 5.x revision written during this session is merged by the next open of the document
+                // (`doc::v5open`; NOTES-W5.4 deviation): the export retries with backoff meanwhile.
+                _ => merged(app, host, None),
+            }
+        }
+        MergeStep::Snapshot(snap) => {
+            // The session validates the entire snapshot before applying it.
+            // A corrupt or detached session must not acknowledge the Drive head.
+            let Some(missing) = session::with_replica(app, host, |r| {
+                (r.load_snapshot(&snap, PeerRef::Export).applied != 0).then(|| r.missing_assets())
+            }).flatten() else {
+                return merged(app, host, None);
+            };
+            let Some(m) = app.st.export_upload.merge.as_mut() else { return };
+            let names = std::mem::take(&mut m.attach);
+            m.attach = missing.into_iter().filter_map(|h| {
+                let key = hex(&h);
+                Some((h, names.iter().find(|n| n.1.strip_prefix("IHN6-") == Some(&key[..]))?.1.clone()))
+            }).collect();
+            m.vv = snap.version_vector();
+            next_attachment(app, host);
+        }
+    }
+}
+
 fn merge_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
     let Some(m) = app.st.export_upload.merge.as_mut() else { return false };
     if io.req == m.pdf_req {
         m.pdf_req = 0;
         m.pdf = io.obj;
-        let blob = m.blob;
-        let Some(opened) = (io.status >= 0).then(|| pdfjs::Opened::parse(io.data)).flatten() else {
+        if let Some(opened) = (io.status >= 0).then(|| pdfjs::Opened::parse(io.data)).flatten() {
+            schedule_merge(app, host, MergeStep::Opened(opened));
+        } else {
             merged(app, host, None);
-            return true;
-        };
-        let (kind, payload) = open::classify(&opened.keywords);
-        app.st.export_upload.log.push(format!("merge:{kind:?}"));
-        match kind {
-            Kind::V6 => {
-                let Some(bytes) = b64_decode(payload.as_bytes()) else {
-                    merged(app, host, None);
-                    return true;
-                };
-                let names: Vec<String> = opened.attachments.iter().map(|a| a.0.clone()).collect();
-                let req = app.req(Mod::ExportUpload);
-                let m = app.st.export_upload.merge.as_mut().unwrap();
-                m.inflate_req = req;
-                m.attach = names.into_iter().map(|n| ([0; 32], n)).collect();
-                sfx::deflate(host.out(), req, deflate_flag::INFLATE | deflate_flag::ZLIB, Src::Bytes(&bytes));
-            }
-            Kind::Plain if session::get(app).is_some_and(|s| !s.doc.order().is_empty()) => {
-                // SYNC §15.1: keep the v6 state; save the foreign revision next to the document first.
-                let name = recovered_name(&session::get(app).map_or(String::new(), |s| s.record.name.clone()));
-                let parents = parents(app);
-                let req = revisions::recovered_copy(app, host, Mod::ExportUpload, &name, &parents, blob);
-                app.st.export_upload.merge.as_mut().unwrap().copy_req = req;
-                collab::kick(app, host);
-            }
-            // A 5.x revision written during this session is merged by the next open of the document
-            // (`doc::v5open`; NOTES-W5.4 deviation): the export retries with backoff meanwhile.
-            _ => merged(app, host, None),
         }
     } else if io.req == m.inflate_req {
         m.inflate_req = 0;
-        let snap = EncodedSnapshot(io.data.to_vec());
-        if io.status < 0 || snap.decode().is_err() {
+        if io.status < 0 {
             merged(app, host, None);
-            return true;
+        } else {
+            schedule_merge(app, host, MergeStep::Snapshot(EncodedSnapshot(io.data.to_vec())));
         }
-        let vv = snap.version_vector();
-        let missing = session::with_replica(app, host, |r| {
-            r.load_snapshot(&snap, PeerRef::Export);
-            r.missing_assets()
-        })
-        .unwrap_or_default();
-        let m = app.st.export_upload.merge.as_mut().unwrap();
-        let names = std::mem::take(&mut m.attach);
-        m.attach = missing.into_iter().filter_map(|h| Some((h, names.iter().find(|n| n.1.strip_prefix("IHN6-") == Some(&hex(&h)[..]))?.1.clone()))).collect();
-        m.vv = vv.or(Some(VersionVector::default()));
-        next_attachment(app, host);
     } else if io.req == m.attach_req {
         m.attach_req = 0;
         if let (true, Some(hash)) = (io.status >= 0 && io.obj != 0, m.attaching.take()) {
@@ -458,17 +504,18 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
         }
         Event::Timer(T_RETRY) => maybe_create(app, host),
+        Event::Work { id: W_MERGE, stale } => {
+            if let Some(step) = app.st.export_upload.deferred.take() {
+                if !stale { run_merge(app, host, step); }
+            }
+        }
         Event::Msg(m) => match m.chan {
             session::sig::OPENED | session::sig::COMMITTED | shell::sig::AUTH => maybe_create(app, host),
             shell::sig::NETWORK if m.data == b"1" => {
                 app.st.export_upload.retry_at = 0.0;
                 maybe_create(app, host);
             }
-            session::sig::CLOSED => {
-                if let Some(m) = app.st.export_upload.merge.take() {
-                    end_merge(host, m);
-                }
-            }
+            session::sig::CLOSED => cancel_merge(app, host),
             _ => {}
         },
         Event::Life(l) if l.code == crate::abi::life::ONLINE => {
@@ -486,7 +533,7 @@ pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) ->
     match name {
         "state" => {
             let log: Vec<String> = st.log.iter().map(|l| crate::testapi::json_str(l)).collect();
-            Some(format!("{{\"creating\":{},\"log\":[{}]}}", st.create.is_some(), log.join(",")))
+            Some(format!("{{\"creating\":{},\"deferred\":{},\"log\":[{}]}}", st.create.is_some(), st.deferred.is_some(), log.join(",")))
         }
         _ => None,
     }

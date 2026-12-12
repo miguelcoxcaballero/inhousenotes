@@ -5,6 +5,7 @@
 // foreign plain PDF is saved as the recovered sibling copy first); export to the user: web `<a download>` with
 // `sanitizeFilename`, Android bridge v2 (chunks ≤ 240,000 chars, `handleInhousePdfExportResult`), `navigator.share`.
 import fs from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import vm from 'node:vm';
 import { test, expect, seedSession, addScene, sceneId, blankPdf, ANA } from '../mock/fixtures.mjs';
 
@@ -527,3 +528,90 @@ test('rapid strokes keep the pending indicator stable while the journal still up
   expect((await collab(page)).unsealed).toBe(0);
   expect(uploads(mock, id).length).toBeGreaterThan(0);
 });
+
+// Deliver the first conflict before PDF.js opens the foreign revision. In the
+// second conflict, let PDF.js finish but hold back its editable document.
+for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
+  test(`a Drive revision arriving under the pen waits for lift (${stage})`, async ({ browser, page, context, mock }) => {
+    await seedSession(context, mock);
+    addScene(mock, 'inline-images');
+    const id = sceneId('inline-images');
+    await openDoc(page, id);
+    const editable = stage !== 'PDF', corrupt = stage === 'truncated snapshot';
+    if (editable) {
+      await stroke(page, line(120, 450));
+      await expect(page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 20_000 });
+    }
+    const original = (await session(page)).live;
+    const foreign = editable ? mock.drive.content(id) : blankPdf();
+    mock.inject({
+      method: 'PATCH', path: `/upload/drive/v3/files/${id}`, query: /uploadType=multipart/, times: 1,
+      respond: () => {
+        mock.drive.handle({ method: 'PATCH', url: `https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`,
+          headers: { authorization: `Bearer ${mock.drive.accounts.get(ANA).token}`, 'content-type': 'application/pdf' }, body: foreign });
+        return { status: 412, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error: { code: 412 } }) };
+      }
+    });
+    const resume = Promise.withResolvers();
+    let arrived = false;
+    if (editable) {
+      const encoded = (await container(foreign)).keywords.split(';IHN6:')[1].split(';')[0];
+      const snapshot = inflateSync(Buffer.from(encoded, 'base64'));
+      await page.evaluate(({ expected, corrupt }) => {
+        const read = Blob.prototype.arrayBuffer;
+        Blob.prototype.arrayBuffer = async function () {
+          const data = await read.call(this);
+          if (data.byteLength === expected.length && new Uint8Array(data).every((v, i) => v === expected[i])) {
+            Blob.prototype.arrayBuffer = read;
+            await new Promise(resolve => { window.resumeSnapshot = resolve; });
+            if (corrupt) return data.slice(0, -1);
+          }
+          return data;
+        };
+      }, { expected: [...snapshot], corrupt });
+    } else {
+      mock.inject({
+        method: 'GET', path: `/drive/v3/files/${id}`, query: /alt=media/, times: 1,
+        respond: async request => {
+          arrived = true;
+          await resume.promise;
+          return mock.drive.handle(request);
+        }
+      });
+    }
+    await stroke(page, line(120, 240));
+    const box = await page.locator('canvas.page-canvas[data-page="0"]').boundingBox();
+    const cdp = await context.newCDPSession(page);
+    const pen = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x, y: box.y + 320,
+      button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, pointerType: 'pen', force: 0.6 });
+    try {
+      if (editable) await page.waitForFunction(() => !!window.resumeSnapshot);
+      else await expect.poll(() => arrived, { timeout: 20_000 }).toBe(true);
+      await pen('mousePressed', 110);
+      if (editable) await page.evaluate(() => window.resumeSnapshot());
+      else resume.resolve();
+      await expect.poll(async () => (await cmd(page, 'export.upload.state')).deferred).toBe(true);
+      await pen('mouseMoved', 175);
+      expect((await cmd(page, 'editor.pen.state')).active).toBe(true);
+      if (!editable) expect((await cmd(page, 'export.upload.state')).log).not.toContain('merge:Plain');
+      await expect(page.locator('#save-indicator')).not.toHaveClass(/\bsaved\b/);
+    } finally {
+      resume.resolve();
+      await pen('mouseReleased', 195);
+      await cdp.detach();
+    }
+    await expect.poll(async () => (await session(page)).live).toBe(original + 2);
+    if (corrupt) {
+      // Only the first response was truncated. Do not acknowledge that
+      // revision or overwrite it before the intact retry can be read.
+      await expect.poll(async () => (await cmd(page, 'doc.save_state.state')).phase,
+        { intervals: [50, 100, 150] }).toBe('error');
+      expect(Buffer.compare(mock.drive.content(id), foreign)).toBe(0);
+    }
+    await expect(page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 30_000 });
+    expect((await cmd(page, 'export.upload.state')).log).toContain(editable ? 'merge:V6' : 'merge:Plain');
+    const copies = [...mock.drive.files.values()].filter(f => f.name.endsWith('(recovered Drive version).pdf'));
+    expect(copies.map(f => f.revisions.at(-1).data)).toEqual(editable ? [] : [foreign]);
+    await expectPdfRestoresSession(browser, mock, page, id);
+  });
+}

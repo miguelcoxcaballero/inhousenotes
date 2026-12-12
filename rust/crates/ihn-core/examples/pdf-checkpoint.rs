@@ -1,5 +1,5 @@
 //! cargo run --release --manifest-path rust/Cargo.toml -p ihn-core --example pdf-checkpoint
-//! Measures only the snapshot step after local page encoding.
+//! Snapshot encoding after a local checkpoint, and a separate Drive import into an empty replica.
 use ihn_core::doc::{Author, Doc, Tx};
 use ihn_core::id::{ActorId, IdGen};
 use ihn_core::op::{Background, Body, Color, Template, Tool};
@@ -43,5 +43,36 @@ fn main() {
         old.sort_unstable();
         new.sort_unstable();
         println!("{n} strokes, {} page bytes, median {} -> {} us", checkpoint.len(), old[5], new[5]);
+        import(&doc, n);
     }
+}
+
+// Compare the former validation pass plus merge against validating in
+// load_snapshot. Keep network, PDF.js and the final correctness check out.
+fn import(source: &Doc, n: usize) {
+    let snap = snapshot::encode(source);
+    let measure = |preflight: bool| {
+        let mut local = Doc::default();
+        let start = Instant::now();
+        if preflight {
+            assert!(std::hint::black_box(snap.decode()).is_ok());
+        }
+        let other = snap.decode().unwrap();
+        local.merge(&other);
+        drop(other);
+        let elapsed = start.elapsed().as_micros();
+        assert!(snapshot::encode(&local).0 == snap.0);
+        elapsed
+    };
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for round in 0..11 {
+        for preflight in [round % 2 == 0, round % 2 != 0] {
+            let time = measure(preflight);
+            if preflight { before.push(time); } else { after.push(time); }
+        }
+    }
+    before.sort_unstable();
+    after.sort_unstable();
+    println!("{n} strokes, import + merge median {} -> {} us", before[5], after[5]);
 }

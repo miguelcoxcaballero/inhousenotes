@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.92
+## Measurements through 6.2.93
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -119,5 +119,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Pen contact and lift at 1× density, four alternating pairs of 12 strokes per build | Median press 21.24 → 17.98 ms, lift 20.35 → 16.75 ms. P95 press 49.04 → 41.06 ms, lift 77.56 → 42.97 ms. Both medians improved in all four pairs, worst new event 86.63 ms | Chromium 156 at 4× CPU slowdown, 6.2.91 → 6.2.92. BENCH_INK_LATENCY=1 in tests/v6/perf/ink-frames.mjs counts EventLatency with display IDs, with PNG recording off. Independent canvas movement may finish without a display ID and is excluded. Headless results include tracing overhead. |
 | A4 at 100% on a 1× screen or 50% on a 2× screen | 1588 × 2246 → 1191 × 1685 backing, 44% fewer pixels. 24/24 lines appeared before lift, zero disappearances in 104 screencast frames. Rejected independent full-page transfer because ink vanished at lift | Separate compositor runs. Desktop editor-view/zoom-1 zero-tolerance comparison with 5.19.0 already failed on 6.2.91 (116,165 differing pixels), still fails with new antialiasing (121,564). The two v6 captures differ only inside the page, mean absolute RGB channel deltas 0.08, 0.09, 0.13 out of 255. No change to export or stroke data. |
 | Native high-refresh policy on fixed-rate and power-limited screens | Removed the 60 Hz window request and idle reset while retaining unbuffered stylus input. On a 60 Hz panel the new no-boost test failed before the change. 9 native tests passed including Android SDK compilation | Java policy and generated hosts, 6.2.92 source only. No APK or on-device energy measurement. |
+| Drive revision delivered under the pen after an HTTP 412 | 6.2.92 processed the replacement PDF during contact. 6.2.93 held the work through lift, saved the foreign document intact and reopened the edited PDF on a fresh browser. An editable revision paused even after decompression. A deliberately truncated snapshot showed an error and left Drive unchanged until the intact retry succeeded | Three Chromium tests with simulated Drive in 08-save-reopen. A queued step belongs to one document session. This delays PDF work, not the network transfer or the journal. |
+| Import and merge of one 9,600-stroke snapshot into an empty replica | Native median 17.40 → 11.19 ms after removing a second full decode. 2,400 strokes 3.70 → 2.34 ms. Re-encoded bytes identical after every merge | 11 alternating pairs in cargo run --release --manifest-path rust/Cargo.toml -p ihn-core --example pdf-checkpoint. Excludes HTTP, PDF.js and the final correctness comparison. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
