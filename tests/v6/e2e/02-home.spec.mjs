@@ -343,3 +343,65 @@ test('large directory formats visible dates only and preserves card targets acro
   await expect.poll(async () => (await cmd(page, 'doc.session.state')).docId, { timeout: 15_000 }).toBe(expected.at(-1));
   expect(problems).toEqual([]);
 });
+
+test('folder zoom fills the first screen and returns to a scrolled child without a jump', async ({ page, context, mock, problems }) => {
+  await page.setViewportSize({ width: 1060, height: 900 });
+  await open(page, context, mock, { seed: m => {
+    fixtures.library(m);
+    for (let i = 0; i < 80; i++) {
+      m.drive.addFile({ id: 'group-' + i, name: 'Group ' + String(i).padStart(2, '0'),
+        owner: ANA, mimeType: FOLDER, parents: ['lib-folder-school'] });
+    }
+  } });
+  await page.click('#home-nav [data-home-tab="files"]');
+  const folder = page.locator('#drive-folders [data-drive-item-id="lib-folder-school"]');
+  const grid = page.locator('#drive-view-folders');
+  const scroll = page.locator('#drive-folder-view-scroll');
+  const child = grid.locator('[data-drive-item-id="group-63"]');
+  const settled = () => expect.poll(async () => (await state(page)).animating).toBe(false);
+  await folder.click();
+  await settled();
+  await expect(grid.locator('[data-drive-item-id]')).toHaveCount(81);
+  await page.click('#btn-folder-view-back');
+  await settled();
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const result = animate.apply(this, args);
+      if (this.closest('.drive-folder-transition')) result.pause();
+      return result;
+    };
+  });
+  const scene = page.locator('.drive-folder-transition');
+  const finish = async () => {
+    await scene.evaluate(layer => layer.getAnimations({subtree:true}).forEach(a => a.finish()));
+    await settled();
+  };
+  await folder.click();
+  await expect(scene.locator('#drive-view-folders .drive-folder-art').first()).toBeAttached();
+  const coverage = await scroll.evaluate(el => {
+    const layer = el.closest('.drive-folder-transition');
+    for (const a of layer.getAnimations({subtree:true})) a.currentTime = a.effect.getTiming().duration * 0.9;
+    const bottom = el.getBoundingClientRect().bottom;
+    const cards = [...el.querySelectorAll('.drive-folder-card')];
+    const visible = cards.filter(c => c.getBoundingClientRect().top < bottom);
+    return { count:visible.length, empty:visible.some(c => !c.querySelector('.drive-folder-art')),
+      lazy:cards.at(-1).classList.contains('drive-card-deferred') };
+  });
+  expect(coverage.count).toBeGreaterThan(8);
+  expect(coverage).toMatchObject({empty:false, lazy:true});
+  await finish();
+  await child.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}));
+  await expect(child.locator('.drive-folder-art')).toBeVisible();
+  const before = await scroll.evaluate(el => el.scrollTop);
+  expect(before).toBeGreaterThan(100);
+  await child.click();
+  await expect(scene.locator('#drive-folder-view-title')).toHaveText('Group 63');
+  await finish();
+  await page.click('#btn-folder-view-back');
+  await expect(child.locator('.drive-folder-art')).toBeAttached();
+  await finish();
+  await expect(child).toBeInViewport();
+  expect(Math.abs(await scroll.evaluate(el => el.scrollTop) - before)).toBeLessThan(2);
+  expect(problems).toEqual([]);
+});

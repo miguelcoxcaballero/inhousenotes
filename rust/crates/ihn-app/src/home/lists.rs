@@ -475,6 +475,11 @@ pub(super) fn cached_folder(app: &mut App, host: &mut dyn Host, id: &str) -> (Ve
     (folders_only(&items), files_only(&items))
 }
 
+fn decoded_sheet(url: String, width: f64, height: f64) -> Sheet {
+    let ratio = palette::sheet_ratio(width, height).map_or(String::new(), |r| jsfmt::fixed(r, 4));
+    Sheet { url, loading: false, landscape: width > height, ratio }
+}
+
 fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: &mut Today, deferred: bool) -> (Card, String) {
     let folder = item.is_folder();
     let deco = if folder { Deco::default() } else { badges::deco(app, &item.id) };
@@ -483,6 +488,14 @@ fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: 
     // card comes into view, using the local day at that point.
     let sub = if folder || deferred { String::new() } else { cards::describe(host, today, item) };
     let night = shell::dark(app);
+    let mut sheet = Sheet::default();
+    let mut rev = None;
+    if !folder && !deferred && !app.st.home.account.is_empty() {
+        if let Some((url, width, height)) = drive::decoded_preview(app, item) {
+            sheet = decoded_sheet(url, width, height);
+            rev = Some(item.modified.clone());
+        }
+    }
     let (html, arrive) = if deferred {
         // v5: createDeferredDriveFolderCard — the arrival fade is decided when the slot is made.
         let arrive = app.st.home.anim.is_none() && !reduced;
@@ -490,12 +503,12 @@ fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: 
     } else {
         // v5: diffRenderDriveList — cards built straight into the folder view fade in.
         let arrive = slot.in_view() && app.st.home.anim.is_none() && !reduced;
-        (if folder { cards::folder_card(item, night, arrive) } else { cards::file_card(item, &sub, &Sheet::default(), &deco, arrive) }, arrive)
+        (if folder { cards::folder_card(item, night, arrive) } else { cards::file_card(item, &sub, &sheet, &deco, arrive) }, arrive)
     };
     let card = Card {
         id: item.id.clone(), fp: item.fingerprint(), node: Node::NONE, menu: Node::NONE, badge: Node::NONE,
-        entry: item.clone(), deco, sub, folder, deferred, arriving: arrive, sheet: Sheet::default(),
-        rev: None, local: String::new(), ticket: 0,
+        entry: item.clone(), deco, sub, folder, deferred, arriving: arrive, sheet,
+        rev, local: String::new(), ticket: 0,
     };
     (card, html)
 }
@@ -516,10 +529,11 @@ fn mount_directory(app: &mut App, host: &mut dyn Host, slot: Slot, items: &[Entr
     const BATCH: usize = u8::MAX as usize + 1;
     let mut today = Today::new(host);
     let mut seen = std::collections::BTreeSet::new();
+    let initial = folders::initial_rows(app, slot);
     let mut cards = Vec::with_capacity(items.len());
     for item in items {
         if !item.id.is_empty() && seen.insert(item.id.as_str()) {
-            cards.push(card_markup(app, host, slot, item, &mut today, true));
+            cards.push(card_markup(app, host, slot, item, &mut today, cards.len() >= initial));
         }
     }
     let out = host.out();
@@ -532,7 +546,13 @@ fn mount_directory(app: &mut App, host: &mut dyn Host, slot: Slot, items: &[Entr
             bind_card(out, card, node);
         }
     }
+    let ready = initial.min(cards.len());
     app.st.home.slots[slot as usize].cards = cards.into_iter().map(|(card, _)| card).collect();
+    if slot == Slot::ViewFiles {
+        for i in 0..ready {
+            refresh_thumb(app, host, slot, i);
+        }
+    }
 }
 
 /// Keyed rendering: a card whose fingerprint did not change keeps its element (and its loaded image).
@@ -744,10 +764,9 @@ fn show_thumb(app: &mut App, host: &mut dyn Host, d: Decoded) {
     }
     let card = &mut app.st.home.slots[d.slot as usize].cards[i];
     let (node, first) = (card.node, card.sheet.url.is_empty());
-    let ratio = palette::sheet_ratio(d.width, d.height).map_or(String::new(), |r| jsfmt::fixed(r, 4));
-    let landscape = d.width > d.height;
-    let (was_loading, ratio_changed, landscape_changed) = (card.sheet.loading, card.sheet.ratio != ratio, card.sheet.landscape != landscape);
-    card.sheet = Sheet { url: d.url.clone(), loading: false, landscape, ratio: ratio.clone() };
+    let old = std::mem::replace(&mut card.sheet, decoded_sheet(d.url.clone(), d.width, d.height));
+    let (ratio, landscape) = (&card.sheet.ratio, card.sheet.landscape);
+    let (was_loading, ratio_changed, landscape_changed) = (old.loading, &old.ratio != ratio, old.landscape != landscape);
     let name = card.entry.name.clone();
     let html = cards::image(&card.entry, &d.url);
     let out = host.out();

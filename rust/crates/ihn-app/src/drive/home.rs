@@ -208,6 +208,16 @@ pub fn decoded_size(app: &App, url: &str) -> Option<(f64, f64)> {
     app.st.drive_home.memory.iter().find(|m| m.url == url)?.decoded_size
 }
 
+/// A preview that can go straight into the first paint. The caller still
+/// uses media_url when Drive has a newer revision or decoding is pending.
+pub fn decoded_preview(app: &App, entry: &Entry) -> Option<(String, f64, f64)> {
+    if !entry.local_preview.is_empty() { return None; }
+    let id = format!("preview:{}", entry.id);
+    let media = app.st.drive_home.memory.iter().find(|m| m.id == id && m.revision == entry.modified)?;
+    let (width, height) = media.decoded_size?;
+    Some((media.url.clone(), width, height))
+}
+
 pub fn remember_size(app: &mut App, url: &str, width: f64, height: f64) {
     if width > 0.0 && height > 0.0 {
         if let Some(media) = app.st.drive_home.memory.iter_mut().find(|m| m.url == url) {

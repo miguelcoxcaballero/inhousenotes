@@ -246,6 +246,29 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
 
 pub(super) fn invalidate_plans(app: &mut App) { app.st.home.plans = [None, None]; }
 
+/// Populate the top rows in the first HTML fragment. Both grids have A4
+/// slots. Use a conservative row pitch for the three-column mobile layout
+/// and the auto-fill layout (138px minimum, 28px gap, 1080px maximum).
+/// Scrolled parents use the measured grid instead, preserving their offset.
+pub(super) fn initial_rows(app: &App, slot: Slot) -> usize {
+    let Some(a) = app.st.home.anim.as_ref().filter(|a| a.preparing) else { return 0 };
+    if a.backwards && a.entry.origin.as_ref().is_some_and(|o| o.scroll_top != 0.0) {
+        return 0;
+    }
+    let width = a.bounds.width;
+    let (columns, pitch) = if width <= 720.0 {
+        (3, (width - 44.0 - 32.0 - 20.0).max(0.0) / 3.0 * 1.41 + 28.0)
+    } else {
+        ((((width - 86.0).min(1080.0) + 28.0) / 166.0) as usize, 138.0 * 1.41 + 40.0)
+    };
+    let capacity = columns * ((a.bounds.height / pitch) as usize + 1);
+    match slot {
+        Slot::ViewFolders => capacity,
+        Slot::ViewFiles => capacity.saturating_sub(app.st.home.slots[Slot::ViewFolders as usize].cards.len()),
+        _ => 0,
+    }
+}
+
 /// Builds the real card inside a deferred slot.
 // v5: app-v5.js:createDeferredDriveFolderCard `hydrate`
 pub(super) fn hydrate(app: &mut App, host: &mut dyn Host, slot: Slot, index: usize) {
@@ -339,6 +362,11 @@ fn read_plans(app: &mut App, host: &mut dyn Host, overscan: f64) -> Vec<(Slot, u
 // v5: app-v5.js:hydrateVisibleDriveFolderCards
 pub(super) fn hydrate_visible(app: &mut App, host: &mut dyn Host) {
     let any = |app: &App| VIEW_SLOTS.iter().any(|s| app.st.home.slots[*s as usize].cards.iter().any(|c| c.deferred));
+    // The top rows are already live. Measure overscan after the zoom, when
+    // the surface is at rest, instead of forcing layout in its first frame.
+    if app.st.home.anim.as_ref().is_some_and(|a| !a.backwards || a.entry.origin.as_ref().is_none_or(|o| o.scroll_top == 0.0)) {
+        return;
+    }
     if !view_open(app) || !any(app) {
         return;
     }
@@ -830,7 +858,6 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
             out.prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(0.0));
         }
         anim.live_moved = true;
-        hydrate_visible(app, host);
     }
 }
 
