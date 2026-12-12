@@ -226,7 +226,7 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
     host.out().text(Ui::DRIVE_FOLDER_VIEW_TITLE, name);
     host.out().attr(Ui::DRIVE_FOLDER_VIEW, "aria-label", Some(&format!("{name} folder")));
     // Paint the saved directory immediately, even online: Drive reconciles it in the background.
-    let (mut folder_list, mut file_list) = lists::cached_folder(app, host, &entry.id);
+    let (folder_list, file_list) = lists::cached_folder(app, host, &entry.id);
     invalidate_plans(app);
     for slot in VIEW_SLOTS {
         lists::clear_slot(app, host, slot);
@@ -234,18 +234,7 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
     if !folder_list.is_empty() || !file_list.is_empty() || shell::offline(app) {
         app.st.home.folders = folder_list.clone();
         app.st.home.files = file_list.clone();
-        // Lay out only the first screen and an overscan row while the lid moves.
-        // Keep the full list for a scrolled return so scrollTop cannot be clamped.
-        let capacity = initial_rows(app, Slot::ViewFolders);
-        let limit = (capacity + 6).max(12);
-        if capacity > 0 && folder_list.len() + file_list.len() > limit {
-            if let Some(anim) = app.st.home.anim.as_mut() {
-                let folders = folder_list.split_off(folder_list.len().min(limit));
-                let files = file_list.split_off(file_list.len().min(limit - folder_list.len()));
-                anim.tail = Some((folders.into_iter(), files.into_iter()));
-            }
-        }
-        lists::render_folder_contents(app, host, folder_list, file_list);
+        first_directory(app, host, folder_list, file_list);
     } else {
         host.out().html(Ui::DRIVE_VIEW_FILES, &cards::CARD_SKELETON.repeat(4));
         app.st.home.slots[Slot::ViewFiles as usize].skeletons = true;
@@ -258,6 +247,40 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
     }
     if app.st.home.anim.is_none() {
         hydrate_visible(app, host);
+    }
+}
+
+/// A cold opening has no useful cards to preserve. Only this scene can
+/// accept a first Drive listing while moving. A reversal keeps its parent.
+pub(super) fn cold_opening(app: &App) -> bool {
+    app.st.home.slots[Slot::ViewFiles as usize].skeletons
+        && app.st.home.anim.as_ref().is_some_and(|a| !a.backwards && !a.returning && a.prepared && a.entry.id == app.st.home.current)
+}
+
+/// Cached and first network results share the same bounded first frame.
+/// Continue filling on later frames, or hand the tail to settle on landing.
+pub(super) fn first_directory(app: &mut App, host: &mut dyn Host, mut folder_list: Vec<Entry>, mut file_list: Vec<Entry>) {
+    if let Some(anim) = app.st.home.anim.as_mut() {
+        anim.preparing = true;
+    }
+    // Lay out only the first screen and an overscan row while the lid moves.
+    // Keep the full list for a scrolled return so scrollTop cannot be clamped.
+    let capacity = initial_rows(app, Slot::ViewFolders);
+    let limit = (capacity + 6).max(12);
+    if capacity > 0 && folder_list.len() + file_list.len() > limit {
+        if let Some(anim) = app.st.home.anim.as_mut() {
+            let folders = folder_list.split_off(folder_list.len().min(limit));
+            let files = file_list.split_off(file_list.len().min(limit - folder_list.len()));
+            anim.tail = Some((folders.into_iter(), files.into_iter()));
+        }
+    }
+    lists::render_folder_contents(app, host, folder_list, file_list);
+    let Some(anim) = app.st.home.anim.as_mut() else { return };
+    anim.preparing = false;
+    if anim.tail.is_some() {
+        host.out().class(Ui::DRIVE_FOLDER_VIEW, "is-filling", true);
+        app.st.home.frames |= super::F_FILL;
+        app.sched.frame(host.out(), Mod::Home);
     }
 }
 
@@ -844,13 +867,11 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
         }
     }
     let Some(anim) = app.st.home.anim.as_mut() else { return };
-    anim.preparing = true;
     let what = anim.swap.take();
     if let Some(what) = what {
         swap(app, host, what);
     }
-    let Some(anim) = app.st.home.anim.as_mut() else { return };
-    anim.preparing = false;
+    if app.st.home.anim.is_none() { return; }
     if backwards {
         // The landing card may still be a deferred slot.
         hydrate_visible(app, host);
@@ -899,11 +920,6 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
             out.prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(0.0));
         }
         anim.live_moved = true;
-    }
-    if anim.tail.is_some() {
-        host.out().class(Ui::DRIVE_FOLDER_VIEW, "is-filling", true);
-        app.st.home.frames |= super::F_FILL;
-        app.sched.frame(host.out(), Mod::Home);
     }
 }
 

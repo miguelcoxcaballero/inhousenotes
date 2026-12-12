@@ -222,7 +222,10 @@ pub(super) fn refresh_snapshot(app: &mut App, host: &mut dyn Host) {
 /// Lists the current folder. Returns `false` when nothing was requested (the caller's promise is resolved).
 // v5: app-v5.js:refreshDriveFolderContents
 pub fn refresh_folder_contents(app: &mut App, host: &mut dyn Host, silent: bool, batch: Option<u32>) -> bool {
-    if let Some(anim) = &mut app.st.home.anim {
+    // Overlap an uncached directory read with the lid motion. Keep periodic
+    // refreshes and reconciliation of an already visible grid off the animation.
+    let first = batch.is_none() && !silent && folders::cold_opening(app);
+    if let Some(anim) = app.st.home.anim.as_mut().filter(|_| !first) {
         anim.refresh = Some(silent);
         return false;
     }
@@ -284,7 +287,14 @@ fn folder_answer(app: &mut App, host: &mut dyn Host, job: u32, files: bool, page
     }
     app.st.home.folders = folder_list.clone();
     app.st.home.files = file_list.clone();
-    render_folder_contents(app, host, folder_list, file_list);
+    if folders::cold_opening(app) {
+        if let Some(anim) = app.st.home.anim.as_mut() {
+            anim.pending_contents = None;
+        }
+        folders::first_directory(app, host, folder_list, file_list);
+    } else {
+        render_folder_contents(app, host, folder_list, file_list);
+    }
     update_status_counts(app, host);
     if let Some(batch) = j.batch {
         member_done(app, host, batch, true);
@@ -583,22 +593,27 @@ pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items:
         return append_directory(app, host, slot, items, false);
     }
     let mut old: Vec<Option<Card>> = std::mem::take(&mut app.st.home.slots[slot as usize].cards).into_iter().map(Some).collect();
-    // The children of the grid, in DOM order.
-    let mut order: Vec<Node> = old.iter().flatten().map(|c| c.node).collect();
-    let mut cursor = 0usize;
-    let mut next: Vec<Card> = Vec::with_capacity(items.len());
+    // Keep the new prefix before the first unconsumed old node. Replacing
+    // a renamed item at its former position used to skip its neighbours
+    // and could advance the insertion point past the end of the grid.
+    let by_id: std::collections::BTreeMap<_, _> = old.iter().enumerate()
+        .filter_map(|(i, card)| card.as_ref().map(|c| (c.id.clone(), i))).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cursor = 0;
+    let mut next = Vec::with_capacity(items.len());
     let mut today = Today::new(host);
-    let mut fresh: Vec<usize> = Vec::new();
+    let mut fresh = Vec::new();
     for item in items {
-        if item.id.is_empty() || next.iter().any(|c| c.id == item.id) {
+        if item.id.is_empty() || !seen.insert(item.id.as_str()) {
             continue;
         }
-        let found = old.iter().position(|c| c.as_ref().is_some_and(|c| c.id == item.id));
-        let fp = item.fingerprint();
-        let before = |order: &[Node], cursor: usize| order.get(cursor).copied().unwrap_or(Node::NONE);
-        match found.filter(|i| old[*i].as_ref().is_some_and(|c| c.fp == fp)) {
-            Some(i) => {
-                let mut card = old[i].take().unwrap_or_else(|| unreachable!());
+        while cursor < old.len() && old[cursor].is_none() {
+            cursor += 1;
+        }
+        let anchor = old.get(cursor).and_then(Option::as_ref).map_or(Node::NONE, |c| c.node);
+        let previous = by_id.get(&item.id).and_then(|&i| old[i].take());
+        let card = match previous {
+            Some(mut card) if card.fp == item.fingerprint() => {
                 card.entry = item.clone();
                 if !card.folder && !card.deferred {
                     let sub = cards::describe(host, &mut today, item);
@@ -616,46 +631,26 @@ pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items:
                         card.deco = deco;
                     }
                 }
-                if before(&order, cursor) != card.node {
-                    order.retain(|n| *n != card.node);
-                    host.out().insert(slot.node(), before(&order, cursor), card.node);
-                    order.insert(cursor, card.node);
+                if card.node != anchor {
+                    host.out().insert(slot.node(), anchor, card.node);
                 }
-                cursor += 1;
-                if !card.folder && !card.deferred {
-                    fresh.push(next.len());
-                }
-                next.push(card);
+                card
             }
-            None => {
-                // A changed card takes the place of the one it replaces.
-                let replaced = found.and_then(|i| old[i].take());
-                let at = replaced.as_ref().and_then(|c| order.iter().position(|n| *n == c.node));
-                let anchor = match (at, &replaced) {
-                    (Some(_), Some(c)) => c.node,
-                    _ => before(&order, cursor),
-                };
+            replaced => {
                 let (mut card, html) = card_markup(app, host, slot, item, &mut today, deferred, false);
                 let node = host.out().insert_html(slot.node(), anchor, &html);
                 bind_card(host.out(), &mut card, node);
-                match (at, replaced) {
-                    (Some(at), Some(gone)) => {
-                        host.out().remove(gone.node);
-                        release_card(host.out(), &gone);
-                        order[at] = card.node;
-                        cursor = at + 1;
-                    }
-                    _ => {
-                        order.insert(cursor, card.node);
-                        cursor += 1;
-                    }
+                if let Some(gone) = replaced {
+                    host.out().remove(gone.node);
+                    release_card(host.out(), &gone);
                 }
-                if !card.folder && !card.deferred {
-                    fresh.push(next.len());
-                }
-                next.push(card);
+                card
             }
+        };
+        if !card.folder && !card.deferred {
+            fresh.push(next.len());
         }
+        next.push(card);
     }
     for gone in old.into_iter().flatten() {
         host.out().remove(gone.node);

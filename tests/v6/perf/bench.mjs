@@ -353,7 +353,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       await s.attach();
       const touch = (type, points) => s.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
       let sharp;
-      out.pinch = await phase(s, 'touchmove', 60, async () => {
+      const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
+      out.pinch = await phase(s, 'pointermove', 60, async () => {
         for (let round = 0; round < 2; round++) {
           await touch('touchStart', [[cx - 60, cy], [cx + 60, cy]]);
           for (let k = 1; k <= 30; k++) { const d = 60 + (round ? 30 - k : k) * 4; await touch('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(16); }
@@ -373,6 +374,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         }
       });
       if (sharp !== undefined) out.pinch.releaseToSharpMs = sharp;
+      if (trace) out.pinch.trace = await trace();
       log(`pinch ${JSON.stringify(out.pinch)}`);
       await s.context.close();
     }

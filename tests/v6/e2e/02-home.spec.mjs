@@ -220,11 +220,7 @@ for (const viewport of [{ width: 390, height: 824 }, { width: 1060, height: 670 
     async ({ page, context, mock, problems }) => checkFolderTimeline(page, context, mock, problems, viewport));
 }
 
-async function checkFolderTimeline(page, context, mock, problems, viewport) {
-  await page.setViewportSize(viewport);
-  await open(page, context, mock);
-  await page.click('#home-nav [data-home-tab="files"]');
-  await expect(page.locator('#drive-recents .drive-card-preview.is-loaded img')).toHaveCount(5);
+async function pauseFolderEffects(page) {
   // Pause only the scene's Web Animations. Seek the actual effects to inspect the
   // motion without depending on how many frames the CI machine can present.
   await page.evaluate(() => {
@@ -235,6 +231,14 @@ async function checkFolderTimeline(page, context, mock, problems, viewport) {
       return animation;
     };
   });
+}
+
+async function checkFolderTimeline(page, context, mock, problems, viewport) {
+  await page.setViewportSize(viewport);
+  await open(page, context, mock);
+  await page.click('#home-nav [data-home-tab="files"]');
+  await expect(page.locator('#drive-recents .drive-card-preview.is-loaded img')).toHaveCount(5);
+  await pauseFolderEffects(page);
   const scene = page.locator('.drive-folder-transition');
   async function check(backwards, parent = '') {
     await expect(scene.locator('.drive-folder-contents > .drive-folder-view')).toHaveCount(1);
@@ -387,14 +391,7 @@ test('folder zoom fills the first screen and returns to a scrolled child without
   await expect(grid.locator('[data-drive-item-id]')).toHaveCount(81);
   await page.click('#btn-folder-view-back');
   await settled();
-  await page.evaluate(() => {
-    const animate = Element.prototype.animate;
-    Element.prototype.animate = function (...args) {
-      const result = animate.apply(this, args);
-      if (this.closest('.drive-folder-transition')) result.pause();
-      return result;
-    };
-  });
+  await pauseFolderEffects(page);
   const scene = page.locator('.drive-folder-transition');
   await grid.evaluate(el => {
     const observer = new MutationObserver(() => {
@@ -449,14 +446,7 @@ test('Back during a folder zoom reverses the same lid and contents without jumpi
   const school = page.locator('#drive-folders [data-drive-item-id="lib-folder-school"]');
   const maths = page.locator('#drive-view-folders [data-drive-item-id="lib-folder-maths"]');
   const scene = page.locator('.drive-folder-transition');
-  await page.evaluate(() => {
-    const animate = Element.prototype.animate;
-    Element.prototype.animate = function (...args) {
-      const result = animate.apply(this, args);
-      if (this.closest('.drive-folder-transition')) result.pause();
-      return result;
-    };
-  });
+  await pauseFolderEffects(page);
   const interrupt = async (card, parent, fraction) => {
     await card.click();
     await expect(scene.locator('#drive-folder-view')).toBeAttached();
@@ -489,5 +479,101 @@ test('Back during a folder zoom reverses the same lid and contents without jumpi
   await interrupt(maths, ['My Drive', 'School'], 0.7);
   await expect(page.locator('#drive-folder-view-title')).toHaveText('School');
   await expect(page.locator('#drive-view-files [data-drive-item-id="lib-doc-syllabus"]')).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+
+test('a cold folder shows the first Drive results under the moving lid', async ({ page, context, mock, problems }) => {
+  await page.setViewportSize({ width: 390, height: 824 });
+  await open(page, context, mock);
+  await page.click('#home-nav [data-home-tab="files"]');
+  await pauseFolderEffects(page);
+  // A second device adds these after the local library has been scanned.
+  const parent = 'lib-folder-travel';
+  expect(await cmd(page, 'home.folder', parent)).toEqual([]);
+  const data = mock.drive.content('lib-doc-syllabus');
+  for (let i = 0; i < 32; i++) {
+    mock.drive.addFile({ id: 'travel-' + i, name: 'Ticket ' + i + '.pdf', owner: ANA, data, parents: [parent] });
+  }
+  const requests = () => lists(mock).filter(call => q(call).includes(parent)).length;
+  await page.locator('#drive-folders [data-drive-item-id="lib-folder-travel"]').click();
+  const scene = page.locator('.drive-folder-transition');
+  await expect(scene.locator('#drive-folder-view-title')).toHaveText('Travel');
+  await expect.poll(requests, {timeout: 3000}).toBe(2);
+  const grid = scene.locator('#drive-view-files');
+  await expect(grid.locator('.drive-card-title').first()).toHaveText(/Ticket/);
+  await expect(grid.locator('.drive-card-deferred').first()).toBeAttached();
+  expect((await state(page)).animating).toBe(true);
+  await scene.evaluate(layer => layer.getAnimations({subtree:true}).forEach(a => a.finish()));
+  await expect(scene).toHaveCount(0);
+  await expect(page.locator('#drive-view-files [data-drive-item-id]')).toHaveCount(32);
+  await expect.poll(async () => (await state(page)).requests).toBe(0);
+  expect(requests()).toBe(2);
+  expect(problems).toEqual([]);
+});
+
+test('Back on a cold opening ignores the late listing from Drive', async ({ page, context, mock, problems }) => {
+  await open(page, context, mock);
+  await page.click('#home-nav [data-home-tab="files"]');
+  await pauseFolderEffects(page);
+  mock.drive.addFile({ id: 'late', name: 'Late.pdf', owner: ANA, data: mock.drive.content('lib-doc-syllabus'),
+    parents: ['lib-folder-travel'] });
+  mock.inject({ query: /lib-folder-travel/, hold: true, times: 2 });
+  await page.locator('#drive-folders [data-drive-item-id="lib-folder-travel"]').click();
+  await expect.poll(() => mock.held.length).toBe(2);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.drive-folder-transition')).toHaveCount(0);
+  mock.release();
+  await expect.poll(async () => (await state(page)).requests).toBe(0);
+  expect((await state(page)).stack).toEqual(['My Drive']);
+  expect(await ids(page, '#drive-folder-files [data-drive-item-id]')).toEqual(['lib-doc-journal', 'lib-doc-ideas']);
+  await expect(page.locator('#drive-folder-view')).toBeHidden();
+  expect(problems).toEqual([]);
+});
+
+test('a remote rename moves a folder to the front without replacing its neighbours', async ({ page, context, mock, problems }) => {
+  await open(page, context, mock);
+  await page.click('#home-nav [data-home-tab="files"]');
+  const selector = '#drive-folders [data-drive-item-id]';
+  const school = 'lib-folder-school', travel = 'lib-folder-travel';
+  expect(await ids(page, selector)).toEqual([school, travel]);
+  await page.locator(selector).first().evaluate(el => { window.savedSchool = el; });
+  const changed = mock.drive.file(travel);
+  changed.name = 'Art';
+  changed.modifiedTime = Date.now();
+  await cmd(page, 'home.refresh_quiet');
+  await expect.poll(() => ids(page, selector)).toEqual([travel, school]);
+  await expect.poll(async () => (await state(page)).requests).toBe(0);
+  expect(await page.locator(selector).last().evaluate(el => el === window.savedSchool)).toBe(true);
+  await page.locator(selector).first().click();
+  await expect(page.locator('#drive-folder-view-title')).toHaveText('Art');
+  expect(problems).toEqual([]);
+});
+
+test('recents and files reconcile a renamed PDF, insertions and removals in a single refresh', async ({ page, context, mock, problems }) => {
+  await open(page, context, mock);
+  const recent = '#drive-recents [data-drive-item-id]';
+  const root = '#drive-folder-files [data-drive-item-id]';
+  const journal = 'lib-doc-journal', ideas = 'lib-doc-ideas';
+  expect(await ids(page, root)).toEqual([journal, ideas]);
+  const untouched = (await ids(page, recent)).filter(id => id !== ideas);
+  const changed = mock.drive.file(ideas);
+  const now = Date.parse('2026-11-02T08:00:00Z');
+  changed.name = 'Edited.pdf';
+  changed.modifiedTime = now;
+  const refresh = async () => {
+    await cmd(page, 'home.refresh_quiet');
+    await expect.poll(async () => (await state(page)).requests).toBe(0);
+  };
+  await refresh();
+  expect(await ids(page, root)).toEqual([ideas, journal]);
+  expect(await ids(page, recent)).toEqual([ideas, ...untouched]);
+  expect((await names(page, recent))[0]).toBe('Edited.pdf');
+  mock.drive.file(journal).trashed = true;
+  mock.drive.addFile({ id: 'notes-new', name: 'New.pdf', data: mock.drive.content(ideas), owner: ANA, modifiedTime: now + 5000 });
+  await refresh();
+  expect(await ids(page, root)).toEqual(['notes-new', ideas]);
+  expect((await ids(page, recent)).slice(0, 2)).toEqual(['notes-new', ideas]);
+  expect(await ids(page, recent)).not.toContain(journal);
   expect(problems).toEqual([]);
 });
