@@ -17,11 +17,12 @@ use crate::store::schema::DocRecord;
 use crate::store::{self, Reply, Tx as StoreTx};
 use crate::testapi::json_str;
 use crate::{auth, collab, shell, tag, App, Host};
-use ihn_core::doc::{ExportPhase, SyncEngine};
+use ihn_core::doc::{ExportPhase, SyncEngine, SyncStatus};
 
 const T_POLL: u32 = tag(Mod::ExportHeadless, 1);
 const T_START: u32 = tag(Mod::ExportHeadless, 2);
-const POLL_MS: f64 = 250.0;
+// Safety net for changes outside the engine, e.g. a delayed write lease.
+const WATCHDOG_MS: f64 = 5_000.0;
 /// One document may take this long before the runner gives up on it.
 const DOC_LIMIT_MS: f64 = 90_000.0;
 /// Coalesce the reconnect and auth notifications without delaying the
@@ -34,6 +35,7 @@ struct Current {
     load_req: u32,
     loaded: bool,
     forced: bool,
+    queued: bool,
 }
 
 /// This module's state, stored in `App::st`.
@@ -54,6 +56,8 @@ pub struct State {
     /// Test: documents finished, in order.
     log: Vec<String>,
     report: Option<String>,
+    /// Number of outbox checks, for the headless test API.
+    checks: u32,
     /// Test: runs started.
     runs: u32,
 }
@@ -123,7 +127,7 @@ fn next(app: &mut App, host: &mut dyn Host) {
     let account = st.account.clone();
     let now = host.now();
     let req = app.req(Mod::ExportHeadless);
-    app.st.export_headless.cur = Some(Current { doc: doc.clone(), started: now, load_req: req, loaded: false, forced: false });
+    app.st.export_headless.cur = Some(Current { doc: doc.clone(), started: now, load_req: req, loaded: false, forced: false, queued: false });
     session::load(app, host, &account, &doc, req);
 }
 
@@ -161,32 +165,53 @@ fn loaded(app: &mut App, host: &mut dyn Host, status: i32) {
         return next(app, host);
     }
     // The engine starts on this signal (collab), the create on it too (export::upload).
+    app.sched.timer(host.out(), T_POLL, WATCHDOG_MS);
     shell::signal(app, host, session::sig::OPENED, &doc);
-    app.sched.timer(host.out(), T_POLL, POLL_MS);
+}
+
+fn settled(st: &SyncStatus) -> bool {
+    st.unsealed_local == 0 && !st.not_created && !st.export_pending
+        && !st.relay_writing && matches!(st.export, ExportPhase::Idle)
+}
+
+/// Wake only when the runner can make progress. Recheck ownership and
+/// durability in the next task, outside the sync engine's call stack.
+pub fn progress(app: &mut App, host: &mut dyn Host, st: &SyncStatus, polled: bool, force: bool) {
+    let Some(cur) = app.st.export_headless.cur.as_ref() else { return };
+    if !cur.loaded || cur.queued { return; }
+    let ready = if cur.forced { !force && settled(st) } else { polled };
+    if ready && session::get(app).is_some_and(|s| s.record.flags.created && (cur.forced || s.writable())) {
+        app.st.export_headless.cur.as_mut().unwrap().queued = true;
+        app.sched.timer(host.out(), T_POLL, 0.0);
+    }
 }
 
 /// Waits for the document's engine to settle: everything sealed, the Drive file created and an export done.
 fn poll(app: &mut App, host: &mut dyn Host) {
-    let Some(cur) = app.st.export_headless.cur.as_ref() else { return };
+    let Some(cur) = app.st.export_headless.cur.as_mut().filter(|c| c.loaded) else { return };
+    cur.queued = false;
+    app.st.export_headless.checks += 1;
     let (doc, started, forced) = (cur.doc.clone(), cur.started, cur.forced);
     if session::doc_id(app) != doc {
         // Something else opened a document (a tap on a card): the runner stops.
         app.st.export_headless.pending += 1;
         return stop(app, host);
     }
+    let remaining = DOC_LIMIT_MS - (host.now() - started);
     let created = session::get(app).is_some_and(|s| s.record.flags.created);
     let state = collab::with_sync(app, |s| {
         let st = s.status();
-        let settled = st.unsealed_local == 0 && !st.not_created && !st.export_pending && !st.relay_writing && matches!(st.export, ExportPhase::Idle);
-        (s.core.export.force, settled, s.core.polled)
+        (s.core.export.force, settled(&st), s.core.polled)
     });
     if let (Some((force, settled, polled)), true) = (state, created) {
-        if !forced && polled && session::get(app).is_some_and(|s| s.writable()) {
+        if remaining > 0.0 && !forced && polled && session::get(app).is_some_and(|s| s.writable()) {
             collab::with_sync(app, |s| s.core.export.force = true);
             if let Some(c) = app.st.export_headless.cur.as_mut() {
                 c.forced = true;
             }
-            collab::kick(app, host);
+            // kick can immediately confirm an already current PDF and enqueue completion.
+            app.sched.timer(host.out(), T_POLL, remaining.min(WATCHDOG_MS));
+            return collab::kick(app, host);
         } else if forced && !force && settled {
             app.st.export_headless.log.push(doc);
             super::lifecycle::note_home(app, host);
@@ -194,14 +219,14 @@ fn poll(app: &mut App, host: &mut dyn Host) {
             return next(app, host);
         }
     }
-    if host.now() - started > DOC_LIMIT_MS {
+    if remaining <= 0.0 {
         let st = &mut app.st.export_headless;
         st.pending += 1;
         st.errors.push(format!("{doc}: timed out"));
         session::close(app, host);
         return next(app, host);
     }
-    app.sched.timer(host.out(), T_POLL, POLL_MS);
+    app.sched.timer(host.out(), T_POLL, remaining.min(WATCHDOG_MS));
 }
 
 /// The editor owns the session from the moment navigation starts. Comparing
@@ -323,7 +348,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
             let st = &app.st.export_headless;
             let done: Vec<String> = st.log.iter().map(|d| json_str(d)).collect();
             let errors: Vec<String> = st.errors.iter().map(|d| json_str(d)).collect();
-            Some(format!("{{\"running\":{},\"runs\":{},\"queue\":{},\"done\":[{}],\"errors\":[{}],\"report\":{}}}", st.running, st.runs, st.queue.len(), done.join(","), errors.join(","), st.report.as_deref().unwrap_or("null")))
+            Some(format!("{{\"running\":{},\"runs\":{},\"checks\":{},\"queue\":{},\"done\":[{}],\"errors\":[{}],\"report\":{}}}", st.running, st.runs, st.checks, st.queue.len(), done.join(","), errors.join(","), st.report.as_deref().unwrap_or("null")))
         }
         "run" => {
             start(app, host);
@@ -337,6 +362,27 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
 mod tests {
     use super::*;
     use crate::shell::testkit::{boot, io, timer};
+
+    #[test]
+    fn only_a_finished_pdf_and_a_sealed_journal_can_finish_a_document() {
+        let done = SyncStatus { online: true, ..Default::default() };
+        assert!(settled(&done));
+        for pending in [
+            SyncStatus { unsealed_local: 1, ..done.clone() },
+            SyncStatus { relay_writing: true, ..done.clone() },
+            SyncStatus { not_created: true, ..done.clone() },
+            SyncStatus { export_pending: true, ..done.clone() },
+        ] {
+            assert!(!settled(&pending));
+        }
+        for export in [
+            ExportPhase::Building, ExportPhase::Checking, ExportPhase::Merging,
+            ExportPhase::Uploading, ExportPhase::Preserving,
+            ExportPhase::Failed { code: "412".into(), detail: "revision changed".into() },
+        ] {
+            assert!(!settled(&SyncStatus { export, ..done.clone() }));
+        }
+    }
 
     #[test]
     fn reconnect_is_remembered_without_claiming_an_editor_session() {
@@ -379,7 +425,7 @@ mod tests {
         let load_req = app.req(Mod::ExportHeadless);
         let st = &mut app.st.export_headless;
         st.running = true;
-        st.cur = Some(Current { doc: "same".into(), started: 0.0, load_req, loaded: false, forced: false });
+        st.cur = Some(Current { doc: "same".into(), started: 0.0, load_req, loaded: false, forced: false, queued: false });
         st.queue.push("next".into());
         shell::show_view(&mut app, &mut host, View::Editor);
         io(&mut app, &mut host, load_req, LOADED_EMPTY, &[]);

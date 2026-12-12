@@ -632,6 +632,7 @@ fn after(app: &mut App, host: &mut dyn Host) {
     let rename = run.sync.core.export.rename.take();
     let catching = matches!(run.sync.phase(), Phase::CatchingUp);
     let status = run.sync.status();
+    let (polled, force) = (run.sync.core.polled, run.sync.core.export.force);
     let live_ver = run.sync.core.live.version;
     // Drive exchanges committed batches. Only another tab or an open
     // data channel can consume the transient per-frame coordinates.
@@ -640,6 +641,7 @@ fn after(app: &mut App, host: &mut dyn Host) {
         stop(app, host);
         return;
     }
+    crate::export::headless::progress(app, host, &status, polled, force);
     pen::set_live_sink(app, host, audience);
     eraser::set_live_sink(app, audience);
     let mut status = status;

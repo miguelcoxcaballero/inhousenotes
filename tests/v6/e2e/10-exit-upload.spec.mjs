@@ -73,9 +73,22 @@ test('close right after writing; the headless page exports; a fresh device opens
   // The Android WorkManager page: same origin and storage, no UI; it finishes the export and reports.
   const worker = await context.newPage();
   await installAndroid(worker);
+  const hold = mock.inject({ method: 'PATCH', path: '/upload/drive/v3/files/' + id, hold: true });
   const requests = [];
   worker.on('request', request => requests.push(new URL(request.url()).pathname));
   await worker.goto('/sync.html?inhouse_app=1&offline-worker=1&e2e=1');
+  // Once Drive has the PDF request, only the watchdog should still be
+  // armed. No quarter-second polling and no early completion.
+  try {
+    await expect.poll(() => hold.hits, { timeout: 30000 }).toBe(1);
+    const before = await cmd(worker, 'export.headless.state');
+    await worker.waitForTimeout(1100);
+    const waiting = await cmd(worker, 'export.headless.state');
+    expect(before.checks).toBeGreaterThan(0);
+    expect(waiting.checks).toBe(before.checks);
+    expect(waiting.running).toBe(true);
+    expect(waiting.report).toBeNull();
+  } finally { mock.release(); }
   await expect.poll(() => worker.evaluate(() => window.__bg.filter(m => m.type === 'complete').map(m => m.result)), { timeout: 90_000 }).toEqual([{ busy: false, pending: 0, errors: [] }]);
   expect(await worker.evaluate(() => window.__bg.map(m => m.type))).toEqual(['complete']);
   expect(mock.drive.file(id).revisions.length).toBeGreaterThan(head);
