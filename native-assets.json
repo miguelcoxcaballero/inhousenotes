@@ -1037,8 +1037,8 @@
       "mime": "application/wasm"
     },
     "/wasm/ihn.wasm": {
-      "sha256": "e8709a265006f8a9d329ad2340a1b988559a181b065f181e2404890288317469",
-      "size": 585489,
+      "sha256": "65fea8d4c01f6378dd3f8fc57e9046b2865afa0c22952e09442796b37b57c859",
+      "size": 585534,
       "mime": "application/wasm"
     }
   }

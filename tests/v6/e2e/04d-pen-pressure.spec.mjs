@@ -298,6 +298,41 @@ test('one continuous pressure stroke keeps all 4097 samples and resets for the n
   expect(problems).toEqual([]);
 });
 
+test('the canvas handles a pen release once and a missed release still reaches the document fallback', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const base = (await session(page)).live;
+  await page.evaluate(() => {
+    window.releases = [];
+    document.addEventListener('pointerup', e => window.releases.push(e.pointerId));
+  });
+  const box = await canvas.boundingBox();
+  const cdp = await context.newCDPSession(page);
+  await pen(cdp, [[box.x + 120, box.y + 250, 0.6], [box.x + 230, box.y + 250, 0.6]]);
+  expect(await page.evaluate(() => window.releases)).toEqual([]);
+  await expect.poll(async () => (await session(page)).live).toBe(base + 1);
+  // A synthetic pen cannot be captured, so the release may land outside.
+  await canvas.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const event = (type, x, buttons) => new PointerEvent(type, { bubbles: true, pointerId: 99,
+      pointerType: 'pen', isPrimary: true, clientX: rect.x + x, clientY: rect.y + 310,
+      buttons, pressure: buttons ? 0.6 : 0 });
+    el.dispatchEvent(event('pointerdown', 120, 1));
+    document.dispatchEvent(event('pointerup', 200, 0));
+    el.dispatchEvent(event('pointerup', 200, 0));
+  });
+  expect(await page.evaluate(() => window.releases)).toEqual([99, 99]);
+  expect((await cmd(page, 'editor.input.state')).contact).toBe(false);
+  await expect.poll(async () => (await session(page)).live).toBe(base + 2);
+  expect(problems).toEqual([]);
+});
+
 test('each matching raw and move sample enters the editor once without dropping move-only ink', async ({ page, context, mock, problems }) => {
   await seedSession(context, mock);
   await seedContainer(page, mock);

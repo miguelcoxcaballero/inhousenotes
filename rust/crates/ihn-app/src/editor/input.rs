@@ -391,6 +391,12 @@ fn up(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
         }
     }
     finish(app, host, c.pointer_id);
+    // The canvas consumed this pen release, just like its down and moves.
+    // Avoid re-dispatching it to viewport, panel and document fallbacks.
+    // Releases outside the canvas and other pointers still bubble normally.
+    if p.listener == L_UP && c.ptype == ptr::PEN && matches!(c.tool, Tool::Pen | Tool::Highlighter) {
+        return ret::STOP_PROPAGATION;
+    }
     0
 }
 
@@ -715,6 +721,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_consumed_canvas_pen_release_stops_bubbling() {
+        let mut t = boot();
+        let lift = [(125.0, 75.0, 2.0)];
+        assert_eq!(t.send(L_UP, ptr::UP, ptr::PEN, &lift, 0), 0);
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
+        assert_eq!(t.send(L_DOC_UP, ptr::UP, ptr::PEN, &lift, 0), 0);
+        assert_eq!(t.live_strokes(), vec![vec![10.0, 10.0, 25.0, 25.0]]);
+        t.app.st.editor_input.touch_draw = true;
+        t.send(L_DOWN, ptr::DOWN, ptr::TOUCH, &[(113.0, 63.0, 5000.0)], 1);
+        assert!(contact(&t.app).is_some());
+        assert_eq!(t.send(L_UP, ptr::UP, ptr::TOUCH, &[(125.0, 75.0, 5001.0)], 0), 0);
+        assert_eq!(t.live_strokes().len(), 2);
+    }
+
+    #[test]
     fn pen_stroke_commits_one_batch_and_undo_redo_restore_it() {
         let mut t = boot();
         let r = t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
@@ -726,7 +747,7 @@ mod tests {
         t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(120.0, 70.0, 2.0), (130.0, 75.0, 3.0)], 1);
         t.send(L_MOVE, ptr::RAW_UPDATE, ptr::PEN, &[(125.0, 72.0, 2.5)], 1);
         t.frame();
-        t.send(L_UP, ptr::UP, ptr::PEN, &[(130.0, 75.0, 4.0)], 0);
+        assert_eq!(t.send(L_UP, ptr::UP, ptr::PEN, &[(130.0, 75.0, 4.0)], 0), ret::STOP_PROPAGATION);
         assert_eq!(t.live_strokes(), vec![vec![10.0, 10.0, 20.0, 20.0, 30.0, 25.0]]);
         assert_eq!(history::depth(&t.app), (1, 1));
         assert!(contact(&t.app).is_none());

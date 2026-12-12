@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.86
+## Measurements through 6.2.87
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -105,5 +105,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Template page, 24 independent pixel probes per release | 24/24 lines appeared before lift in both versions, no disappearing ink in 250 → 253 sampled frames. First point median 47 → 44.5 ms, P95 91 → 99 ms, maximum 173 → 224 ms. Line median 17.5 → 19 ms, P95 43 → 36 ms. | Two pairs with ink-frames.mjs at 4× CPU slowdown. Screencast timing includes CDP overhead. No consistent display latency gain in this sample. |
 | Finding the last committed 192-byte batch in a sorted journal, 6.2.85 → 6.2.86 | Median per lookup for 128 entries 669 → 87 ns. At 2,400 entries 10,760 → 108 ns. At 24,000 entries 121,746 → 123 ns. | Eleven alternating pairs with a temporary Rust release test calling Rep::batches_since 1,000 times per size on a single actor, Xeon Platinum 8573C. The range can be wider for several actors. Tests cover gaps above the budget, out-of-order sequences, receiver ahead and oversized first entry. |
 | Solo editor with 2,400 strokes and 96 new contacts | Presence broadcasts 188 → 0, committed batch broadcasts 96 → 96. Zero-delay timers observed during contact 16 → 0. Lift listener median 2.75 → 2.60 ms, P95 7.25 → 4.80 ms. Journal acknowledgement median 1.00 → 1.25 ms, P95 1.90 → 4 ms. Intervals above 25 ms 12/719 → 14/734, peak 383.4 → 150 ms. | Four alternating pairs in Chromium at 4× CPU slowdown with BENCH_PEN_HZ=120 BENCH_PEN_GAP_MS=42 BENCH_PEN_COUNT=24 BENCH_JOURNAL=1 BENCH_INK_MESSAGES=1 BENCH_PRESSURE=1. The solo-to-second-tab test previously saw two unnecessary status frames. Both tabs now see the second edit. No consistent frame rate or acknowledgement speed gain here. |
+| Releasing the pen on a 2,400-stroke page, 6.2.86 → 6.2.87 | For 96 contacts, pointerup listeners including benchmark observers ran 960 → 576 times. Median listener duration 2.35 ms in both, P95 11.80 → 6.25 ms. Intervals above 25 ms during contact 21/714 → 9/743 and worst 300 → 100 ms. CPU per step 6.13 → 6.62 ms. First callback median 10.35 → 11.40 ms and P95 40.90 → 21.20 ms. | Four alternating pairs in Chromium at 4× CPU slowdown, shipping wasm, Drive mock, BENCH_PEN_HZ=120 BENCH_PRESSURE=1 BENCH_PEN_COUNT=24 BENCH_PEN_GAP_MS=42 BENCH_STALLS=1. Medians of run statistics. The regression test failed before the change, then passed for canvas and document fallback. Rust also checks touch. |
+| Line visibility through release | 24/24 lines appeared before lift and zero disappearing pixels in 250 sampled frames per version. First line median 15.5 → 14.5 ms, P95 35 → 32 ms. First point median 41.5 → 40.5 ms, P95 69 → 90 ms, max 132 → 271 ms. | Two pairs with ink-frames.mjs and BENCH_INK_TIMING=1. The slowest press spent 231.2 ms before reaching the capture listener, 8 ms to the next animation callback. Causes before dispatch and physical pen latency remain open. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
