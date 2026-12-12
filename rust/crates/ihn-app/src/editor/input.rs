@@ -549,6 +549,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             // A timer from a previous lift may fire in the next stroke.
             // Every finish schedules a fresh deadline, so never poll.
             if app.st.editor_input.contact.is_none() && std::mem::take(&mut app.st.editor_viewport.pen_writing) {
+                crate::doc::save_state::resume_after_ink(app, host);
                 viewport::resume_after_ink(app, host);
                 pages::resume_after_ink(app, host);
             }

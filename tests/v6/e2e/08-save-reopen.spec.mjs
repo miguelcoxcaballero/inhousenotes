@@ -46,7 +46,7 @@ async function openDoc(page, id, { edit = true, app = false } = {}) {
 }
 
 async function stroke(page, points) {
-  // The page must be on screen and drawn before the pen lands (a contact on a page still loading is not ink).
+  // Use the same fully drawn canvas for every save scenario.
   await expect.poll(async () => (await cmd(page, 'editor.pages.state')).rows[0]?.drawn === true, { timeout: 15_000 }).toBe(true);
   const live = (await session(page)).live;
   const cdp = await page.context().newCDPSession(page);
@@ -459,4 +459,66 @@ test('a new pen contact stops an automatic PDF blocked inside synchronous worker
   expect((await session(B.page)).snapshot).toBe((await session(page)).snapshot);
   expect([...A.problems, ...B.problems]).toEqual([]);
   await Promise.all([A.context.close(), B.context.close()]);
+});
+
+test('rapid strokes keep the pending indicator stable while the journal still updates', async ({ context, page, mock }) => {
+  await seedSession(context, mock);
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  await openDoc(page, id);
+  await stroke(page, line(120, 170));
+  const indicator = page.locator('#save-indicator');
+  await expect(indicator).toHaveAttribute('title', 'Waiting to save to Drive');
+  const before = await session(page);
+  // Hold journal acknowledgements beyond the existing pen idle deadline.
+  // The actual transactions still run, only their notifications are delayed.
+  await page.evaluate(() => {
+    const proto = IDBTransaction.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'oncomplete');
+    const deferred = [];
+    let hold = true;
+    Object.defineProperty(proto, 'oncomplete', {
+      ...desc,
+      set(fn) {
+        if (typeof fn !== 'function' || this.mode !== 'readwrite' || !this.objectStoreNames.contains('ops')) {
+          return desc.set.call(this, fn);
+        }
+        desc.set.call(this, event => {
+          if (hold) deferred.push(() => fn.call(this, event));
+          else fn.call(this, event);
+        });
+      }
+    });
+    window.releaseJournal = () => {
+      Object.defineProperty(proto, 'oncomplete', desc);
+      hold = false;
+      deferred.forEach(fn => fn());
+    };
+  });
+  const burst = await page.locator('canvas.page-canvas[data-page="0"]').evaluate(canvas => {
+    const r = canvas.getBoundingClientRect();
+    const dot = document.querySelector('#save-indicator');
+    const observer = new MutationObserver(() => {});
+    observer.observe(dot.closest('.mode-toggle-status'), { attributes: true, childList: true, subtree: true });
+    for (let i = 0; i < 6; i++) {
+      for (const [step, type] of ['pointerdown', 'pointermove', 'pointerup'].entries()) {
+        canvas.dispatchEvent(new PointerEvent(type, {
+          pointerType: 'pen', pointerId: 7, bubbles: true, cancelable: true, pressure: 0.6,
+          clientX: r.x + 120 + step * 25, clientY: r.y + 210 + i * 18, buttons: step === 2 ? 0 : 1
+        }));
+      }
+    }
+    const writes = observer.takeRecords().length;
+    observer.disconnect();
+    return { writes, title: dot.title, local: window.__IHN_TEST_API__.cmd('doc.save_state.state').local };
+  });
+  expect(burst).toEqual({ writes: 0, title: 'Waiting to save to Drive', local: 'Saving' });
+  await expect(indicator).toHaveAttribute('title', 'Saving on this device');
+  await expect(indicator).not.toHaveClass(/\bsaved\b/);
+  await page.evaluate(() => window.releaseJournal());
+  await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
+  expect((await session(page)).live).toBe(before.live + 6);
+  await expect(indicator).toHaveClass(/\bsaved\b/, { timeout: 15_000 });
+  expect((await collab(page)).unsealed).toBe(0);
+  expect(uploads(mock, id).length).toBeGreaterThan(0);
 });

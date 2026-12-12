@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.88
+## Measurements through 6.2.89
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -109,5 +109,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Line visibility through release | 24/24 lines appeared before lift and zero disappearing pixels in 250 sampled frames per version. First line median 15.5 → 14.5 ms, P95 35 → 32 ms. First point median 41.5 → 40.5 ms, P95 69 → 90 ms, max 132 → 271 ms. | Two pairs with ink-frames.mjs and BENCH_INK_TIMING=1. The slowest press spent 231.2 ms before reaching the capture listener, 8 ms to the next animation callback. Causes before dispatch and physical pen latency remain open. |
 | Pen down on the shipping dense page, 24 pressure strokes at 120 input samples/s | 216 → 144 listener invocations including benchmark observers, 24/24 completed on each version with a frame callback before lift | Chromium, `BENCH_PRODUCTION=1 BENCH_PRESSURE=1 BENCH_PEN_COUNT=24 BENCH_PEN_GAP_MS=42 BENCH_PEN_HZ=120`, 6.2.87 → 6.2.88. Three fewer callbacks per contact. Counts only, no frame-rate inference. |
 | First contact on an unloaded preview of a 20-page notebook | The old listener only covered the last page. Pages 10 and 5 now activate on press and keep exactly one stroke each. Read-only presses leave all 20 pages intact. | `05-pages` Chromium regression using synthetic pointer events before visibility activation, 6.2.88. |
+| Save indicator during 96 strokes, dense page, Chromium with 4× CPU slowdown | 1,116 → 48 trigger mutations and 186 → 0 colour transitions. A deliberately delayed IndexedDB acknowledgement still shows local saving after the 180 ms quiet deadline. | Four alternating pairs, 6.2.87 → 6.2.89, `BENCH_SAVE_PAINT=1 BENCH_STALLS=1` plus the 6.2.88 workload and `--throttle 4`. `08-save-reopen` checks six rapid strokes, the journal, the Drive upload and the green indicator. |
+| Same runs, pressure input at 120 samples/s | Contact intervals above 25 ms 12/728 → 4/758, worst 183.3 → 116.7 ms. Median CPU per step 6.32 → 4.47 ms. One → zero contacts without a frame callback before lift. Median per-run P95 press listener time 4.7 → 2.5 ms, lift 3.85 → 6.9 ms. | Pressure simulation with a local Drive mock. Both the worst interval and release cost need further work. Callback timing cannot establish screen refresh or physical pen latency. |
+| Compositor pixel checks, 24 contacts per version | Line visible before lift 24/24, no disappearing ink on either build. Median first point 32.5 → 39.5 ms, worst 146 → 229 ms. Median first segment after movement 20 → 16.5 ms. | `BENCH_HOVER=1 BENCH_INK_TIMING=1` on `ink-frames.mjs`, 6.2.87 → 6.2.89, Chromium. CDP returned 240 → 106 PNG frames across two runs each. First-point latency remains open. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

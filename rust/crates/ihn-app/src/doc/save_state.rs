@@ -208,6 +208,7 @@ pub struct State {
     trigger: Node,
     /// What the trigger's labels show.
     shown: Option<View>,
+    queued: bool,
     current: View,
     catching_up: bool,
     backdrop: Node,
@@ -243,8 +244,19 @@ pub fn set_catching_up(app: &mut App, host: &mut dyn Host, on: bool) {
 /// Re-derives the presentation and writes what changed.
 // v5: app-v5.js:refreshSaveIndicatorState
 pub fn refresh(app: &mut App, host: &mut dyn Host) {
-    let view = present(&inputs(app));
+    let i = inputs(app);
+    let view = present(&i);
     let st = &mut app.st.doc_save_state;
+    // A queued Drive copy stays queued through the next short local write.
+    // Avoid flipping the trigger twice per letter. Never retain a green
+    // confirmation, hide an error or delay the details of the local write.
+    if app.st.editor_viewport.pen_writing && i.connected && view.phase == Phase::Saving
+        && st.queued && st.class == Some(Phase::Paused.class()) {
+        st.current = view;
+        render_popup(app, host);
+        return;
+    }
+    st.queued = i.connected && view.phase == Phase::Paused;
     let out = host.out();
     if st.class != Some(view.phase.class()) {
         for p in Phase::ALL {
@@ -271,6 +283,14 @@ pub fn refresh(app: &mut App, host: &mut dyn Host) {
     }
     st.current = view;
     render_popup(app, host);
+}
+
+/// Reuse the pen's quiet deadline. If storage is still busy then, show
+/// the local write even if it has not delivered a commit callback yet.
+pub(crate) fn resume_after_ink(app: &mut App, host: &mut dyn Host) {
+    if app.st.doc_save_state.current.phase == Phase::Saving {
+        refresh(app, host);
+    }
 }
 
 fn escape(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;") }

@@ -16,6 +16,7 @@
 //             BENCH_CHECKPOINT_WORK=1 with BENCH_PEN_GAP_MS=1500 samples timers near the 1200 ms local checkpoint.
 //             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
 //             BENCH_INK_MESSAGES=1 counts live points, presence and committed batches over BroadcastChannel.
+//             BENCH_SAVE_PAINT=1 counts editor save-trigger mutations and colour transitions during timed strokes.
 //             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
@@ -412,6 +413,17 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         current = null;
       }, true);
     });
+    if (process.env.BENCH_SAVE_PAINT) await s.page.evaluate(() => {
+      const dot = document.querySelector('#save-indicator');
+      const counts = window.savePaint = { writes: 0, started: 0, cancelled: 0 };
+      const observer = new MutationObserver(rs => counts.writes += rs.length);
+      observer.observe(dot.closest('.mode-toggle-status'), { attributes: true, childList: true, subtree: true });
+      for (const [type, key] of [['transitionstart', 'started'], ['transitioncancel', 'cancelled']]) {
+        dot.addEventListener(type, e => {
+          if (e.pseudoElement === '::after' && e.propertyName === 'background-color') counts[key]++;
+        });
+      }
+    });
     const steps = 15, ms = 1000 / hz;
     const times = [];
     const pen = await phase(s, 'pointermove', count * steps, drive);
@@ -427,6 +439,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     pen.cadence = { hz, contacts: rows.length, withoutFrameBeforeLift: rows.filter(row => !row.beforeLift).length,
       pressListeners: stats(down), liftListeners: stats(up), pressCalls, liftCalls,
       driverLateness: stats(times), dispatchDelay: stats(rows.map(row => row.dispatch)), firstFrame: stats(rows.map(row => row.frame)) };
+    if (process.env.BENCH_SAVE_PAINT) pen.savePaint = await s.page.evaluate(() => window.savePaint);
     return pen;
 
     async function drive() {
