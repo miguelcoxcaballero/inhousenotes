@@ -22,13 +22,13 @@ async function open(page, url = '/?e2e=1') {
   return { problems, requests };
 }
 
-test('boots signed out into Welcome with v6.2.33 labels and a clean console', async ({ page }) => {
+test('boots signed out into Welcome with v6.2.34 labels and a clean console', async ({ page }) => {
   const { problems, requests } = await open(page);
   await expect(page.locator('#welcome-view')).toBeVisible();
   await expect(page.locator('#drive-home')).toBeHidden();
   await expect(page.locator('#editor-view')).toBeHidden();
   const labels = await page.locator('[data-app-version]').allTextContents();
-  expect(labels).toEqual(['v6.2.33', 'v6.2.33']);
+  expect(labels).toEqual(['v6.2.34', 'v6.2.34']);
   expect(await page.evaluate(() => document.documentElement.dataset.bootDestination)).toBe('welcome');
 
   const api = await page.evaluate(() => {
@@ -37,7 +37,7 @@ test('boots signed out into Welcome with v6.2.33 labels and a clean console', as
   });
   expect(api.imports).toEqual(api.allowed);
   expect(api.imports).toHaveLength(10);
-  expect(api.state).toMatchObject({ version: '6.2.33', abi: 6, ready: true });
+  expect(api.state).toMatchObject({ version: '6.2.34', abi: 6, ready: true });
   expect(api.state.modules).toContain('shell');
   expect(api.state.flags & 4).toBe(4); // e2e
 
@@ -47,6 +47,12 @@ test('boots signed out into Welcome with v6.2.33 labels and a clean console', as
   // `?e2e=1` boots the test build (W6.2t): production code plus the test API.
   expect(local).toEqual(expect.arrayContaining(['/boot.js', '/host/main.js', '/wasm/ihn-test.wasm', '/wasm/ihn-test-2.wasm']));
   expect(local.filter(path => path.startsWith('/host/'))).toEqual(['/host/main.js', '/host/test-api.js']);
+  expect(local.filter(path => path === '/wasm/ihn-test.wasm')).toHaveLength(1);
+  const startedEarly = await page.evaluate(() => {
+    const wasm = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/wasm/ihn-test.wasm');
+    return wasm.startTime < performance.getEntriesByName('ihn-boot-start')[0].startTime;
+  });
+  expect(startedEarly).toBe(true);
   expect(local).not.toContain('/wasm/ihn.wasm');
   expect(await page.evaluate(() => [typeof window.pdfjsLib, typeof window.PDFLib, typeof window.jspdf])).toEqual(['undefined', 'undefined', 'undefined']);
   expect(await page.evaluate(() => performance.getEntriesByName('ihn-wasm-ready').length)).toBe(1);
@@ -57,13 +63,19 @@ test('boots signed out into Welcome with v6.2.33 labels and a clean console', as
 
 test('the test API exists only on localhost with ?e2e=1', async ({ page }) => {
   await page.route('https://accounts.google.com/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+  // Make the initial pageshow race the background fetch of the editor.
+  await page.route('**/wasm/ihn-2.wasm*', async route => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await route.continue();
+  });
   const wasm = [];
   page.on('request', request => { if (request.url().includes('/wasm/')) wasm.push(new URL(request.url()).pathname); });
   await page.goto('/');
-  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.33');
+  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.34');
   expect(await page.evaluate(() => typeof window.__IHN_TEST_API__)).toBe('undefined');
   // The production build, without the test API: its first part, then the second one fetched after boot (6.2).
-  await expect.poll(() => wasm).toEqual(['/wasm/ihn.wasm', '/wasm/ihn-2.wasm']);
+  await page.waitForFunction(() => performance.getEntriesByName('ihn-wasm2-ready').length);
+  expect(wasm).toEqual(['/wasm/ihn.wasm', '/wasm/ihn-2.wasm']);
 });
 
 test('a returning user boots to the Home skeleton, not Welcome', async ({ page }) => {

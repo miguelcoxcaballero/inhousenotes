@@ -65,7 +65,11 @@ export default function install(host) {
 
   function encodePointer(id, h, kind, event) {
     let coalesced = null;
-    if (kind === 2) { try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* v5: synthetic input */ } }
+    // A raw pen update can contain several points. Rust discards older samples once it
+    // accepts the newest timestamp, so waiting for pointermove would lose those points.
+    if (kind === 2 || (kind === 9 && event.pointerType === 'pen' && event.buttons & 1)) {
+      try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* synthetic input */ }
+    }
     const count = coalesced ? coalesced.length : 0;
     // Moves carry no target path, except a pen move with its side button held: with the button pressed in the air
     // first, touching the page arrives as a move (chorded buttons), and Rust starts the eraser contact from it.

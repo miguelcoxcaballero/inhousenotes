@@ -1924,7 +1924,7 @@ public class MainActivity extends BridgeActivity {{
 
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent event) {{
-        if (displayPerformance != null) displayPerformance.touch(event.getActionMasked());
+        if (displayPerformance != null) displayPerformance.touch(event);
         return super.dispatchTouchEvent(event);
     }}
 
@@ -2184,7 +2184,7 @@ class MainActivity : BridgeActivity() {{
     }}
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {{
-        displayPerformance?.touch(event.actionMasked)
+        displayPerformance?.touch(event)
         return super.dispatchTouchEvent(event)
     }}
 
@@ -2268,6 +2268,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.view.Display;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -2320,16 +2321,23 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         refresh();
     }
 
-    void touch(int action) {
+    void touch(MotionEvent event) {
         if (!resumed) return;
-        if (action == android.view.MotionEvent.ACTION_DOWN) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            int tool = event.getToolType(event.getActionIndex());
+            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                // Android clears this hint at the end of the gesture. Finger scrolling keeps batching.
+                content.requestUnbufferedDispatch(event);
+            }
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
             main.removeCallbacks(idleTask);
             if (!interactive) {
                 interactive = true;
                 refresh();
             }
-        } else if (action == android.view.MotionEvent.ACTION_UP
-                || action == android.view.MotionEvent.ACTION_CANCEL) {
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             main.removeCallbacks(idleTask);
             main.postDelayed(idleTask, SETTLE_MS);
         }

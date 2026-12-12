@@ -133,3 +133,34 @@ test('the side button erases; pen width follows pressure slightly', async ({ pag
   await expect.poll(() => inkHeight(page, 600, 290, 310)).toBeGreaterThan(1);
   expect(problems).toEqual([]);
 });
+
+test('a bundled raw pen update preserves the bend before pointermove', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  await expect(page.locator('#editor-view')).not.toHaveClass(/read-only/);
+  const base = (await session(page)).live;
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await canvas.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const point = (type, x, y) => new PointerEvent(type, {
+      pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
+      buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.5,
+      clientX: rect.x + x * rect.width / 794, clientY: rect.y + y * rect.height / 1123
+    });
+    node.dispatchEvent(point('pointerdown', 180, 400));
+    const samples = [[220, 320], [250, 320], [280, 320], [310, 320], [340, 320], [380, 400]]
+      .map(([x, y]) => point('pointerrawupdate', x, y));
+    const raw = samples.at(-1);
+    Object.defineProperty(raw, 'getCoalescedEvents', { value: () => samples });
+    node.dispatchEvent(raw);
+    node.dispatchEvent(point('pointerup', 380, 400));
+  });
+  await expect.poll(async () => (await session(page)).live).toBe(base + 1);
+  await expect.poll(() => inkHeight(page, 280, 310, 330)).toBeGreaterThan(0);
+  expect(await inkHeight(page, 280, 390, 410)).toBe(0);
+  expect(problems).toEqual([]);
+});

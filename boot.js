@@ -93,6 +93,24 @@
     }
     root.InhouseAppVersion = readAppVersion();
 
+    // Start the first module while the browser is still parsing the shell.
+    // The full editor stays deferred until Home has initialised.
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(root.location.hostname);
+    const testBuild = local && new URLSearchParams(root.location.search).get('e2e') === '1';
+    if (root.WebAssembly && root.InhouseAppVersion && root.fetch) {
+        const path = testBuild ? 'wasm/ihn-test.wasm' : 'wasm/ihn.wasm';
+        const url = root.InhouseAssetUrl(path + '?v=' + root.InhouseAppVersion);
+        const pending = root.fetch(url).then(async response => {
+            if (!response.ok) throw new Error(path + ': HTTP ' + response.status);
+            if (WebAssembly.compileStreaming && response.headers.get('content-type') === 'application/wasm') {
+                return WebAssembly.compileStreaming(response);
+            }
+            return WebAssembly.compile(await response.arrayBuffer());
+        });
+        // The host can retry a failed speculative load when it starts.
+        root.InhouseBootModule = { url, pending: pending.catch(() => null) };
+    }
+
     function compareVersions(a, b) {
         const x = a.split('.').map(Number);
         const y = b.split('.').map(Number);

@@ -372,7 +372,7 @@ function secondPart(host, url, env) {
     now: () => {
       if (!instance) instance = new WebAssembly.Instance(part.module(), { env, p: host.ex });
     },
-    // The download starts after boot (`prefetch`): started with the first part it delays a first load on a slow
+    // The download starts once the first module is ready. Competing with it delays a first load on a slow
     // network by about 3 s. Offline it starts with the first part (see boot): the service worker's cache answers it
     // within milliseconds, and `now()` must not need the synchronous request, which that cache does not answer.
     download: null,
@@ -391,7 +391,10 @@ function lifecycle(host) {
   const on = (target, type, fn, options) => target.addEventListener(type, fn, options);
   on(document, 'visibilitychange', () => host.life(LIFE.VISIBILITY, document.visibilityState === 'hidden' ? 1 : 0));
   on(window, 'pagehide', event => host.life(LIFE.PAGEHIDE, event.persisted ? 1 : 0));
-  on(window, 'pageshow', event => host.life(LIFE.PAGESHOW, event.persisted ? 1 : 0));
+  // init already received the current visibility. Only a back/forward-cache restore
+  // resumes an existing session. Sending Visible on initial load can synchronously
+  // pull the editor module while its asynchronous download is still in flight.
+  on(window, 'pageshow', event => { if (event.persisted) host.life(LIFE.PAGESHOW, 1); });
   on(window, 'beforeunload', event => {
     if (host.life(LIFE.BEFOREUNLOAD) & 1) { event.preventDefault(); event.returnValue = ''; }
   });
@@ -435,6 +438,12 @@ function wasmSupported() {
 }
 
 async function loadWasm(url, env) {
+  const early = window.InhouseBootModule;
+  delete window.InhouseBootModule;
+  if (early?.url === url) {
+    const module = await early.pending;
+    if (module) return { module, instance: await WebAssembly.instantiate(module, env) };
+  }
   try {
     return await WebAssembly.instantiateStreaming(fetch(url), env);
   } catch (error) {
@@ -471,6 +480,9 @@ async function boot() {
   if (navigator.onLine === false) host.split.fetch().catch(() => {});
   const wasm = await loadWasm(asset(config.e2e ? 'wasm/ihn-test.wasm' : 'wasm/ihn.wasm'), { env });
   performance.mark('ihn-wasm-ready');
+  const profiling = WebAssembly.Module.imports(wasm.module).some(entry => entry.name === 'host_mark');
+  // The boot module has finished downloading. Overlap the next transfer with init.
+  if (!profiling) host.split.fetch().catch(() => {});
   host.module = wasm.module;
   host.ex = wasm.instance.exports;
   host.memory = host.ex.memory;
@@ -503,7 +515,7 @@ async function boot() {
   initZoomAndA4Lock();
   serviceWorker(host);
   // The rest of the app, now that the first screen is up (the profiling build is not split).
-  if (WebAssembly.Module.imports(host.module).some(entry => entry.name === 'host_mark')) window.__IHN_SPLIT_MARKS__ = () => [...(host.marks || [])];
+  if (profiling) window.__IHN_SPLIT_MARKS__ = () => [...(host.marks || [])];
   else host.split.prefetch();
 }
 
