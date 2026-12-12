@@ -960,6 +960,11 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   WebViews read the signed APK manifest lazily on the request thread. The loader only handles static GET
   subresources matching both the production origin and the manifest digest. Each response owns its stream.
   A newer release with different bytes falls back to the normal service worker or network.
+- **Android Back** uses an AndroidX callback bound to the activity lifecycle. Only the main frame of
+  `https://inhousenotes.com` can enable it through the navigation channel. A committed gesture goes to
+  the page that entered a folder or editor. Navigation resets the callback. Visible dialogs take priority,
+  then the folder or editor uses its existing Back or Home button, including the Rust local-save check.
+  Root navigation stays with Android. Older APKs without this channel retain their existing handling.
 - **Home uploads** wait 200 ms to coalesce connectivity events before scanning. Entering the editor
   interrupts the foreground queue before loading the new session, even when both document IDs match.
   A superseded scan releases its blob handles. A new scan on return to Home reads durable flags again.

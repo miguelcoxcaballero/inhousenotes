@@ -26,8 +26,54 @@ function detectApp(params) {
   return store(() => localStorage.getItem('inhouseNotesAppMode')) === '1';
 }
 
+// AndroidX delivers a committed Back gesture only while a child screen owns
+// navigation. The same buttons as a tap invoke the Rust transition / save
+// barrier. No history entries, repeated polling or native page reloads.
+function bindAndroidBack(channel) {
+  const home = document.getElementById('drive-home');
+  const editor = document.getElementById('editor-view');
+  if (!channel || !home || !editor) return;
+  const editing = () => !editor.classList.contains('hidden');
+  const inFolder = () => !home.classList.contains('hidden') && home.classList.contains('folder-open');
+  let active = false;
+  const update = () => {
+    const next = editing() || inFolder();
+    if (active !== next) {
+      channel.postMessage(next ? 'enter' : 'leave');
+      active = next;
+    }
+  };
+  channel.onmessage = ({ data }) => {
+    if (data !== 'back' || !(editing() || inFolder())) return;
+    // A modal must never turn Back into a confirmation or a document exit.
+    const modal = document.querySelector('.modal-overlay.visible');
+    if (modal) {
+      modal.querySelector('[id$="-cancel"], .panel-close, #btn-close-share-modal, #drive-bin-close')?.click();
+      return;
+    }
+    const close = document.querySelector('.save-debug-backdrop.visible .save-debug-close, #presence-popup:not(.hidden) .presence-popup-close, #pages-panel.visible #panel-close, #timeline-panel.visible #btn-close-timeline');
+    if (close) return close.click();
+    if (document.querySelector('.drive-profile-menu:not(.hidden), .drive-card-dropdown:not(.hidden), .drive-color-popup')) {
+      document.body.click();
+      return;
+    }
+    if (document.querySelector('#drive-create-menu:not([hidden])')) return document.getElementById('btn-drive-new').click();
+    if (editing() && document.activeElement?.id === 'doc-title') document.activeElement.blur();
+    document.getElementById(editing() ? 'btn-drive-home' : 'btn-folder-view-back').click();
+  };
+  const observer = new MutationObserver(update);
+  for (const root of [home, editor]) observer.observe(root, {attributes:true, attributeFilter:['class']});
+  window.addEventListener('pageshow', update);
+  window.addEventListener('pagehide', () => {
+    if (active) channel.postMessage('leave');
+    active = false;
+  });
+  update();
+}
+
 export default function install(host) {
   const app = detectApp(host.config.params);
+  if (app) bindAndroidBack(window.InhouseNavigation);
   document.documentElement.dataset.inhouseApp = app ? 'true' : 'false';
   window.INHOUSE_NOTES_APP = app;
   host.config.flags |= (app ? MODE_APP : 0) | (window.__INHOUSE_BOOT_SIGNED_IN__ === true ? BOOT_SIGNED_IN : 0);

@@ -1,6 +1,7 @@
 """Compile the shared asset reader, then exercise it on the JVM with recorded APK accesses."""
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -122,6 +123,29 @@ class AndroidAssetTests(unittest.TestCase):
             path = self.root / (cls + '.java')
             path.write_text(f'package {package};\n{body}')
             yield str(path)
+
+    def test_navigation_install(self):
+        java = self.root / 'android/app/src/main/java/com/local/inhousenotes'
+        java.mkdir(parents=True)
+        activity = java / 'MainActivity.java'
+        activity.write_text('InhouseBackgroundSync.attach(this, webView);')
+        install = runpy.run_path(str(ROOT / '.github/scripts/install_native_assets.py'))['install']
+        for _ in range(2):
+            install(self.root, ROOT)
+        self.assertEqual(activity.read_text().count('InhouseBack.attach(this, getOnBackPressedDispatcher(), webView)'), 1)
+        self.assertTrue((java / 'InhouseBack.java').is_file())
+        self.assertTrue((java / 'InhouseLocalAssets.java').is_file())
+
+    def test_navigation_callback(self):
+        # AndroidX activity, lifecycle-common-jvm, webkit and the Kotlin stdlib.
+        androidx = os.environ.get('ANDROIDX_CLASSPATH')
+        sdk = android_jar()
+        if not (androidx and sdk and java_tool('javac') and java_tool('java')):
+            self.skipTest('Set ANDROIDX_CLASSPATH, ANDROID_JAR and JAVA_HOME to exercise AndroidX Back')
+        cp = os.pathsep.join([str(self.root), androidx])
+        subprocess.run([java_tool('javac'), '-proc:none', '-d', self.root, '-classpath', os.pathsep.join([cp, sdk]),
+                        FOREGROUND.with_name('InhouseBack.java'), ROOT / 'tests/android/InhouseBackTest.java'], check=True)
+        subprocess.run([java_tool('java'), '-ea', '-classpath', cp, 'com.local.inhousenotes.InhouseBackTest'], check=True)
 
     def test_android_api(self):
         sdk = android_jar()

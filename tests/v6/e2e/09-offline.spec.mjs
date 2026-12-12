@@ -1,7 +1,7 @@
 // 09-offline (TESTING §2 row 09, BUILD-PLAN W5.4): offline, write on two pages → Home shows `Saved offline`; a new
 // document created offline (reserved id, `Created on this device`) is written; back online → the relay of the first
 // is sealed, the new one is created in Drive with its reserved id, the badges are gone and the indicator is `saved`.
-import { test, expect, seedSession, addScene, sceneId } from '../mock/fixtures.mjs';
+import { test, expect, seedSession, addScene, sceneId, fixtures } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
 test.describe.configure({ timeout: 150_000 });
@@ -128,4 +128,57 @@ test('opening the same file takes the session away from a running Home upload', 
   await stroke(home, 0, line(140, 400));
   await expect.poll(async () => (await session(home)).live).toBe(live + 1);
   await expect.poll(async () => (await cmd(home, 'doc.save_state.state')).phase, { timeout: 30000 }).toBe('saved');
+});
+
+test('Android Back closes one layer, returns from nested folders and persists ink before leaving', async ({ context, page, mock, problems }) => {
+  await page.addInitScript(() => {
+    window.navigationEvents = [];
+    window.InhouseNavigation = { postMessage: value => window.navigationEvents.push(value) };
+  });
+  const back = () => page.evaluate(() => window.InhouseNavigation.onmessage({data:'back'}));
+  const events = () => page.evaluate(() => window.navigationEvents);
+  await seedSession(context, mock);
+  fixtures.library(mock);
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  await page.goto('/?inhouse_app=1&e2e=1');
+  await page.click('#home-nav [data-home-tab="files"]');
+  await page.click('#drive-folders [data-drive-item-id="lib-folder-school"]');
+  await expect.poll(events).toEqual(['enter']);
+  await page.click('#drive-view-folders [data-drive-item-id="lib-folder-maths"]');
+  await expect(page.locator('.drive-folder-transition')).toHaveCount(0);
+  await expect(page.locator('#drive-folder-view-title')).toHaveText('Maths');
+  await back();
+  await expect(page.locator('.drive-folder-transition')).toHaveCount(0);
+  await expect(page.locator('#drive-folder-view-title')).toHaveText('School');
+  expect(await events()).toEqual(['enter']);
+  await back();
+  await expect.poll(events).toEqual(['enter','leave']);
+  await expect(page.locator('.drive-folder-transition')).toHaveCount(0);
+  const target = '/?inhouse_app=1&e2e=1&drive=' + id;
+  await page.goto(target);
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page,'doc.open.state')).log.some(e => e[0] === id && e[1])).toBe(true);
+  await expect.poll(events).toEqual(['enter']);
+  await page.click('#mode-toggle-btn');
+  await page.click('.mode-toggle-status');
+  await expect(page.locator('.save-debug-backdrop.visible')).toHaveCount(1);
+  await back();
+  await expect(page.locator('.save-debug-backdrop.visible')).toHaveCount(0);
+  await expect(page.locator('#editor-view')).toBeVisible();
+  mock.offline = true;
+  await context.setOffline(true);
+  const count = (await session(page)).live;
+  await stroke(page, 0, line(120,260));
+  await back();
+  await expect(page.locator('#drive-home')).toBeVisible();
+  expect(await events()).toEqual(['enter','leave']);
+  await page.close();
+  mock.offline = false;
+  await context.setOffline(false);
+  const fresh = await context.newPage();
+  await fresh.goto(target);
+  await fresh.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await session(fresh)).live).toBe(count + 1);
+  expect(problems).toEqual([]);
 });

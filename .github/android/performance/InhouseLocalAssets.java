@@ -12,12 +12,16 @@ import com.getcapacitor.BridgeWebViewClient;
 public final class InhouseLocalAssets {
     private InhouseLocalAssets() {}
 
-    public static void attach(Bridge bridge) {
+    public static void attach(Bridge bridge, Runnable resetNavigation) {
         WebView view = bridge.getWebView();
         Context app = view.getContext().getApplicationContext();
         if (Build.VERSION.SDK_INT >= 26) view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
         if (Build.VERSION.SDK_INT >= 23) view.getSettings().setOffscreenPreRaster(false);
         bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
+            @Override public void onPageStarted(WebView webView, String url, android.graphics.Bitmap favicon) {
+                resetNavigation.run();
+                super.onPageStarted(webView, url, favicon);
+            }
             @Override public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
                 WebResourceResponse response = InhouseAssetStore.intercept(app, request);
                 return response != null ? response : super.shouldInterceptRequest(webView, request);

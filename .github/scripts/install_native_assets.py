@@ -17,9 +17,13 @@ def install(project: Path, repo: Path) -> None:
         shutil.copyfile(source,target)
     shutil.copyfile(repo/'native-assets.json',destination/'native-assets.json')
     java=app/'java/com/local/inhousenotes'
-    shutil.copyfile(repo/'.github/android/performance/InhouseLocalAssets.java',java/'InhouseLocalAssets.java')
+    for name in ('InhouseLocalAssets.java', 'InhouseBack.java'):
+        shutil.copyfile(repo/'.github/android/performance'/name, java/name)
     activity=java/'MainActivity.java';text=activity.read_text()
     anchor='InhouseBackgroundSync.attach(this, webView);'
     if anchor not in text:raise ValueError('Cannot find Notes host installation point')
-    text=text.replace(anchor,anchor+'\n        InhouseLocalAssets.attach(getBridge());')
+    if 'InhouseLocalAssets.attach' not in text:
+        text=text.replace(anchor, anchor + '''
+        InhouseLocalAssets.attach(getBridge(),
+            InhouseBack.attach(this, getOnBackPressedDispatcher(), webView));''')
     activity.write_text(text)
