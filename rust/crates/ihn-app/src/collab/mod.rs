@@ -387,6 +387,7 @@ fn own_presence(save_phase: u8) -> PresenceState { PresenceState { mode: Presenc
 fn stop(app: &mut App, host: &mut dyn Host) {
     let Some(run) = app.st.collab.run.take() else { return };
     relay::abort(app, host, run.gen);
+    crate::export::upload::stop(app, host);
     app.st.collab.fx.retain(|f| f.1 != run.gen);
     for &inst in run.sync.core.presence.remotes.keys() {
         let m = peer_rec(host, op::RTC_CLOSE, inst);
@@ -599,6 +600,7 @@ fn after(app: &mut App, host: &mut dyn Host) {
         let Some(run) = app.st.collab.run.as_ref() else { return };
         if closed && relay::busy(app, run.gen) == 0 {
             let run = app.st.collab.run.take().unwrap();
+            crate::export::upload::stop(app, host);
             let m = host.out().w.rec(fam::FX, op::BC_CLOSE);
             host.out().w.str(&run.bc);
             host.out().w.end(m);

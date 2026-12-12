@@ -80,8 +80,10 @@ pub struct Desk {
     pub force: bool,
     /// Out: build the export of the current state (job number).
     pub build: Option<u32>,
-    /// In: `(job, Some((bytes, VV the bytes hold)))`, or `None` when building failed.
-    pub built: Option<(u32, Option<(Vec<u8>, VersionVector)>)>,
+    /// In: `(job, Some((PDF, VV captured in the PDF)))`, or `None` when building failed.
+    pub built: Option<(u32, Option<(PdfFile, VersionVector)>)>,
+    /// Retained through the head check and all same-head 412 retries.
+    pub upload: Option<PdfFile>,
     /// Out: `(job, head, modifiedTime ms, bytes)`: classify (§15.1, [`classify`]) and merge this revision; for
     /// [`Class::Plain`] on an existing document also save the sibling copy ([`recovered_name`]).
     pub merge: Option<(u32, String, u64, Vec<u8>)>,
@@ -119,7 +121,6 @@ pub struct Export {
     st: St,
     why: Why,
     job: u32,
-    bytes: Vec<u8>,
     vv: VersionVector,
     /// Head the current build is based on.
     base: String,
@@ -148,7 +149,6 @@ impl Default for Export {
             st: St::Idle,
             why: Why::Export,
             job: 0,
-            bytes: Vec::new(),
             vv: VersionVector::default(),
             base: String::new(),
             checked: String::new(),
@@ -181,6 +181,8 @@ impl Export {
     fn idle(&mut self, cx: &mut Core) {
         self.st = St::Idle;
         cx.export.build = None;
+        cx.export.upload = None;
+        cx.export.built = None;
         cx.status.export = ExportPhase::Idle;
     }
 
@@ -194,12 +196,15 @@ impl Export {
         }
         self.st = St::Idle;
         cx.export.build = None;
+        cx.export.upload = None;
+        cx.export.built = None;
     }
 
     fn build(&mut self, cx: &mut Core) {
         self.job += 1;
         self.base = Self::head(cx).unwrap_or_default();
         self.st = St::Build(self.job);
+        cx.export.upload = None;
         cx.export.build = Some(self.job);
         cx.export.built = None;
         cx.status.export = ExportPhase::Building;
@@ -218,7 +223,8 @@ impl Export {
 
     fn put(&mut self, cx: &mut Core, etag: &str) {
         let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv))];
-        let req = HttpReq::Put { file: cx.doc_id.clone(), if_match: etag.into(), bytes: self.bytes.clone(), app };
+        let Some(pdf) = cx.export.upload.clone() else { return self.fail(cx, "build") };
+        let req = HttpReq::Put { file: cx.doc_id.clone(), if_match: etag.into(), pdf, app };
         self.st = St::Put(cx.http(req));
         cx.status.export = ExportPhase::Uploading;
     }
@@ -242,7 +248,7 @@ impl Export {
 
     fn done(&mut self, cx: &mut Core, head: String, etag: &str, r: &dyn Replica) {
         self.last_put_at = cx.now;
-        self.last_pdf_bytes = self.bytes.len();
+        self.last_pdf_bytes = cx.export.upload.as_ref().map_or(0, PdfFile::size);
         let vv = std::mem::take(&mut self.vv);
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
@@ -253,7 +259,6 @@ impl Export {
         cx.export.done = Some(head);
         cx.export.force = cx.stored.export_pending && cx.mode == Mode::Alone;
         (self.fails, self.loops, self.fast) = (0, 0, 0);
-        self.bytes = Vec::new();
         self.leaving = false;
         self.idle(cx);
     }
@@ -357,7 +362,6 @@ impl Part for Export {
                 // each other. Recheck ownership before every automatic PUT,
                 // including retries. The elected writer will merge the edits.
                 if !cx.export.force && !cx.is_scribe() {
-                    self.bytes = Vec::new();
                     self.fast = 0;
                     return self.idle(cx);
                 }
@@ -446,8 +450,9 @@ impl Part for Export {
                     }
                     cx.export.build = None;
                     match out {
-                        Some((bytes, vv)) => {
-                            (self.bytes, self.vv) = (bytes, vv);
+                        Some((pdf, vv)) => {
+                            cx.export.upload = Some(pdf);
+                            self.vv = vv;
                             self.check(cx);
                         }
                         None => self.fail(cx, "build"),

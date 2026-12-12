@@ -239,7 +239,7 @@ function coreOps(host) {
         host.message(CHAN.WORKER, bytes || '', host.hold(event.data?.obj));
       };
       worker.onerror = event => host.message(CHAN.WORKER_ERROR, String(event.message || 'Worker failed'));
-      worker.postMessage({ type: 'init', module: host.module, module2: host.split.module(), version: host.config.version, url: location.href });
+      worker.postMessage({ type: 'init', pdfBlobs: true, module: host.module, module2: host.split.module(), version: host.config.version, url: location.href });
     },
     [FX | 0x71]: r => {
       const obj = host.obj(r.u32()), bytes = r.copy();

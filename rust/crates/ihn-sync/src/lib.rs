@@ -51,6 +51,23 @@ fn parts() -> Vec<Box<dyn Part>> {
 
 // ------------------------------------------------------------------------------------------------ effects and inputs
 
+/// The sync engine needs only the length and a way to retry the same file.
+/// Browser uploads retain an immutable Blob, while the simulator owns the bytes.
+#[derive(Clone, PartialEq, Debug)]
+pub enum PdfFile {
+    Blob { id: u32, size: usize },
+    Bytes(Vec<u8>),
+}
+
+impl PdfFile {
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Blob { size, .. } => *size,
+            Self::Bytes(b) => b.len(),
+        }
+    }
+}
+
 /// A Drive request, executed by `ihn-app::drive` (auth, deadlines, 401 retry, JSON). Sync never sees JSON: the
 /// executor answers [`HttpReq::Meta`] with an encoded [`DriveMeta`] and everything else with raw bytes.
 #[derive(Clone, PartialEq, Debug)]
@@ -69,7 +86,7 @@ pub enum HttpReq {
     /// properties as a discovery hint. All other replies need only the id.
     Props { file: String, set: Vec<(String, Option<String>)>, app: Vec<(String, Option<String>)>, keepalive: bool, discover: bool },
     /// The export upload: media `PUT` with `If-Match` (§14.2); 412 when the etag moved.
-    Put { file: String, if_match: String, bytes: Vec<u8>, app: Vec<(String, String)> },
+    Put { file: String, if_match: String, pdf: PdfFile, app: Vec<(String, String)> },
     Delete { file: String },
     /// `files/generateIds`; the answer is the ids, one per line.
     GenerateIds { count: u32 },

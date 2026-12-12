@@ -27,6 +27,8 @@ pub enum Body {
     #[default]
     None,
     Bytes(Vec<u8>),
+    /// Own the assembled multipart Blob across token refreshes and release it on final response or abort.
+    Multipart(u32),
     /// Bytes `start..end` of a blob handle (`end < 0`: to its end) — upload chunks.
     Blob { obj: u32, start: f64, end: f64 },
 }
@@ -93,6 +95,7 @@ pub fn abort(app: &mut App, host: &mut dyn Host, id: u32) {
     let pending = &mut app.st.drive_client.pending;
     if let Some(at) = pending.iter().position(|p| p.id == id) {
         let p = pending.swap_remove(at);
+        if let Body::Multipart(obj) = p.req.body { host.out().obj_release(obj); }
         app.sched.clear(host.out(), p.key);
         if p.fetching {
             fx::fetch_abort(host.out(), p.key);
@@ -131,6 +134,7 @@ fn send(app: &mut App, host: &mut dyn Host, key: u32, token: &str) {
         body: match &r.body {
             Body::None => fx::Src::None,
             Body::Bytes(b) => fx::Src::Bytes(b),
+            Body::Multipart(obj) => fx::Src::Blob { obj: *obj, start: 0.0, end: -1.0 },
             Body::Blob { obj, start, end } => fx::Src::Blob { obj: *obj, start: *start, end: *end },
         },
     });
@@ -151,6 +155,7 @@ fn take(app: &mut App, host: &mut dyn Host, key: u32) -> Option<Pending> {
     let pending = &mut app.st.drive_client.pending;
     let p = pending.swap_remove(pending.iter().position(|p| p.key == key)?);
     app.sched.clear(host.out(), key);
+    if let Body::Multipart(obj) = &p.req.body { host.out().obj_release(*obj); }
     Some(p)
 }
 
@@ -322,6 +327,24 @@ mod flow_tests {
         io(&mut app, &mut host, key, 403, &response("", "Insufficient authentication scopes"));
         assert_eq!(results(&mut app)[0].0, -403);
         assert!(auth::reconnecting(&app));
+    }
+
+    #[test]
+    fn multipart_body_lives_until_request_finishes_or_aborts() {
+        for status in [200, 412, fx::status::TIMEOUT, 0] {
+            let (mut app, mut host) = signed_in();
+            let req = Req { method: "PATCH", url: "https://www.googleapis.com/upload".into(), body: Body::Multipart(333), accept: &[412], ..Default::default() };
+            let id = request(&mut app, &mut host, Mod::Shell, req);
+            let text = out(&mut host);
+            assert!(text.contains("blob 333 0..-1") && !text.contains("obj_release 333"), "{text}");
+            if status == 0 {
+                abort(&mut app, &mut host, id);
+            } else {
+                io(&mut app, &mut host, req_of(&text, "fetch"), status, &response("", "{}"));
+            }
+            abort(&mut app, &mut host, id);
+            assert_eq!(out(&mut host).matches("obj_release 333").count(), 1);
+        }
     }
 
     #[test]

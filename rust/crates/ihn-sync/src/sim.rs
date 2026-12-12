@@ -444,7 +444,7 @@ impl Drive {
                             ok(Vec::new())
                         }
                     }
-                    HttpReq::Put { if_match, bytes, app, .. } => {
+                    HttpReq::Put { if_match, pdf: crate::PdfFile::Bytes(bytes), app, .. } => {
                         if *if_match != f.etag_id() {
                             return err(412, "conditionNotMet");
                         }
@@ -978,7 +978,7 @@ mod tests {
         let (me, _) = meta(&mut drive, EVE, &doc);
         assert!(!me.can_edit && me.permission_ids.is_empty() && me.props.len() == PROP_KEYS - 2);
         // Conditional PUT: a stale etag is refused; churn (same head, new etag) succeeds with the fresh etag.
-        let put = |etag: &str| HttpReq::Put { file: doc.clone(), if_match: etag.into(), bytes: b"%PDF-2".to_vec(), app: vec![("ihn6_vv".into(), "x".into())] };
+        let put = |etag: &str| HttpReq::Put { file: doc.clone(), if_match: etag.into(), pdf: crate::PdfFile::Bytes(b"%PDF-2".to_vec()), app: vec![("ihn6_vv".into(), "x".into())] };
         let (m2, e2) = meta(&mut drive, BOB, &doc);
         assert_eq!(drive.request(0, ANN, &props(&doc, &[("k3", None)]), T0).0, 200);
         assert_eq!(drive.request(0, BOB, &put(&e2), T0).0, 412);

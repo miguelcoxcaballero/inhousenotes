@@ -33,7 +33,7 @@ export default function install(host) {
   const source = r => {
     const kind = r.u8();
     if (kind === 1) return new Blob([r.copy()]);
-    return kind === 2 ? slice(host.obj(r.u32()), r.f64(), r.f64()) : undefined;
+    return kind === 2 ? (slice(host.obj(r.u32()), r.f64(), r.f64()) ?? null) : undefined;
   };
   const bytes = async blob => new Uint8Array(await blob.arrayBuffer());
 
@@ -44,6 +44,7 @@ export default function install(host) {
     const timer = deadline > 0 ? setTimeout(() => stop(inBody ? -5 : -2), deadline) : 0;
     running.set(req, () => stop(-3));
     try {
+      if (body === null) throw new Error('Missing upload data');
       const headers = new Headers();
       for (const line of headerText.split('\n')) {
         const at = line.indexOf(': ');
@@ -101,7 +102,8 @@ export default function install(host) {
     [FX | 0x3a]: r => {
       const obj = r.u32(), type = r.str(), parts = [];
       for (let n = r.u32(); n > 0; n -= 1) parts.push(host.obj(r.u32()));
-      host.objs.set(obj, new Blob(parts.filter(Boolean), { type }));
+      // Never send just the metadata when a PDF handle was lost.
+      if (parts.every(part => part instanceof Blob)) host.objs.set(obj, new Blob(parts, { type }));
     },
     // blob_read(u32 req, u32 src, f64 start, f64 end) → 0, bytes
     [FX | 0x3b]: r => {

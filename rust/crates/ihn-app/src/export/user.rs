@@ -197,12 +197,11 @@ fn download(app: &mut App, host: &mut dyn Host, doc: &str) {
 /// The locally built PDF of a document that is not in Drive (`export::pdf`, high quality).
 pub fn built(app: &mut App, host: &mut dyn Host, out: Built) {
     if !app.st.export_user.run.as_ref().is_some_and(|r| r.stage == Stage::Building) {
+        if let Some(pdf) = out { host.out().obj_release(pdf.id); }
         return;
     }
-    let Some((bytes, _)) = out else { return fail(app, host, "PDF export failed") };
-    let blob = fx::new_obj(app);
-    fx::blob_new(host.out(), blob, "application/pdf", &bytes);
-    deliver(app, host, blob);
+    let Some(pdf) = out else { return fail(app, host, "PDF export failed") };
+    deliver(app, host, pdf.id);
 }
 
 // v5: app-v5.js:deliverExportedPdf

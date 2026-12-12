@@ -68,6 +68,8 @@ pub struct State {
     retry_at: f64,
     /// `(engine gen, desk job)` of the build / merge already started.
     built_job: (u32, u32),
+    /// Original PDF retained across head checks and 412 retries. Each HTTP attempt owns its multipart body.
+    pending_pdf: Option<u32>,
     merge_job: (u32, u32),
     merge: Option<Merge>,
     /// A recovered copy written before the build `(gen, job)`: its request.
@@ -146,15 +148,24 @@ fn create_failed(app: &mut App, host: &mut dyn Host) {
 }
 
 fn create_built(app: &mut App, host: &mut dyn Host, out: Built) {
-    let Some(c) = app.st.export_upload.create.as_ref() else { return };
+    let Some(c) = app.st.export_upload.create.as_ref() else {
+        if let Some(pdf) = out { host.out().obj_release(pdf.id); }
+        return;
+    };
     let doc = c.doc.clone();
-    let (Some((bytes, vv)), Some(s)) = (out, session::get(app).filter(|s| s.doc_id == doc)) else { return create_failed(app, host) };
+    let Some(pdf) = out else { return create_failed(app, host) };
+    let Some(s) = session::get(app).filter(|s| s.doc_id == doc) else {
+        host.out().obj_release(pdf.id);
+        return create_failed(app, host);
+    };
+    let vv = pdf.vv;
     let mut name = s.record.name.clone();
     if !name.to_ascii_lowercase().ends_with(".pdf") {
         name.push_str(".pdf");
     }
     let parents: Vec<String> = s.record.drive_meta.get("parents").items().iter().filter_map(|p| p.as_str().map(String::from)).collect();
-    let req = revisions::create(app, host, Mod::ExportUpload, &doc, &name, &parents, &vv_tag(&vv), &bytes);
+    let req = revisions::create(app, host, Mod::ExportUpload, &doc, &name, &parents, &vv_tag(&vv), pdf.id);
+    host.out().obj_release(pdf.id);
     if let Some(c) = app.st.export_upload.create.as_mut() {
         (c.stage, c.vv) = (Stage::Uploading(req), vv);
     }
@@ -192,22 +203,45 @@ pub fn built(app: &mut App, host: &mut dyn Host, purpose: Purpose, out: Built) {
     match purpose {
         Purpose::Create => create_built(app, host, out),
         Purpose::Desk(job) => {
-            if collab::with_sync(app, |s| s.core.export.build == Some(job) && {
-                s.core.export.built = Some((job, out));
+            let id = out.as_ref().map(|pdf| pdf.id);
+            let accepted = collab::with_sync(app, |s| {
+                if s.core.export.build != Some(job) { return false; }
+                let file = out.map(|pdf| (ihn_sync::PdfFile::Blob { id: pdf.id, size: pdf.size }, pdf.vv));
+                s.core.export.built = Some((job, file));
                 true
-            }) == Some(true)
-            {
+            });
+            if accepted == Some(true) {
+                release_pdf(app, host);
+                app.st.export_upload.pending_pdf = id;
                 collab::kick(app, host);
+            } else if let Some(id) = id {
+                host.out().obj_release(id);
             }
         }
         Purpose::User => {}
     }
 }
 
+fn release_pdf(app: &mut App, host: &mut dyn Host) {
+    if let Some(id) = app.st.export_upload.pending_pdf.take() {
+        host.out().obj_release(id);
+    }
+}
+
+/// A new engine can reuse the same desk job number. Retire the old worker job before switching documents.
+pub fn stop(app: &mut App, host: &mut dyn Host) {
+    pdf::reconcile_desk(app, host, None);
+    release_pdf(app, host);
+}
+
 /// Looks at the engine's desk after every engine call and answers what is new.
 pub fn desk(app: &mut App, host: &mut dyn Host) {
     let g = gen(app);
-    let Some((build, merge, done)) = collab::with_sync(app, |s| (s.core.export.build, s.core.export.merge.as_ref().map(|m| m.0), s.core.export.done.clone())) else { return };
+    let Some((build, merge, done, retain)) = collab::with_sync(app, |s| {
+        let d = &s.core.export;
+        (d.build, d.merge.as_ref().map(|m| m.0), d.done.clone(), d.built.is_some() || d.upload.is_some())
+    }) else { return };
+    if !retain { release_pdf(app, host); }
     pdf::reconcile_desk(app, host, build);
     // A foreign revision found at open (`doc::v5open`): its copy is written before anything else.
     if app.st.export_upload.recovery.is_none() {
@@ -372,7 +406,6 @@ fn merge_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
         next_attachment(app, host);
     } else if io.req == m.copy_req {
         m.copy_req = 0;
-        revisions::release_body(app, host, io.req);
         let ok = (200..300).contains(&io.status);
         app.st.export_upload.log.push(format!("copy:{}", io.status));
         if let (true, Some(head)) = (ok, collab::with_sync(app, |s| s.core.export.merge.as_ref().map(|m| m.1.clone())).flatten()) {
@@ -410,7 +443,6 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 create_answer(app, host, &io);
             } else if st.recovery.as_ref().is_some_and(|r| r.0 == io.req) {
                 let (_, head) = app.st.export_upload.recovery.take().unwrap();
-                revisions::release_body(app, host, io.req);
                 app.st.export_upload.log.push(format!("copy:{}", io.status));
                 if (200..300).contains(&io.status) {
                     app.st.export_upload.preserved.push(head);

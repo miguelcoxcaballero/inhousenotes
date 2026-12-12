@@ -369,3 +369,35 @@ test('PDF paper is encoded off the pen thread, with the same JPEG on worker fail
   }
   expect(images[0].equals(images[1])).toBe(true);
 });
+
+test('a PDF crosses the UI as one immutable Blob and survives an ETag retry', async ({ context, page, mock }) => {
+  await seedSession(context, mock);
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  await page.addInitScript(() => {
+    window.completedPdfs = [];
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', event => {
+          const { bytes, obj } = event.data;
+          if (bytes?.[0] !== 1 || bytes[1] !== 4 || bytes[6] !== 1) return;
+          window.completedPdfs.push({ message: bytes.length, size: obj?.size, type: obj?.type });
+        });
+      }
+    };
+  });
+  if (process.env.IHN_PDF_RECEIPT) await (await import('../perf/pdf-receipt.mjs')).profilePdfReceipt(page);
+  await openDoc(page, id);
+  mock.inject({ method: 'PATCH', path: `/upload/drive/v3/files/${id}`, query: /uploadType=multipart/, status: 412, reason: 'conditionNotMet', times: 1 });
+  await writeAndLeave(page, mock, id, [line(102, 220)]);
+  if (process.env.IHN_PDF_RECEIPT) {
+    const receipt = await page.evaluate(() => window.pdfReceipt);
+    console.log('PDF receipt', receipt);
+    expect(receipt.blob).toBeGreaterThan(12 * 1024 * 1024);
+  }
+  const pdf = mock.drive.content(id);
+  expect(uploads(mock, id)).toHaveLength(2);
+  expect(await page.evaluate(() => window.completedPdfs)).toEqual([{ message: 11, type: 'application/pdf', size: pdf.length }]);
+  expect((await container(pdf)).inked[0]).toBe(true);
+});

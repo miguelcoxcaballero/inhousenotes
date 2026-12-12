@@ -5,6 +5,7 @@
 //! body. Status 0 = no answer (network, deadline, no token); errors keep Drive's JSON body (its `reason`).
 
 use crate::drive::client::{self, Body, Req};
+use crate::drive::revisions;
 use crate::shell::{fx, json::Json};
 use crate::testapi::json_str;
 use crate::{collab, App, Event, Host, Mod};
@@ -146,15 +147,21 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
                 ..Req::default()
             }
         }
-        HttpReq::Put { file, if_match, bytes, app: props } => {
+        HttpReq::Put { file, if_match, pdf, app: props } => {
             step = Step::Head;
             let meta = format!("{{\"appProperties\":{}}}", json_map(&json_pairs(&props)));
-            let (headers, body) = multipart(&meta, "application/pdf", &bytes);
+            let (headers, body) = match pdf {
+                ihn_sync::PdfFile::Blob { id, .. } => (revisions::multipart_header(), revisions::multipart(app, host, &meta, id)),
+                ihn_sync::PdfFile::Bytes(bytes) => {
+                    let (headers, body) = multipart(&meta, "application/pdf", &bytes);
+                    (headers, Body::Bytes(body))
+                }
+            };
             Req {
                 method: "PATCH",
                 url: format!("{UPLOAD}/{}?uploadType=multipart&fields=headRevisionId", fx::url_encode(&file)),
                 headers: format!("{headers}If-Match: {if_match}\n"),
-                body: Body::Bytes(body),
+                body,
                 accept: ACCEPT,
                 timeout_ms: 120000.0,
                 ..Req::default()

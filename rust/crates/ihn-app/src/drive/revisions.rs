@@ -25,25 +25,29 @@ fn meta_json(id: Option<&str>, name: &str, parents: &[String], app: &[(&str, Str
 
 fn part_head(meta: &str) -> String { format!("--{BOUNDARY}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{BOUNDARY}\r\nContent-Type: application/pdf\r\n\r\n") }
 fn part_tail() -> String { format!("\r\n--{BOUNDARY}--") }
-fn multipart_header() -> String { format!("Content-Type: multipart/related; boundary={BOUNDARY}\n") }
+pub fn multipart_header() -> String { format!("Content-Type: multipart/related; boundary={BOUNDARY}\n") }
 
-/// `multipart/related` body: the JSON metadata then the PDF.
-pub fn multipart(meta: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut body = part_head(meta).into_bytes();
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(part_tail().as_bytes());
-    body
+/// The host concatenates three immutable Blobs. The caller retains the original PDF for any 412 retry.
+pub fn multipart(app: &mut App, host: &mut dyn Host, meta: &str, blob: u32) -> Body {
+    let (head, tail, body) = (fx::new_obj(app), fx::new_obj(app), fx::new_obj(app));
+    let out = host.out();
+    fx::blob_new(out, head, "", part_head(meta).as_bytes());
+    fx::blob_new(out, tail, "", part_tail().as_bytes());
+    fx::blob_concat(out, body, "", &[head, blob, tail]);
+    out.obj_release(head);
+    out.obj_release(tail);
+    Body::Multipart(body)
 }
 
 /// First upload = create with the document's reserved id (`flags.created = false` until it succeeds). The answer is
 /// the file's [`CREATE_FIELDS`]; 409 means an earlier create whose answer was lost succeeded.
-pub fn create(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str, name: &str, parents: &[String], vv_tag: &str, bytes: &[u8]) -> u32 {
+pub fn create(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str, name: &str, parents: &[String], vv_tag: &str, blob: u32) -> u32 {
     let meta = meta_json(Some(id), name, parents, &[("ihn6", "1".into()), ("ihn6_vv", vv_tag.into())]);
     let req = Req {
         method: "POST",
         url: format!("{UPLOAD}?uploadType=multipart&fields={}", fx::url_encode(CREATE_FIELDS)),
         headers: multipart_header(),
-        body: Body::Bytes(multipart(&meta, bytes)),
+        body: multipart(app, host, &meta, blob),
         accept: ACCEPT,
         timeout_ms: 120_000.0,
         ..Req::default()
@@ -55,25 +59,16 @@ pub fn create(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str, name: &s
 /// recovery rule): `name` next to the document, the bytes of `blob` unchanged.
 pub fn recovered_copy(app: &mut App, host: &mut dyn Host, owner: Mod, name: &str, parents: &[String], blob: u32) -> u32 {
     let meta = meta_json(None, name, parents, &[]);
-    let (head, tail, body) = (fx::new_obj(app), fx::new_obj(app), fx::new_obj(app));
-    let out = host.out();
-    fx::blob_new(out, head, "", part_head(&meta).as_bytes());
-    fx::blob_new(out, tail, "", part_tail().as_bytes());
-    fx::blob_concat(out, body, "", &[head, blob, tail]);
-    out.obj_release(head);
-    out.obj_release(tail);
     let req = Req {
         method: "POST",
         url: format!("{UPLOAD}?uploadType=multipart&fields=id"),
         headers: multipart_header(),
-        body: Body::Blob { obj: body, start: 0.0, end: -1.0 },
+        body: multipart(app, host, &meta, blob),
         accept: ACCEPT,
         timeout_ms: 120_000.0,
         ..Req::default()
     };
-    let id = client::request(app, host, owner, req);
-    app.st.drive_revisions.bodies.push((id, body));
-    id
+    client::request(app, host, owner, req)
 }
 
 /// The head revision's bytes as a Blob (`Io::obj`).
@@ -98,21 +93,8 @@ pub fn rename(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, name: 
     client::request(app, host, owner, req)
 }
 
-/// A request body blob made here is released when its request ends (called by the owner with the event).
-pub fn release_body(app: &mut App, host: &mut dyn Host, req: u32) {
-    let st = &mut app.st.drive_revisions;
-    if let Some(at) = st.bodies.iter().position(|b| b.0 == req) {
-        let (_, obj) = st.bodies.swap_remove(at);
-        host.out().obj_release(obj);
-    }
-}
-
-/// This module's state, stored in `App::st`.
 #[derive(Default)]
-pub struct State {
-    /// `(request, body blob)` of uploads built from blobs.
-    bodies: Vec<(u32, u32)>,
-}
+pub struct State;
 
 /// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
 pub fn init(_app: &mut App, _host: &mut dyn Host) {}
@@ -132,8 +114,7 @@ mod tests {
         let meta = meta_json(Some("ID1"), "Notes.pdf", &["F1".into()], &[("ihn6", "1".into())]);
         assert_eq!(meta, r#"{"id":"ID1","name":"Notes.pdf","mimeType":"application/pdf","parents":["F1"],"appProperties":{"ihn6":"1"}}"#);
         assert_eq!(meta_json(None, "a (recovered Drive version).pdf", &[], &[]), r#"{"name":"a (recovered Drive version).pdf","mimeType":"application/pdf","parents":[]}"#);
-        let body = multipart("{}", b"%PDF");
-        let text = String::from_utf8(body).unwrap();
+        let text = format!("{}%PDF{}", part_head("{}"), part_tail());
         assert!(text.contains("\r\n\r\n{}\r\n") && text.contains("application/pdf\r\n\r\n%PDF\r\n--") && text.ends_with("--"));
     }
 }

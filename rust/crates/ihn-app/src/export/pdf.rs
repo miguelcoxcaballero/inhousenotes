@@ -40,7 +40,7 @@ mod op {
     pub const BUILD: u8 = 2;
     /// worker Rust → worker JS (`fx::WORKER_LOCAL`): `[u32 job]` + assembly plan ([`super::assemble_plan`]).
     pub const ASSEMBLE: u8 = 3;
-    /// worker → main: `[u32 job][u8 ok]` + the PDF bytes, or an error text.
+    /// worker → main: `[u32 job][u8 ok]` + the PDF length (obj = Blob), or an error text.
     pub const BUILT: u8 = 4;
     /// main → worker JS: `[u32 job]` + rebuild plan ([`super::rebuild_plan`]), obj = the export.
     pub const REBUILD: u8 = 5;
@@ -94,12 +94,16 @@ pub enum Purpose {
 }
 
 /// The finished PDF and the version vector it holds.
-pub type Built = Option<(Vec<u8>, VersionVector)>;
+pub struct PdfBlob {
+    pub id: u32,
+    pub size: usize,
+    pub vv: VersionVector,
+}
+pub type Built = Option<PdfBlob>;
 
 struct Job {
     id: u32,
     purpose: Purpose,
-    doc: String,
     vv: VersionVector,
     /// Template JPEGs being encoded: `(request, key, template canvas)`.
     tpl_wait: Vec<(u32, u32, Surf)>,
@@ -285,7 +289,6 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         plan.u32(*k);
     }
     let vv = doc.vv.clone();
-    let doc_id = s.doc_id.clone();
     if !missing.is_empty() {
         // A PDF page whose source this device lacks: it is rebuilt from the latest export first.
         finish(app, host, purpose, None, "a PDF background source is missing".into());
@@ -294,7 +297,7 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
     snapshot::encode_into(doc, &mut plan);
     let st = &mut app.st.export_pdf;
     st.next = job_id;
-    st.job = Some(Job { id: job_id, purpose, doc: doc_id, vv, tpl_wait: Vec::new(), paper_wait: Vec::new(), build: plan.buf });
+    st.job = Some(Job { id: job_id, purpose, vv, tpl_wait: Vec::new(), paper_wait: Vec::new(), build: plan.buf });
     for (key, blob) in blobs {
         send_blob(app, host, job_id, key, blob);
     }
@@ -371,7 +374,7 @@ fn template_done(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
 }
 
 fn finish(app: &mut App, host: &mut dyn Host, purpose: Purpose, out: Built, error: String) {
-    let size = out.as_ref().map_or(0, |o| o.0.len());
+    let size = out.as_ref().map_or(0, |o| o.size);
     app.st.export_pdf.log.push((format!("{purpose:?}"), out.is_some(), size));
     if out.is_none() {
         host.log(2, &format!("export: build failed: {error}"));
@@ -405,11 +408,20 @@ fn worker_msg(app: &mut App, host: &mut dyn Host, obj: u32, data: &[u8]) -> bool
             maybe_build(app, host);
         }
         op::BUILT => {
-            let Some(j) = app.st.export_pdf.job.take_if(|j| j.id == job) else { return true };
+            let Some(j) = app.st.export_pdf.job.take_if(|j| j.id == job) else {
+                host.out().obj_release(obj);
+                return true;
+            };
             let ok = r.u8() == Some(1);
-            let (out, error) = if ok { (Some((r.buf.to_vec(), j.vv)), String::new()) } else { (None, String::from_utf8_lossy(r.buf).into_owned()) };
-            let _ = j.doc;
-            finish(app, host, j.purpose, out, error);
+            let size = if ok { r.u32().unwrap_or(0) as usize } else { 0 };
+            if obj != 0 && size != 0 && r.buf.is_empty() {
+                let pdf = PdfBlob { id: obj, size, vv: j.vv };
+                finish(app, host, j.purpose, Some(pdf), String::new());
+            } else {
+                host.out().obj_release(obj);
+                let error = if ok { "invalid PDF worker response".into() } else { String::from_utf8_lossy(r.buf).into_owned() };
+                finish(app, host, j.purpose, None, error);
+            }
         }
         op::REBUILT => rebuilt(app, host, job, r.u8() == Some(1), obj),
         _ => {}

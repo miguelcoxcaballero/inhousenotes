@@ -10,6 +10,7 @@
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const ROLE_IMPORT = 0, OP_STRIP = 2, WORKER = 8;
 const ROLE_EXPORT = 1, OP_BLOB = 1, OP_BUILT = 4, OP_REBUILD = 5, OP_REBUILT = 6, OP_META = 7, OP_CANCEL = 8, OP_PAPER = 9, OP_PAPER_DONE = 10;
+let pdfBlobs = false; // Older open tabs expect inline PDF bytes.
 let retiredPdf = 0; // build IDs increase across sessions in the same window
 const jobs = new Map(); // export job → Map(key → Blob)
 let ex = null, memory = null, version = '', ready = null, local = null;
@@ -256,6 +257,14 @@ async function assemble(bytes) {
     out.setKeywords([meta.str()]);
     const pdf = await out.save({ useObjectStreams: true, addDefaultPage: false });
     if (job <= retiredPdf) return;
+    if (pdfBlobs) {
+      // Only a length crosses into the editor wasm. The immutable file can be reused on 401 and 412.
+      const obj = new Blob([pdf], { type: 'application/pdf' });
+      const msg = answer(OP_BUILT, job, true, new Uint8Array(4));
+      new DataView(msg.buffer).setUint32(7, obj.size, true);
+      self.postMessage({ bytes: msg, obj }, [msg.buffer]);
+      return;
+    }
     const msg = answer(OP_BUILT, job, true, pdf);
     self.postMessage({ bytes: msg }, [msg.buffer]);
   } catch (error) {
@@ -302,6 +311,7 @@ self.onmessage = event => {
   const data = event.data || {};
   if (data.type === 'init') {
     version = data.version || '';
+    pdfBlobs = data.pdfBlobs === true;
     ready = init(data.module, data.module2);
     return;
   }
