@@ -195,6 +195,10 @@ pub fn with_gfx<R>(app: &mut App, f: impl FnOnce(&mut App, &mut Gfx) -> R) -> R 
 /// Sends the canvas commands encoded so far as one record (they run after the DOM records written before them).
 pub fn flush(app: &mut App, host: &mut dyn Host) {
     let Some(g) = app.st.editor_pages.gfx.as_mut() else { return };
+    flush_gfx(g, host);
+}
+
+fn flush_gfx(g: &mut Gfx, host: &mut dyn Host) {
     if g.cmds.is_empty() {
         return;
     }
@@ -839,9 +843,7 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
     flush(app, host);
     apply_background(app, host, id, canvas);
     repaint(app, host, id);
-    // v5 `attachPageCanvases`: `redrawPage(i); clearPagePreview(i)` — cleared as soon as the paint started (a staged
-    // repaint of a dense page finishes later; a visible pass in between puts the preview back under the canvas).
-    clear_preview(app, host, id);
+    // painted() clears the preview only after the new pixels are on screen.
 }
 
 fn drop_active(app: &mut App, host: &mut dyn Host, a: Active) {
@@ -868,6 +870,7 @@ fn release(app: &mut App, host: &mut dyn Host, id: Id) {
     if st.staged.as_ref().is_some_and(|j| j.page == id) {
         if let Some(job) = st.staged.take() {
             with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
+            resume_pending_paints(app, host);
         }
     }
     // v5: unloadPageData renders a preview when it is missing or dirty.
@@ -985,37 +988,55 @@ pub fn repaint(app: &mut App, host: &mut dyn Host, id: Id) {
         return;
     }
     let gen = row(app, id).map_or(0, |r| r.gen);
-    if let Some(job) = app.st.editor_pages.staged.as_ref() {
-        if job.page == id && job.gen == gen && job.px == px {
-            return; // the same paint is already running
+    let replacing = if let Some(job) = app.st.editor_pages.staged.as_ref().filter(|job| job.page == id) {
+        if job.gen == gen && job.px == px {
+            return;
         }
-    }
-    if let Some(job) = app.st.editor_pages.staged.take() {
-        with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
-        if job.page != id {
-            if let Some(r) = row_mut(app, job.page) {
-                r.needs_redraw = true;
-            }
-            app.sched.timer(host.out(), T_REPAINT, 0.0);
-            app.st.editor_pages.repaint_armed = true;
+        // Only a new generation or backing size of this very page can
+        // invalidate its work. Adjacent pages used to cancel each other.
+        if let Some(job) = app.st.editor_pages.staged.take() {
+            with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
         }
-    }
-    let staged = with_view(app, id, |g, view| {
-        if rpage::is_staged(&view.items.strokes) {
-            Some(Staged::begin(&mut g.cmds, &mut g.tpl, px, view, scale))
-        } else {
+        true
+    } else {
+        false
+    };
+    enum Paint { Ready, Running(Staged), Queued }
+    let busy = app.st.editor_pages.staged.is_some();
+    let paint = with_view(app, id, |g, view| {
+        if !rpage::is_staged(&view.items.strokes) {
             rpage::repaint(&mut g.cmds, &mut g.tpl, &mut g.paths, surf, px, view, scale);
-            None
+            Paint::Ready
+        } else if busy {
+            Paint::Queued
+        } else {
+            Paint::Running(Staged::begin(&mut g.cmds, &mut g.tpl, px, view, scale))
         }
     });
     flush(app, host);
-    match staged {
-        Some(Some(staged)) => {
+    match paint {
+        Some(Paint::Running(staged)) => {
             app.st.editor_pages.staged = Some(StagedJob { page: id, gen, px, staged, done: false });
             app.sched.timer(host.out(), T_STAGED, 0.0);
         }
-        Some(None) => painted(app, host, id),
+        Some(Paint::Queued) => {
+            if let Some(r) = row_mut(app, id) { r.needs_redraw = true; }
+        }
+        Some(Paint::Ready) => {
+            painted(app, host, id);
+            if replacing { resume_pending_paints(app, host); }
+        }
         None => {}
+    }
+}
+
+/// Keep just one processing canvas. Use the rows as the queue so edits to
+/// a waiting page coalesce, and pages that left the viewport drop out.
+fn resume_pending_paints(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.editor_pages;
+    if !st.repaint_armed && st.rows.iter().any(|r| r.active.is_some() && r.needs_redraw) {
+        st.repaint_armed = true;
+        app.sched.timer(host.out(), T_REPAINT, 0.0);
     }
 }
 
@@ -1038,24 +1059,28 @@ fn staged_slice(app: &mut App, host: &mut dyn Host) {
         flush(app, host);
         if active(app, id).is_some() {
             repaint(app, host, id);
+        } else {
+            resume_pending_paints(app, host);
         }
         return;
     }
-    if app.st.editor_viewport.pen_writing || (job.done && viewport::interacting(app, host.now()) && app.sched.is_busy()) {
+    if viewport::smooth(app) || (job.done && viewport::interacting(app, host.now()) && app.sched.is_busy()) {
         app.st.editor_pages.staged = Some(job);
         app.sched.timer(host.out(), T_STAGED, 40.0);
         return;
     }
     if !job.done {
         let started = host.now();
-        loop {
-            job.done = with_view(app, id, |g, view| job.staged.paint(&mut g.cmds, &mut g.paths, view, STAGED_SLICE)).unwrap_or(true);
-            flush(app, host);
-            host.flush(); // the chunk is drawn now, so the clock sees its cost
-            if job.done || host.now() - started >= STAGED_SLICE_MS {
-                break;
+        // A view indexes every stroke. Reuse it until yielding back to
+        // the event loop, then recheck the document generation as usual.
+        job.done = with_view(app, id, |g, view| loop {
+            let done = job.staged.paint(&mut g.cmds, &mut g.paths, view, STAGED_SLICE);
+            flush_gfx(g, host);
+            host.flush();
+            if done || host.now() - started >= STAGED_SLICE_MS {
+                break done;
             }
-        }
+        }).unwrap_or(true);
         app.st.editor_pages.staged = Some(job);
         app.sched.timer(host.out(), T_STAGED, 0.0);
         return;
@@ -1067,6 +1092,7 @@ fn staged_slice(app: &mut App, host: &mut dyn Host) {
     });
     flush(app, host);
     painted(app, host, id);
+    resume_pending_paints(app, host);
 }
 
 // ---- visible pages ----------------------------------------------------------------------------------------------

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.42
+## Measurements through 6.2.43
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -30,5 +30,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | 24 folder transitions per version, 390 × 824 touch viewport, Chromium 156 at 4× CPU slowdown | Click to first animation callback 25.05 → 24.00 ms. Median of each transition's worst interval 55.7 → 43.0 ms. Count of intermediate intervals above 25 ms rose from 28 to 34. | Two runs each of `tests/v6/perf/folder-motion.mjs <overlay> 4`, 6.2.39 → 6.2.40. Measures main-thread animation callbacks, not display refresh. Mobile and desktop frame inspections also cover nesting and closing. |
 | Opening a cached folder with 241 PDFs, 390 × 824, Chromium 156 at 4× CPU slowdown | Median callbacks during opening 4 → 28, worst interval 542 → 145 ms. Returning from a nested folder 287 → 142 ms. Opening date formats 528 → 45. | Three rounds of `tests/v6/perf/folder-motion.mjs <overlay> 4 240`, 6.2.40 → 6.2.41, separate instrumented pass for dates. Previously the remote refresh truncated the list to 100. The 260-file regression checks pagination, a repeated token and opening the last file. |
 | Same cached folder, 24 transitions per version | Median worst interval 115.55 → 83.10 ms overall, 159.85 → 123.65 ms on open and 119.15 → 83.85 ms on return. Total intermediate intervals over 25 ms declined from 44 to 39. | Two alternating runs of `tests/v6/perf/folder-motion.mjs <overlay> 4 240`, 6.2.41 → 6.2.42. Separate checks cover first-screen content during zoom and returning to a scrolled child among 81 subfolders. |
+| Two adjacent pages with 800 extra strokes each, Chromium 156 at 1280 × 1600, device scale 2 | On 6.2.42 both active canvases still reported undrawn after 10 s. On 6.2.43 both completed and had dark ink before and after a zoom in three consecutive runs. | `internal-editor-view.spec.mjs`, adjacent dense pages. The check reads canvas pixels as well as renderer status. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

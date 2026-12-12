@@ -1122,7 +1122,10 @@ fn route_io(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
 pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> Option<String> {
     match name {
         "state" => Some(state_json(app)),
-        "fixture" => Some(json_str(&ihn_core::codec::b64_encode(&snapshot::encode(&fixture()).0, false))),
+        "fixture" | "dense-fixture" => {
+            let doc = fixture_with_lines(if name == "dense-fixture" { 800 } else { 0 });
+            Some(json_str(&ihn_core::codec::b64_encode(&snapshot::encode(&doc).0, false)))
+        }
         "stroke" => {
             let page = get(app)?.doc.order().first().copied()?;
             let done = edit(app, host, |tx| _ = tx.add_stroke(page, pen(&[10.0, 10.0, 60.0, 80.0, 120.0, 40.0]))).is_some();
@@ -1142,7 +1145,9 @@ fn pen(xy: &[f64]) -> Body { Body::Stroke { tool: ihn_core::op::Tool::Pen, color
 pub const FIXTURE_ASSET: Hash = [0x6a; 32];
 
 /// The deterministic document of `doc.session.fixture`.
-pub fn fixture() -> Doc {
+pub fn fixture() -> Doc { fixture_with_lines(0) }
+
+fn fixture_with_lines(lines: usize) -> Doc {
     use ihn_core::op::{ImageRect, Template};
     let mut doc = Doc::default();
     let mut author = Author::new(IdGen::new(ActorId::tab(0x0f1e_2d3c_4b5a_6900, 0), 0), 0);
@@ -1150,6 +1155,12 @@ pub fn fixture() -> Doc {
     let first = tx.page_new(None, Template::Default, (794, 1123), Background::Template);
     let second = tx.page_new(Some(first), Template::Agenda, (794, 1123), Background::Template);
     tx.page_new(Some(second), Template::Default, (794, 1123), Background::Custom { asset: FIXTURE_ASSET });
+    for i in 0..lines {
+        let y = 30.0 + i as f64;
+        for page in [first, second] {
+            tx.add_stroke(page, pen(&[30.0, y, 80.0, y + 3.0, 130.0, y]));
+        }
+    }
     tx.add_stroke(first, pen(&[100.0, 100.0, 150.0, 180.0, 220.0, 140.0, 300.0, 260.0]));
     tx.add_stroke(second, Body::Stroke { tool: ihn_core::op::Tool::Highlighter, color: ihn_core::op::Color::Hex(0xffe600), width: 16.0, xy: vec![80.0, 300.0, 400.0, 300.0], p: None });
     tx.add_image(first, FIXTURE_ASSET, ImageRect { cx: 400.0, cy: 600.0, w: 200.0, h: 120.0, rotation: 0.0 });

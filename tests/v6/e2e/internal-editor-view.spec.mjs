@@ -49,9 +49,9 @@ const opened = (page, id, ok = true) => expect.poll(async () => (await cmd(page,
 const settled = page => expect.poll(async () => { const s = await cmd(page, 'doc.open.state'); return !s.running; }, { timeout: 15_000 }).toBe(true);
 const media = mock => mock.calls.filter(call => /alt=media/.test(call.url)).length;
 /** The fixture document as a v6 container in Ana's Drive. */
-async function seedContainer(page, mock, { id = 'v6-doc', permissions = [] } = {}) {
+async function seedContainer(page, mock, { id = 'v6-doc', permissions = [], fixture = 'fixture' } = {}) {
   await open(page, '/?e2e=1');
-  const snapshot = Buffer.from(await cmd(page, 'doc.session.fixture'), 'base64');
+  const snapshot = Buffer.from(await cmd(page, 'doc.session.' + fixture), 'base64');
   const data = containerPdf({ keywords: `STROKES_Z:!;IHN6:${zlib.deflateSync(snapshot).toString('base64')}`, attachments: [{ name: `IHN6-${ASSET}`, data: PNG }] });
   mock.drive.addFile({ id, name: 'Fixture.pdf', owner: ANA, data, permissions, modifiedTime: '2026-10-29T09:00:00.000Z' });
   return { snapshot, size: data.length };
@@ -171,4 +171,38 @@ test.describe('standard density', () => {
     expect(size).toEqual([0, 0]);
     expect(problems).toEqual([]);
   });
+});
+
+
+test('adjacent dense pages both finish painting and keep their ink after a zoom', async ({ page, context, mock, problems }) => {
+  await page.setViewportSize({ width: 1280, height: 1600 });
+  await seedSession(context, mock);
+  await seedContainer(page, mock, {fixture: 'dense-fixture'});
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  const complete = async () => {
+    const s = await state(page);
+    return !s.staged && s.rows.slice(0, 2).every(r => r.active && r.drawn);
+  };
+  await expect.poll(complete, { timeout: 10000 }).toBe(true);
+  const checkInk = async () => {
+    for (const i of [0, 1]) {
+      const darkness = await page.locator('canvas.page-canvas[data-page="' + i + '"]').evaluate(canvas => {
+        const scale = canvas.width / 794;
+        const pixel = canvas.getContext('2d').getImageData(50 * scale, 240 * scale, 1, 1).data;
+        return [...pixel];
+      });
+      expect(darkness[3]).toBe(255);
+      expect(Math.max(...darkness.slice(0, 3))).toBeLessThan(80);
+    }
+  };
+  await checkInk();
+  await page.mouse.move(640, 1050);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -100);
+  await page.keyboard.up('Control');
+  await expect.poll(async () => (await state(page)).rows.slice(0, 2).every(r => r.scale > 2)).toBe(true);
+  await expect.poll(complete, { timeout: 10000 }).toBe(true);
+  await checkInk();
+  expect(problems).toEqual([]);
 });
