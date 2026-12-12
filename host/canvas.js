@@ -40,28 +40,21 @@ export default function install(host) {
     img.src = src;
   }
 
-  // This small, fixed-size preview changes at pen frequency. Let the browser
-  // present its frames independently from the much larger static page. The
-  // drawing commands still run synchronously, with no worker message per point.
+  // The pen preview changes position as well as pixels. A transferred
+  // canvas presents asynchronously, so its previous bitmap can flash
+  // under the next letter. Keep paint and transform in one DOM frame.
   function bind(id, handle) {
     const node = host.node(handle);
     if (!node) return;
     surfs.set(id, node);
-    if (!node.hasAttribute('data-independent-ink') || !node.transferControlToOffscreen) return;
-    let surface;
-    try {
-      surface = node.transferControlToOffscreen();
-      if (surface.getContext('2d')) {
-        surfs.set(id, surface);
-        surface.addEventListener('contextlost', () => {
-          if (surfs.get(id) !== surface || host.node(handle) !== node) return;
-          ctxs.delete(id);
-          surfs.set(id, host.resetCanvas(handle));
-        }, { once: true });
-        return;
-      }
-    } catch { /* Older WebViews may expose transfer without a working 2D context. */ }
-    if (surface) surfs.set(id, host.resetCanvas(handle));
+    if (!node.hasAttribute('data-live-ink')) return;
+    node.getContext('2d'); // warm up the small surface before the first press
+    node.addEventListener('contextlost', () => {
+      if (surfs.get(id) !== node || host.node(handle) !== node) return;
+      ctxs.delete(id);
+      host.resetCanvas(handle);
+      bind(id, handle);
+    }, { once: true });
   }
 
   // Take a snapshot before returning to Rust. The canvas can then be

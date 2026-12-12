@@ -1,7 +1,7 @@
 //! Editor: Pen and highlighter tools.
 //!
 //! A contact appends samples to pre-reserved buffers. Each frame paints uncommitted pen segments
-//! and the predicted tip on a small, page-aligned surface. A full region commits only stable ink.
+//! on a small, page-aligned surface. A full region commits only stable ink.
 //! Wide jumps and highlighters use the full cursor. At lift the remaining real samples are committed
 //! to the page and the stroke becomes one batch (`session::edit`) and one undo step.
 //! While a live sink is attached (`collab`, W4.5) the contact is also described as `LivePreview` packets.
@@ -31,16 +31,12 @@ pub struct State {
     /// `x0, y0, x1, y1, …` and the pressure of each sample (v5 `points[i].p`).
     xy: Vec<f64>,
     p: Vec<f32>,
-    /// W7: predicted next positions (page px), drawn on the live tip layer until the next frame; never stored.
-    pred: Vec<f64>,
     min_d2: f64,
     live: Live,
     bounds: Option<Bounds>,
     tile: Option<(f64, f64)>,
     full_page: bool,
     frame_armed: bool,
-    /// Wait for the DOM hide and page commit to reach the compositor before erasing a hidden tile.
-    retire_tile: Option<(Id, bool)>,
     /// Live preview packets for remote viewers (only while a sink is attached).
     sink: bool,
     out: Vec<LivePreview>,
@@ -62,14 +58,12 @@ impl Default for State {
             width: 2.0,
             xy: Vec::with_capacity(2 * RESERVE),
             p: Vec::with_capacity(RESERVE),
-            pred: Vec::with_capacity(8),
             min_d2: 0.0,
             live: Live::default(),
             bounds: None,
             tile: None,
             full_page: false,
             frame_armed: false,
-            retire_tile: None,
             sink: false,
             out: Vec::new(),
             live_id: 0,
@@ -106,18 +100,14 @@ pub fn set_live_sink(app: &mut App, host: &mut dyn Host, on: bool) {
 }
 
 /// The live preview packets produced since the last call (`SyncEngine::live`).
-/// The pen stroke being drawn, if any: its page, the bounds of its points and predicted points, and its width.
+/// The pen stroke being drawn, if any: its page, the bounds of its real samples, and its width.
 pub fn live_ink(app: &App) -> Option<(Id, [f64; 4], f64)> {
     let st = &app.st.editor_pen;
     if !st.active || st.tool != Tool::Pen || st.xy.is_empty() {
         return None;
     }
-    let (a, b) = (ihn_core::geom::bounds(&st.xy), ihn_core::geom::bounds(&st.pred));
-    Some((st.page, [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])], st.width))
+    Some((st.page, ihn_core::geom::bounds(&st.xy), st.width))
 }
-
-/// The predicted points drawn on the live tip layer (W7).
-pub fn predicted(app: &App) -> &[f64] { &app.st.editor_pen.pred }
 
 pub fn drain_live(app: &mut App) -> Vec<LivePreview> { std::mem::take(&mut app.st.editor_pen.out) }
 
@@ -146,22 +136,13 @@ fn paint(app: &mut App, host: &mut dyn Host) {
             let st = &mut app.st.editor_pen;
             let s = stroke(st.tool, &st.color, st.width, &st.xy, &st.p);
             if let Some((node, surf)) = tile {
-                if let Some(at) = live::update_tile(&mut g.cmds, &mut st.live, target, surf, st.tile, &s, &st.pred) {
+                if let Some(at) = live::update_tile(&mut g.cmds, &mut st.live, target, surf, st.tile, &s) {
                     if st.tile != Some(at) {
                         let out = host.out();
                         let (sx, sy) = (target.sx, target.sy);
                         out.style(node, "transform", Some(&format!("translate3d({}px,{}px,0) scale({},{})", at.0 / sx, at.1 / sy, 1.0 / sx, 1.0 / sy)));
-                        // Give the very first frame a point while the independent surface presents.
-                        // Stay inside the lightest pressure cap. Remove it as soon as the tile moves.
                         if st.tile.is_none() {
-                            let radius = st.width * 0.5 * ihn_core::render::ink::MIN_FACTOR;
-                            let (x, y) = (st.xy[0] * sx - at.0, st.xy[1] * sy - at.1);
-                            out.style(node, "color", Some(&st.color.css()));
-                            out.style(node, "background-image", Some(&format!(
-                                "radial-gradient(ellipse {}px {}px at {x}px {y}px,currentColor 100%,transparent 100%)", radius * sx, radius * sy)));
                             out.style(node, "visibility", Some("visible"));
-                        } else {
-                            out.style(node, "background-image", None);
                         }
                         st.tile = Some(at);
                     }
@@ -171,7 +152,7 @@ fn paint(app: &mut App, host: &mut dyn Host) {
                 st.tile = None;
                 host.out().style(node, "visibility", Some("hidden"));
             }
-            let ink = live::update(&mut g.cmds, &mut st.live, target, &mut cursor, &s, &st.pred);
+            let ink = live::update(&mut g.cmds, &mut st.live, target, &mut cursor, &s);
             st.bounds = cursor.bounds;
             ink
         });
@@ -216,9 +197,6 @@ impl ToolHandler for Pen {
         let time = host.time();
         let st = &mut app.st.editor_pen;
         st.active = true;
-        st.retire_tile = None;
-        // A scheduled cleanup belongs to the previous stroke. The host
-        // frame can still deliver a new paint request if one comes in.
         st.frame_armed = false;
         st.page = page;
         st.tool = tool;
@@ -226,7 +204,6 @@ impl ToolHandler for Pen {
         st.width = width;
         st.xy.clear();
         st.p.clear();
-        st.pred.clear();
         st.xy.extend_from_slice(&[x, y]);
         st.p.push(pressure as f32);
         // v5: appendPenSamples' minimum distance (pen 0.001 px; highlighter max(0.6, 0.12·width)).
@@ -273,19 +250,7 @@ impl ToolHandler for Pen {
             st.xy.push(y);
             st.p.push(if s.pressure != 0.0 && !s.pressure.is_nan() { s.pressure } else if last_p != 0.0 && !last_p.is_nan() { last_p } else { 0.5 });
         }
-        // W7: the predicted points of this event replace the previous ones (pen only; the highlighter's
-        // translucent passes would show the prediction being redrawn).
-        let had = !st.pred.is_empty();
-        st.pred.clear();
-        if st.tool == Tool::Pen && p.kind == ptr::MOVE {
-            for s in p.predicted().filter(|s| s.t >= last_t) {
-                let (x, y) = c.page_xy(&s);
-                if x.is_finite() && y.is_finite() {
-                    st.pred.extend_from_slice(&[x, y]);
-                }
-            }
-        }
-        let appended = st.p.len() != before || had || !st.pred.is_empty();
+        let appended = st.p.len() != before;
         // A short mark can be complete before the next animation frame.
         // Send its first segment to the small live surface now. Continue
         // batching later samples and translucent highlighter work as usual.
@@ -308,7 +273,6 @@ impl ToolHandler for Pen {
         if !std::mem::replace(&mut st.active, false) {
             return;
         }
-        st.pred.clear();
         let page = st.page;
         let live_id = st.live_id;
         if !session::get(app).is_some_and(|s| s.doc.order().contains(&page)) {
@@ -345,12 +309,6 @@ impl ToolHandler for Pen {
             app.st.editor_pen.out.push(LivePreview::End { live: live_id, item });
         }
         clear_cursor(app, host, page);
-        if app.st.editor_pen.tool == Tool::Pen {
-            app.st.editor_pen.retire_tile = Some((page, false));
-            if !std::mem::replace(&mut app.st.editor_pen.frame_armed, true) {
-                app.sched.frame(host.out(), Mod::EditorPen);
-            }
-        }
         crate::collab::wake(app, host);
     }
 
@@ -443,15 +401,6 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         // v5: the frame is cancelled at lift (`cancelAnimationFrame(paintFrame)`).
         if app.st.editor_pen.active && input::contact(app).is_some() {
             paint(app, host);
-        } else if let Some((page, presented)) = app.st.editor_pen.retire_tile.take() {
-            if !presented {
-                app.st.editor_pen.retire_tile = Some((page, true));
-                app.st.editor_pen.frame_armed = true;
-                app.sched.frame(host.out(), Mod::EditorPen);
-            } else if let Some((_, surf)) = pages::active(app, page).and_then(|a| a.pen_tile) {
-                pages::with_gfx(app, |_, g| live::clear_tile(&mut g.cmds, surf));
-                pages::flush(app, host);
-            }
         }
     }
     0

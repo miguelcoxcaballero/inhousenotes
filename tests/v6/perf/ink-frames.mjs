@@ -1,6 +1,7 @@
 // IHN_CHROMIUM=/usr/bin/chromium node tests/v6/perf/ink-frames.mjs [overlay] [cpu-slowdown]
 // BENCH_INK_LATENCY=1 measures press and lift through Chromium's EventLatency
 // without PNG recording. Run again without it to check the actual pixels.
+// BENCH_QUICK_LIFT=1 starts the next stroke immediately and checks for old pixels at the new location.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
 // Compare timings separately without tracing, which adds renderer overhead.
 // Sample displayed pixels from Chromium's compositor, including the handoff on lift.
@@ -112,7 +113,7 @@ async function run() {
     await sleep(140);
     const up = Date.now();
     await send('mouseReleased', 18);
-    await sleep(130);
+    if (!process.env.BENCH_QUICK_LIFT || i === 11) await sleep(130);
     strokes.push({ x, y, down, move, up, end: Date.now() });
   }
   if (!latency) await cdp.send('Page.stopScreencast');
@@ -155,7 +156,7 @@ async function run() {
       }
       // Ignore existing handwriting and template dots in the sample window.
       const base = { 0: sample(reference, 0), 14: sample(reference, 14) };
-      const row = { first: null, line: null, dropped: 0 };
+      const row = { first: null, line: null, dropped: 0, ghosts: 0 };
       function missing(pixel, frame) {
         row.dropped++;
         (row.gaps ??= []).push({ pixel, fromLift: Math.round(frame.t - up), fromPress: Math.round(frame.t - down) });
@@ -171,6 +172,9 @@ async function run() {
         }
         if (ink(0)) row.first ??= Math.round(frame.t - down);
         else if (row.first !== null) missing('first', frame);
+        // Before the first move only a dot is valid. In a rapid handoff
+        // the previously presented 18px line must never follow the new tip.
+        if (frame.t < move && ink(14)) row.ghosts++;
         if (frame.t >= move && ink(14)) row.line ??= Math.round(frame.t - move);
         else if (row.line !== null) missing('line', frame);
         image.close();
@@ -195,7 +199,7 @@ async function run() {
     row.move = intervals(move, up, 'pointermove');
   }
   console.log(JSON.stringify({ frames: frames.length, hover, canvasResources, results }));
-  if (results.some(r => r.first === null || !r.beforeLift || r.dropped)) process.exitCode = 1;
+  if (results.some(r => r.first === null || !r.beforeLift || r.dropped || r.ghosts)) process.exitCode = 1;
 }
 
 // CDP sends the stylus as mouse input with pointerType=pen. Drag events

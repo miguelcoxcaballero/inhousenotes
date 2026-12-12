@@ -80,8 +80,7 @@ fn padded(e: [f64; 4], padding: f64, keep: bool) -> Bounds {
 }
 
 /// v5: `updateLiveStroke(pageIndex, canvas, stroke, previewCanvas, metrics)` (app-v5.js:4660), once per frame.
-/// `predicted`: where the pen will probably be next (page px, W7), drawn on the tip layer only.
-pub fn update(c: &mut Cmds, live: &mut Live, page: PageTarget, cursor: &mut Cursor, s: &StrokeRef, predicted: &[f64]) -> Option<bool> {
+pub fn update(c: &mut Cmds, live: &mut Live, page: PageTarget, cursor: &mut Cursor, s: &StrokeRef) -> Option<bool> {
     if s.tool == Tool::Highlighter {
         return highlighter_append(c, live, cursor, s);
     }
@@ -101,26 +100,25 @@ pub fn update(c: &mut Cmds, live: &mut Live, page: PageTarget, cursor: &mut Curs
             let radii = live.pressure.live(s);
             pen::tail(c, s, &mut live.curve, false, radii);
             live.finalized = Some(n - 1);
-            tip(c, live.curve, cursor, s, predicted, radii)
+            tip(c, live.curve, cursor, s, radii)
         }
     }
 }
 
 /// v5: `drawLivePenTip(previewCanvas, pageIndex, stroke, metrics)` (app-v5.js:4507): the newest segment.
-fn tip(c: &mut Cmds, curve: Option<usize>, cursor: &mut Cursor, s: &StrokeRef, predicted: &[f64], radii: Option<&[f64]>) -> Option<bool> {
+fn tip(c: &mut Cmds, curve: Option<usize>, cursor: &mut Cursor, s: &StrokeRef, radii: Option<&[f64]>) -> Option<bool> {
     c.ctx(cursor.surf, false);
     c.set_transform(cursor.scale, 0.0, 0.0, cursor.scale, 0.0, 0.0);
     if let Some(b) = cursor.bounds {
         c.clear_rect(b.x, b.y, b.w, b.h);
     }
-    cursor.bounds = draw_tip(c, curve, s, predicted, radii);
+    cursor.bounds = draw_tip(c, curve, s, radii);
     Some(cursor.bounds.is_some())
 }
 
-fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, predicted: &[f64], radii: Option<&[f64]>) -> Option<Bounds> {
+fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, radii: Option<&[f64]>) -> Option<Bounds> {
     let (last, from) = (s.len() - 1, curve.unwrap_or(0));
-    let ahead = if radii.is_some() { predicted } else { &[] };
-    if from >= last && ahead.is_empty() {
+    if from >= last {
         return None;
     }
     let chain = &s.xy[2 * from.saturating_sub(1)..];
@@ -129,14 +127,6 @@ fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, predicted: &[f64]
     if let Some(r) = radii {
         c.begin_path();
         ink::outline(c, ink::samples(s.xy, r, from.min(last), last));
-        if !ahead.is_empty() {
-            // The prediction continues from the last real point with its width; the next frame replaces it.
-            let mut xy = Vec::with_capacity(4 + ahead.len());
-            xy.extend_from_slice(&s.xy[2 * last.saturating_sub(1)..2 * last + 2]);
-            xy.extend_from_slice(ahead);
-            let start = xy.len() / 2 - 1 - ahead.len() / 2;
-            ink::outline(c, ink::samples(&xy, &vec![r[last]; xy.len() / 2], start, xy.len() / 2 - 1));
-        }
         with_css(s.color, |css| c.fill_style(css));
         c.fill();
     } else {
@@ -147,7 +137,7 @@ fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, predicted: &[f64]
         c.stroke();
     }
     let reach = if radii.is_some() { js_max(4.0, s.width * ink::max_factor() + 2.0) } else { js_max(4.0, s.width + 2.0) };
-    Some(padded(extent(ahead, extent(chain, EMPTY)), reach, false))
+    Some(padded(extent(chain, EMPTY), reach, false))
 }
 
 /// A small transparent surface at the exact pixel density of the visible
@@ -157,14 +147,14 @@ pub const TILE_PX: u32 = 384;
 const TILE_POINTS: usize = 48;
 
 /// Discard the previous frame before the compositor reuses this surface at another position.
-pub fn clear_tile(c: &mut Cmds, tile: Surf) {
+pub(super) fn clear_tile(c: &mut Cmds, tile: Surf) {
     c.ctx(tile, false);
     c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
     c.clear_rect(0.0, 0.0, TILE_PX as f64, TILE_PX as f64);
 }
 
 pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
-                   origin: Option<(f64, f64)>, s: &StrokeRef, predicted: &[f64]) -> Option<(f64, f64)> {
+                   origin: Option<(f64, f64)>, s: &StrokeRef) -> Option<(f64, f64)> {
     let radii = live.pressure.live(s);
     let edge = TILE_PX as f64;
     let last = s.len().checked_sub(1)?;
@@ -195,10 +185,7 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
         // The entire tile is replaced next frame. Draw the same continuous
         // curve as a lift here, without overlapping caps at the last sample.
         // Never advance the permanent page cursor for provisional pixels.
-        pen::tail(c, s, &mut preview, predicted.is_empty(), radii);
-        if !predicted.is_empty() {
-            draw_tip(c, preview, s, predicted, radii);
-        }
+        pen::tail(c, s, &mut preview, true, radii);
     }
     Some(at)
 }

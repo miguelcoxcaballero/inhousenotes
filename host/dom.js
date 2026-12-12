@@ -30,8 +30,8 @@ export default function install(host) {
     handles.set(node, known === undefined ? h : [].concat(known, h));
   };
   host.node = h => nodes[h] || null;
-  // Transferring a canvas cannot be undone. Only the pointer-transparent pen
-  // surface uses this recovery path. Its listeners live on the page wrapper.
+  // Only the pointer-transparent tip is replaced on context loss.
+  // Its input listeners live on the page wrapper.
   host.resetCanvas = h => {
     const node = nodes[h], fresh = node.cloneNode(false);
     node.replaceWith(fresh);
@@ -80,7 +80,6 @@ export default function install(host) {
     for (let i = 0; i < count; i += 1) sample(w, coalesced[i]);
     w.u32(found.length);
     for (const handle of found) w.u32(handle);
-    w.u32(0); // predicted samples: none (6.2.1, the predicted tip was removed)
     return w;
   }
 

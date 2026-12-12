@@ -171,19 +171,10 @@ test('a bundled raw pen update preserves the bend before pointermove', async ({ 
   expect(problems).toEqual([]);
 });
 
-for (const backend of ['offscreen', 'fallback', 'context loss']) {
+for (const backend of ['canvas', 'no transfer API', 'context loss']) {
   test(`live pressure ink stays under the pen across tile boundaries and commits on lift (${backend})`, async ({ page, context, mock, problems }) => {
     await page.addInitScript(backend => {
-      window.tileTransfers = [];
-      const transfer = HTMLCanvasElement.prototype.transferControlToOffscreen;
-      HTMLCanvasElement.prototype.transferControlToOffscreen = function () {
-        const surface = transfer.call(this);
-        if (this.classList.contains('pen-tile')) {
-          window.tileTransfers.push(surface);
-          if (backend === 'fallback') surface.getContext = () => null;
-        }
-        return surface;
-      };
+      if (backend === 'no transfer API') HTMLCanvasElement.prototype.transferControlToOffscreen = undefined;
     }, backend);
     await seedSession(context, mock);
     await seedContainer(page, mock);
@@ -205,7 +196,7 @@ for (const backend of ['offscreen', 'fallback', 'context loss']) {
       const rect = el.getBoundingClientRect();
       const px = (page.left + x * page.width / 794 - rect.left) * el.width / rect.width;
       const py = (page.top + 340 * page.height / 1123 - rect.top) * el.height / rect.height;
-      // Read the displayed placeholder, independent of which canvas actually drew the pixels.
+      // Inspect the same surface the compositor displays.
       const dest = document.createElement('canvas');
       dest.width = dest.height = 1;
       const ctx = dest.getContext('2d');
@@ -218,8 +209,7 @@ for (const backend of ['offscreen', 'fallback', 'context loss']) {
     await event('mousePressed', 120);
     await expect(tile).toBeVisible();
     await expect.poll(() => livePixel(120)).toBeGreaterThan(128);
-    expect(await page.evaluate(() => window.tileTransfers.length)).toBe(1);
-    if (backend === 'context loss') await page.evaluate(() => window.tileTransfers[0].dispatchEvent(new Event('contextlost')));
+    if (backend === 'context loss') await tile.evaluate(el => el.dispatchEvent(new Event('contextlost')));
     for (let x = 124; x <= 172; x += 4) await event('mouseMoved', x);
     await expect.poll(() => livePixel(156)).toBeGreaterThan(128);
     expect(await inkHeight(page, 156, 335, 345)).toBe(0);
@@ -432,5 +422,74 @@ test('hover and pan skip ink sampling but the first hover recovers a missing pen
   expect(counts).toEqual({ idle: 0, pan: 0, after: 0 });
   await expect.poll(async () => (await session(page)).live).toBe(initial + 1);
   expect(await inkHeight(page, 180, 335, 345)).toBeGreaterThan(0);
+  expect(problems).toEqual([]);
+});
+
+test('a relocated pen preview never exposes the previous line at the new tip', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const base = (await session(page)).live;
+  const samples = await canvas.evaluate(async node => {
+    const rect = node.getBoundingClientRect();
+    const tile = node.parentElement.querySelector('.pen-tile');
+    const copy = document.createElement('canvas');
+    copy.width = tile.width;
+    copy.height = tile.height;
+    const ctx = copy.getContext('2d', { willReadFrequently: true });
+    const send = (type, x, y) => node.dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
+      buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6,
+      clientX: rect.x + x * rect.width / 794, clientY: rect.y + y * rect.height / 1123
+    }));
+    const inspect = () => {
+      ctx.clearRect(0, 0, tile.width, tile.height);
+      ctx.drawImage(tile, 0, 0);
+      const x = tile.width / 2, y = tile.height / 2;
+      const ink = (dx, dy, w, h) => ctx.getImageData(x + dx, y + dy, w, h).data
+        .some((v, i) => i % 4 === 3 && v > 100);
+      return { dot: ink(-3, -3, 6, 6), horizontal: ink(12, -4, 45, 8), vertical: ink(-4, 12, 8, 45) };
+    };
+    send('pointerdown', 130, 270);
+    send('pointermove', 180, 270);
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    const previous = inspect();
+    send('pointerup', 180, 270);
+    send('pointerdown', 460, 340);
+    const atContact = inspect();
+    send('pointermove', 460, 390);
+    const displayed = [inspect()];
+    for (let i = 0; i < 3; i++) {
+      await new Promise(requestAnimationFrame);
+      displayed.push(inspect());
+    }
+    // Force a new origin within the same stroke. At the relocation
+    // frame there must be no copy of the vertical line ahead of the tip.
+    const repositions = [];
+    let last = tile.style.transform;
+    for (let y = 400; y <= 560; y += 10) {
+      send('pointermove', 460, y);
+      await new Promise(requestAnimationFrame);
+      if (tile.style.transform !== last) {
+        last = tile.style.transform;
+        repositions.push(inspect());
+      }
+    }
+    send('pointerup', 460, 560);
+    return { previous, atContact, displayed, repositions };
+  });
+  expect(samples.previous.horizontal).toBe(true);
+  expect(samples.atContact).toEqual({ dot: true, horizontal: false, vertical: false });
+  for (const sample of samples.displayed) expect(sample).toEqual({ dot: true, horizontal: false, vertical: true });
+  expect(samples.repositions.length).toBeGreaterThan(0);
+  for (const sample of samples.repositions) expect(sample.vertical).toBe(false);
+  await expect.poll(async () => (await session(page)).live).toBe(base + 2);
+  expect(await inkHeight(page, 150, 265, 275)).toBeGreaterThan(0);
+  expect(await inkHeight(page, 480, 335, 345)).toBe(0);
   expect(problems).toEqual([]);
 });

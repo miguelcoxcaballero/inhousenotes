@@ -935,7 +935,7 @@ fn prepare_tip(app: &mut App, host: &mut dyn Host, page: Id) {
 }
 
 /// There is one drawing contact. Move its fixed-size overlay between sheets
-/// without rebinding the canvas or losing the independent 2D context. Each
+/// without rebinding the canvas or losing its prewarmed 2D context. Each
 /// contact clears the tile and sets its transform for the new page density.
 pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<(Node, Surf)> {
     let r = row(app, id)?;
@@ -950,7 +950,7 @@ pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<(Node, Sur
     }
     let edge = ihn_core::render::live::TILE_PX;
     let node = host.out().insert_html(wrapper, cursor, &format!(
-        r#"<canvas class="pen-tile" data-independent-ink width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
+        r#"<canvas class="pen-tile" data-live-ink width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
     let surf = with_gfx(app, |_, g| g.cmds.bind(node.0));
     let tile = Some((node, surf));
     row_mut(app, id)?.active.as_mut()?.pen_tile = tile;

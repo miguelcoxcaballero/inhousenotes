@@ -13,7 +13,7 @@ const collab = page => cmd(page, 'collab.state');
 // Detaching CDP between strokes resets Chromium's offline emulation and
 // fires a spurious online event. Let each page own its pen until it closes.
 const pens = new WeakMap();
-async function stroke(page, index, points) {
+async function stroke(page, index, points, during) {
   const canvas = page.locator(`canvas.page-canvas[data-page="${index}"]`);
   await canvas.scrollIntoViewIfNeeded();
   if (!pens.has(page)) pens.set(page, await page.context().newCDPSession(page));
@@ -23,7 +23,11 @@ async function stroke(page, index, points) {
   const send = (type, p, buttons) => cdp.send('Input.dispatchMouseEvent', { type, x: at(p)[0], y: at(p)[1], button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
   await send('mousePressed', points[0], 1);
   for (const p of points.slice(1)) await send('mouseMoved', p, 1);
-  await send('mouseReleased', points.at(-1), 0);
+  try {
+    if (during) await during();
+  } finally {
+    await send('mouseReleased', points.at(-1), 0);
+  }
 }
 const line = (x, y) => Array.from({ length: 8 }, (_, i) => [x + i * 14, y + (i % 2) * 7]);
 
@@ -73,12 +77,37 @@ async function reconnectPair(page, context, mock, problems, insideEditor) {
   expect(await page.evaluate(() => navigator.onLine)).toBe(false);
   const firstProbe = insideEditor && mock.inject({ method: 'GET', path: '/drive/v3/about', query: /fields=kind/, abort: true });
 
-  mock.offline = false;
-  await context.setOffline(false);
+  const reconnect = async () => {
+    mock.offline = false;
+    await context.setOffline(false);
+  };
+  if (insideEditor) {
+    await stroke(page, 0, line(200, 320), async () => {
+      await reconnect();
+      await expect.poll(async () => (await cmd(page, 'shell.state')).offline).toBe(false);
+      expect((await cmd(page, 'editor.pen.state')).active).toBe(true);
+      expect((await cmd(page, 'export.upload.state')).creating).toBe(false);
+      expect(mock.drive.file(fresh)).toBeUndefined();
+    });
+    await expect.poll(async () => (await session(page)).live).toBe(2);
+  } else await reconnect();
+  // Compare to the document at lift. A later automatic Timeline entry
+  // can advance its version vector while the upload is still in flight.
+  const atLift = insideEditor && (await session(page)).snapshot;
   await expect.poll(() => mock.drive.file(fresh)?.name, { timeout: insideEditor ? 15_000 : 60_000 }).toBe('Offline notes.pdf');
   expect(mock.drive.file(fresh).appProperties.ihn6).toBe('1');
   if (insideEditor) {
     expect(firstProbe.hits).toBe(1);
+    // Open only the very first PDF, isolated from the original journal.
+    const clone = mock.drive.addFile({ name: mock.drive.file(fresh).name, data: mock.drive.file(fresh).revisions[0].data });
+    const check = await context.newPage();
+    try {
+      await check.goto(`/?drive=${clone.id}&e2e=1`);
+      await check.waitForFunction(() => window.__IHN_TEST_API__);
+      await expect.poll(async () => (await session(check))?.snapshot, { timeout: 15_000 }).toBe(atLift);
+    } finally {
+      await check.close();
+    }
     // The editor must keep
     // ownership of the session through confirmation of this document.
     await expect.poll(async () => (await cmd(page, 'doc.save_state.state')).phase, { timeout: 15_000 }).toBe('saved');

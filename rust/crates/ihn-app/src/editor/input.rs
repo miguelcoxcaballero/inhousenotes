@@ -818,10 +818,10 @@ mod tests {
     }
 
     #[test]
-    fn predicted_pen_points_are_drawn_but_never_stored() {
+    fn legacy_predictions_never_enter_the_preview_or_committed_ink() {
         let mut t = boot();
         t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
-        // A move whose event carries two predicted samples (appended after the path, as host/dom.js does).
+        // A move whose event carries two predicted samples (appended by older hosts after the path).
         let mut bytes = encode(L_MOVE, ptr::MOVE, ptr::PEN, 1, &[(130.0, 70.0, 2.0)], 1, &[]);
         let mut w = Writer::default();
         w.u32(2);
@@ -836,11 +836,10 @@ mod tests {
         }
         bytes.extend_from_slice(&w.buf);
         t.app.event(&mut t.host, kind::POINTER, &bytes);
-        assert_eq!(super::super::pen::predicted(&t.app), [40.0, 25.0, 50.0, 25.0]);
+        assert_eq!(super::super::pen::live_ink(&t.app).unwrap().1, [10.0, 10.0, 30.0, 20.0]);
         t.frame();
-        // The next event without a prediction clears it; the stored stroke has only real samples.
         t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(160.0, 80.0, 5.0)], 1);
-        assert!(super::super::pen::predicted(&t.app).is_empty());
+        assert_eq!(super::super::pen::live_ink(&t.app).unwrap().1, [10.0, 10.0, 60.0, 30.0]);
         t.frame();
         t.send(L_UP, ptr::UP, ptr::PEN, &[(160.0, 80.0, 6.0)], 0);
         assert_eq!(t.live_strokes(), vec![vec![10.0, 10.0, 30.0, 20.0, 60.0, 30.0]]);

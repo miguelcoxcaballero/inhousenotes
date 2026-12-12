@@ -32,6 +32,7 @@ use ihn_sync::SyncRecord;
 
 const T_RETRY: u32 = tag(Mod::ExportUpload, 1);
 const W_MERGE: u32 = tag(Mod::ExportUpload, 2);
+const W_CREATE: u32 = tag(Mod::ExportUpload, 3);
 
 /// Only one Drive revision can be in flight. Each step owns its input
 /// until the next quiet slot, including replies to work started before
@@ -136,7 +137,7 @@ fn record(app: &mut App, host: &mut dyn Host, rec: SyncRecord) {
 // ---- create -------------------------------------------------------------------------------------------------------
 
 /// Starts the first create of the open document when it is due and possible.
-pub fn maybe_create(app: &mut App, host: &mut dyn Host) {
+fn maybe_create(app: &mut App, host: &mut dyn Host, resumed: bool) {
     if app.st.export_upload.create.is_some() || host.now() < app.st.export_upload.retry_at || shell::offline(app) || auth::token(app).is_none() {
         return;
     }
@@ -145,6 +146,13 @@ pub fn maybe_create(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let doc = s.doc_id.clone();
+    // A reconnect can land between pen-down and the local append. Let
+    // the first PDF include that ink. Auth, network and commit signals
+    // may all request this same job while the pen is still down.
+    if !resumed && (app.sched.is_busy() || app.st.editor_viewport.pen_writing) {
+        app.sched.cancel(W_CREATE);
+        if app.sched.defer(W_CREATE, 180.0, true) { return; }
+    }
     app.st.export_upload.create = Some(Create { doc, stage: Stage::Building, vv: VersionVector::default() });
     pdf::start(app, host, Purpose::Create);
     collab::kick(app, host);
@@ -523,19 +531,21 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 host.out().obj_release(io.obj);
             }
         }
-        Event::Timer(T_RETRY) => maybe_create(app, host),
+        Event::Timer(T_RETRY) => maybe_create(app, host, false),
+        Event::Work { id: W_CREATE, stale: false } => maybe_create(app, host, true),
         Event::Work { id: W_MERGE, stale } => {
             if let Some(step) = app.st.export_upload.deferred.take() {
                 if !stale { run_merge(app, host, step); }
             }
         }
         Event::Msg(m) => match m.chan {
-            session::sig::OPENED | session::sig::COMMITTED | shell::sig::AUTH => maybe_create(app, host),
+            session::sig::OPENED | session::sig::COMMITTED | shell::sig::AUTH => maybe_create(app, host, false),
             shell::sig::NETWORK if m.data == b"1" => {
                 app.st.export_upload.retry_at = 0.0;
-                maybe_create(app, host);
+                maybe_create(app, host, false);
             }
             session::sig::CLOSED => {
+                app.sched.cancel(W_CREATE);
                 release_download(app, host);
                 cancel_merge(app, host);
             }
@@ -543,7 +553,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         },
         Event::Life(l) if l.code == crate::abi::life::ONLINE => {
             app.st.export_upload.retry_at = 0.0;
-            maybe_create(app, host);
+            maybe_create(app, host, false);
         }
         _ => {}
     }
