@@ -1,5 +1,5 @@
 //! Thumbnails: the preview a released page keeps, the scroll-preview queue's picture and the Pages panel.
-//! All are CPU canvases (`willReadFrequently`) encoded with `toDataURL`, as 5.18.0.
+//! The reusable ink surface snapshots its pixels for asynchronous JPEG encoding.
 
 use super::cmd::{Cmds, Img, Src, Surf};
 use super::page::{self, Bg, PageView};
@@ -112,11 +112,11 @@ impl ScrollPreview {
         end == run.len()
     }
     /// Encode from the original pixels. Never decode a JPEG to add ink.
-    pub fn encode(&self, c: &mut Cmds, req: u32) {
-        c.to_data_url(self.surf, req, "image/jpeg", 0.65);
+    pub fn encode_retained(&self, c: &mut Cmds, req: u32) {
+        c.async_data_url(self.surf, req, "image/jpeg", 0.65);
     }
     pub fn finish(self, c: &mut Cmds, req: u32) {
-        self.encode(c, req);
+        c.to_data_url(self.surf, req, "image/jpeg", 0.65);
         self.cancel(c);
     }
     /// v5: the `finally` of the task — `canvas.width = 0; canvas.height = 0`.

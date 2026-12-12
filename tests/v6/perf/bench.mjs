@@ -173,8 +173,17 @@ function timePenGaps({ trackPreviews, trackChunks }) {
   }
   // Attribute a timer to a preview only if it actually draws ink on
   // a detached 1:4 A4 canvas. Do not wrap live or full-page drawing.
-  let previewDraws = 0;
+  let previewDraws = 0, encodeTime = 0, encodes = 0;
   if (trackPreviews) {
+    for (const name of ['toDataURL', 'toBlob']) {
+      const original = HTMLCanvasElement.prototype[name];
+      HTMLCanvasElement.prototype[name] = function (...args) {
+        if (this.width !== 199 || this.height !== 281) return original.apply(this, args);
+        const start = performance.now();
+        try { return original.apply(this, args); }
+        finally { encodes++; encodeTime += performance.now() - start; }
+      };
+    }
     const get = HTMLCanvasElement.prototype.getContext;
     const wrapped = new WeakSet();
     HTMLCanvasElement.prototype.getContext = function (...args) {
@@ -208,10 +217,10 @@ function timePenGaps({ trackPreviews, trackChunks }) {
         active[delay] = (active[delay] || 0) + 1;
       }
       if (!up) return fn.apply(this, values);
-      const before = previewDraws, writes = chunks;
+      const before = previewDraws, writes = chunks, oldEncodes = encodes, oldTime = encodeTime;
       const start = performance.now();
       try { return fn.apply(this, values); }
-      finally { timers.push({ index, at: start - up, ms: performance.now() - start, draws: previewDraws - before, checkpoints: chunks - writes }); }
+      finally { timers.push({ index, at: start - up, ms: performance.now() - start, draws: previewDraws - before, checkpoints: chunks - writes, encodes: encodes - oldEncodes, encodeTime: encodeTime - oldTime }); }
     }, ms, ...args);
   };
 }
@@ -484,7 +493,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
             });
           }
           if (process.env.BENCH_PREVIEW_WORK) {
-            const work = timers.filter(t => t.draws > 0);
+            const work = timers.filter(t => t.draws > 0 || t.encodes > 0);
+            out.pen.previewTimers = timers.filter(t => t.encodes > 0 || t.ms > 15);
             out.pen.previewWork = { callbacks: work.length, peak: max(work),
               between: work.filter(t => t.index < count).length,
               after: work.filter(t => t.index === count).length,

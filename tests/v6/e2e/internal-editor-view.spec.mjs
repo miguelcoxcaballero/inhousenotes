@@ -301,23 +301,13 @@ test('scroll previews retain ink from both ends of a dense draw list', async ({ 
   await page.setViewportSize({ width: 1280, height: 1600 });
   await seedSession(context, mock);
   await seedContainer(page, mock, { fixture: 'dense-fixture' });
-  await page.addInitScript(() => {
-    window.scrollJpegs = [];
-    const encode = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
-      const url = encode.apply(this, arguments);
-      if (type === 'image/jpeg' && quality === 0.65 && this.width === 199 && this.height === 281) {
-        window.scrollJpegs.push(url);
-      }
-      return url;
-    };
-  });
   await open(page, '/?drive=v6-doc&e2e=1');
   await opened(page, 'v6-doc');
   await expect.poll(async () => (await state(page)).rows.slice(0, 2).filter(r => r.preview).length, { timeout: 10000 }).toBe(2);
   const hits = await page.evaluate(async () => {
     let count = 0;
-    for (const url of window.scrollJpegs) {
+    for (const i of [0, 1]) {
+      const url = window.__IHN_TEST_API__.cmd('editor.pages.preview', i);
       const image = new Image();
       image.src = url;
       await image.decode();
@@ -341,13 +331,30 @@ test('handwriting extends one scroll thumbnail, undo rebuilds the exact ink', as
   await seedContainer(page, mock, { fixture: 'dense-fixture' });
   await page.addInitScript(() => {
     window.previews = [];
-    const encode = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
-      const url = encode.apply(this, arguments);
-      if (type === 'image/jpeg' && quality === 0.65 && this.width === 199 && this.height === 281) {
-        window.previews.push({ canvas: this, url });
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function(done, type, quality) {
+      if (type !== 'image/jpeg' || quality !== 0.65 || this.width !== 199 || this.height !== 281) {
+        return encode.apply(this, arguments);
       }
-      return url;
+      const entry = { canvas: this, url: this.toDataURL(type, quality) };
+      window.previews.push(entry);
+      const hold = window.holdNext;
+      window.holdNext = false;
+      return encode.call(this, blob => {
+        if (!hold) return done(blob);
+        // Keep a real JPEG in flight until the next generation is visible.
+        window.finishOlder = () => new Promise(resolve => {
+          const read = FileReader.prototype.readAsDataURL;
+          FileReader.prototype.readAsDataURL = function(file) {
+            if (file === blob) {
+              FileReader.prototype.readAsDataURL = read;
+              this.addEventListener('loadend', () => setTimeout(resolve, 0), { once: true });
+            }
+            return read.apply(this, arguments);
+          };
+          done(blob);
+        });
+      }, type, quality);
     };
   });
   await open(page, '/?drive=v6-doc&e2e=1');
@@ -364,11 +371,21 @@ test('handwriting extends one scroll thumbnail, undo rebuilds the exact ink', as
     await expect.poll(() => page.evaluate(() => window.previews.length)).toBe(n + 1);
     return n;
   };
+  const cached = () => cmd(page, 'editor.pages.preview', 0);
+  const initial = await cached();
+  await page.evaluate(() => { window.holdNext = true; });
   const first = await mark(300);
+  await page.waitForFunction(() => window.finishOlder !== undefined);
+  expect(await cached()).toBe(initial);
   const second = await mark(380);
+  const expected = await page.evaluate(i => window.previews[i].url, second);
+  await expect.poll(cached).toBe(expected);
+  await page.evaluate(() => window.finishOlder());
+  expect(await cached()).toBe(expected);
   await cdp.detach();
   await page.click('#btn-undo');
   await expect.poll(() => page.evaluate(() => window.previews.length)).toBe(second + 2);
+  await expect.poll(cached).toBe(await page.evaluate(i => window.previews[i].url, first));
   expect(await page.evaluate(([i, j]) => {
     const { canvas, url } = window.previews[i], added = window.previews[j], undo = window.previews[j + 1];
     return { reused: added.canvas === canvas, changed: added.url !== url, restored: undo.url === url,

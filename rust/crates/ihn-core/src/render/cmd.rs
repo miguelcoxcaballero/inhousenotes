@@ -102,6 +102,9 @@ pub mod op {
     pub const FILL_PATH: u8 = 55;
     /// `closePath()`.
     pub const CLOSE_PATH: u8 = 56;
+    /// Same arguments and response as TO_DATA_URL. The pixel snapshot
+    /// starts now, but the result may arrive after another canvas edit.
+    pub const ASYNC_DATA_URL: u8 = 57;
 }
 
 /// `lineCap` values by index.
@@ -357,6 +360,7 @@ impl Cmds {
 
     // ------------------------------------------------------------------------------------ async results
     pub fn to_data_url(&mut self, s: Surf, req: u32, mime: &str, quality: f64) { self.encode(op::TO_DATA_URL, s, req, mime, quality) }
+    pub fn async_data_url(&mut self, s: Surf, req: u32, mime: &str, quality: f64) { self.encode(op::ASYNC_DATA_URL, s, req, mime, quality) }
     pub fn to_blob(&mut self, s: Surf, req: u32, mime: &str, quality: f64) { self.encode(op::TO_BLOB, s, req, mime, quality) }
     fn encode(&mut self, op: u8, s: Surf, req: u32, mime: &str, quality: f64) {
         self.o(op);

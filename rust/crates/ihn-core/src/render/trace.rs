@@ -218,9 +218,9 @@ impl Host {
                 self.push(self.cur, "[\"fill(path)\"]".into());
             }
             op::PATH_DROP => drop(self.paths.remove(&u(r))),
-            op::TO_DATA_URL | op::TO_BLOB => {
+            op::TO_DATA_URL | op::TO_BLOB | op::ASYNC_DATA_URL => {
                 let (id, req, mime) = (u(r), u(r), r.str().unwrap().to_string());
-                self.push(id, format!("[\"{}\",\"{mime}\",{}]", if code == op::TO_BLOB { "toBlob" } else { "toDataURL" }, num(r.f64().unwrap())));
+                self.push(id, format!("[\"{}\",\"{mime}\",{}]", if code == op::TO_DATA_URL { "toDataURL" } else { "toBlob" }, num(r.f64().unwrap())));
                 self.encodes.push((req, id, mime));
             }
             op::IMAGE_URL | op::IMAGE_BLOB => {

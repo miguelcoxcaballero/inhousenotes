@@ -186,7 +186,7 @@ fn or(value: f64, fallback: f64) -> f64 {
 pub fn test_cmd(name: &str, _args: &str) -> Option<String> {
     match name {
         // The batch record op and the last command byte: enough for a host self-test to notice another ABI.
-        "abi" => Some(format!("{{\"batch\":{},\"last\":{}}}", cmd::REC_BATCH, cmd::op::CLOSE_PATH)),
+        "abi" => Some(format!("{{\"batch\":{},\"last\":{}}}", cmd::REC_BATCH, cmd::op::ASYNC_DATA_URL)),
         _ => None,
     }
 }

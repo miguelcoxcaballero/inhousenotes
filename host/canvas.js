@@ -14,7 +14,7 @@ export const OP = {
   ARC: 27, ROUND_RECT: 28, RECT: 29, CLIP: 30, STROKE: 31, FILL: 32, CLEAR_RECT: 33, FILL_RECT: 34, STROKE_RECT: 35,
   DRAW_IMAGE: 36, PATH_BEGIN: 37, PATH_END: 38, STROKE_PATH: 39, PATH_DROP: 40, FILTER: 41, SHADOW_COLOR: 42,
   SHADOW_BLUR: 43, RADIAL_FILL: 44, TO_DATA_URL: 45, TO_BLOB: 46, IMAGE_URL: 47, IMAGE_BLOB: 48, IMAGE_DROP: 49,
-  FONT: 50, TEXT_ALIGN: 51, TEXT_BASELINE: 52, FILL_TEXT: 53, READ_PIXELS: 54, FILL_PATH: 55, CLOSE_PATH: 56
+  FONT: 50, TEXT_ALIGN: 51, TEXT_BASELINE: 52, FILL_TEXT: 53, READ_PIXELS: 54, FILL_PATH: 55, CLOSE_PATH: 56, ASYNC_DATA_URL: 57
 };
 
 export default function install(host) {
@@ -64,6 +64,22 @@ export default function install(host) {
     if (surface) surfs.set(id, host.resetCanvas(handle));
   }
 
+  // Take a snapshot before returning to Rust. The canvas can then be
+  // reused, even if encoding this revision finishes after a later edit.
+  function previewURL(canvas, req, type, quality) {
+    const finish = url => host.io(req, url ? 0 : 1, 0, url ? encoder.encode(url) : null);
+    try {
+      canvas.toBlob(blob => {
+        if (!blob) return finish(null);
+        try {
+          const reader = new FileReader();
+          reader.onloadend = () => finish(reader.result);
+          reader.readAsDataURL(blob);
+        } catch { finish(null); }
+      }, type, quality);
+    } catch { finish(null); }
+  }
+
   function batch(reader) {
     const dv = host.view();
     let p = reader.p;
@@ -74,7 +90,8 @@ export default function install(host) {
     const str = () => { const n = u32(); const text = decoder.decode(host.u8(p, n)); p += n; return text; };
     let target = ctx || lost();
     while (p < end) {
-      switch (dv.getUint8(p++)) {
+      const op = dv.getUint8(p++);
+      switch (op) {
         case OP.CREATE: {
           const id = u32();
           if (u8() === 0) surfs.set(id, host.offscreen ? new OffscreenCanvas(1, 1) : document.createElement('canvas'));
@@ -153,12 +170,17 @@ export default function install(host) {
           target.fillStyle = gradient;
           break;
         }
+        case OP.ASYNC_DATA_URL:
         case OP.TO_DATA_URL: {
           const canvas = surfs.get(u32()), req = u32(), type = str(), quality = f();
           let url = null;
           if (canvas?.toDataURL && !encoded.has(canvas)) {
             encoded.set(canvas, true);
             canvas.addEventListener('contextlost', () => encoded.set(canvas, false), { once: true });
+          }
+          if (op === OP.ASYNC_DATA_URL && encoded.get(canvas) && canvas.toBlob && typeof FileReader === 'function') {
+            previewURL(canvas, req, type, quality);
+            break;
           }
           try { if (encoded.get(canvas)) url = canvas.toDataURL(type, quality); } catch (_) { /* tainted or lost */ }
           host.io(req, url ? 0 : 1, 0, url ? encoder.encode(url) : null);

@@ -401,7 +401,7 @@ fn host_table_matches() {
     theirs.sort();
     ours.sort();
     assert_eq!(ours, theirs);
-    assert_eq!(ours.len(), 56);
+    assert_eq!(ours.len(), 57);
     for (name, list) in [("CAPS", &super::cmd::CAPS), ("JOINS", &super::cmd::JOINS), ("COMPOSITES", &super::cmd::COMPOSITES)] {
         let text = js.split(&format!("const {name} = [")).nth(1).unwrap().split(']').next().unwrap();
         assert_eq!(text.split(", ").map(|v| v.trim_matches('\'')).collect::<Vec<_>>(), list.to_vec());

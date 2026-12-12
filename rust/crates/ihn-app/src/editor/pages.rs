@@ -1436,9 +1436,8 @@ fn schedule_previews(app: &mut App, host: &mut dyn Host, ms: f64) {
     app.sched.timer(host.out(), T_PREVIEW, ms);
 }
 
-/// v5: `processScrollPagePreview()`: one page at a time; waits while the viewport is interacting. A page whose
-/// images are decoded is drawn and encoded in the task that picks it, as 5.18.0 does (its only yields are an image
-/// decode and a stroke slice past 3 ms): no frame can run between the start of a preview and its result.
+/// Draw one page at a time. The active sheet keeps its pixels for the next
+/// append while the browser encodes an immutable snapshot in the background.
 fn preview_step(app: &mut App, host: &mut dyn Host) {
     app.st.editor_pages.preview_armed = false;
     if viewport::interacting(app, host.now()) {
@@ -1450,7 +1449,8 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
         let Some(at) = st.previews.iter().enumerate().min_by_key(|(_, p)| p.1).map(|(i, _)| i) else { return };
         let (id, _) = st.previews.remove(at);
         let Some(r) = row(app, id) else { return schedule_previews(app, host, 16.0) };
-        if r.preview.is_some() && !r.preview_dirty {
+        if (r.preview.is_some() && !r.preview_dirty)
+            || app.st.editor_pages.preview_reqs.iter().any(|&(_, page, gen)| page == id && gen == r.gen) {
             return schedule_previews(app, host, 16.0);
         }
         // A pending activation does not replace the page model in v6.
@@ -1513,7 +1513,7 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
         app.st.editor_pages.preview_reqs.push((req, id, job.gen));
         if app.st.editor_pages.active_page == id {
             drop_ink_preview(app);
-            with_gfx(app, |_, g| job.sp.encode(&mut g.cmds, req));
+            with_gfx(app, |_, g| job.sp.encode_retained(&mut g.cmds, req));
             app.st.editor_pages.ink_preview = Some(job);
         } else {
             with_gfx(app, |_, g| job.sp.finish(&mut g.cmds, req));
@@ -1569,9 +1569,12 @@ fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
     }
     // Page previews (release) and scroll previews.
     if let Some(at) = app.st.editor_pages.preview_reqs.iter().position(|p| p.0 == io.req) {
-        let (_, id, gen) = app.st.editor_pages.preview_reqs.remove(at);
+        let (_, id, gen) = app.st.editor_pages.preview_reqs.swap_remove(at);
         let now = host.time();
         let Some(r) = row_mut(app, id) else { return 0 };
+        // An older JPEG (or an error encoding it) must never replace a
+        // newer result or invalidate its reusable surface.
+        if r.gen != gen { return 0; }
         if !ok || text.is_empty() {
             r.preview_failed_at = now;
             if app.st.editor_pages.ink_preview.as_ref().is_some_and(|j| j.page == id) {
@@ -1581,7 +1584,7 @@ fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
             return 0;
         }
         r.preview = Some(text.into());
-        r.preview_dirty = r.gen != gen;
+        r.preview_dirty = false;
         let show = r.active.as_ref().is_none_or(|a| !a.drawn);
         if show {
             apply_preview(app, host, id);
@@ -1774,6 +1777,10 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
                 .collect();
             Some(format!("{{\"rows\":[{}],\"staged\":{}}}", rows.join(","), app.st.editor_pages.staged.is_some()))
         }
+        "preview" => {
+            let i = _args.parse::<usize>().ok()?;
+            Some(crate::testapi::json_str(app.st.editor_pages.rows.get(i)?.preview.as_deref().unwrap_or("")))
+        }
         "add" => {
             add_page(app, host, false);
             Some("{}".into())
@@ -1840,6 +1847,26 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_preview_and_late_error_leave_newer_ink_untouched() {
+        let (mut app, mut host, _) = crate::store::fake::boot();
+        let id = Id(7);
+        let mut row = make_row(&mut app, &mut host, id, 0, false);
+        row.gen = 3;
+        row.preview = Some(Rc::from("new"));
+        app.st.editor_pages.rows.push(row);
+        for (gen, status, data) in [(2, 0, b"old".as_slice()), (1, -1, b"".as_slice())] {
+            let req = app.req(Mod::EditorPages);
+            app.st.editor_pages.preview_reqs.push((req, id, gen));
+            io(&mut app, &mut host, &abi::Io { req, status, obj: 0, data });
+            assert!(app.st.editor_pages.preview_reqs.is_empty());
+            let current = &app.st.editor_pages.rows[0];
+            assert_eq!(current.preview.as_deref(), Some("new"));
+            assert!(!current.preview_dirty);
+            assert_eq!(current.preview_failed_at, f64::NEG_INFINITY);
+        }
+    }
 
     #[test]
     fn word_gaps_keep_the_cached_preview_and_one_refresh_follows_the_last_stroke() {
