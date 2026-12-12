@@ -102,11 +102,15 @@ fn tip(c: &mut Cmds, live: &Live, cursor: &mut Cursor, s: &StrokeRef, predicted:
     if let Some(b) = cursor.bounds {
         c.clear_rect(b.x, b.y, b.w, b.h);
     }
+    cursor.bounds = draw_tip(c, live, s, predicted);
+    Some(cursor.bounds.is_some())
+}
+
+fn draw_tip(c: &mut Cmds, live: &Live, s: &StrokeRef, predicted: &[f64]) -> Option<Bounds> {
     let (last, from) = (s.len() - 1, live.curve.unwrap_or(0));
     let ahead = if pen::fills(s) { predicted } else { &[] };
     if from >= last && ahead.is_empty() {
-        cursor.bounds = None;
-        return Some(false);
+        return None;
     }
     let chain = &s.xy[2 * from.saturating_sub(1)..];
     let offset = (from > 0) as usize;
@@ -133,8 +137,49 @@ fn tip(c: &mut Cmds, live: &Live, cursor: &mut Cursor, s: &StrokeRef, predicted:
         c.stroke();
     }
     let reach = if pen::fills(s) { js_max(4.0, s.width * ink::max_factor() + 2.0) } else { js_max(4.0, s.width + 2.0) };
-    cursor.bounds = Some(padded(extent(ahead, extent(chain, EMPTY)), reach, false));
-    Some(true)
+    Some(padded(extent(ahead, extent(chain, EMPTY)), reach, false))
+}
+
+/// A small transparent surface at the exact pixel density of the visible
+/// page. Keep the actual canvas unchanged until the pen leaves this region
+/// or lifts. Only real samples can advance the committed curve.
+pub const TILE_PX: u32 = 384;
+const TILE_POINTS: usize = 48;
+
+pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
+                   origin: Option<(f64, f64)>, s: &StrokeRef, predicted: &[f64]) -> Option<(f64, f64)> {
+    let edge = TILE_PX as f64;
+    let last = s.len().checked_sub(1)?;
+    let (x, y) = s.pt(last);
+    let centre = || (crate::jsmath::round(page.sx * x - edge * 0.5), crate::jsmath::round(page.sy * y - edge * 0.5));
+    let mut at = origin.unwrap_or_else(centre);
+    let pad = (s.width * ink::max_factor() + 4.0) * page.sx.max(page.sy) + 8.0;
+    let fits = |at: (f64, f64), from: usize| {
+        let [l, t, r, b] = extent(&s.xy[2 * from..], EMPTY);
+        l * page.sx >= at.0 + pad && r * page.sx <= at.0 + edge - pad
+            && t * page.sy >= at.1 + pad && b * page.sy <= at.1 + edge - pad
+    };
+    let from = live.curve.unwrap_or(0);
+    if last - from >= TILE_POINTS || !fits(at, from) {
+        page.begin(c);
+        pen::tail(c, s, &mut live.curve, false);
+        at = centre();
+        // Large jumps and very wide brushes need the full-page tip. The
+        // caller continues from the same curve without duplicating ink.
+        if !fits(at, live.curve.unwrap_or(0)) { return None; }
+    }
+    c.ctx(tile, false);
+    c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    c.clear_rect(0.0, 0.0, edge, edge);
+    c.set_transform(page.sx, 0.0, 0.0, page.sy, -at.0, -at.1);
+    if last == 0 {
+        pen::dot(c, s);
+    } else {
+        let mut preview = *live;
+        pen::tail(c, s, &mut preview.curve, false);
+        draw_tip(c, &preview, s, predicted);
+    }
+    Some(at)
 }
 
 /// v5: `drawLiveHighlighterAppend(pageIndex, stroke, previewCanvas, metrics)` (app-v5.js:4576).

@@ -164,3 +164,52 @@ test('a bundled raw pen update preserves the bend before pointermove', async ({ 
   expect(await inkHeight(page, 280, 390, 410)).toBe(0);
   expect(problems).toEqual([]);
 });
+
+test('live pressure ink stays under the pen across tile boundaries and commits on lift', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const box = await canvas.boundingBox();
+  const base = (await session(page)).live;
+  const cdp = await context.newCDPSession(page);
+  const event = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
+    y: box.y + 340 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
+    clickCount: 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.5 + 0.35 * Math.sin(x / 6) });
+  const tile = page.locator('.page-wrapper[data-page="0"] canvas.pen-tile');
+  const livePixel = x => tile.evaluate((el, x) => {
+    const page = el.parentElement.querySelector('.page-canvas').getBoundingClientRect();
+    const rect = el.getBoundingClientRect();
+    const px = (page.left + x * page.width / 794 - rect.left) * el.width / rect.width;
+    const py = (page.top + 340 * page.height / 1123 - rect.top) * el.height / rect.height;
+    return el.getContext('2d').getImageData(px, py, 1, 1).data[3];
+  }, x);
+  await event('mousePressed', 120);
+  await expect(tile).toBeVisible();
+  expect(await livePixel(120)).toBeGreaterThan(128);
+  for (let x = 124; x <= 172; x += 4) await event('mouseMoved', x);
+  await expect.poll(() => livePixel(156)).toBeGreaterThan(128);
+  expect(await inkHeight(page, 156, 335, 345)).toBe(0);
+  for (let x = 176; x <= 260; x += 4) await event('mouseMoved', x);
+  await expect.poll(() => livePixel(252)).toBeGreaterThan(128);
+  expect(await inkHeight(page, 156, 335, 345)).toBeGreaterThan(0);
+  // A single event longer than the small preview falls back to the full cursor.
+  await event('mouseMoved', 540);
+  await expect(tile).toBeHidden();
+  await event('mouseReleased', 548);
+  await expect.poll(async () => (await session(page)).live).toBe(base + 1);
+  for (const x of [128, 156, 196, 212, 252, 310, 470, 540]) {
+    expect(await inkHeight(page, x, 335, 345)).toBeGreaterThan(0);
+  }
+  await event('mousePressed', 580);
+  await expect(tile).toBeVisible();
+  await event('mouseReleased', 580);
+  await expect(tile).toBeHidden();
+  expect(await inkHeight(page, 580, 335, 345)).toBeGreaterThan(0);
+  await expect.poll(async () => (await session(page)).live).toBe(base + 2);
+  expect(problems).toEqual([]);
+});

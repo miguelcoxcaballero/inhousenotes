@@ -841,6 +841,11 @@ impl Relay {
             }
             return;
         }
+        // Sealing a journal tail gathers and encodes batches. A pen lift
+        // pumps us again. Never delay a background handoff or a departure.
+        if cx.contact && cx.visible && cx.leaving_since.is_none() && !self.want_left && cx.flush != Flush::Keepalive {
+            return;
+        }
         if !self.may_write(cx) {
             if cx.flush == Flush::Keepalive && !cx.leader {
                 cx.flush = Flush::None;

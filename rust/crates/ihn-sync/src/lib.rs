@@ -871,6 +871,22 @@ impl Sync {
         }
     }
 
+    /// Point packets have no replica, persistence or scheduling effects.
+    /// Keep the already armed timer. A full pump on every display frame
+    /// would run the journal, Drive and export paths and re-arm the timer.
+    /// Never overtake a pending edit, contact transition or control packet.
+    pub fn preview_points(&mut self, now: f64, packets: &[LivePreview]) -> Option<Vec<SyncEffect>> {
+        if self.core.closed || !self.core.contact || !self.queued.is_empty() || !self.core.effects.is_empty()
+            || packets.is_empty() || !packets.iter().all(|p| matches!(p, LivePreview::Points { .. })) {
+            return None;
+        }
+        self.at(now);
+        for packet in packets {
+            self.each(|p, cx| p.live(cx, packet));
+        }
+        Some(std::mem::take(&mut self.core.effects))
+    }
+
     /// Everything that is due after the inputs of this call were dispatched.
     fn pump(&mut self, r: &mut dyn Replica) -> Vec<SyncEffect> {
         if self.core.closed {

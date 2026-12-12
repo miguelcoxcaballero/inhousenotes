@@ -63,6 +63,7 @@ pub struct Active {
     pub surf: Surf,
     pub lasso_surf: Surf,
     pub cursor_surf: Surf,
+    pub pen_tile: Option<(Node, Surf)>,
     pub remote_surf: Surf,
     /// Backing size of the page canvas and its `dataset.renderScale`.
     pub px: (u32, u32),
@@ -840,6 +841,7 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
         surf,
         lasso_surf,
         cursor_surf,
+        pen_tile: None,
         remote_surf,
         px,
         target_px: px,
@@ -858,15 +860,30 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
     // painted() clears the preview only after the new pixels are on screen.
 }
 
+/// Allocate on first pen use only. Reuse across strokes until the page is released.
+pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<(Node, Surf)> {
+    let r = row(app, id)?;
+    let a = r.active.as_ref()?;
+    if let Some(tile) = a.pen_tile { return Some(tile); }
+    let edge = ihn_core::render::live::TILE_PX;
+    let node = host.out().insert_html(r.wrapper, a.cursor, &format!(
+        r#"<canvas class="pen-tile" width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
+    let surf = with_gfx(app, |_, g| g.cmds.bind(node.0));
+    let tile = Some((node, surf));
+    row_mut(app, id)?.active.as_mut()?.pen_tile = tile;
+    tile
+}
+
 fn drop_active(app: &mut App, host: &mut dyn Host, a: Active) {
     with_gfx(app, |_, g| {
+        if let Some((_, surf)) = a.pen_tile { g.cmds.drop_surf(surf); }
         for s in [a.surf, a.lasso_surf, a.cursor_surf, a.remote_surf] {
             g.cmds.drop_surf(s);
         }
     });
     flush(app, host);
     let out = host.out();
-    for n in [a.canvas, a.lasso, a.cursor, a.remote, a.selection_box] {
+    for n in [a.canvas, a.lasso, a.cursor, a.remote, a.selection_box].into_iter().chain(a.pen_tile.map(|t| t.0)) {
         out.remove(n);
         out.release(n);
     }

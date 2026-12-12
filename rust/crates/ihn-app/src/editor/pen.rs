@@ -1,9 +1,9 @@
 //! Editor: Pen and highlighter tools.
 //!
-//! A contact appends samples to pre-reserved buffers (no allocation per pointer event); once per animation frame
-//! the finished spline segments go to the page bitmap and the newest one to the cursor overlay (5.18.0
-//! `updateLiveStroke`; the highlighter draws on the cursor overlay only). At lift the rest is committed to the
-//! bitmap, a highlighter is simplified, and the stroke becomes one batch (`session::edit`) and one undo step.
+//! A contact appends samples to pre-reserved buffers. Each frame paints uncommitted pen segments
+//! and the predicted tip on a small, page-aligned surface. A full region commits only stable ink.
+//! Wide jumps and highlighters use the full cursor. At lift the remaining real samples are committed
+//! to the page and the stroke becomes one batch (`session::edit`) and one undo step.
 //! While a live sink is attached (`collab`, W4.5) the contact is also described as `LivePreview` packets.
 
 use super::input::{self, Tool as InputTool, ToolHandler};
@@ -36,6 +36,8 @@ pub struct State {
     min_d2: f64,
     live: Live,
     bounds: Option<Bounds>,
+    tile: Option<(f64, f64)>,
+    full_page: bool,
     frame_armed: bool,
     /// Live preview packets for remote viewers (only while a sink is attached).
     sink: bool,
@@ -62,6 +64,8 @@ impl Default for State {
             min_d2: 0.0,
             live: Live::default(),
             bounds: None,
+            tile: None,
+            full_page: false,
             frame_armed: false,
             sink: false,
             out: Vec::new(),
@@ -119,9 +123,25 @@ fn stroke<'a>(tool: Tool, color: &'a Color, width: f64, xy: &'a [f64], p: &'a [f
 fn paint(app: &mut App, host: &mut dyn Host) {
     let page = app.st.editor_pen.page;
     if let Some((target, mut cursor)) = surfaces(app, page) {
+        let tile = if app.st.editor_pen.full_page { None } else { pages::pen_tile(app, host, page) };
         let ink = pages::with_gfx(app, |app, g| {
             let st = &mut app.st.editor_pen;
             let s = stroke(st.tool, &st.color, st.width, &st.xy, &st.p);
+            if let Some((node, surf)) = tile {
+                if let Some(at) = live::update_tile(&mut g.cmds, &mut st.live, target, surf, st.tile, &s, &st.pred) {
+                    if st.tile != Some(at) {
+                        let out = host.out();
+                        let (sx, sy) = (target.sx, target.sy);
+                        out.style(node, "transform", Some(&format!("translate3d({}px,{}px,0) scale({},{})", at.0 / sx, at.1 / sy, 1.0 / sx, 1.0 / sy)));
+                        if st.tile.is_none() { out.style(node, "visibility", Some("visible")); }
+                        st.tile = Some(at);
+                    }
+                    return None;
+                }
+                st.full_page = true;
+                st.tile = None;
+                host.out().style(node, "visibility", Some("hidden"));
+            }
             let ink = live::update(&mut g.cmds, &mut st.live, target, &mut cursor, &s, &st.pred);
             st.bounds = cursor.bounds;
             ink
@@ -143,6 +163,12 @@ fn paint(app: &mut App, host: &mut dyn Host) {
 
 /// v5: `clearEraserPreview(pageIndex)` (how the live tip is removed at lift).
 fn clear_cursor(app: &mut App, host: &mut dyn Host, page: Id) {
+    if app.st.editor_pen.tile.take().is_some() {
+        if let Some((node, _)) = pages::active(app, page).and_then(|a| a.pen_tile) {
+            host.out().style(node, "visibility", Some("hidden"));
+        }
+        return;
+    }
     if let Some((_, mut cursor)) = surfaces(app, page) {
         pages::with_gfx(app, |_, g| live::clear_cursor(&mut g.cmds, &mut cursor));
         pages::flush(app, host);
@@ -174,6 +200,8 @@ impl ToolHandler for Pen {
         let min = if tool == Tool::Highlighter { js_max(0.6, width * 0.12) } else { 0.001 };
         st.min_d2 = min * min;
         st.live = Live::default();
+        st.full_page = tool != Tool::Pen;
+        st.tile = None;
         st.bounds = None;
         st.sent = 0;
         st.live_seq += 1;
@@ -248,6 +276,7 @@ impl ToolHandler for Pen {
                 app.st.editor_pen.out.push(LivePreview::Cancel { live: live_id });
             }
             clear_cursor(app, host, page);
+            crate::collab::wake(app, host);
             return;
         }
         if let Some((target, _)) = surfaces(app, page) {

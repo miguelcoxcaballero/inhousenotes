@@ -10,6 +10,8 @@
 //             heap MB (JS heap after GC) and wasm MB after the open settles
 //   pen       on `dense-page` (2400 strokes × 100 points on page 0): listener ms per pointermove, CPU ms per
 //             move, rAF ms per frame p95, frame interval p95
+//             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
+//             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
 //   erase / lasso  the same for the eraser and a lasso loop + release on the dense page
 //   scroll / zoom / pinch  wheel, ctrl+wheel and two-finger pinch: frame interval p95/max, CPU ms per step
 //   export    Export PDF of dense-20 → download event
@@ -63,9 +65,22 @@ function instrument() {
   EventTarget.prototype.removeEventListener = function (type, fn, options) { return remove.call(this, type, fn && TYPES.has(type) ? (wrapped.get(fn) || fn) : fn, options); };
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = cb => raf(t => { const s = performance.now(); try { cb(t); } finally { B.frames.set(t, (B.frames.get(t) || 0) + performance.now() - s); } });
-  const tick = t => { if (B.last) B.intervals.push(t - B.last); B.last = t; raf(tick); };
+  let contact = false;
+  B.contactIntervals = [];
+  add.call(window, 'pointerdown', e => { if (e.pointerType === 'pen') contact = true; }, true);
+  for (const type of ['pointerup', 'pointercancel']) {
+    add.call(window, type, e => { if (e.pointerType === 'pen') contact = false; }, true);
+  }
+  const tick = t => {
+    if (B.last) {
+      B.intervals.push(t - B.last);
+      if (contact) B.contactIntervals.push(t - B.last);
+    }
+    B.last = t;
+    raf(tick);
+  };
   raf(tick);
-  B.reset = () => { B.events = []; B.frames = new Map(); B.intervals = []; B.last = 0; };
+  B.reset = () => { B.contactIntervals = []; B.events = []; B.frames = new Map(); B.intervals = []; B.last = 0; };
 }
 
 // BENCH_CALLS=1: canvas 2D calls per canvas (class, data-page, backing size) during the repaint window.
@@ -158,7 +173,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
   }
   async function openEditor(s, { edit = true } = {}) {
     const t0 = Date.now();
-    await s.page.goto(`${server.url}/?drive=${s.file.id}&e2e=1`);
+    await s.page.goto(`${server.url}/?drive=${s.file.id}${process.env.BENCH_PRODUCTION ? '' : '&e2e=1'}`);
     const first = await poll(s.page, () => { const c = document.querySelector('canvas.page-canvas'); return c && c.offsetParent && c.width > 0 ? performance.now() : 0; }, 120_000);
     const wall = Date.now() - t0;
     if (edit) {
@@ -184,7 +199,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       cpuPerStep: r2((m1.TaskDuration - m0.TaskDuration) * 1000 / steps), scriptPerStep: r2((m1.ScriptDuration - m0.ScriptDuration) * 1000 / steps),
       rafP95: r2(pct(data.frames, 0.95)), rafMax: r2(Math.max(0, ...data.frames)), frameP95: r2(pct(data.intervals, 0.95)), frameMax: r2(Math.max(0, ...data.intervals)), janky: data.intervals.filter(x => x > 34).length, secs: (Date.now() - t0) / 1000 };
   }
-  const mouse = async (s, type, x, y, buttons) => (await s.attach(), s.cdp).send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1, pointerType: 'pen' });
+  const mouse = async (s, type, x, y, buttons) => (await s.attach(), s.cdp).send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1, pointerType: 'pen',
+    ...(process.env.BENCH_PRESSURE ? { force: buttons ? 0.5 + 0.3 * Math.sin(x / 8) : 0 } : {}) });
   async function strokes(s, r, count, points, { dx = 2.2, dy = 12 } = {}) {
     for (let n = 0; n < count; n++) {
       const sx = r.x + r.w * (0.1 + (n % 6) * 0.13), sy = r.y + r.h * (0.15 + (Math.floor(n / 6) % 8) * 0.09);
@@ -269,7 +285,23 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         mark('pen');
         await s.page.locator('[data-tool="pen"]').first().click();
         await sleep(300);
+        if (process.env.BENCH_PEN_OFFLINE) {
+          await s.context.setOffline(true);
+          await sleep(500);
+        }
+        if (process.env.BENCH_CALLS) await s.page.evaluate(() => { __cc.by.clear(); __cc.on = true; });
+        const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
         out.pen = await phase(s, 'pointermove', 12 * 30, () => strokes(s, r, 12, 30));
+        if (trace) out.pen.trace = await trace();
+        if (process.env.BENCH_PRESSURE) {
+          const times = await s.page.evaluate(() => __bench.contactIntervals);
+          out.pen.contact = { frames: times.length, p95: r2(pct(times, 0.95)), max: r2(Math.max(...times)),
+            over25: times.filter(t => t > 25).length };
+        }
+        if (process.env.BENCH_CALLS) out.pen.calls = await s.page.evaluate(() => {
+          __cc.on = false;
+          return [...__cc.by].filter(([key]) => / (fill|stroke|clearRect)$/.test(key));
+        });
         log(`pen ${JSON.stringify(out.pen)}`);
         await settle(s);
       }

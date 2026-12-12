@@ -778,3 +778,30 @@ fn shared_pdf_after_short_edits() {
     eprintln!("Both clients confirm the latest PDF in ms: {samples:?}");
     assert!(p95(samples) < 12_000.0);
 }
+
+#[test]
+fn ink_frames_skip_the_drive_pump_and_resume_the_pending_save_on_lift() {
+    let (mut sim, doc, d) = world(247, &[ANN], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 6000.0);
+    sim.edit(a);
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(true)));
+    let start = sim.now - T0;
+    let timer = sim.sync(a).timer;
+    for i in 0..120 {
+        let now = sim.now + i as f64 * 8.0;
+        let packets = [LivePreview::Points { live: 3, from: i, xy: vec![i as f64, 21.0], p: Some(vec![0.4]) }];
+        let effects = sim.sync(a).preview_points(now, &packets).expect("direct ink");
+        assert!(matches!(effects.as_slice(), [SyncEffect::Send { to: Dest::Tabs, .. }]));
+        assert_eq!(sim.sync(a).timer, timer);
+    }
+    assert!(sim.sync(a).preview_points(start, &[LivePreview::Cancel { live: 3 }]).is_none());
+    go(&mut sim, 5000.0);
+    assert_eq!(sim.drive.count(a, "props", start, f64::MAX), 0);
+    assert_eq!(sim.drive.count(a, "put", start, f64::MAX), 0);
+    assert_ne!(sim.sync(a).status().unsealed_local, 0);
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+    assert!(until(&mut sim, 10_000.0, |s| s.sync(a).status().unsealed_local == 0 &&
+        s.devs[a].stored.export_vv().is_some_and(|vv| vv.covers(&s.devs[a].replica.doc.vv))));
+}

@@ -650,6 +650,17 @@ pub fn wake(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let now = host.now();
+    if busy && !contact {
+        if let Some(run) = app.st.collab.run.as_mut() {
+            if let Some(effects) = run.sync.preview_points(now, &packets) {
+                let gen = run.gen;
+                for ev in apply(app, host, gen, effects) {
+                    io(app, host, ev);
+                }
+                return;
+            }
+        }
+    }
     drive(app, host, |s, r| {
         // The packets are queued first: any pump below sends them before the batch they precede (`InkEnd`).
         let begun = packets.iter().any(|p| matches!(p, LivePreview::Begin { .. }));

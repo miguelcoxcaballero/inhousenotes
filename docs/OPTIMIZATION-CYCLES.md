@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.57
+## Measurements through 6.2.58
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -48,5 +48,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First uncached directory with 32 PDFs, 390 × 824, Chromium at 4× CPU slowdown, simulated Drive with 100 ms delay | Click to first document title in the DOM was 846 / 920 / 837 ms on 6.2.56 after the zoom, then 251 / 291 / 203 ms on 6.2.57 during the zoom. | Three runs per build of `tests/v6/perf/folder-cold.mjs <overlay> 4`. The paused timeline test received zero requests before the change. It now receives one pair, fills the grid in batches and rejects late responses after Back. This measures card insertion, not display refresh or thumbnail decode. |
 | An external rename moves the second folder to first place during a refresh | Previous Rust list reconciliation panicked at insertion index 2 with length 1. The updated implementation indexes old cards by ID and anchors inserts at the next unconsumed card. | `02-home` checks that the unchanged card retains its DOM node and the moved card opens. The same path handles PDFs, recent files, insertions and removals. |
 | Pinch investigation at 4× CPU slowdown | A trial cap of 6,000 points per raster task lowered the median worst interval from 350 to 300 ms but increased median release-to-sharp from 731 to 784 ms and CPU per step from 19.61 to 21.56 ms. Discarded. | Three alternating pairs on the 6.2.56 workload. `BENCH_TRACE=1` now covers pinch. Listener statistics use pointer moves because the editor receives those events for both contacts. |
+| Pressure pen, dense page with 2,400 strokes, shipping wasm and mock Drive at 4× Chromium CPU slowdown | Three alternating runs per version, 360 moves each. Intervals above 25 ms during contact went from 42 / 12 / 21 to 7 / 5 / 0. Median CPU per move fell from 18.12 to 11.19 ms. Worst contact interval per run was 333 / 150 / 200 ms before and 217 / 67 / 17 ms after. | `BENCH_PRODUCTION=1 BENCH_PRESSURE=1`, pen scene, 6.2.57 vs 6.2.58. These measure animation callbacks and total CPU including gaps, not input-to-display latency. Outliers still need work. |
+| Live strokes and pending Drive work | 120 preview updates delivered without resetting the sync timer. No new journal seal during a five-second contact. The journal and PDF both finish after release. | Rust simulation plus browser checks for the live tip, region boundaries, large jumps, a tap and committed pixels. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
