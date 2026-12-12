@@ -272,10 +272,12 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
   }
   const mouse = async (s, type, x, y, buttons) => (await s.attach(), s.cdp).send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1, pointerType: 'pen',
     ...(process.env.BENCH_PRESSURE ? { force: buttons ? 0.5 + 0.3 * Math.sin(x / 8) : 0 } : {}) });
-  async function strokes(s, r, count, points, { dx = 2.2, dy = 12, pause = 60 } = {}) {
+  async function strokes(s, r, count, points, { dx = 2.2, dy = 12, pause = 60, pressTimes } = {}) {
     for (let n = 0; n < count; n++) {
       const sx = r.x + r.w * (0.1 + (n % 6) * 0.13), sy = r.y + r.h * (0.15 + (Math.floor(n / 6) % 8) * 0.09);
+      const start = pressTimes && performance.now();
       await mouse(s, 'mousePressed', sx, sy, 1);
+      if (pressTimes) pressTimes.push(r2(performance.now() - start));
       for (let k = 1; k <= points; k++) await mouse(s, 'mouseMoved', sx + k * dx, sy + Math.sin(k / 3) * dy, 1);
       await mouse(s, 'mouseReleased', sx + points * dx, sy, 0);
       await sleep(pause);
@@ -381,7 +383,11 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
         if (process.env.BENCH_STALLS) await s.page.evaluate(() => { if (self.__stalls) self.__stalls.length = 0; });
         const pause = Number(process.env.BENCH_PEN_GAP_MS || 60);
-        out.pen = await phase(s, 'pointermove', 12 * 30, () => strokes(s, r, 12, 30, { pause }));
+        // BENCH_PEN_COUNT=5 BENCH_PEN_GAP_MS=2600 exercises a new contact just as autosave starts.
+        // CDP round trip includes browser scheduling and IPC. It does not measure screen latency.
+        const count = Number(process.env.BENCH_PEN_COUNT || 12);
+        const pressTimes = process.env.BENCH_PEN_GAP_MS ? [] : null;
+        out.pen = await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
         if (trace) out.pen.trace = await trace();
         if (process.env.BENCH_INK_MESSAGES) out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);
         if (process.env.BENCH_PRESSURE) {
@@ -397,12 +403,12 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           if (process.env.BENCH_PREVIEW_WORK) {
             const work = timers.filter(t => t.draws > 0);
             out.pen.previewWork = { callbacks: work.length, peak: max(work),
-              between: work.filter(t => t.index < 12).length,
-              after: work.filter(t => t.index === 12).length,
+              between: work.filter(t => t.index < count).length,
+              after: work.filter(t => t.index === count).length,
               draws: work.reduce((n, t) => n + t.draws, 0), total: r2(work.reduce((n, t) => n + t.ms, 0)) };
           }
-          out.pen.gaps = { pause, between: max(timers.filter(t => t.index < 12)),
-            after: max(timers.filter(t => t.index === 12 && t.at <= 1100)) };
+          out.pen.gaps = { pause, pressTimes, between: max(timers.filter(t => t.index < count)),
+            after: max(timers.filter(t => t.index === count && t.at <= 1100)) };
         }
         if (process.env.BENCH_STALLS) out.pen.stalls = await s.page.evaluate(() =>
           self.__stalls?.sort((a, b) => b.duration - a.duration).slice(0, 5) ?? null);

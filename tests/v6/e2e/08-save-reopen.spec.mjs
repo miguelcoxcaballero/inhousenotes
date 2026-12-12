@@ -298,38 +298,74 @@ test('two solo edits autosave the PDF and strokes while the editor stays open', 
   await expect(page.locator('#editor-view')).toBeVisible();
 });
 
-test('pen contact retires an obsolete automatic PDF even if its reply is already in transit', async ({ browser, mock, problems }) => {
-  addScene(mock, 'inline-images');
-  const id = sceneId('inline-images');
-  const A = await device(browser, mock, { init: () => {
-    // Let the real worker finish, then delay just the first result until the next stroke.
-    window.Worker = class extends Worker {
-      constructor(...args) {
-        super(...args);
-        this.addEventListener('message', event => {
-          const b = event.data?.bytes;
-          if (b?.[0] !== 1 || b[1] !== 4 || window.latePdf) return;
-          event.stopImmediatePropagation();
-          window.latePdf = () => this.dispatchEvent(new MessageEvent('message', { data: event.data }));
-        });
-      }
-    };
-  } });
-  const page = A.page;
-  await openDoc(page, id);
-  const initial = (await session(page)).live;
-  await stroke(page, line(120, 240));
-  await page.waitForFunction(() => !!window.latePdf, null, { timeout: 20_000 });
-  await stroke(page, line(130, 380));
-  expect((await cmd(page, 'export.pdf.state')).busy).toBe(false);
-  await page.evaluate(() => window.latePdf());
-  expect((await cmd(page, 'export.pdf.state')).log).toEqual([]);
-  await expect.poll(() => uploads(mock, id).length, { timeout: 25_000 }).toBe(1);
-  await expect.poll(async () => (await container(mock.drive.content(id))).inked[0]).toBe(true);
-  const B = await device(browser, mock);
-  await openDoc(B.page, id, { edit: false });
-  expect((await session(B.page)).live).toBe(initial + 2);
-  expect((await session(B.page)).snapshot).toBe((await session(page)).snapshot);
-  expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
-  await Promise.all([A.context.close(), B.context.close()]);
+for (const [stage, op, scene] of [['assembly', 4, 'inline-images'], ['paper', 10, 'template']]) {
+  test(`pen contact retires an obsolete automatic PDF even if its ${stage} reply is already in transit`, async ({ browser, mock, problems }) => {
+    addScene(mock, scene);
+    const id = sceneId(scene);
+    const A = await device(browser, mock);
+    await A.page.addInitScript(op => {
+      // Let the real worker finish, then delay just the first result until the next stroke.
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', event => {
+            const b = event.data?.bytes;
+            if (b?.[0] !== 1 || b[1] !== op || window.latePdf) return;
+            event.stopImmediatePropagation();
+            window.latePdf = () => this.dispatchEvent(new MessageEvent('message', { data: event.data }));
+          });
+        }
+      };
+    }, op);
+    const page = A.page;
+    await openDoc(page, id);
+    const initial = (await session(page)).live;
+    await stroke(page, line(120, 240));
+    await page.waitForFunction(() => !!window.latePdf, null, { timeout: 20_000 });
+    await stroke(page, line(130, 380));
+    expect((await cmd(page, 'export.pdf.state')).busy).toBe(false);
+    await page.evaluate(() => window.latePdf());
+    expect((await cmd(page, 'export.pdf.state')).log).toEqual([]);
+    await expect.poll(() => uploads(mock, id).length, { timeout: 25_000 }).toBe(1);
+    await expect.poll(async () => (await container(mock.drive.content(id))).inked[0]).toBe(true);
+    const B = await device(browser, mock);
+    await openDoc(B.page, id, { edit: false });
+    expect((await session(B.page)).live).toBe(initial + 2);
+    expect((await session(B.page)).snapshot).toBe((await session(page)).snapshot);
+    expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
+    await Promise.all([A.context.close(), B.context.close()]);
+  });
+}
+
+test('PDF paper is encoded off the pen thread, with the same JPEG on worker failure', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const images = [];
+  for (const fallback of [false, true]) {
+    const { page, context } = await device(browser, mock, { init: () => {
+      const encode = HTMLCanvasElement.prototype.toBlob;
+      window.paperEncodes = 0;
+      HTMLCanvasElement.prototype.toBlob = function(cb, type, quality) {
+        if (type === 'image/jpeg' && quality === 0.85 && this.width === 1985 && this.height === 2808) window.paperEncodes++;
+        return encode.apply(this, arguments);
+      };
+    } });
+    try {
+      if (fallback) await context.route('**/host/export-worker.js*', async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, body: (await response.text()) + '\nOffscreenCanvas.prototype.convertToBlob = async () => { throw Error("unavailable"); };' });
+      });
+      await openDoc(page, id);
+      await writeAndLeave(page, mock, id, [line(102, fallback ? 360 : 220)]);
+      const { PDFDocument, PDFName } = pdfLib;
+      const pdf = await PDFDocument.load(vm.runInContext('Uint8Array', realm).from(mock.drive.content(id)));
+      const objects = pdf.getPage(0).node.Resources().lookup(PDFName.of('XObject'));
+      const image = objects.keys().map(k => objects.lookup(k)).find(o => o.dict.get(PDFName.of('Filter'))?.toString() === '/DCTDecode');
+      expect(image.dict.get(PDFName.of('Width')).asNumber()).toBe(1985);
+      expect(image.dict.get(PDFName.of('Height')).asNumber()).toBe(2808);
+      images.push(Buffer.from(image.getContents()));
+      expect(await page.evaluate(() => window.paperEncodes)).toBe(fallback ? 1 : 0);
+    } finally { await context.close(); }
+  }
+  expect(images[0].equals(images[1])).toBe(true);
 });

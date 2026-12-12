@@ -50,7 +50,7 @@ export default function install(host) {
       switch (dv.getUint8(p++)) {
         case OP.CREATE: {
           const id = u32();
-          if (u8() === 0) surfs.set(id, document.createElement('canvas'));
+          if (u8() === 0) surfs.set(id, host.offscreen ? new OffscreenCanvas(1, 1) : document.createElement('canvas'));
           else {
             const w = u32(), h = u32();
             if (typeof OffscreenCanvas === 'function') surfs.set(id, new OffscreenCanvas(w, h));
@@ -65,6 +65,7 @@ export default function install(host) {
         case OP.CTX: {
           const id = u32(), canvas = surfs.get(id), cpu = u8();
           ctx = canvas ? (cpu ? canvas.getContext('2d', { willReadFrequently: true }) : canvas.getContext('2d')) : null;
+          if (host.offscreen && !ctx) throw new Error('No worker canvas context');
           if (ctx) ctxs.set(id, ctx);
           target = ctx || lost();
           break;

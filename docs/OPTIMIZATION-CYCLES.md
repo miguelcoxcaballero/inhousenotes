@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.69
+## Measurements through 6.2.70
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -67,5 +67,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Scroll preview drawing commands in Rust | Median time over seven native release runs went from 5.89 to 0.73 ms for 2,400 strokes and 105.49 to 2.72 ms for 9,600. Every command byte matched the previous loop at 41, 800, 2,400 and 9,600 strokes. | `ihn-core/examples/scroll-preview.rs` times command generation only. Cached previews now use committed ink so a temporary remote erase stays on the live canvas. Previously one of two dense pages could lose its preview during activation. Both JPEGs passed pixel checks near the first and last lines in three repeat runs. |
 | 12 pressure strokes separated by 420 ms, 6.2.67 → 6.2.68 | Median total callback time drawing previews fell from 866.1 to 490.8 ms, median peak from 56.4 to 17.5 ms. Contact intervals over 25 ms went from 42/1,112 to 21/1,084, with a regression in one pair. Worst interval 200 → 150 ms. | Three alternating pairs in production Chromium with 4× slowdown, dense page, `BENCH_PREVIEW_WORK=1 BENCH_PEN_GAP_MS=420`. Counts entire callbacks drawing on 199 × 281 preview canvases. New version completed more preview draws per run. It still regenerated the thumbnail between words. |
 | Handwriting with 420 ms pauses on 6.2.68 and 6.2.69 | Preview callbacks between letters were 103, 94 and 98 before and zero in all three candidate runs. Median total callback time drawing previews fell from 485.7 to 55.3 ms. Median longest timer between strokes fell from 18.9 to 2.6 ms. Intervals above 25 ms during contact went from 16/1,083 to 8/1,091, worst 183.3 → 50 ms. | Three alternating pairs in production Chromium with 4× slowdown on 2,400 strokes. Same 12 pressure strokes as the previous cycle. The final preview still drew 2,437 times per run after lift. Rust tests verify one refresh after 640 ms quiet, immediate scroll requests and cleanup across sessions. This delay applies only to routine thumbnail refresh after writing. |
+| Pen contact during PDF autosave, 6.2.69 → 6.2.70 | Median worst timer between strokes 155.8 → 71.3 ms. Median slowest press round trip 102.46 → 33.99 ms. Median peak frame interval during contact 166.7 → 116.6 ms, with a remaining 149.9 ms outlier. | Three alternating pairs in Chromium at 4× CPU slowdown, 2,400 existing strokes, production wasm and simulated Drive. Run bench.mjs --only pen with BENCH_PEN_COUNT=5 BENCH_PEN_GAP_MS=2600 BENCH_PRESSURE=1 BENCH_STALLS=1 BENCH_PRODUCTION=1. The press timing includes CDP scheduling and IPC. |
+| Standard PDF paper, first save | Main-thread 1,985 × 2,808 JPEG encodes 1 → 0. Forcing worker JPEG rejection produced identical bytes via the compatibility path. | Chromium, 08-save-reopen. Worker reuses the Rust drawing commands, keeps compressed paper only and leaves SVG templates in the editor. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

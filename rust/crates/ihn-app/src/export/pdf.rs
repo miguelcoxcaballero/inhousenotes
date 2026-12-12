@@ -1,6 +1,6 @@
 //! Export job planning and the export-worker export role (ARCHITECTURE §8.2, §4.5). Owned by W5.4.
 //!
-//! [`start`] builds the PDF of the open document: the template backgrounds are encoded here (JPEG 0.85 of 5.18.0's
+//! [`start`] builds the PDF of the open document: the worker encodes bullet paper, the editor encodes SVG backgrounds (JPEG 0.85 of 5.18.0's
 //! template canvas at the export scale), every blob the PDF needs is posted to the export worker, then the snapshot
 //! and the page plan. The worker's instance of this module ([`worker`]) turns the plan into one ink content stream per
 //! page (`render::pdfink`) and `host/export-worker.js` assembles the file with pdf-lib: source pages copied unchanged,
@@ -26,7 +26,8 @@ use ihn_core::doc::Doc;
 use ihn_core::id::{Hash, Id};
 use ihn_core::jsmath;
 use ihn_core::op::{Background, Body, Template};
-use ihn_core::render::cmd::{Img, Surf};
+use ihn_core::render::cmd::{Cmds, Img, Surf};
+use ihn_core::render::template::Templates;
 use ihn_core::render::{pdfink, PageItems};
 use ihn_core::snapshot::{self, EncodedSnapshot};
 use ihn_core::stamp::VersionVector;
@@ -50,6 +51,10 @@ mod op {
     pub const META: u8 = 7;
     /// main → worker JS: retire an obsolete automatic build, including any queued blobs.
     pub const CANCEL: u8 = 8;
+    /// main → worker: [key, width, height] as u32s. Render and keep the JPEG with this job.
+    pub const PAPER: u8 = 9;
+    /// worker → main: [u8 ok][u32 key]. Failure requests the same drawing on the document canvas.
+    pub const PAPER_DONE: u8 = 10;
 }
 
 /// 5.18.0 `buildPdfBlobWithPdfLib`: a page of `w × h` px is a PDF page of `0.75 w × 0.75 h` pt.
@@ -98,8 +103,8 @@ struct Job {
     vv: VersionVector,
     /// Template JPEGs being encoded: `(request, key, template canvas)`.
     tpl_wait: Vec<(u32, u32, Surf)>,
-    /// Blob handles this job made (template JPEGs), released at the end.
-    owned: Vec<u32>,
+    /// Worker encodes in flight: (key, width, height), retained for the compatibility path.
+    paper_wait: Vec<(u32, u32, u32)>,
     /// The `BUILD` payload, posted once every template JPEG is in the worker.
     build: Vec<u8>,
 }
@@ -164,9 +169,6 @@ pub fn reconcile_desk(app: &mut App, host: &mut dyn Host, wanted: Option<u32>) {
     let stale = |p| matches!(p, Purpose::Desk(job) if Some(job) != wanted);
     st.queue.retain(|p| !stale(*p));
     let Some(j) = st.job.take_if(|j| stale(j.purpose)) else { return };
-    for blob in j.owned {
-        host.out().obj_release(blob);
-    }
     let mut w = Writer::default();
     header(&mut w, op::CANCEL, j.id);
     post(app, host, 0, &w.buf);
@@ -292,7 +294,7 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
     snapshot::encode_into(doc, &mut plan);
     let st = &mut app.st.export_pdf;
     st.next = job_id;
-    st.job = Some(Job { id: job_id, purpose, doc: doc_id, vv, tpl_wait: Vec::new(), owned: Vec::new(), build: plan.buf });
+    st.job = Some(Job { id: job_id, purpose, doc: doc_id, vv, tpl_wait: Vec::new(), paper_wait: Vec::new(), build: plan.buf });
     for (key, blob) in blobs {
         send_blob(app, host, job_id, key, blob);
     }
@@ -307,26 +309,38 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
     for (_, blob) in stale {
         host.out().obj_release(blob);
     }
-    let mut wait = Vec::new();
     for (kind, tw, th, key) in keys.templates {
-        let req = app.req(Mod::ExportPdf);
-        let surf = pages::with_gfx(app, |_, g| {
-            g.tpl.draw(&mut g.cmds, None, tw, th, kind);
-            g.tpl.cached(kind, tw, th)
-        });
-        let Some(surf) = surf else { continue };
-        if let Some(&(_, blob)) = app.st.export_pdf.tpl_jpegs.iter().find(|e| e.0 == surf) {
-            send_blob(app, host, job_id, key, blob);
-            continue;
+        if kind == Template::Default {
+            let mut w = Writer::default();
+            header(&mut w, op::PAPER, job_id);
+            w.u32(key);
+            w.u32(tw);
+            w.u32(th);
+            app.st.export_pdf.job.as_mut().unwrap().paper_wait.push((key, tw, th));
+            post(app, host, 0, &w.buf);
+        } else {
+            editor_template(app, host, kind, key, tw, th);
         }
-        pages::with_gfx(app, |_, g| g.cmds.to_blob(surf, req, "image/jpeg", TEMPLATE_JPEG_QUALITY));
-        wait.push((req, key, surf));
-    }
-    pages::flush(app, host);
-    if let Some(j) = app.st.export_pdf.job.as_mut() {
-        j.tpl_wait = wait;
     }
     maybe_build(app, host);
+}
+
+// SVGs use the editor's decoded images. Also used if OffscreenCanvas or worker JPEG encoding is unavailable.
+fn editor_template(app: &mut App, host: &mut dyn Host, kind: Template, key: u32, tw: u32, th: u32) {
+    let surf = pages::with_gfx(app, |_, g| {
+        g.tpl.draw(&mut g.cmds, None, tw, th, kind);
+        g.tpl.cached(kind, tw, th)
+    });
+    let Some(surf) = surf else { return };
+    let Some(job) = app.st.export_pdf.job.as_ref() else { return };
+    if let Some(&(_, blob)) = app.st.export_pdf.tpl_jpegs.iter().find(|e| e.0 == surf) {
+        send_blob(app, host, job.id, key, blob);
+        return;
+    }
+    let req = app.req(Mod::ExportPdf);
+    app.st.export_pdf.job.as_mut().unwrap().tpl_wait.push((req, key, surf));
+    pages::with_gfx(app, |_, g| g.cmds.to_blob(surf, req, "image/jpeg", TEMPLATE_JPEG_QUALITY));
+    pages::flush(app, host);
 }
 
 fn send_blob(app: &mut App, host: &mut dyn Host, job: u32, key: u32, blob: u32) {
@@ -337,7 +351,7 @@ fn send_blob(app: &mut App, host: &mut dyn Host, job: u32, key: u32, blob: u32) 
 }
 
 fn maybe_build(app: &mut App, host: &mut dyn Host) {
-    let Some(j) = app.st.export_pdf.job.as_mut().filter(|j| j.tpl_wait.is_empty() && !j.build.is_empty()) else { return };
+    let Some(j) = app.st.export_pdf.job.as_mut().filter(|j| j.paper_wait.is_empty() && j.tpl_wait.is_empty() && !j.build.is_empty()) else { return };
     let bytes = std::mem::take(&mut j.build);
     post(app, host, 0, &bytes);
 }
@@ -380,11 +394,18 @@ fn worker_msg(app: &mut App, host: &mut dyn Host, obj: u32, data: &[u8]) -> bool
     let mut r = Reader::new(data);
     let (Some(worker_role::EXPORT), Some(o), Some(job)) = (r.u8(), r.u8(), r.u32()) else { return false };
     match o {
+        op::PAPER_DONE => {
+            let Some(j) = app.st.export_pdf.job.as_mut().filter(|j| j.id == job) else { return true };
+            let (Some(ok), Some(key)) = (r.u8(), r.u32()) else { return true };
+            let Some(i) = j.paper_wait.iter().position(|t| t.0 == key) else { return true };
+            let (_, tw, th) = j.paper_wait.swap_remove(i);
+            if ok != 1 {
+                editor_template(app, host, Template::Default, key, tw, th);
+            }
+            maybe_build(app, host);
+        }
         op::BUILT => {
             let Some(j) = app.st.export_pdf.job.take_if(|j| j.id == job) else { return true };
-            for blob in &j.owned {
-                host.out().obj_release(*blob);
-            }
             let ok = r.u8() == Some(1);
             let (out, error) = if ok { (Some((r.buf.to_vec(), j.vv)), String::new()) } else { (None, String::from_utf8_lossy(r.buf).into_owned()) };
             let _ = j.doc;
@@ -399,9 +420,6 @@ fn worker_msg(app: &mut App, host: &mut dyn Host, obj: u32, data: &[u8]) -> bool
 /// The worker died: the running build fails (the desk retries with backoff).
 fn worker_failed(app: &mut App, host: &mut dyn Host) {
     if let Some(j) = app.st.export_pdf.job.take() {
-        for blob in &j.owned {
-            host.out().obj_release(*blob);
-        }
         finish(app, host, j.purpose, None, "worker".into());
     }
     if let Some(rb) = app.st.export_pdf.rebuild.take() {
@@ -428,6 +446,15 @@ pub fn worker(host: &mut dyn Host, msg: &[u8]) {
                 (fx::WORKER_POST, w.buf)
             }
         },
+        op::PAPER => {
+            let (Some(key), Some(w), Some(h)) = (r.u32(), r.u32(), r.u32()) else { return };
+            let mut cmds = Cmds::new();
+            let surf = Templates::new(0, 0).bullet(&mut cmds, w, h);
+            cmds.to_blob(surf, key, "image/jpeg", TEMPLATE_JPEG_QUALITY);
+            let mut batch = Writer::default();
+            batch.bytes(&cmds.take());
+            (fx::WORKER_LOCAL, batch.buf)
+        }
         op::META => {
             r.u8();
             let mut w = Writer::default();

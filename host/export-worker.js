@@ -9,7 +9,7 @@
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const ROLE_IMPORT = 0, OP_STRIP = 2, WORKER = 8;
-const ROLE_EXPORT = 1, OP_BLOB = 1, OP_BUILT = 4, OP_REBUILD = 5, OP_REBUILT = 6, OP_META = 7, OP_CANCEL = 8;
+const ROLE_EXPORT = 1, OP_BLOB = 1, OP_BUILT = 4, OP_REBUILD = 5, OP_REBUILT = 6, OP_META = 7, OP_CANCEL = 8, OP_PAPER = 9, OP_PAPER_DONE = 10;
 let retiredPdf = 0; // build IDs increase across sessions in the same window
 const jobs = new Map(); // export job → Map(key → Blob)
 let ex = null, memory = null, version = '', ready = null, local = null;
@@ -126,6 +126,50 @@ function answer(op, job, ok, tail) {
   out[0] = ROLE_EXPORT; out[1] = op; v.setUint32(2, job, true); out[6] = ok ? 1 : 0;
   if (tail) out.set(tail, 7);
   return out;
+}
+
+// Keep only compressed paper between saves. A job with several page sizes draws one at a
+// time so high-quality export never needs a full-size canvas per size simultaneously.
+const paperJpegs = new Map();
+let paperQueue = Promise.resolve();
+async function encodePaper(bytes, job) {
+  const { default: install } = await import(`./canvas.js?v=${version}`);
+  if (job <= retiredPdf) return null;
+  call(ex.ihn_worker, bytes);
+  const batch = local;
+  local = null;
+  if (!batch) return null;
+  const dv = new DataView(batch.buffer, batch.byteOffset, batch.byteLength);
+  return new Promise(resolve => {
+    const host = {
+      offscreen: true, view: () => dv, u8: (p, n) => batch.subarray(p, p + n),
+      hold: blob => blob, io: (_, status, blob) => resolve(status === 0 ? blob : null)
+    };
+    install(host)[2 << 8 | 1]({ p: 4 });
+  });
+}
+
+async function paper(bytes) {
+  const r = reader(bytes, 2), job = r.u32(), key = r.u32(), size = `${r.u32()}x${r.u32()}`;
+  if (job <= retiredPdf) return;
+  let blob = paperJpegs.get(size);
+  if (!blob && typeof OffscreenCanvas === 'function') {
+    try {
+      const result = await encodePaper(bytes, job);
+      if (result?.size && result.type === 'image/jpeg') {
+        if (paperJpegs.size >= 6) paperJpegs.delete(paperJpegs.keys().next().value);
+        paperJpegs.set(size, result);
+        blob = result;
+      }
+    } catch { /* use the editor canvas on browsers without worker 2D or JPEG support */ }
+  }
+  if (job <= retiredPdf) return;
+  if (blob) {
+    if (!jobs.has(job)) jobs.set(job, new Map());
+    jobs.get(job).set(key, blob);
+  }
+  const msg = answer(OP_PAPER_DONE, job, !!blob, bytes.subarray(6, 10));
+  self.postMessage({ bytes: msg }, [msg.buffer]);
 }
 
 const isPng = b => b.length > 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
@@ -268,6 +312,10 @@ self.onmessage = event => {
       retiredPdf = reader(bytes, 2).u32();
       jobs.delete(retiredPdf);
       return;
+    }
+    if (bytes[0] === ROLE_EXPORT && bytes[1] === OP_PAPER) {
+      paperQueue = paperQueue.then(() => paper(bytes));
+      return paperQueue;
     }
     if (bytes[0] === ROLE_EXPORT && bytes[1] === OP_BLOB) {
       const job = new DataView(bytes.buffer, bytes.byteOffset).getUint32(2, true), key = new DataView(bytes.buffer, bytes.byteOffset).getUint32(6, true);

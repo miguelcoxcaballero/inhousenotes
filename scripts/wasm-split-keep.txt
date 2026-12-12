@@ -509,6 +509,7 @@ _ZN8ihn_core5jsfmt3numE
 _ZN8ihn_core5jsfmt5fixedE
 _ZN8ihn_core5jsfmt8push_numE
 _ZN8ihn_core6jsmath3powE
+_ZN8ihn_core6render8template9Templates3newE
 _ZN8ihn_core7catalog10parse_time28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN8ihn_core7catalog10parse_timeE
 _ZN8ihn_core7catalog12sort_entriesE
