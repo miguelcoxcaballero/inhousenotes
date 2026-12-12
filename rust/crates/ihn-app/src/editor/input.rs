@@ -333,6 +333,11 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     let Some((w, ht)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return 0 };
     let rect = host.rect(canvas);
     let c = Contact { pointer_id: p.pointer_id, ptype: p.ptype, tool, page, canvas, rect, sx: w / rect.w.max(1.0), sy: ht / rect.h.max(1.0), last_t: p.raw.t };
+    // Raw input is useful only during ink contact. Keeping this listener
+    // registered while panning or hovering asks Chromium for every sample.
+    if p.ptype == ptr::PEN && matches!(tool, Tool::Pen | Tool::Highlighter) {
+        host.out().listen(Ui::CANVAS_CONTAINER, "pointerrawupdate", L_RAW, 0);
+    }
     host.out().pointer_capture(canvas, p.pointer_id, true);
     app.st.editor_input.contact = Some(c);
     app.sched.set_busy(Mod::EditorInput, true);
@@ -397,6 +402,9 @@ fn finish(app: &mut App, host: &mut dyn Host, pointer_id: i32) {
     st.contact = None;
     app.sched.set_busy(Mod::EditorInput, false);
     arm_idle(app, host, PEN_IDLE_MS);
+    if c.ptype == ptr::PEN && matches!(c.tool, Tool::Pen | Tool::Highlighter) {
+        host.out().unlisten(L_RAW);
+    }
     host.out().pointer_capture(c.canvas, pointer_id, false);
     // The handler still sees the contact through its own state; `contact()` is already `None`.
     if let Some(h) = handler(c.tool) {
@@ -487,7 +495,7 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     }
     let out = host.out();
     out.listen(Ui::CANVAS_CONTAINER, "pointerdown", L_DOWN, 0);
-    for (e, id) in [("pointermove", L_MOVE), ("pointerrawupdate", L_RAW), ("pointerup", L_UP), ("pointercancel", L_CANCEL), ("lostpointercapture", L_LOST)] {
+    for (e, id) in [("pointermove", L_MOVE), ("pointerup", L_UP), ("pointercancel", L_CANCEL), ("lostpointercapture", L_LOST)] {
         out.listen(Ui::CANVAS_CONTAINER, e, id, 0);
     }
     // v5: app-v5.js:1943 — a release that did not pass through the canvas.

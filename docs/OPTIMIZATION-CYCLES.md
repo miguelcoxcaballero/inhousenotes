@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.61
+## Measurements through 6.2.62
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -55,5 +55,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Local journal vs automatic history | All three local transactions committed across 300 ms pauses before a single history capture. A delayed SHA-256 callback cannot cover a newer edit or duplicate a pagehide capture. | Repeated each case three times. Large automatic history assets use Web Crypto. A forced flush can finish even if the callback never arrives. |
 | Long pressure strokes, native Rust command generation, 6.2.60 vs 6.2.61 | Median total time for 512 samples was 10.41 → 1.81 ms, 2,048 samples 150.83 → 6.63 ms, 8,192 samples 2,386.26 → 25.19 ms. At 64 samples the short run varied, with a median of 0.41 → 0.45 ms. | Three alternating runs of `pen-contact` compiled with Rust 1.90 and opt-level s while Chromium tests ran. The four traces together matched byte for byte (10,287,875 bytes). These are CPU measurements for building drawing commands, excluding display and sync. |
 | Single continuous pressure stroke with 4,097 samples on a dense page at 4× Chromium CPU slowdown | Median P95 animation callback time fell from 12.2 to 3.0 ms. Median P95 interval fell from 33.3 to 16.8 ms. The longest interval in each new run was 183.3 / 33.4 / 83.4 ms. | Three alternating runs per revision with `BENCH_PRODUCTION=1` and `--only longpen`. Separate live bitmap checks require 4,097 points during contact, then verify the tip after lift and ink from the next stroke. |
+| Matching raw and move events during handwriting on 6.2.62 | A 100-move trace previously entered Rust 202 times including down and up. Each matching pair now enters once. Separate tests check a bend with a repeated endpoint and a move without raw input. | Three alternating 4× Chromium runs with 12 pressure strokes. Median listener time fell from 220 to 191 ms and median pointermove P95 from 0.8 to 0.6 ms. Frame P95 stayed at 16.8 ms. Contact intervals over 25 ms totaled 12 → 13 and the worst rose from 117 to 200 ms. Fewer input callbacks did not eliminate stalls. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

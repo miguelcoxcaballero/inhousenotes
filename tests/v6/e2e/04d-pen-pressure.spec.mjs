@@ -248,3 +248,62 @@ test('one continuous pressure stroke keeps all 4097 samples and resets for the n
   expect(await inkHeight(page, 240, 415, 435)).toBeGreaterThan(0);
   expect(problems).toEqual([]);
 });
+
+test('each matching raw and move sample enters the editor once without dropping move-only ink', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const cdp = await context.newCDPSession(page);
+  const box = await canvas.boundingBox();
+  await canvas.evaluate(el => {
+    window.probes = [];
+    for (const kind of ['pointerrawupdate', 'pointermove']) el.addEventListener(kind, e => {
+      const row = s => [s.timeStamp, s.clientX, s.clientY, s.buttons, s.pressure];
+      window.probes.push([kind, row(e), e.getCoalescedEvents().map(row)]);
+    });
+  });
+  const point = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
+    y: box.y + 345 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
+    clickCount: 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.6 });
+  const before = await cmd(page, 'editor.input.state');
+  await point('mousePressed', 100);
+  for (let x = 102; x <= 300; x += 2) await point('mouseMoved', x);
+  await point('mouseReleased', 300);
+  const after = await cmd(page, 'editor.input.state');
+  const probes = await page.evaluate(() => window.probes);
+  // Check pairs actually delivered by the browser. A driver without raw
+  // events must still work, but would not exercise the optimization here.
+  const pairs = probes.filter(([kind, sample, group], i) => kind === 'pointermove' && group.length <= 1
+    && probes[i - 1]?.[0] === 'pointerrawupdate' && JSON.stringify(sample) === JSON.stringify(probes[i - 1][1]));
+  expect(pairs.length).toBeGreaterThan(50);
+  expect(after.events - before.events).toBe(2 + probes.length - pairs.length);
+  expect(await inkHeight(page, 180, 335, 355)).toBeGreaterThan(0);
+  // A move with a new intermediate point must survive even if the device
+  // reports the same endpoint, pressure and timestamp as the raw update.
+  await canvas.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const t = performance.now();
+    const event = (type, x, y) => {
+      const e = new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'pen', isPrimary: true,
+        clientX: rect.x + x * rect.width / 794, clientY: rect.y + y * rect.height / 1123,
+        buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6 });
+      Object.defineProperty(e, 'timeStamp', { value: t });
+      return e;
+    };
+    el.dispatchEvent(event('pointerdown', 320, 420));
+    el.dispatchEvent(event('pointerrawupdate', 350, 420));
+    const move = event('pointermove', 350, 420);
+    Object.defineProperty(move, 'getCoalescedEvents', { value: () => [event('pointermove', 350, 380), move] });
+    el.dispatchEvent(move);
+    el.dispatchEvent(event('pointermove', 390, 420));
+    el.dispatchEvent(event('pointerup', 390, 420));
+  });
+  expect(await inkHeight(page, 350, 375, 405)).toBeGreaterThan(0);
+  expect(await inkHeight(page, 375, 405, 435)).toBeGreaterThan(0);
+  expect(problems).toEqual([]);
+});

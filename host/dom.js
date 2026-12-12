@@ -45,20 +45,21 @@ export default function install(host) {
     | (event.metaKey ? 8 : 0) | (event.isComposing ? 16 : 0) | (event.repeat ? 32 : 0)
     | (event.target?.checked === true ? 64 : 0) | (event.isTrusted ? 128 : 0) | (event.isPrimary ? 256 : 0)
     | (found.length && nodes[found[0]] === event.target ? 512 : 0)
-    | (Array.from((event.dataTransfer || event.clipboardData)?.types || []).includes('Files') ? 1024 : 0);
+    | ((event.dataTransfer || event.clipboardData) && Array.from((event.dataTransfer || event.clipboardData).types || []).includes('Files') ? 1024 : 0);
   const sample = (w, e) => w.f64(e.clientX).f64(e.clientY).f64(e.timeStamp).f32(e.pressure).f32(e.tiltX).f32(e.tiltY).u32(e.buttons);
   const touches = (w, list) => {
     w.u32(list ? list.length : 0);
     for (let i = 0; list && i < list.length; i += 1) w.i32(list[i].identifier).f64(list[i].clientX).f64(list[i].clientY);
   };
 
-  function encodePointer(id, h, kind, event) {
-    let coalesced = null;
-    // A raw pen update can contain several points. Rust discards older samples once it
-    // accepts the newest timestamp, so waiting for pointermove would lose those points.
-    if (kind === 2 || (kind === 9 && event.pointerType === 'pen' && event.buttons & 1)) {
-      try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* synthetic input */ }
-    }
+  // Chromium pairs an unbuffered raw update with a normal move. Only
+  // reuse Rust's handling of an identical sample on the same listener
+  // node. Multi-point batches always go through the full input pipeline.
+  let raw = null, rawNode = 0, rawResult = 0;
+  const sameSample = (a, b) => a.timeStamp === b.timeStamp && a.clientX === b.clientX && a.clientY === b.clientY
+    && a.pressure === b.pressure && a.buttons === b.buttons && a.tiltX === b.tiltX && a.tiltY === b.tiltY;
+
+  function encodePointer(id, h, kind, event, coalesced) {
     const count = coalesced ? coalesced.length : 0;
     // Moves carry no target path, except a pen move with its side button held: with the button pressed in the air
     // first, touching the page arrives as a move (chorded buttons), and Rust starts the eraser contact from it.
@@ -99,10 +100,29 @@ export default function install(host) {
     return w;
   }
 
-  const dispatch = (id, h, kind, event, code) => host.enter(() => {
-    const w = kind ? encodePointer(id, h, kind, event) : encodeDom(id, h, event, code);
-    return host.ex.ihn_event(kind ? KIND_POINTER : KIND_DOM, w.base, w.length);
-  });
+  function dispatch(id, h, kind, event, code) {
+    let coalesced;
+    if (kind === 2 || (kind === 9 && event.pointerType === 'pen' && event.buttons & 1)) {
+      try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* synthetic input */ }
+      if (coalesced?.length === 1 && sameSample(coalesced[0], event)) coalesced = null;
+    }
+    if (raw && kind && event.pointerId === raw.pointerId) {
+      const handled = kind === 2 && !coalesced?.length && rawNode === h && event.pointerType === 'pen'
+        && event.target === raw.target && sameSample(raw, event);
+      raw = null;
+      if (handled) return rawResult;
+    }
+    const result = host.enter(() => {
+      const w = kind ? encodePointer(id, h, kind, event, coalesced) : encodeDom(id, h, event, code);
+      return host.ex.ihn_event(kind ? KIND_POINTER : KIND_DOM, w.base, w.length);
+    });
+    if (kind === 9 && result && event.pointerType === 'pen' && event.buttons === 1) {
+      raw = event;
+      rawNode = h;
+      rawResult = result;
+    }
+    return result;
+  }
 
   // `code` > 128: a pointer type (`abi::ptr` kind + 128), encoded as a pointer batch.
   function listen(h, type, id, bits, code) {
@@ -254,6 +274,7 @@ export default function install(host) {
     [DOM | 22]: r => { const animation = nodes[r.u32()]; quiet(() => animation?.finish()); },
     [DOM | 23]: r => {
       const node = nodes[r.u32()], id = r.i32(), on = r.u8() !== 0;
+      if (raw?.pointerId === id) raw = null;
       quiet(() => (on ? node?.setPointerCapture(id) : node?.releasePointerCapture(id)));
     },
     [DOM | 24]: r => {
