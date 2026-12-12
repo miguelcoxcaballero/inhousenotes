@@ -352,14 +352,27 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       const cx = r.x + r.w / 2, cy = 450;
       await s.attach();
       const touch = (type, points) => s.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+      let sharp;
       out.pinch = await phase(s, 'touchmove', 60, async () => {
         for (let round = 0; round < 2; round++) {
           await touch('touchStart', [[cx - 60, cy], [cx + 60, cy]]);
           for (let k = 1; k <= 30; k++) { const d = 60 + (round ? 30 - k : k) * 4; await touch('touchMove', [[cx - d, cy], [cx + d, cy]]); await sleep(16); }
           await touch('touchEnd', []);
-          await sleep(300);
+          if (round === 1 && app === 'v6' && process.env.BENCH_ZOOM_SETTLE) {
+            // Include the final raster handoff in the same frame sample. This
+            // gesture finishes at the 3x cap on a 1x display, on an A4 page.
+            const released = Date.now();
+            await s.page.waitForFunction(() => {
+              const c = document.querySelector('canvas.page-canvas[data-page="0"]');
+              return c?.width === 2382 && c.height === 3369 && c.dataset.hasPageDraw === '1' &&
+                !window.__IHN_TEST_API__.cmd('editor.pages.state').staged;
+            }, null, {timeout: 30000, polling: 50});
+            await s.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+            sharp = Date.now() - released;
+          } else await sleep(300);
         }
       });
+      if (sharp !== undefined) out.pinch.releaseToSharpMs = sharp;
       log(`pinch ${JSON.stringify(out.pinch)}`);
       await s.context.close();
     }

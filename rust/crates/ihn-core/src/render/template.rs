@@ -90,6 +90,13 @@ impl Templates {
         let s = c.canvas();
         c.size(s, w, h);
         c.ctx(s, false);
+        self.paint_bullet(c, s, w, h, None);
+        s
+    }
+
+    /// The caller selects the destination and applies any damage clip first.
+    /// The optional bounds are in backing pixels, including fractional edges.
+    pub(super) fn paint_bullet(&mut self, c: &mut Cmds, s: Surf, w: u32, h: u32, clip: Option<[f64; 4]>) {
         let (width, height) = (w as f64, h as f64);
         c.save();
         c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
@@ -114,10 +121,14 @@ impl Templates {
 
         let (stamp, centre) = self.stamp(c, u);
         c.select(s);
+        // Include the whole stamp and one sampling pixel on either side.
+        let margin = centre + 1.0;
         for col in 0..35 {
             let cx = (2.0 + col as f64 * 0.5) * u;
+            if clip.is_some_and(|d| cx + margin < d[0] || cx - margin > d[2]) { continue; }
             for row in 0..51 {
                 let cy = (1.93 + row as f64 * 0.5) * u;
+                if clip.is_some_and(|d| cy + margin < d[1] || cy - margin > d[3]) { continue; }
                 c.draw_image(Src::Surf(stamp), &[cx - centre, cy - centre]);
             }
         }
@@ -151,7 +162,6 @@ impl Templates {
             circle_x += 0.25 * u;
         }
         c.restore();
-        s
     }
 
     fn svg_index(kind: Template) -> usize { (kind == Template::Diary) as usize }

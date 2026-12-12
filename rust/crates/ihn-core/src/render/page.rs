@@ -45,12 +45,26 @@ pub fn strokes(c: &mut Cmds, paths: &mut PathCache, strokes: &[StrokeRef]) {
     }
 }
 
+/// Keep the shared cache for common sizes. A zoom-specific bitmap larger
+/// than 16 MiB can otherwise occupy a cache slot long after the zoom ends.
+fn direct_bullet(view: &PageView, px: (u32, u32)) -> bool {
+    view.bg == Bg::Template(Template::Default) && u64::from(px.0) * u64::from(px.1) > 4 * 1024 * 1024
+}
+
 /// v5: `drawPageBackgroundLayer(ctx, page, pageIndex, renderScale)` (app-v5.js:12799). `dest` is selected.
 pub fn background(c: &mut Cmds, tpl: &mut Templates, dest: Surf, view: &PageView, render_scale: f64) {
+    background_region(c, tpl, dest, view, render_scale, None);
+}
+
+pub(super) fn background_region(c: &mut Cmds, tpl: &mut Templates, dest: Surf, view: &PageView, render_scale: f64, damage: Option<[f64; 4]>) {
     match view.bg {
         Bg::Template(kind) => {
             let scale = if render_scale.is_finite() { js_max(1.0, render_scale) } else { 1.0 };
             let (w, h) = (js_max(1.0, jsmath::round(view.w * scale)), js_max(1.0, jsmath::round(view.h * scale)));
+            if direct_bullet(view, (w as u32, h as u32)) {
+                tpl.paint_bullet(c, dest, w as u32, h as u32, damage.map(|d| d.map(|x| x * scale)));
+                return;
+            }
             // The template is drawn in backing pixels, so zoom adds real template detail.
             c.save();
             c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
@@ -76,7 +90,11 @@ fn head(c: &mut Cmds, tpl: &mut Templates, target: Surf, px: (u32, u32), view: &
     c.ctx(target, false);
     c.save();
     c.set_transform(px.0 as f64 / view.w, 0.0, 0.0, px.1 as f64 / view.h, 0.0, 0.0);
-    c.clear_rect(0.0, 0.0, view.w, view.h);
+    // The full-size opaque white paper replaces every pixel. Avoid clearing
+    // and allocating its backing twice on the first frame after a pinch.
+    if !direct_bullet(view, px) {
+        c.clear_rect(0.0, 0.0, view.w, view.h);
+    }
     c.composite(Composite::SourceOver);
     c.global_alpha(1.0);
     background(c, tpl, target, view, render_scale);
@@ -107,8 +125,21 @@ impl Staged {
     /// Creates the processing canvas and paints the background layer.
     pub fn begin(c: &mut Cmds, tpl: &mut Templates, px: (u32, u32), view: &PageView, render_scale: f64) -> Staged {
         let target = c.processing(px.0.max(1), px.1.max(1));
+        Self::begin_on(c, tpl, target, px, view, render_scale)
+    }
+
+    /// A caller-owned, detached canvas can become the page without copying its pixels.
+    pub fn begin_on(c: &mut Cmds, tpl: &mut Templates, target: Surf, px: (u32, u32), view: &PageView, render_scale: f64) -> Staged {
         head(c, tpl, target, px, view, render_scale);
         Staged { target, px, phase: 0, index: 0 }
+    }
+
+    /// Balance the page transform saved by head before handing the surface to live ink.
+    pub fn finish(self, c: &mut Cmds, scale: f64) -> Surf {
+        c.select(self.target);
+        c.restore();
+        context_defaults(c, self.target, scale);
+        self.target
     }
     /// Draws up to `limit` more covers/strokes of the same `view`. True when the page is complete.
     pub fn paint(&mut self, c: &mut Cmds, paths: &mut PathCache, view: &PageView, limit: usize) -> bool {

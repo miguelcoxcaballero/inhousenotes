@@ -556,9 +556,11 @@ strokes: offscreen canvas, ≤4 ms slices, atomic blit, generation guard) and re
 
 After a zoom, `Active.target_px` is the requested backing size. The displayed `px` and pen scale continue
 to describe the last complete frame. A synchronous paint resizes and repaints in one command batch. A dense
-page renders into its target offscreen and checks generation and target dimensions again before resizing
-and blitting in one batch. The browser scales the existing bitmap until then. No full-size copy of the old
-canvas is needed. A pen gesture can still interrupt the redraw and invalidate its generation.
+page changing size renders into a detached canvas. After checking generation and target dimensions,
+the editor exchanges the two nodes in one task. Pointer handling stays on the wrapper. Same-size staged
+repaints still blit. The browser scales the existing bitmap until the target is ready. A pen gesture can
+interrupt the redraw and invalidate its generation. Large bullet templates draw directly into the target
+to avoid retaining a second page-sized bitmap. Damage repaints limit the dots to the clip region.
 
 Draw order per page is 5.18.0's `redrawPage` order (app-v5.js:13008-13019): legacy cover strokes, then all images,
 then all other strokes; inside each kind, items are sorted by `(Z, Id)`. `Doc::draw_list` returns these three runs;

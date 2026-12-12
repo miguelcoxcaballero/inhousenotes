@@ -128,7 +128,15 @@ struct StagedJob {
     gen: u32,
     px: (u32, u32),
     staged: Staged,
+    replacement: Option<Node>,
     done: bool,
+}
+
+impl StagedJob {
+    fn cancel(self, app: &mut App, host: &mut dyn Host) {
+        with_gfx(app, |_, g| self.staged.discard(&mut g.cmds));
+        if let Some(node) = self.replacement { host.out().release(node); }
+    }
 }
 
 struct PreviewJob {
@@ -370,7 +378,7 @@ pub fn clear(app: &mut App, host: &mut dyn Host) {
 
 fn cancel_jobs(app: &mut App, host: &mut dyn Host) {
     if let Some(job) = app.st.editor_pages.staged.take() {
-        with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
+        job.cancel(app, host);
     }
     if let Some(job) = app.st.editor_pages.preview_job.take() {
         with_gfx(app, |_, g| job.sp.cancel(&mut g.cmds));
@@ -873,7 +881,7 @@ fn release(app: &mut App, host: &mut dyn Host, id: Id) {
     st.pending.retain(|p| p.0 != id);
     if st.staged.as_ref().is_some_and(|j| j.page == id) {
         if let Some(job) = st.staged.take() {
-            with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
+            job.cancel(app, host);
             resume_pending_paints(app, host);
         }
     }
@@ -999,13 +1007,13 @@ pub fn repaint(app: &mut App, host: &mut dyn Host, id: Id) {
         // Only a new generation or backing size of this very page can
         // invalidate its work. Adjacent pages used to cancel each other.
         if let Some(job) = app.st.editor_pages.staged.take() {
-            with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
+            job.cancel(app, host);
         }
         true
     } else {
         false
     };
-    enum Paint { Ready, Running(Staged), Queued }
+    enum Paint { Ready, Running(Staged, Option<Node>), Queued }
     let busy = app.st.editor_pages.staged.is_some();
     let paint = with_view(app, id, |g, view| {
         let scale = px.0 as f64 / view.w.max(1.0);
@@ -1016,13 +1024,20 @@ pub fn repaint(app: &mut App, host: &mut dyn Host, id: Id) {
         } else if busy {
             Paint::Queued
         } else {
-            Paint::Running(Staged::begin(&mut g.cmds, &mut g.tpl, px, view, scale))
+            if old != px {
+                let node = host.out().create("canvas");
+                let target = g.cmds.bind(node.0);
+                g.cmds.size(target, px.0, px.1);
+                Paint::Running(Staged::begin_on(&mut g.cmds, &mut g.tpl, target, px, view, scale), Some(node))
+            } else {
+                Paint::Running(Staged::begin(&mut g.cmds, &mut g.tpl, px, view, scale), None)
+            }
         }
     });
     flush(app, host);
     match paint {
-        Some(Paint::Running(staged)) => {
-            app.st.editor_pages.staged = Some(StagedJob { page: id, gen, px, staged, done: false });
+        Some(Paint::Running(staged, replacement)) => {
+            app.st.editor_pages.staged = Some(StagedJob { page: id, gen, px, staged, replacement, done: false });
             app.sched.timer(host.out(), T_STAGED, 0.0);
         }
         Some(Paint::Queued) => {
@@ -1068,7 +1083,7 @@ fn staged_slice(app: &mut App, host: &mut dyn Host) {
     let id = job.page;
     let valid = row(app, id).is_some_and(|r| r.gen == job.gen) && active(app, id).is_some_and(|a| a.target_px == job.px);
     if !valid {
-        with_gfx(app, |_, g| job.staged.discard(&mut g.cmds));
+        job.cancel(app, host);
         flush(app, host);
         if active(app, id).is_some() {
             repaint(app, host, id);
@@ -1098,15 +1113,36 @@ fn staged_slice(app: &mut App, host: &mut dyn Host) {
         app.sched.timer(host.out(), T_STAGED, 0.0);
         return;
     }
-    let backing = row(app, id).and_then(|r| r.active.as_ref().map(|a| (a.surf, a.px, r.w)));
-    with_gfx(app, |_, g| match backing {
-        Some((s, old, w)) => {
-            prepare_backing(g, s, old, job.px, job.px.0 as f64 / w.max(1.0));
-            job.staged.blit(&mut g.cmds, s);
-        }
-        None => job.staged.discard(&mut g.cmds),
-    });
-    flush(app, host);
+    // A zoom changes the backing size. The complete detached canvas can
+    // replace the old one in the same task, with no second allocation or
+    // multi-megapixel drawImage. Pointer handling is delegated to the wrapper.
+    let Some(i) = index(app, id) else { job.cancel(app, host); return };
+    let r = &mut app.st.editor_pages.rows[i];
+    let Some(a) = r.active.as_mut() else { job.cancel(app, host); return };
+    if let Some(node) = job.replacement {
+        let scale = job.px.0 as f64 / r.w.max(1.0);
+        let (wrapper, old, old_surf) = (r.wrapper, a.canvas, a.surf);
+        a.canvas = node;
+        a.surf = job.staged.target;
+        a.drawn = false;
+        with_gfx(app, |_, g| {
+            job.staged.finish(&mut g.cmds, scale);
+            g.cmds.drop_surf(old_surf);
+        });
+        let out = host.out();
+        out.class_set(node, "page-canvas");
+        out.attr(node, "data-page", Some(&i.to_string()));
+        out.style(node, "width", Some("100%"));
+        out.style(node, "height", Some("100%"));
+        out.insert(wrapper, old, node);
+        out.remove(old);
+        out.release(old);
+        apply_background(app, host, id, node);
+    } else {
+        let surf = a.surf;
+        with_gfx(app, |_, g| job.staged.blit(&mut g.cmds, surf));
+        flush(app, host);
+    }
     painted(app, host, id);
     resume_pending_paints(app, host);
 }

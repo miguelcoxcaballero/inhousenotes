@@ -158,6 +158,15 @@ test.describe('standard density', () => {
     await settled(page);
     const canvas = page.locator('canvas.page-canvas[data-page="0"]');
     await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+    await canvas.evaluate(el => {
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      window.templateCopies = 0;
+      CanvasRenderingContext2D.prototype.drawImage = function (src, ...args) {
+        if (this.canvas === el && src instanceof HTMLCanvasElement &&
+            src.width === el.width && src.height === el.height) window.templateCopies++;
+        return draw.call(this, src, ...args);
+      };
+    });
     await page.mouse.move(640, 400);
     await page.keyboard.down('Control');
     for (let i = 0; i < 21; i++) await page.mouse.wheel(0, -100);
@@ -169,6 +178,27 @@ test.describe('standard density', () => {
       return [el.width - Math.round(box.width), el.height - Math.round(box.height)];
     });
     expect(size).toEqual([0, 0]);
+    const pixels = await canvas.evaluate(async (el, compare) => {
+      const ctx = el.getContext('2d');
+      const u = el.width / 21;
+      const at = (x, y) => [...ctx.getImageData(x * u, y * u, 1, 1).data];
+      let hash;
+      if (compare) {
+        const data = ctx.getImageData(0, 0, el.width, el.height).data;
+        hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(x => x.toString(16).padStart(2, '0')).join('');
+      }
+      return {copies: window.templateCopies, hash, paper:at(1,1), frame:at(1.5,10), dot:at(2,1.93),
+        patches:[0,1,2,3].map(i => at(10.125 + 0.25*i,27.68))};
+    }, !!process.env.IHN_ZOOM_REFERENCE);
+    // Exact bitmap comparison is only meaningful with the same Chromium build and GPU.
+    if (process.env.IHN_ZOOM_REFERENCE) expect(pixels.hash).toBe(process.env.IHN_ZOOM_REFERENCE);
+    expect(pixels).toMatchObject({
+      copies:0, paper:[255,255,255,255], frame:[240,219,76,255],
+      patches:[[255,0,0,255],[0,0,0,255],[0,0,255,255],[110,255,18,255]]
+    });
+    expect(pixels.dot[0]).toBeGreaterThanOrEqual(168);
+    expect(pixels.dot[0]).toBeLessThan(190);
+    expect(pixels.dot).toEqual([pixels.dot[0], pixels.dot[0], pixels.dot[0], 255]);
     expect(problems).toEqual([]);
   });
 });
@@ -205,14 +235,16 @@ test('adjacent dense pages both finish painting and keep their ink after a zoom'
     for (const C of [CanvasRenderingContext2D, globalThis.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
       const draw = C.prototype.drawImage;
       C.prototype.drawImage = function(src, ...args) {
-        if (status.running && pages.includes(src)) status.copies++;
+        if (status.running && (pages.includes(src) ||
+            (pages.includes(this.canvas) && src.width === this.canvas.width && src.height === this.canvas.height))) status.copies++;
         return draw.call(this, src, ...args);
       };
     }
     const sample = () => {
       if (!status.running) return;
-      for (const canvas of pages) {
-        if (!canvas.isConnected) continue;
+      for (let i = 0; i < pages.length; ++i) {
+        const canvas = document.querySelector('canvas.page-canvas[data-page="'+i+'"]');
+        if (!canvas) { status.blank++; continue; }
         const scale = canvas.width / 794;
         const pixel = canvas.getContext('2d').getImageData(50 * scale, 240 * scale, 1, 1).data;
         status.samples++;
@@ -235,5 +267,27 @@ test('adjacent dense pages both finish painting and keep their ink after a zoom'
   });
   expect(paint.samples).toBeGreaterThan(2);
   expect(paint).toMatchObject({copies:0, blank:0});
+  // The replacement must receive pen events with the new scale, and keep the original ink.
+  await page.click('#mode-toggle-btn');
+  await expect(page.locator('#editor-view')).not.toHaveClass(/read-only/);
+  const cdp = await context.newCDPSession(page);
+  const before = (await cmd(page, 'doc.session.state')).live;
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveCount(1);
+  const box = await canvas.boundingBox();
+  const point = {x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height * 0.6)};
+  const read = () => canvas.evaluate((el, {x,y}) => {
+    const rect = el.getBoundingClientRect();
+    const cx = (x - rect.x) * el.width / rect.width, cy = (y - rect.y) * el.height / rect.height;
+    return Array.from(el.getContext('2d').getImageData(cx - 3, cy - 3, 7, 7).data);
+  }, point);
+  const original = await read();
+  for (const [type, dx, buttons] of [['mousePressed',-35,1],['mouseMoved',0,1],['mouseMoved',35,1],['mouseReleased',35,0]]) {
+    await cdp.send('Input.dispatchMouseEvent', {type, x:point.x+dx, y:point.y, button:'left', buttons, clickCount:1, pointerType:'pen', force:0.5});
+  }
+  await cdp.detach();
+  await expect.poll(async () => (await cmd(page, 'doc.session.state')).live).toBe(before+1);
+  expect(await read()).not.toEqual(original);
+  await checkInk();
   expect(problems).toEqual([]);
 });

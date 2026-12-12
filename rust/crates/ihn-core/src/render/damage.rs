@@ -47,7 +47,7 @@ pub fn repaint(c: &mut Cmds, tpl: &mut Templates, paths: &mut PathCache, canvas:
     c.clear_rect(d[0], d[1], d[2] - d[0], d[3] - d[1]);
     c.composite(Composite::SourceOver);
     c.global_alpha(1.0);
-    page::background(c, tpl, canvas, view, scale);
+    page::background_region(c, tpl, canvas, view, scale, Some(d));
     let covers: Vec<StrokeRef> = view.items.covers.iter().filter(|s| intersects(s, &d)).copied().collect();
     pen::covers(c, paths, &covers);
     page::images(c, &view.items.images);

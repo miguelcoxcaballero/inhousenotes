@@ -422,6 +422,30 @@ fn calls(s: &mut Scene, label: &str) -> Vec<String> {
 }
 
 #[test]
+fn zoomed_paper_draws_directly_and_eraser_only_restores_overlapping_dots() {
+    let mut s = Scene::new();
+    let px = (2382, 3369);
+    let (surf, _) = s.dom("zoomed".into(), px);
+    let items = items(&[], 0);
+    let view = a4(&items);
+    page::repaint(&mut s.c, &mut s.tpl, &mut s.paths, surf, px, &view, 3.0);
+    let dots = |s: &mut Scene| calls(s, "zoomed").iter().filter(|name| *name == "drawImage").count();
+    assert_eq!(dots(&mut s), 35 * 51);
+    assert!(s.tpl.cached(Template::Default, px.0, px.1).is_none());
+    let u = A4.0 / 21.0;
+    let (x, y) = (2.0 * u, 1.93 * u);
+    for (dx, n) in [(0.0, 1), (1.0, 1), (8.0, 0), (0.5 * u, 1)] {
+        let rect = [x + dx, y, x + dx + 1.0, y + 1.0];
+        damage::repaint(&mut s.c, &mut s.tpl, &mut s.paths, surf, &view, 3.0, rect);
+        assert_eq!(dots(&mut s), n, "offset {dx}");
+    }
+    assert!(s.tpl.cached(Template::Default, px.0, px.1).is_none());
+    // Export can still explicitly request a standalone template.
+    s.tpl.draw(&mut s.c, None, px.0, px.1, Template::Default);
+    assert!(s.tpl.cached(Template::Default, px.0, px.1).is_some());
+}
+
+#[test]
 fn single_tap_dots_survive_repaints() {
     // BEHAVIOUR-CHANGES B-E3: a one-point pen stroke is a filled circle of radius max(0.7, width / 2) wherever
     // strokes are drawn; 5.18.0 only showed it until the next repaint.
