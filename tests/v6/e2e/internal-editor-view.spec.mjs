@@ -169,7 +169,12 @@ test.describe('standard density', () => {
     });
     await page.mouse.move(640, 400);
     await page.keyboard.down('Control');
-    for (let i = 0; i < 21; i++) await page.mouse.wheel(0, -100);
+    // Chromium may combine wheel events delivered in one frame. Drive
+    // to the zoom limit before measuring the actual backing size.
+    for (let i = 0; i < 26 && (await view(page)).zoom < 3; i++) {
+      await page.mouse.wheel(0, -100);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
     await page.keyboard.up('Control');
     await expect.poll(async () => (await view(page)).zoom).toBe(3);
     await expect.poll(async () => (await state(page)).rows[0].px).toEqual([2382, 3369]);

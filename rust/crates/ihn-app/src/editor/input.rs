@@ -32,9 +32,8 @@ const L_TOUCH_DRAW: u32 = tag(Mod::EditorInput, 7);
 const L_CONTEXT: u32 = tag(Mod::EditorInput, 13);
 const T_PEN_IDLE: u32 = tag(Mod::EditorInput, 8);
 
-/// v5: `DOCUMENT_SAVE_IDLE_MS` (the pen-writing idle tail) and the re-arm while a pointer is still down.
+/// Quiet interval after the last lift in a run of handwriting.
 const PEN_IDLE_MS: f64 = 180.0;
-const PEN_IDLE_RETRY_MS: f64 = 80.0;
 /// v5: palm rejection window after the last pen event.
 const PALM_MS: f64 = 2000.0;
 /// v5: `PEN_DOUBLE_TAP_MS`, `PEN_DOUBLE_TAP_DIST`.
@@ -276,11 +275,6 @@ pub fn toggle_eraser(app: &mut App, host: &mut dyn Host) {
 /// The pen writes or just wrote (v5 `notePenActivity`): touches do not pan, repaints wait.
 fn note_pen(app: &mut App) { app.st.editor_viewport.pen_writing = true; }
 
-/// v5: `armPenWritingIdleTimer(DOCUMENT_SAVE_IDLE_MS)`.
-fn arm_idle(app: &mut App, host: &mut dyn Host, ms: f64) {
-    app.sched.timer(host.out(), T_PEN_IDLE, ms);
-}
-
 // ---- contacts ---------------------------------------------------------------------------------------------------
 
 /// The page canvas in an event path (nearest first).
@@ -341,6 +335,7 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     host.out().pointer_capture(canvas, p.pointer_id, true);
     app.st.editor_input.contact = Some(c);
     app.sched.set_busy(Mod::EditorInput, true);
+    if app.st.editor_viewport.pen_writing { app.sched.clear(host.out(), T_PEN_IDLE); }
     note_pen(app);
     let (x, y) = c.page_xy(&p.raw);
     let pressure = if p.raw.pressure != 0.0 && !p.raw.pressure.is_nan() { p.raw.pressure as f64 } else { 0.5 };
@@ -401,7 +396,7 @@ fn finish(app: &mut App, host: &mut dyn Host, pointer_id: i32) {
     let Some(c) = st.contact.filter(|c| c.pointer_id == pointer_id) else { return };
     st.contact = None;
     app.sched.set_busy(Mod::EditorInput, false);
-    arm_idle(app, host, PEN_IDLE_MS);
+    app.sched.timer(host.out(), T_PEN_IDLE, PEN_IDLE_MS);
     if c.ptype == ptr::PEN && matches!(c.tool, Tool::Pen | Tool::Highlighter) {
         host.out().unlisten(L_RAW);
     }
@@ -546,11 +541,11 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             0
         }
         Event::Timer(T_PEN_IDLE) => {
-            // v5: finishPenWritingIdle — still down: wait 80 ms more.
-            if app.st.editor_input.contact.is_some() {
-                arm_idle(app, host, PEN_IDLE_RETRY_MS);
-            } else {
-                app.st.editor_viewport.pen_writing = false;
+            // A timer from a previous lift may fire in the next stroke.
+            // Every finish schedules a fresh deadline, so never poll.
+            if app.st.editor_input.contact.is_none() && std::mem::take(&mut app.st.editor_viewport.pen_writing) {
+                viewport::resume_after_ink(app, host);
+                pages::resume_after_ink(app, host);
             }
             0
         }
@@ -976,6 +971,34 @@ mod tests {
         t.send(L_UP, ptr::UP, ptr::PEN, &[(130.0, 75.0, 3.0)], 0);
         assert!(pen::drain_live(&mut t.app).is_empty());
         assert_eq!(t.live_strokes(), vec![vec![10.0, 10.0, 20.0, 20.0, 30.0, 25.0]]);
+    }
+
+    #[test]
+    fn committing_visible_ink_preserves_an_existing_redraw_request() {
+        let mut t = boot();
+        let dirty = |t: &T| t.app.st.editor_pages.rows.iter().find(|r| r.id == t.page).unwrap().needs_redraw;
+        t.stroke(ptr::PEN, &[(10.0, 10.0), (12.0, 13.0)]);
+        assert!(!dirty(&t), "an isolated stroke needs no full repaint");
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(140.0, 75.0, 4.0)], 1);
+        pages::request_repaint(&mut t.app, &mut t.host, t.page);
+        assert!(dirty(&t));
+        t.send(L_UP, ptr::UP, ptr::PEN, &[(146.0, 76.0, 5.0)], 0);
+        assert!(dirty(&t), "the local bitmap lacks the concurrent change");
+    }
+
+    #[test]
+    fn idle_from_previous_stroke_never_polls_the_current_contact() {
+        let mut t = boot();
+        t.stroke(ptr::PEN, &[(10.0, 10.0), (12.0, 13.0)]);
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(140.0, 75.0, 4.0)], 1);
+        t.host.take();
+        event(&mut t.app, &mut t.host, &Event::Timer(T_PEN_IDLE));
+        assert!(t.app.st.editor_viewport.pen_writing);
+        assert!(t.host.take().is_empty());
+        t.send(L_UP, ptr::UP, ptr::PEN, &[(146.0, 76.0, 5.0)], 0);
+        assert!(t.host.take().contains(&format!("timer_set {T_PEN_IDLE} 180 0")));
+        event(&mut t.app, &mut t.host, &Event::Timer(T_PEN_IDLE));
+        assert!(!t.app.st.editor_viewport.pen_writing);
     }
 
     #[test]

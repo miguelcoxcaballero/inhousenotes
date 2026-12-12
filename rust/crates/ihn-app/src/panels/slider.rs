@@ -186,7 +186,6 @@ pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::FakeHost;
     use crate::Rect;
 
     fn answer(app: &mut App, _h: &mut dyn Host, v: bool) { app.st.panels_slider.offset = if v { 1.0 } else { -1.0 }; }

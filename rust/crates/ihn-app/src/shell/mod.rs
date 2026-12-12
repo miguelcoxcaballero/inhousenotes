@@ -720,7 +720,14 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Dom(e) if e.listener == fx::PROBE_FILES => fx::probe_files(app, host, e.obj),
         Event::Dom(e) => return on_dom(app, host, &e),
-        Event::Pointer(p) if p.listener == L_ACT_DOWN => interrupt(app, host, p.raw.t, WATCHED.iter().any(|n| p.path.contains(*n))),
+        Event::Pointer(p) if p.listener == L_ACT_DOWN => {
+            // App::dispatch has already recorded input activity. The stylus
+            // never pans this viewport. Treating every letter as a gesture
+            // saves an unchanged view and starts a resolution retry loop.
+            if p.ptype != ptr::PEN || !p.path.contains(Ui::CANVAS_CONTAINER) {
+                interrupt(app, host, p.raw.t, WATCHED.iter().any(|n| p.path.contains(*n)));
+            }
+        }
         // v5: clearTouchPressedState — a tapped button must not keep its pressed look; blur it in the next frame.
         Event::Pointer(p) if matches!(p.listener, L_POINTER_UP | L_POINTER_CANCEL) && p.ptype != ptr::MOUSE => {
             app.st.shell.blur = true;

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.65
+## Measurements through 6.2.66
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -61,5 +61,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Android stylus approach | 7,500 hover events spanning 30 seconds give one 400 ms request. Tool exit and re-entry cannot trigger a second boost within two seconds. A touch takes over until 1.5 s after lift. | JVM policy checks, Android SDK compilation, and generated Java and Kotlin host checks. Requires a subsequent APK. Android controls actual display timing. |
 | Handwriting with and without connectivity on 6.2.63 and 6.2.64 | Median script ms per step 2.52 → 1.78 online and 2.36 → 1.81 offline. Median CPU ms per step 13.69 → 11.93 online and 12.54 → 10.86 offline. All six baseline runs broadcast 396 preview packets per 12 strokes. All six candidate runs broadcast zero. | Three alternating pairs per network condition, production Chromium at 4× slowdown with varying pressure on a dense page. Offline contact intervals over 25 ms fell from 28 to 3. Online they rose from 31 to 36 despite a lower worst case of 150 ms vs 267 ms. Frame timing remains outside the target. |
 | A second tab needs history older than the journal during a stroke | On 6.2.64 three requests returned three identical full documents while writing. On 6.2.65 zero full documents crossed during contact, live points continued, and a single snapshot matched the local document hash after lift and journal commit. | Three repeated Chromium tests using the real BroadcastChannel. Rust covers repeated peer requests, compacted history, release on backgrounding, and journal visibility. Incoming full snapshots may still require a synchronous merge. |
+| Handwriting on a page with 2,400 strokes, 6.2.65 → 6.2.66 | Median timer callbacks during contact fell from 201 to 8 per 12 strokes. Intervals above 25 ms fell from 37 of 1,088 to 9 of 1,092. Worst interval 199.9 → 50 ms. Median script time per move 2.25 → 1.85 ms. | Three alternating pairs in production Chromium at 4× CPU slowdown, 30 moves per stroke, varying pressure, 60 ms gaps. The baseline had 28, 7 and 2 slow intervals, the candidate had 5, 2 and 2. Long frames remain. |
+| A second tab adds a stroke on the same page while the local pen is down | Before the fix both document hashes converged but the remote stroke was missing from the first canvas after lift. Both strokes are now visible. | Real BroadcastChannel and bitmap checks, repeated three times. Rust tests check that local ink alone still skips a full repaint and that zoom and page work resume after writing. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

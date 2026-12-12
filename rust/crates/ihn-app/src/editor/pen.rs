@@ -312,7 +312,7 @@ impl ToolHandler for Pen {
         let mut item = Id(0);
         if let Some(e) = session::edit(app, host, |tx| item = tx.add_stroke(page, body)) {
             app.st.editor_pen.strokes += 1;
-            committed(app, page);
+            pages::ink_committed(app, page);
             history::record(app, host, page, e.inverse, points);
         }
         if app.st.editor_pen.sink {
@@ -333,16 +333,6 @@ impl ToolHandler for Pen {
         }
         clear_cursor(app, host, page);
         crate::collab::wake(app, host);
-    }
-}
-
-/// A local stroke landed on `page`: previews are stale, but the bitmap already shows it (no repaint).
-fn committed(app: &mut App, page: Id) {
-    pages::touch(app, page);
-    if let Some(r) = app.st.editor_pages.rows.iter_mut().find(|r| r.id == page) {
-        if r.active.as_ref().is_some_and(|a| a.drawn) {
-            r.needs_redraw = false;
-        }
     }
 }
 

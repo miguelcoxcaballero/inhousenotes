@@ -261,6 +261,14 @@ pub fn schedule_resync(app: &mut App, host: &mut dyn Host, immediate: bool, forc
     app.sched.timer(host.out(), T_RESYNC, CANVAS_RESYNC_IDLE_MS);
 }
 
+/// A zoom immediately followed by handwriting may have an outstanding
+/// backing resolution change. Resume it only once the pen is idle.
+pub(super) fn resume_after_ink(app: &mut App, host: &mut dyn Host) {
+    if app.st.editor_viewport.resync_armed {
+        app.sched.timer(host.out(), T_RESYNC, CANVAS_RESYNC_IDLE_MS);
+    }
+}
+
 fn resync_now(app: &mut App, host: &mut dyn Host, force: bool) {
     pages::schedule_visible(app, host, true);
     pages::sync_resolution(app, host, force);
@@ -949,6 +957,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             host.out().style(Ui::CANVAS_CONTAINER, "transition", Some(""));
             0
         }
+        Event::Timer(T_RESYNC) if app.st.editor_viewport.pen_writing => 0,
         Event::Timer(T_RESYNC) => {
             app.st.editor_viewport.resync_armed = false;
             if interacting(app, host.now()) {
@@ -1079,6 +1088,27 @@ mod tests {
 
     /// spec/editor.md §10.4: a wheel or pinch gesture reads layout once and resizes no canvas; the resync follows
     /// 90 ms after the gesture settled.
+    #[test]
+    fn zoom_before_ink_waits_without_polling_then_resizes() {
+        let (mut app, mut host) = boot();
+        app.cfg.dpr = 2.0;
+        app.st.editor_viewport.zoom = 2.0;
+        schedule_resync(&mut app, &mut host, false, true);
+        app.st.editor_viewport.pen_writing = true;
+        host.take();
+        timer(&mut app, &mut host, T_RESYNC);
+        assert!(host.take().is_empty());
+        assert!(app.st.editor_viewport.resync_force);
+        app.st.editor_viewport.pen_writing = false;
+        resume_after_ink(&mut app, &mut host);
+        assert!(host.take().contains(&format!("timer_set {T_RESYNC} 90 0")));
+        host.advance(500.0);
+        let before = app.st.editor_pages.resizes;
+        timer(&mut app, &mut host, T_RESYNC);
+        assert!(app.st.editor_pages.resizes > before);
+        assert!(!app.st.editor_viewport.resync_armed && !app.st.editor_viewport.resync_force);
+    }
+
     #[test]
     fn gesture_budget_no_resizes_and_at_most_three_layout_reads() {
         check_gesture_budget(1.0, false);

@@ -11,7 +11,7 @@
 //   pen       on `dense-page` (2400 strokes × 12 points on page 0): listener ms per pointermove, CPU ms per
 //             move, rAF ms per frame p95, frame interval p95
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
-//             BENCH_PEN_GAP_MS=205 measures timer stalls between letters and during the final 1100 ms pause.
+//             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
 //             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
@@ -106,15 +106,20 @@ function traceStalls() {
 // Keep this opt-in so the standard benchmark has no timer instrumentation.
 function timePenGaps() {
   const timers = self.__gapTimers = [];
-  let up = 0, index = 0;
-  addEventListener('pointerdown', e => { if (e.pointerType === 'pen') up = 0; }, true);
+  const active = self.__contactTimers = {};
+  let up = 0, index = 0, down = false;
+  addEventListener('pointerdown', e => { if (e.pointerType === 'pen') { down = true; up = 0; } }, true);
   addEventListener('pointerup', e => {
-    if (e.pointerType === 'pen') { index++; up = performance.now(); }
+    if (e.pointerType === 'pen') { down = false; index++; up = performance.now(); }
   }, true);
   const timeout = self.setTimeout;
   self.setTimeout = function (fn, ms, ...args) {
     if (typeof fn !== 'function') return timeout(fn, ms, ...args);
     return timeout(function (...values) {
+      if (down) {
+        const delay = Math.round(ms || 0);
+        active[delay] = (active[delay] || 0) + 1;
+      }
       if (!up) return fn.apply(this, values);
       const start = performance.now();
       try { return fn.apply(this, values); }
@@ -363,6 +368,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         }
         if (process.env.BENCH_PEN_GAP_MS) {
           await sleep(Math.max(0, 1100 - pause - 600));
+          out.pen.timersDuringContact = await s.page.evaluate(() => __contactTimers);
           const timers = await s.page.evaluate(() => __gapTimers);
           const max = rows => r2(Math.max(0, ...rows.map(t => t.ms)));
           out.pen.gaps = { pause, between: max(timers.filter(t => t.index < 12)),

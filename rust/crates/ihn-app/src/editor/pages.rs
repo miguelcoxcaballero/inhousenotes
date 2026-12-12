@@ -547,10 +547,16 @@ pub fn changed(app: &mut App, host: &mut dyn Host, c: &ihn_core::doc::Changes) {
 }
 
 /// The page's content changed: previews are stale, a running staged repaint restarts.
-pub fn touch(app: &mut App, id: Id) {
+pub fn touch(app: &mut App, id: Id) { invalidate(app, id, false) }
+
+/// Local ink is already on the bitmap. It can skip its own repaint but
+/// cannot discharge one owed to a remote edit or a resolution change.
+pub(super) fn ink_committed(app: &mut App, id: Id) { invalidate(app, id, true) }
+
+fn invalidate(app: &mut App, id: Id, already_painted: bool) {
     if let Some(r) = row_mut(app, id) {
         r.gen = r.gen.wrapping_add(1);
-        r.needs_redraw = true;
+        r.needs_redraw |= !already_painted || !r.active.as_ref().is_some_and(|a| a.drawn);
         r.preview_dirty = true;
     }
 }
@@ -1010,7 +1016,7 @@ pub fn repaint(app: &mut App, host: &mut dyn Host, id: Id) {
     let Some(a) = active(app, id) else { return };
     let (surf, old, px) = (a.surf, a.px, a.target_px);
     if app.st.editor_viewport.pen_writing {
-        // v5: a repaint waits for the pen to lift (polled every 40 ms).
+        // v5: a repaint waits for the pen to lift.
         if !std::mem::replace(&mut app.st.editor_pages.repaint_armed, true) {
             app.sched.timer(host.out(), T_REPAINT, 40.0);
         }
@@ -1588,6 +1594,23 @@ pub fn init(app: &mut App, _host: &mut dyn Host) {
     app.st.editor_pages.gfx = Some(g);
 }
 
+/// Page timers that fired during handwriting kept their work queued.
+/// Replacing a still-pending timer by id is safe. Let the final viewport
+/// settle before activating neighbours and generating thumbnails.
+pub(super) fn resume_after_ink(app: &mut App, host: &mut dyn Host) {
+    // Refresh previews once for the burst, including the final stroke.
+    queue_scroll_previews(app, host, false);
+    let st = &app.st.editor_pages;
+    if st.staged.is_some() { app.sched.timer(host.out(), T_STAGED, 0.0); }
+    if st.repaint_armed { app.sched.timer(host.out(), T_REPAINT, 0.0); }
+    if st.retry_armed { app.sched.timer(host.out(), T_VISIBLE_RETRY, 70.0); }
+    if st.activation_armed {
+        app.sched.idle_cancel(host.out(), I_ACTIVATE);
+        app.sched.timer(host.out(), T_ACTIVATE, 90.0);
+    }
+    if st.preview_armed { app.sched.timer(host.out(), T_PREVIEW, 110.0); }
+}
+
 /// Events addressed to this module (ids made with `abi::tag`) and broadcasts (`Life`, `Msg`). Returns `abi::ret` bits.
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
@@ -1610,6 +1633,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             schedule_visible(app, host, false);
             0
         }
+        // Do not re-poll these queues every 40–240 ms under a pen.
+        // Leave the armed flags intact for resume_after_ink.
+        Event::Timer(T_VISIBLE_RETRY | T_ACTIVATE | T_STAGED | T_PREVIEW | T_REPAINT)
+        | Event::Idle { id: I_ACTIVATE, .. } if app.st.editor_viewport.pen_writing => 0,
         Event::Timer(T_VISIBLE_RETRY) => {
             app.st.editor_pages.retry_armed = false;
             schedule_visible(app, host, false);
@@ -1749,6 +1776,38 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_page_timers_wait_for_handwriting_then_resume() {
+        let (mut app, mut host, _) = crate::store::fake::boot();
+        app.st.editor_viewport.pen_writing = true;
+        let st = &mut app.st.editor_pages;
+        st.activation_armed = true;
+        st.pending.push((Id(1), 0));
+        st.previews.push((Id(2), 0));
+        st.preview_armed = true;
+        st.retry_armed = true;
+        st.repaint_armed = true;
+        host.take();
+        for timer in [T_VISIBLE_RETRY, T_ACTIVATE, T_PREVIEW, T_REPAINT, T_STAGED] {
+            event(&mut app, &mut host, &Event::Timer(timer));
+        }
+        event(&mut app, &mut host, &Event::Idle { id: I_ACTIVATE, remaining_ms: 10.0, timed_out: false });
+        assert!(host.take().is_empty(), "queued work must not poll under the pen");
+        assert_eq!(app.st.editor_pages.pending.len(), 1);
+        assert_eq!(app.st.editor_pages.previews.len(), 1);
+        app.st.editor_viewport.pen_writing = false;
+        resume_after_ink(&mut app, &mut host);
+        let log = host.take();
+        for timer in [T_VISIBLE_RETRY, T_ACTIVATE, T_PREVIEW, T_REPAINT] {
+            assert_eq!(log.matches(&format!("timer_set {timer} ")).count(), 1, "{log}");
+        }
+        host.advance(500.0);
+        for timer in [T_VISIBLE_RETRY, T_ACTIVATE, T_PREVIEW, T_REPAINT] {
+            event(&mut app, &mut host, &Event::Timer(timer));
+        }
+        assert!(app.st.editor_pages.pending.is_empty() && app.st.editor_pages.previews.is_empty());
+    }
 
     #[test]
     fn backing_matches_display_density_and_handles_missing_metrics() {

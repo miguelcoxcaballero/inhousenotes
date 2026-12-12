@@ -474,3 +474,41 @@ test('a tab requesting a full document during contact gets one snapshot with the
     await a.context.close();
   }
 });
+
+test('finishing a local stroke keeps ink that arrived during contact visible on the same page', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await openDoc(a.page);
+    const b = await a.context.newPage();
+    await openDoc(b);
+    const base = (await session(a.page)).live;
+    const send = await penInput(a);
+    const canvas = a.page.locator('canvas.page-canvas[data-page="0"]');
+    const ink = () => canvas.evaluate(el => {
+      const unit = el.width / 794;
+      const ctx = el.getContext('2d');
+      const dark = (x, y) => {
+        const pixels = ctx.getImageData(x * unit - 3, y * unit - 3, 7, 7).data;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i + 3] > 170 && pixels[i] + pixels[i + 1] + pixels[i + 2] < 430) return true;
+        }
+        return false;
+      };
+      return [dark(140, 250), dark(415, 340)];
+    });
+    expect(await ink()).toEqual([false, false]);
+    await send('mousePressed', 100);
+    await send('mouseMoved', 180);
+    const other = await a.context.newCDPSession(b);
+    await stroke(b, other, [[380,340],[415,340],[450,340]]);
+    await expect.poll(async () => (await session(a.page)).live).toBe(base + 1);
+    await send('mouseReleased', 180);
+    await expect.poll(async () => (await session(a.page)).live).toBe(base + 2);
+    await same(a.page, b);
+    await expect.poll(ink, { timeout: 3000 }).toEqual([true, true]);
+    expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

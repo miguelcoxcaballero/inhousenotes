@@ -196,30 +196,41 @@ test('a viewer gets the read-only banner; a broken container fails the open with
 test('a new document takes a reserved Drive id, is writable at once and survives a reload before it exists in Drive', async ({ page, context, mock, problems }) => {
   await seedSession(context, mock);
   await open(page, '/?e2e=1');
-  expect(await cmd(page, 'doc.create.new', { folder: '', name: '  Plan  de viaje.pdf ' })).toBe(true);
-  await expect.poll(async () => (await cmd(page, 'doc.session.state')).pages).toBe(1);
-  await expect.poll(async () => (await cmd(page, 'doc.session.state')).uncommitted).toBe(0);
-  const created = await cmd(page, 'doc.session.state');
-  expect(created).toMatchObject({ name: 'Plan de viaje', writable: true, persistent: true, journal: 1 });
-  expect(created.docId).toMatch(/^1MockGen/);
-  expect(mock.calls.filter(call => /generateIds/.test(call.url))).toHaveLength(1);
-  expect(mock.drive.file(created.docId)).toBeUndefined();
-  await expect(page.locator('#editor-view')).toBeVisible();
-  // Not in Drive yet: waiting or already preparing its create (online), never "saved".
-  expect(['paused', 'building', 'uploading']).toContain((await cmd(page, 'doc.save_state.state')).phase);
-  // The rest of the pool is kept for the next creations.
-  const pool = await page.evaluate(account => new Promise(resolve => {
-    const request = indexedDB.open('inhouse-notes-v6');
-    request.onsuccess = () => { const get = request.result.transaction('kv').objectStore('kv').get([account, 'idpool']); get.onsuccess = () => { request.result.close(); resolve(get.result); }; };
-  }), ANA);
-  expect(pool).toHaveLength(19);
-  expect(pool).not.toContain(created.docId);
+  // Make the pre-upload state deterministic, even when the worker
+  // finishes before Playwright has read the local transaction.
+  mock.inject({ method: 'POST', path: /^\/upload\/drive\/v3\/files$/, query: /uploadType=multipart/, times: Infinity, hold: true });
+  let created;
+  try {
+    expect(await cmd(page, 'doc.create.new', { folder: '', name: '  Plan  de viaje.pdf ' })).toBe(true);
+    await expect.poll(async () => (await cmd(page, 'doc.session.state')).pages).toBe(1);
+    await expect.poll(async () => (await cmd(page, 'doc.session.state')).uncommitted).toBe(0);
+    created = await cmd(page, 'doc.session.state');
+    expect(created).toMatchObject({ name: 'Plan de viaje', writable: true, persistent: true, journal: 1 });
+    expect(created.docId).toMatch(/^1MockGen/);
+    expect(mock.calls.filter(call => /generateIds/.test(call.url))).toHaveLength(1);
+    expect(mock.drive.file(created.docId)).toBeUndefined();
+    await expect(page.locator('#editor-view')).toBeVisible();
+    // Not in Drive yet: waiting or already preparing its create (online), never "saved".
+    expect(['paused', 'building', 'uploading']).toContain((await cmd(page, 'doc.save_state.state')).phase);
+    // The rest of the pool is kept for the next creations.
+    const pool = await page.evaluate(account => new Promise(resolve => {
+      const request = indexedDB.open('inhouse-notes-v6');
+      request.onsuccess = () => { const get = request.result.transaction('kv').objectStore('kv').get([account, 'idpool']); get.onsuccess = () => { request.result.close(); resolve(get.result); }; };
+    }), ANA);
+    expect(pool).toHaveLength(19);
+    expect(pool).not.toContain(created.docId);
 
-  // Reopened from the local copy (Drive answers 404 for the id).
-  await open(page, '/?e2e=1');
-  expect(await cmd(page, 'doc.open.open', { id: created.docId, name: 'Plan de viaje.pdf' })).toBe(true);
-  await opened(page, created.docId);
-  await settled(page);
-  expect(await cmd(page, 'doc.session.state')).toMatchObject({ docId: created.docId, pages: 1, name: 'Plan de viaje', snapshot: created.snapshot, writable: true });
+    // Reopened from the local copy (Drive answers 404 for the id).
+    await open(page, '/?e2e=1');
+    expect(await cmd(page, 'doc.open.open', { id: created.docId, name: 'Plan de viaje.pdf' })).toBe(true);
+    await opened(page, created.docId);
+    await settled(page);
+    expect(await cmd(page, 'doc.session.state')).toMatchObject({ docId: created.docId, pages: 1, name: 'Plan de viaje', snapshot: created.snapshot, writable: true });
+    expect(mock.drive.file(created.docId)).toBeUndefined();
+  } finally {
+    mock.clearInjections();
+    mock.release();
+  }
+  await expect.poll(() => !!mock.drive.file(created.docId), { timeout: 15_000 }).toBe(true);
   expect(problems).toEqual([]);
 });
