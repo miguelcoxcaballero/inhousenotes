@@ -1,5 +1,5 @@
-//! Live ink: while the pen is down, finished segments go to the page bitmap and the newest one to the cursor
-//! overlay; at lift the rest is committed (v5 `updateLiveStroke`, `commitLiveStrokeToCanvas`).
+//! Live pen ink stays in a page-aligned tile until its stable segments are ready to commit.
+//! Large jumps use the full cursor. All paths share one pressure profile for the contact.
 //!
 //! Functions that draw on an overlay return `Some(has_ink)` when 5.18.0 calls `setOverlayCanvasInk(overlay,
 //! has_ink)` (the caller toggles `visibility`, once per change) and `None` when it does not.
@@ -49,11 +49,21 @@ impl PageTarget {
 }
 
 /// Per-stroke progress (v5 `stroke.liveCurveIndex`, `finalizedIndex`, `livePreviewPointCount`).
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Default, Debug)]
 pub struct Live {
     pub curve: Option<usize>,
     pub finalized: Option<usize>,
     pub previewed: usize,
+    pressure: ink::Pressure,
+}
+
+impl Live {
+    pub fn reset(&mut self) {
+        self.curve = None;
+        self.finalized = None;
+        self.previewed = 0;
+        self.pressure.reset();
+    }
 }
 
 fn extent(xy: &[f64], mut e: [f64; 4]) -> [f64; 4] {
@@ -88,37 +98,37 @@ pub fn update(c: &mut Cmds, live: &mut Live, page: PageTarget, cursor: &mut Curs
         n => {
             // v5: finalizeStrokeSegments
             page.begin(c);
-            pen::tail(c, s, &mut live.curve, false);
+            let radii = live.pressure.live(s);
+            pen::tail(c, s, &mut live.curve, false, radii);
             live.finalized = Some(n - 1);
-            tip(c, live, cursor, s, predicted)
+            tip(c, live.curve, cursor, s, predicted, radii)
         }
     }
 }
 
 /// v5: `drawLivePenTip(previewCanvas, pageIndex, stroke, metrics)` (app-v5.js:4507): the newest segment.
-fn tip(c: &mut Cmds, live: &Live, cursor: &mut Cursor, s: &StrokeRef, predicted: &[f64]) -> Option<bool> {
+fn tip(c: &mut Cmds, curve: Option<usize>, cursor: &mut Cursor, s: &StrokeRef, predicted: &[f64], radii: Option<&[f64]>) -> Option<bool> {
     c.ctx(cursor.surf, false);
     c.set_transform(cursor.scale, 0.0, 0.0, cursor.scale, 0.0, 0.0);
     if let Some(b) = cursor.bounds {
         c.clear_rect(b.x, b.y, b.w, b.h);
     }
-    cursor.bounds = draw_tip(c, live, s, predicted);
+    cursor.bounds = draw_tip(c, curve, s, predicted, radii);
     Some(cursor.bounds.is_some())
 }
 
-fn draw_tip(c: &mut Cmds, live: &Live, s: &StrokeRef, predicted: &[f64]) -> Option<Bounds> {
-    let (last, from) = (s.len() - 1, live.curve.unwrap_or(0));
-    let ahead = if pen::fills(s) { predicted } else { &[] };
+fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, predicted: &[f64], radii: Option<&[f64]>) -> Option<Bounds> {
+    let (last, from) = (s.len() - 1, curve.unwrap_or(0));
+    let ahead = if radii.is_some() { predicted } else { &[] };
     if from >= last && ahead.is_empty() {
         return None;
     }
     let chain = &s.xy[2 * from.saturating_sub(1)..];
     let offset = (from > 0) as usize;
     pen::setup(c, s);
-    if pen::fills(s) {
+    if let Some(r) = radii {
         c.begin_path();
-        let r = ink::radii(s.width, s.len(), s.p);
-        ink::outline(c, &ink::samples(s.xy, &r, from.min(last), last));
+        ink::outline(c, &ink::samples(s.xy, r, from.min(last), last));
         if !ahead.is_empty() {
             // The prediction continues from the last real point with its width; the next frame replaces it.
             let mut xy = Vec::with_capacity(4 + ahead.len());
@@ -136,7 +146,7 @@ fn draw_tip(c: &mut Cmds, live: &Live, s: &StrokeRef, predicted: &[f64]) -> Opti
         pen::segments(c, chain, offset, chain.len() / 2 - 1);
         c.stroke();
     }
-    let reach = if pen::fills(s) { js_max(4.0, s.width * ink::max_factor() + 2.0) } else { js_max(4.0, s.width + 2.0) };
+    let reach = if radii.is_some() { js_max(4.0, s.width * ink::max_factor() + 2.0) } else { js_max(4.0, s.width + 2.0) };
     Some(padded(extent(ahead, extent(chain, EMPTY)), reach, false))
 }
 
@@ -148,6 +158,7 @@ const TILE_POINTS: usize = 48;
 
 pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
                    origin: Option<(f64, f64)>, s: &StrokeRef, predicted: &[f64]) -> Option<(f64, f64)> {
+    let radii = live.pressure.live(s);
     let edge = TILE_PX as f64;
     let last = s.len().checked_sub(1)?;
     let (x, y) = s.pt(last);
@@ -162,7 +173,7 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
     let from = live.curve.unwrap_or(0);
     if last - from >= TILE_POINTS || !fits(at, from) {
         page.begin(c);
-        pen::tail(c, s, &mut live.curve, false);
+        pen::tail(c, s, &mut live.curve, false, radii);
         at = centre();
         // Large jumps and very wide brushes need the full-page tip. The
         // caller continues from the same curve without duplicating ink.
@@ -175,9 +186,9 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
     if last == 0 {
         pen::dot(c, s);
     } else {
-        let mut preview = *live;
-        pen::tail(c, s, &mut preview.curve, false);
-        draw_tip(c, &preview, s, predicted);
+        let mut preview = live.curve;
+        pen::tail(c, s, &mut preview, false, radii);
+        draw_tip(c, preview, s, predicted, radii);
     }
     Some(at)
 }
@@ -231,6 +242,8 @@ pub fn commit(c: &mut Cmds, paths: &mut PathCache, live: &mut Live, page: PageTa
     c.ctx(page.surf, false);
     if s.len() == 1 {
         if live.finalized.is_none() {
+            // A tap shown only on the tile has never set the page transform.
+            c.set_transform(page.sx, 0.0, 0.0, page.sy, 0.0, 0.0);
             pen::dot(c, s);
         }
         return;
@@ -240,7 +253,7 @@ pub fn commit(c: &mut Cmds, paths: &mut PathCache, live: &mut Live, page: PageTa
         return;
     }
     c.set_transform(page.sx, 0.0, 0.0, page.sy, 0.0, 0.0);
-    pen::tail(c, s, &mut live.curve, true);
+    pen::tail(c, s, &mut live.curve, true, live.pressure.live(s));
 }
 
 /// v5: `clearEraserPreview(pageIndex)` (app-v5.js:4708) — also how the live tip is removed at lift. Always

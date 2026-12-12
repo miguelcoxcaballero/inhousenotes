@@ -199,7 +199,7 @@ impl ToolHandler for Pen {
         // v5: appendPenSamples' minimum distance (pen 0.001 px; highlighter max(0.6, 0.12·width)).
         let min = if tool == Tool::Highlighter { js_max(0.6, width * 0.12) } else { 0.001 };
         st.min_d2 = min * min;
-        st.live = Live::default();
+        st.live.reset();
         st.full_page = tool != Tool::Pen;
         st.tile = None;
         st.bounds = None;

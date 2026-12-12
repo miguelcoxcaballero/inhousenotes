@@ -10,12 +10,15 @@
 //             heap MB (JS heap after GC) and wasm MB after the open settles
 //   pen       on `dense-page` (2400 strokes × 12 points on page 0): listener ms per pointermove, CPU ms per
 //             move, rAF ms per frame p95, frame interval p95
+//             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 measures timer stalls between letters and during the final 1100 ms pause.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
 //   erase / lasso  the same for the eraser and a lasso loop + release on the dense page
 //   scroll / zoom / pinch  wheel, ctrl+wheel and two-finger pinch: frame interval p95/max, CPU ms per step
 //   export    Export PDF of dense-20 → download event
+//   longpen   --only longpen measures one pressure-varying input of 4,097 samples on the same dense page.
+import { holdLongPen, liftLongPen } from '../fixtures/pen.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -82,6 +85,20 @@ function instrument() {
   };
   raf(tick);
   B.reset = () => { B.contactIntervals = []; B.events = []; B.frames = new Map(); B.intervals = []; B.last = 0; };
+}
+
+function traceStalls() {
+  if (!PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) return;
+  const stalls = self.__stalls = [];
+  new PerformanceObserver(list => {
+    for (const f of list.getEntries()) {
+      const scripts = f.scripts.map(s => ({
+        fn: s.sourceFunctionName || s.invoker, ms: Math.round(s.duration), layout: Math.round(s.forcedStyleAndLayoutDuration)
+      }));
+      stalls.push({ at: Math.round(f.startTime), duration: Math.round(f.duration), blocking: Math.round(f.blockingDuration),
+        scripts: scripts.sort((a, b) => b.ms - a.ms).slice(0, 3) });
+    }
+  }).observe({ type: 'long-animation-frame' });
 }
 
 // Time the browser callbacks that can block the start of the next stroke.
@@ -180,6 +197,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     if (!process.env.NO_INSTR) await context.addInitScript(instrument);
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
     if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps);
+    if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
     const page = await context.newPage();
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     // CDP attaches only after the boot or open being timed: with a CDP session attached from the start, 5.18.0's
@@ -296,6 +314,23 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       if (rows[0].exportMs != null) out.export = { ms: rows[0].exportMs, kb: rows[0].exportKB, error: rows[0].exportError, heapAfterMB: rows[0].heapAfterExportMB, wasmAfterMB: rows[0].wasmAfterExportMB };
       log(`open ${JSON.stringify(out.open)} export ${JSON.stringify(out.export)}`);
     }
+    if (only?.includes('longpen')) {
+      const s = await session({ scene: 'dense-page' });
+      await openEditor(s);
+      await settle(s);
+      await canvasRect(s, 0);
+      await s.page.locator('[data-tool="pen"]').first().click();
+      const canvas = s.page.locator('canvas.page-canvas[data-page="0"]');
+      await canvas.waitFor({ state: 'visible' });
+      out.longpen = await phase(s, 'pointerrawupdate', 128, async () => {
+        await canvas.evaluate(holdLongPen);
+        if (!await s.page.locator('canvas.pen-tile').first().isVisible()) throw new Error('missing live ink surface');
+        await canvas.evaluate(liftLongPen);
+      });
+      if (s.errors.length) throw new Error(s.errors[0]);
+      log(`longpen ${JSON.stringify(out.longpen)}`);
+      await s.context.close();
+    }
     if (['pen', 'erase', 'lasso', 'scroll', 'zoom'].some(want)) {
       const s = await session({ scene: 'dense-page' });
       await openEditor(s);
@@ -314,6 +349,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         }
         if (process.env.BENCH_CALLS) await s.page.evaluate(() => { __cc.by.clear(); __cc.on = true; });
         const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
+        if (process.env.BENCH_STALLS) await s.page.evaluate(() => { if (self.__stalls) self.__stalls.length = 0; });
         const pause = Number(process.env.BENCH_PEN_GAP_MS || 60);
         out.pen = await phase(s, 'pointermove', 12 * 30, () => strokes(s, r, 12, 30, { pause }));
         if (trace) out.pen.trace = await trace();
@@ -329,6 +365,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           out.pen.gaps = { pause, between: max(timers.filter(t => t.index < 12)),
             after: max(timers.filter(t => t.index === 12 && t.at <= 1100)) };
         }
+        if (process.env.BENCH_STALLS) out.pen.stalls = await s.page.evaluate(() =>
+          self.__stalls?.sort((a, b) => b.duration - a.duration).slice(0, 5) ?? null);
         if (process.env.BENCH_CALLS) out.pen.calls = await s.page.evaluate(() => {
           __cc.on = false;
           return [...__cc.by].filter(([key]) => / (fill|stroke|clearRect)$/.test(key));

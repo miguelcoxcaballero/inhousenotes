@@ -61,8 +61,9 @@ pub fn has_pressure(p: Option<&[f32]>) -> bool {
     for &v in p.iter().filter(|v| v.is_finite()) {
         lo = lo.min(v);
         hi = hi.max(v);
+        if hi - lo > PRESSURE_RANGE { return true; }
     }
-    hi - lo > PRESSURE_RANGE
+    false
 }
 
 /// The largest width multiplier (full pressure).
@@ -79,15 +80,57 @@ pub fn radii(width: f64, n: usize, p: Option<&[f32]>) -> Vec<f64> {
     if !has_pressure(p) {
         return vec![half; n];
     }
-    let p = p.unwrap_or(&[]);
-    let mut out = Vec::with_capacity(n);
     let mut avg = f64::NAN;
-    for i in 0..n {
-        let v = p.get(i).copied().filter(|v| v.is_finite()).map(f64::from).unwrap_or(if avg.is_nan() { 0.5 } else { avg });
-        avg = if avg.is_nan() { v } else { avg + PRESSURE_SMOOTHING * (v - avg) };
-        out.push(half * factor(avg));
+    let p = p.unwrap_or(&[]);
+    (0..n).map(|i| {
+        avg = smooth(avg, p.get(i).copied().filter(|v| v.is_finite()));
+        half * factor(avg)
+    }).collect()
+}
+
+fn smooth(avg: f64, sample: Option<f32>) -> f64 {
+    let v = sample.map(f64::from).unwrap_or(if avg.is_nan() { 0.5 } else { avg });
+    if avg.is_nan() { v } else { avg + PRESSURE_SMOOTHING * (v - avg) }
+}
+
+/// The width and earlier samples are fixed for the duration of a pen
+/// contact. Keep the causal filter state so a new frame costs only the new
+/// samples, including the first frame that crosses the pressure threshold.
+#[derive(Debug)]
+pub(super) struct Pressure {
+    lo: f32,
+    hi: f32,
+    avg: f64,
+    radii: Vec<f64>,
+}
+
+impl Default for Pressure {
+    fn default() -> Self {
+        Self { lo: f32::INFINITY, hi: f32::NEG_INFINITY, avg: f64::NAN, radii: Vec::new() }
     }
-    out
+}
+
+impl Pressure {
+    pub fn reset(&mut self) {
+        self.radii.clear();
+        *self = Self { radii: std::mem::take(&mut self.radii), ..Self::default() };
+    }
+
+    pub fn live(&mut self, s: &super::StrokeRef) -> Option<&[f64]> {
+        if !enabled() || s.tool != crate::op::Tool::Pen { return None; }
+        let p = s.p?;
+        let half = s.width.max(0.0) * 0.5;
+        for i in self.radii.len()..s.len() {
+            let sample = p.get(i).copied().filter(|v| v.is_finite());
+            if let Some(raw) = sample {
+                self.lo = self.lo.min(raw);
+                self.hi = self.hi.max(raw);
+            }
+            self.avg = smooth(self.avg, sample);
+            self.radii.push(half * factor(self.avg));
+        }
+        (self.hi - self.lo > PRESSURE_RANGE).then_some(&self.radii)
+    }
 }
 
 fn pt(xy: &[f64], i: usize) -> P { (xy[2 * i], xy[2 * i + 1]) }
@@ -291,6 +334,25 @@ pub fn stroke(c: &mut Cmds, xy: &[f64], width: f64, p: Option<&[f32]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_is_append_only_and_matches_a_full_repaint_after_reset() {
+        use crate::op::{Color, Tool};
+        use crate::render::StrokeRef;
+        let mut profile = Pressure::default();
+        for width in [2.4, 6.0] {
+            profile.reset();
+            let samples = [f32::NAN, 0.5, 0.5, 0.51, 0.4, 0.9, f32::NAN, 0.1];
+            let xy = [0.0; 16];
+            for n in [1, 2, 4, 5, 5, 7, 8] {
+                let mut s = StrokeRef::new(Tool::Pen, &Color::Hex(0), width, &xy[..2 * n]);
+                s.p = Some(&samples[..n]);
+                let expected = has_pressure(s.p).then(|| radii(width, n, s.p));
+                assert_eq!(profile.live(&s), expected.as_deref());
+                assert_eq!(profile.radii.len(), n);
+            }
+        }
+    }
 
     #[test]
     fn constant_pressure_keeps_the_chosen_width() {

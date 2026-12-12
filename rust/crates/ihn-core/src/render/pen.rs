@@ -132,7 +132,7 @@ pub fn dot(c: &mut Cmds, s: &StrokeRef) {
 pub fn dot_radius(s: &StrokeRef) -> f64 { js_max(0.7, s.width * 0.5) }
 
 /// v5: `drawStrokeTailSegment(ctx, stroke, final)` (app-v5.js:4485). `done` is `stroke.liveCurveIndex`.
-pub fn tail(c: &mut Cmds, s: &StrokeRef, done: &mut Option<usize>, last_too: bool) {
+pub(super) fn tail(c: &mut Cmds, s: &StrokeRef, done: &mut Option<usize>, last_too: bool, radii: Option<&[f64]>) {
     if s.len() < 2 {
         return;
     }
@@ -142,12 +142,11 @@ pub fn tail(c: &mut Cmds, s: &StrokeRef, done: &mut Option<usize>, last_too: boo
         return;
     }
     setup(c, s);
-    if fills(s) {
+    if let Some(r) = radii {
         c.begin_path();
         // The new part as its own outline (round caps overlap the part drawn before, so no seam shows); the radii
         // come from the whole stroke so far, so they equal those of the committed stroke.
-        let r = ink::radii(s.width, s.len(), s.p);
-        ink::outline(c, &ink::samples(s.xy, &r, from, to));
+        ink::outline(c, &ink::samples(s.xy, r, from, to));
         with_css(s.color, |css| c.fill_style(css));
         c.fill();
     } else {

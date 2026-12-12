@@ -1,6 +1,7 @@
 // 04d-pen-pressure (W7): the S Pen side button erases while held without changing the toolbar tool, and (6.2.1) pen
 // ink follows the stylus pressure only slightly — on the v6 fixture container of 04-ink.
 import zlib from 'node:zlib';
+import { holdLongPen, liftLongPen } from '../fixtures/pen.mjs';
 import { test, expect, seedSession, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
@@ -211,5 +212,39 @@ test('live pressure ink stays under the pen across tile boundaries and commits o
   await expect(tile).toBeHidden();
   expect(await inkHeight(page, 580, 335, 345)).toBeGreaterThan(0);
   await expect.poll(async () => (await session(page)).live).toBe(base + 2);
+  expect(problems).toEqual([]);
+});
+
+test('one continuous pressure stroke keeps all 4097 samples and resets for the next contact', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const base = (await session(page)).live;
+  const before = await cmd(page, 'editor.pen.state');
+  await canvas.evaluate(holdLongPen);
+  const held = await cmd(page, 'editor.pen.state');
+  expect(held).toMatchObject({ active: true, points: 4097 });
+  expect(held.frames - before.frames).toBeGreaterThan(100);
+  for (const x of [140, 320, 570]) expect(await inkHeight(page, x, 330, 380)).toBeGreaterThan(0);
+  await canvas.evaluate(liftLongPen);
+  await canvas.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const point = (type, x, y) => new PointerEvent(type, {
+      pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
+      buttons: type === 'pointerup' ? 0 : 1, pressure: 0.5,
+      clientX: rect.left + x * rect.width / 794, clientY: rect.top + y * rect.height / 1123
+    });
+    node.dispatchEvent(point('pointerdown', 200, 425));
+    node.dispatchEvent(point('pointermove', 280, 425));
+    node.dispatchEvent(point('pointerup', 280, 425));
+  });
+  await expect.poll(async () => (await session(page)).live).toBe(base + 2);
+  expect(await inkHeight(page, 630, 330, 380)).toBeGreaterThan(0);
+  expect(await inkHeight(page, 240, 415, 435)).toBeGreaterThan(0);
   expect(problems).toEqual([]);
 });
