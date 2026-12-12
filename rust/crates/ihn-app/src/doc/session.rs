@@ -510,7 +510,9 @@ impl Replica for Rep<'_> {
         self.drained(b.len() as u32, duplicate)
     }
 
-    fn snapshot(&self) -> EncodedSnapshot { snapshot::encode(&self.s.doc) }
+    fn snapshot(&self) -> Option<EncodedSnapshot> {
+        (self.s.unstored.is_empty() && self.s.partial.is_none()).then(|| snapshot::encode(&self.s.doc))
+    }
 
     fn load_snapshot(&mut self, snap: &EncodedSnapshot, _from: PeerRef) -> ReceiveResult {
         let Ok(other) = snap.decode() else { return ReceiveResult::default() };
@@ -1277,6 +1279,7 @@ mod tests {
         assert_eq!(get(&app).unwrap().doc.order().len(), 1);
         assert!(local(&app).pending && drain_local(&mut app).is_empty());
         // Peers and tabs neither see nor get it before the commit (SYNC §6 invariant 1).
+        assert_eq!(with_replica(&mut app, &mut host, |r| r.snapshot().is_none()), Some(true));
         let none = VersionVector::default();
         assert_eq!(with_replica(&mut app, &mut host, |r| (r.version_vector().is_empty(), r.batches_since(&none, 1 << 20).map(|b| b.len()))), Some((true, Ok(0))));
         assert_eq!(save_state::phase(&app), Phase::Saving);
@@ -1292,6 +1295,9 @@ mod tests {
         assert_eq!(out[0].header().map(|h| (h.0 .0, h.1)), Some((actor, 1)));
         assert!(!local(&app).pending && local(&app).saved_at > 0.0);
         assert_eq!(with_replica(&mut app, &mut host, |r| r.batches_since(&none, 1 << 20).map(|b| b.len())), Some(Ok(1)));
+        assert_eq!(with_replica(&mut app, &mut host, |r| {
+            r.snapshot().and_then(|doc| doc.version_vector()).as_ref() == Some(r.version_vector())
+        }), Some(true));
         // Not sealed in the relay yet: "waiting to upload", never "saved".
         assert_eq!(save_state::phase(&app), Phase::Paused);
         // Several edits keep their order in the outbox.

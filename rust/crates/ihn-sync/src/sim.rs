@@ -195,7 +195,7 @@ impl Replica for SimReplica {
         self.received.push(from);
         res
     }
-    fn snapshot(&self) -> EncodedSnapshot { snapshot::encode(&self.doc) }
+    fn snapshot(&self) -> Option<EncodedSnapshot> { Some(snapshot::encode(&self.doc)) }
     fn load_snapshot(&mut self, s: &EncodedSnapshot, from: PeerRef) -> ReceiveResult {
         let Ok(other) = s.decode() else { return ReceiveResult::default() };
         self.author.clock.observe(other.max_clock(self.wall), self.wall);

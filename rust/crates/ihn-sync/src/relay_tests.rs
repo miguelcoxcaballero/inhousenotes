@@ -125,7 +125,7 @@ fn serve(sim: &mut Sim) {
         let desk = &mut sync.core.export;
         let mut touched = false;
         if let (Some(job), None) = (desk.build, &desk.built) {
-            desk.built = Some((job, Some(([b"IHN6:".to_vec(), rep.snapshot().0].concat(), rep.doc.vv.clone()))));
+            desk.built = Some((job, Some(([b"IHN6:".to_vec(), rep.snapshot().unwrap().0].concat(), rep.doc.vv.clone()))));
             BUILDS.with(|b| *b.borrow_mut().entry(d).or_default() += 1);
             touched = true;
         }

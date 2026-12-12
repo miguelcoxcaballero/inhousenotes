@@ -69,7 +69,7 @@ impl Replica for Detached {
         Ok(self.batches.iter().filter(|b| b.header().is_some_and(|(a, s, _)| !have.contains(a, s))).cloned().collect())
     }
     fn receive(&mut self, b: &[EncodedBatch], _from: PeerRef) -> ReceiveResult { ReceiveResult { duplicate: b.len() as u32, ..ReceiveResult::default() } }
-    fn snapshot(&self) -> EncodedSnapshot { EncodedSnapshot(Vec::new()) }
+    fn snapshot(&self) -> Option<EncodedSnapshot> { None }
     fn load_snapshot(&mut self, _s: &EncodedSnapshot, _from: PeerRef) -> ReceiveResult { ReceiveResult::default() }
     fn missing_assets(&self) -> Vec<Hash> { Vec::new() }
     fn put_asset(&mut self, _h: Hash, _b: BlobHandle) {}

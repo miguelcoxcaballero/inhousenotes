@@ -979,7 +979,9 @@ pub trait Replica {
     fn batches_since(&self, have: &VersionVector, max_bytes: usize) -> Result<Vec<EncodedBatch>, Compacted>;
     /// Dedupe, apply (budgeted), persist.
     fn receive(&mut self, b: &[EncodedBatch], from: PeerRef) -> ReceiveResult;
-    fn snapshot(&self) -> EncodedSnapshot;
+    /// A complete document at the advertised version. None while an
+    /// edit is awaiting its journal transaction or the session is gone.
+    fn snapshot(&self) -> Option<EncodedSnapshot>;
     /// Merge, never replace.
     fn load_snapshot(&mut self, s: &EncodedSnapshot, from: PeerRef) -> ReceiveResult;
     fn missing_assets(&self) -> Vec<Hash>;

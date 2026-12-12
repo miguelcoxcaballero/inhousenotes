@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.64
+## Measurements through 6.2.65
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -59,5 +59,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First edit seen by a passive editor on a shared document, P2P blocked | 120 paired simulations on 6.2.62 and 6.2.63, writer starts 0.5–6 seconds after open. Median 14,855 → 2,445 ms, P95 17,450 → 3,970 ms, maximum 17,970 → 7,230 ms. | A previously failing browser test with two contexts and simulated Drive passed three consecutive runs within the 8 s limit. Up to three extra metadata checks on shared or previously multi-device files. No extra reads on ordinary solo opens. Optional checks wait for the pen and stop on backgrounding, offline or failure. |
 | Single editor, no separate tab or open direct connection | A 20-move contact sent 22 transient messages on 6.2.63, zero on 6.2.64. For 12 strokes of 30 moves each, the first production comparison went from 396 to zero both online and offline. | Counted with `BENCH_INK_MESSAGES=1`. Three browser runs checked that a tab joining during a stationary contact receives the first 21 points, the next point and the committed stroke. A session remembers a previously detected tab until the document closes. |
 | Android stylus approach | 7,500 hover events spanning 30 seconds give one 400 ms request. Tool exit and re-entry cannot trigger a second boost within two seconds. A touch takes over until 1.5 s after lift. | JVM policy checks, Android SDK compilation, and generated Java and Kotlin host checks. Requires a subsequent APK. Android controls actual display timing. |
+| Handwriting with and without connectivity on 6.2.63 and 6.2.64 | Median script ms per step 2.52 → 1.78 online and 2.36 → 1.81 offline. Median CPU ms per step 13.69 → 11.93 online and 12.54 → 10.86 offline. All six baseline runs broadcast 396 preview packets per 12 strokes. All six candidate runs broadcast zero. | Three alternating pairs per network condition, production Chromium at 4× slowdown with varying pressure on a dense page. Offline contact intervals over 25 ms fell from 28 to 3. Online they rose from 31 to 36 despite a lower worst case of 150 ms vs 267 ms. Frame timing remains outside the target. |
+| A second tab needs history older than the journal during a stroke | On 6.2.64 three requests returned three identical full documents while writing. On 6.2.65 zero full documents crossed during contact, live points continued, and a single snapshot matched the local document hash after lift and journal commit. | Three repeated Chromium tests using the real BroadcastChannel. Rust covers repeated peer requests, compacted history, release on backgrounding, and journal visibility. Incoming full snapshots may still require a synchronous merge. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

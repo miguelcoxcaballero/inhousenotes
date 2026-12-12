@@ -388,6 +388,16 @@ test('a passive editor sees the first shared stroke without waiting for the solo
   }
 });
 
+async function penInput(a) {
+  const cdp = await a.context.newCDPSession(a.page);
+  const canvas = a.page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const box = await canvas.boundingBox();
+  return (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
+    y: box.y + 250 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
+    pointerType: 'pen', force: 0.6, clickCount: 1 });
+}
+
 test('solo ink skips broadcasts and a second tab sees the in-progress stroke from its first point', async ({ browser, page, mock, problems }) => {
   await seedDoc(page, mock);
   const a = await device(browser, mock);
@@ -395,13 +405,7 @@ test('solo ink skips broadcasts and a second tab sees the in-progress stroke fro
     await a.page.addInitScript(trackInkBroadcasts);
     await openDoc(a.page);
     const base = (await session(a.page)).live;
-    const cdp = await a.context.newCDPSession(a.page);
-    const canvas = a.page.locator('canvas.page-canvas[data-page="0"]');
-    await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
-    const box = await canvas.boundingBox();
-    const send = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
-      y: box.y + 250 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
-      pointerType: 'pen', force: 0.6, clickCount: 1 });
+    const send = await penInput(a);
     await send('mousePressed', 100);
     for (let x = 104; x <= 180; x += 4) await send('mouseMoved', x);
     expect(await a.page.evaluate(() => window.inkFrames)).toEqual([]);
@@ -415,6 +419,56 @@ test('solo ink skips broadcasts and a second tab sees the in-progress stroke fro
     await expect.poll(async () => (await session(tab)).live).toBe(base + 1);
     await expect.poll(async () => (await cmd(tab, 'collab.live')).length).toBe(0);
     expect(await a.page.evaluate(() => window.inkFrames[0])).toBe(0x10);
+    expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
+
+test('a tab requesting a full document during contact gets one snapshot with the new ink after lift', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(() => {
+      const Native = window.BroadcastChannel;
+      window.BroadcastChannel = class extends Native {
+        constructor(name) {
+          super(name);
+          if (!name.startsWith('ihn6:')) return;
+          const tab = window.observerTab = new Native(name);
+          window.snapshots = [];
+          window.liveSamples = 0;
+          tab.onmessage = ({ data }) => {
+            const frame = new Uint8Array(data);
+            if (frame[0] === 0x11) window.liveSamples++;
+            if (frame[0] !== 0x08) return;
+            let start = 1;
+            while (frame[start++] & 128) {} // Skip the length prefix.
+            // Compare the actual wire bytes with the editor's snapshot hash.
+            let h = 0x6c62272e07bb014262b821756295c58dn;
+            for (const byte of frame.subarray(start)) h = BigInt.asUintN(128, (h ^ BigInt(byte)) * 0x1000000000000000000013bn);
+            window.snapshots.push(h.toString(16).padStart(32, '0'));
+          };
+        }
+      };
+    });
+    await openDoc(a.page);
+    const base = (await session(a.page)).live;
+    const send = await penInput(a);
+    await send('mousePressed', 100);
+    // Have(empty version vector) asks for history older than the local journal.
+    await a.page.evaluate(() => {
+      for (let i = 0; i < 3; i++) window.observerTab.postMessage(Uint8Array.of(0x02, 0).buffer);
+    });
+    await send('mouseMoved', 180);
+    await expect.poll(() => a.page.evaluate(() => window.liveSamples)).toBeGreaterThan(0);
+    expect(await a.page.evaluate(() => window.snapshots)).toEqual([]);
+    await send('mouseReleased', 180);
+    await expect.poll(() => a.page.evaluate(() => window.snapshots.length), { intervals: [20] }).toBe(1);
+    const saved = await session(a.page);
+    expect(saved.live).toBe(base + 1);
+    expect(saved.uncommitted).toBe(0);
+    expect(await a.page.evaluate(() => window.snapshots)).toEqual([saved.snapshot]);
     expect([...a.problems, ...problems]).toEqual([]);
   } finally {
     await a.context.close();

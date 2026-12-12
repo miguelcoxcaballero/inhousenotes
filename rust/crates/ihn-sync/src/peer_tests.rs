@@ -708,3 +708,51 @@ fn present_window_and_peers_survive_presence_expiry_while_open() {
     assert!(sim.devs[d[0]].effects.iter().all(|e| !matches!(e, SyncEffect::Rtc(RtcReq::Close { .. }))));
     let _ = State::Open;
 }
+
+#[test]
+fn contact_defers_peer_and_tab_snapshots_but_keeps_live_updates() {
+    let (mut s, l) = open_pair();
+    let mut rng = ihn_core::testutil::Rng::new(1);
+    // An ordinary committed operation must still cross the direct link.
+    s.io(SyncIo::Lifecycle(Lifecycle::Contact(true)));
+    let batch = s.rep.edit(1100, &mut rng);
+    s.sync.local_batch(&batch);
+    s.tick(1100.0);
+    assert!(matches!(&s.frames_to(LARGE)[..], [Frame::Batches(_)]));
+    s.rep.journal.clear();
+    let hello = peer::hello(&l.sync.core, &l.rep).encode();
+    for _ in 0..3 {
+        s.io(SyncIo::Tab(hello.clone()));
+        s.io(SyncIo::Rtc(RtcEvent::Message { peer: LARGE, ch: Channel::Ctl, bytes: Frame::SnapshotWant.encode() }));
+    }
+    s.tick(1400.0);
+    let snapshots = |s: &mut Solo| {
+        s.take().into_iter().filter_map(|e| {
+            let SyncEffect::Send { to, bytes, .. } = e else { return None };
+            let Frame::Snapshot(doc) = Frame::decode(&bytes)? else { return None };
+            Some((to, doc.version_vector().unwrap()))
+        }).collect::<Vec<_>>()
+    };
+    assert!(snapshots(&mut s).is_empty());
+    let latest = s.rep.edit(1500, &mut rng);
+    s.sync.local_batch(&latest);
+    s.io(SyncIo::Lifecycle(Lifecycle::Contact(false)));
+    let vv = s.rep.doc.vv.clone();
+    assert_eq!(snapshots(&mut s), vec![(Dest::Tabs, vv.clone()), (Dest::Peer(LARGE), vv)]);
+    s.tick(1800.0);
+    assert!(snapshots(&mut s).is_empty());
+}
+
+#[test]
+fn contact_releases_compacted_gap_to_peers_on_backgrounding() {
+    let (mut s, _) = open_pair();
+    let mut rng = ihn_core::testutil::Rng::new(2);
+    s.io(SyncIo::Lifecycle(Lifecycle::Contact(true)));
+    let batch = s.rep.edit(1100, &mut rng);
+    s.rep.journal.clear();
+    s.sync.local_batch(&batch);
+    s.tick(1100.0);
+    assert!(s.frames_to(LARGE).is_empty());
+    s.io(SyncIo::Lifecycle(Lifecycle::Hidden));
+    assert!(matches!(&s.frames_to(LARGE)[..], [Frame::Snapshot(_)]));
+}
