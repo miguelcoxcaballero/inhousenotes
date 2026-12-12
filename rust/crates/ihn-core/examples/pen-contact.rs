@@ -1,5 +1,6 @@
 //! cargo run --release --manifest-path rust/Cargo.toml -p ihn-core --example pen-contact
 //! Pass a file path after -- to save the complete drawing command stream for comparisons.
+//! PEN_NO_PREDICTION=1 exercises the current web and Android input path.
 //! Measures geometry and command encoding only. No browser, rasterization, I/O or sync in the timed runs.
 
 use ihn_core::op::{Color, Tool};
@@ -11,6 +12,7 @@ use std::time::Instant;
 
 fn main() -> std::io::Result<()> {
     let mut dump = std::env::args_os().nth(1).map(std::fs::File::create).transpose()?.map(BufWriter::new);
+    let predict = std::env::var_os("PEN_NO_PREDICTION").is_none();
     for n in [64, 512, 2048, 8192] {
         let mut cmds = Cmds::new();
         let (mut pts, mut pressure) = (Vec::new(), Vec::new());
@@ -27,7 +29,7 @@ fn main() -> std::io::Result<()> {
         for i in (0..n).step_by(2) {
             stroke.xy = &pts[..(i + 1) * 2];
             stroke.p = Some(&pressure[..i + 1]);
-            let ahead = &pts[2 * i + 2..2 * i + 4];
+            let ahead = if predict { &pts[2 * i + 2..2 * i + 4] } else { &[] };
             origin = update_tile(&mut cmds, &mut live, target, Surf(2), origin, &stroke, ahead);
             assert!(origin.is_some());
             std::hint::black_box(&cmds.w.buf);

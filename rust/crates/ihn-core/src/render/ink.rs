@@ -201,9 +201,9 @@ pub fn samples(xy: &[f64], radii: &[f64], from: usize, to: usize) -> Vec<Sample>
 }
 
 /// Ramer–Douglas–Peucker over (x, y, r): keeps the samples that move the outline by more than `SIMPLIFY`.
-fn simplify(s: &[Sample]) -> Vec<Sample> {
+fn simplify(s: &mut Vec<Sample>) {
     if s.len() < 3 {
-        return s.to_vec();
+        return;
     }
     let mut keep = vec![false; s.len()];
     keep[0] = true;
@@ -232,22 +232,19 @@ fn simplify(s: &[Sample]) -> Vec<Sample> {
             stack.push((at, b));
         }
     }
-    s.iter().zip(keep).filter_map(|(v, k)| k.then_some(*v)).collect()
+    let mut flags = keep.into_iter();
+    s.retain(|_| flags.next().unwrap());
 }
 
-/// Drops samples that sit on the previous one (they have no direction).
-fn distinct(samples: &[Sample]) -> Vec<Sample> {
-    let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
-    for &s in samples {
-        if !(s.x.is_finite() && s.y.is_finite() && s.r.is_finite()) {
-            continue;
-        }
-        match out.last_mut() {
-            Some(last) if (s.x - last.x).abs() < 1e-6 && (s.y - last.y).abs() < 1e-6 => last.r = last.r.max(s.r),
-            _ => out.push(s),
-        }
-    }
-    out
+/// Compact in the sampler's own buffer. The earlier point keeps its
+/// coordinates and the widest pressure when consecutive samples coincide.
+fn distinct(samples: &mut Vec<Sample>) {
+    samples.retain(|s| s.x.is_finite() && s.y.is_finite() && s.r.is_finite());
+    samples.dedup_by(|next, prev| {
+        let same = (next.x - prev.x).abs() < 1e-6 && (next.y - prev.y).abs() < 1e-6;
+        if same { prev.r = prev.r.max(next.r); }
+        same
+    });
 }
 
 fn unit(dx: f64, dy: f64) -> P {
@@ -303,8 +300,9 @@ fn disc(c: &mut Cmds, s: Sample) {
 }
 
 /// Appends the outline of `samples` to the current path: one ribbon per run between sharp turns.
-pub fn outline(c: &mut Cmds, samples: &[Sample]) {
-    let s = simplify(&distinct(samples));
+pub fn outline(c: &mut Cmds, mut s: Vec<Sample>) {
+    distinct(&mut s);
+    simplify(&mut s);
     match s.len() {
         0 => return,
         1 => return disc(c, s[0]),
@@ -328,7 +326,7 @@ pub fn stroke(c: &mut Cmds, xy: &[f64], width: f64, p: Option<&[f32]>) {
         return;
     }
     let r = radii(width, n, p);
-    outline(c, &samples(xy, &r, 0, n - 1));
+    outline(c, samples(xy, &r, 0, n - 1));
 }
 
 #[cfg(test)]
@@ -427,26 +425,45 @@ mod tests {
     fn a_hairpin_splits_into_two_ribbons() {
         let r = [1.0; 3];
         let mut c = Cmds::new();
-        outline(&mut c, &samples(&[0.0, 0.0, 10.0, 0.0, 0.0, 0.5], &r, 0, 2));
+        outline(&mut c, samples(&[0.0, 0.0, 10.0, 0.0, 0.0, 0.5], &r, 0, 2));
         let mut straight = Cmds::new();
-        outline(&mut straight, &samples(&[0.0, 0.0, 10.0, 0.0, 20.0, 0.0], &r, 0, 2));
+        outline(&mut straight, samples(&[0.0, 0.0, 10.0, 0.0, 20.0, 0.0], &r, 0, 2));
         // Each ribbon has two caps.
         assert_eq!(count(&c.take(), op::ARC), 4);
         assert_eq!(count(&straight.take(), op::ARC), 2);
     }
 
     #[test]
+    fn coincident_samples_keep_the_first_position_and_widest_pressure() {
+        let start = Sample { x: 10.0, y: 1.0, r: 0.3 };
+        let end = Sample { x: 20.0, ..start };
+        let mut points = vec![
+            start,
+            Sample { y: f64::NAN, ..start },
+            Sample { x: 10.0000005, r: 2.0, ..start },
+            start,
+            Sample { r: f64::INFINITY, ..end },
+            end,
+        ];
+        distinct(&mut points);
+        assert_eq!(points, [Sample { r: 2.0, ..start }, end]);
+    }
+
+    #[test]
     fn simplify_drops_samples_that_do_not_move_the_outline() {
         // A straight line of constant width keeps its two ends; a bend and a width change are kept.
         let line: Vec<Sample> = (0..50).map(|i| Sample { x: i as f64, y: 0.0, r: 1.0 }).collect();
-        assert_eq!(simplify(&line).len(), 2);
+        let mut straight = line.clone();
+        simplify(&mut straight);
+        assert_eq!(straight.len(), 2);
         let mut bent = line.clone();
         bent[25].y = 1.0;
-        let kept = simplify(&bent);
-        assert!(kept.len() <= 5 && kept.iter().any(|s| s.y == 1.0), "{kept:?}");
+        simplify(&mut bent);
+        assert!(bent.len() <= 5 && bent.iter().any(|s| s.y == 1.0), "{bent:?}");
         let mut wider = line;
         wider[10].r = 1.5;
-        assert!(simplify(&wider).iter().any(|s| s.r == 1.5));
+        simplify(&mut wider);
+        assert!(wider.iter().any(|s| s.r == 1.5));
     }
 
     #[test]

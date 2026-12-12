@@ -128,14 +128,14 @@ fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, predicted: &[f64]
     pen::setup(c, s);
     if let Some(r) = radii {
         c.begin_path();
-        ink::outline(c, &ink::samples(s.xy, r, from.min(last), last));
+        ink::outline(c, ink::samples(s.xy, r, from.min(last), last));
         if !ahead.is_empty() {
             // The prediction continues from the last real point with its width; the next frame replaces it.
             let mut xy = Vec::with_capacity(4 + ahead.len());
             xy.extend_from_slice(&s.xy[2 * last.saturating_sub(1)..2 * last + 2]);
             xy.extend_from_slice(ahead);
             let start = xy.len() / 2 - 1 - ahead.len() / 2;
-            ink::outline(c, &ink::samples(&xy, &vec![r[last]; xy.len() / 2], start, xy.len() / 2 - 1));
+            ink::outline(c, ink::samples(&xy, &vec![r[last]; xy.len() / 2], start, xy.len() / 2 - 1));
         }
         with_css(s.color, |css| c.fill_style(css));
         c.fill();
@@ -192,8 +192,13 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
         pen::dot(c, s);
     } else {
         let mut preview = live.curve;
-        pen::tail(c, s, &mut preview, false, radii);
-        draw_tip(c, preview, s, predicted, radii);
+        // The entire tile is replaced next frame. Draw the same continuous
+        // curve as a lift here, without overlapping caps at the last sample.
+        // Never advance the permanent page cursor for provisional pixels.
+        pen::tail(c, s, &mut preview, predicted.is_empty(), radii);
+        if !predicted.is_empty() {
+            draw_tip(c, preview, s, predicted, radii);
+        }
     }
     Some(at)
 }

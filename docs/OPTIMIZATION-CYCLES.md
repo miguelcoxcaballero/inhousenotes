@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.78
+## Measurements through 6.2.79
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -88,5 +88,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Pen intervals and manual saves | Worst interval in each pair 183.2 / 133.4 / 66.7 → 150.1 / 83.3 / 50 ms, but intervals over 25 ms rose 11/647 → 13/647. P95 press round trip 108.95 → 42.11 ms. The thumbnail-only prototype had 30/1,299 such intervals vs 15/1,295 and was withheld. | Timing includes driver scheduling. The final change also separates history from short pauses. A delayed history entry initially made a forced PDF stale. The manual save covers it before export. Three held-upload tests matched the complete snapshot reopened from just the PDF. |
 | First segment of a pen stroke, 6.2.77 → 6.2.78 | In one event turn from down through coalesced raw input and lift, 0 → 1 intermediate paints before lift. All 3 regression runs preserved the curve. Median visible line after motion 20 → 16 ms, P95 123 → 54 ms, worst 144 → 55 ms. | Three alternating pairs of production builds in ink-frames.mjs with BENCH_HOVER=1 BENCH_INK_TIMING=1. CDP screenshot timestamps on Chromium, 4× CPU slowdown, 36 contacts per build. Includes input delivery and scheduling variation. |
 | First point and continuity | First point median 45.5 → 40.5 ms, P95 200 → 148 ms, maximum 236 → 168 ms. No disappearing pixels after initial appearance or lines first seen after lift in 390 / 370 sampled frames. | Same runs. The first point still has a slow tail. These are browser samples and do not establish device input latency or 120 Hz delivery. |
+| Live ink geometry, 6.2.78 → 6.2.79 | All 288 provisional paths match the lift at that position, including pressure and rollover. The old path diverged at the third point. Median native time for 8,192 samples 21.62 → 19.56 ms. With prediction enabled the 10,287,875 comparison bytes were identical. | Rust render tests and 13 alternating pairs of the pen-contact example with PEN_NO_PREDICTION=1. Native timing excludes display and I/O. |
+| 36 pen strokes on a page with 2,400 existing strokes, Chromium at 4× CPU slowdown | Live tile fill and stroke calls 2,160 → 1,116. Intervals above 25 ms during contact 19/1,105 → 12/1,106. Worst intervals by run 150 / 66.7 / 83.4 → 133.4 / 116.7 / 50.1 ms. Median CPU per step 8.67 → 8.13 ms, script time 2.10 → 2.15 ms. | Three alternating pairs in bench.mjs, production builds, BENCH_PRESSURE=1 BENCH_PEN_GAP_MS=120 BENCH_CALLS=1 BENCH_STALLS=1. Instrumented canvas methods add overhead. Slow frames remain. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

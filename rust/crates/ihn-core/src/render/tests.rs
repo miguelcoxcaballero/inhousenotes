@@ -777,3 +777,47 @@ fn preview_accepts_only_an_unbroken_sequence_of_tail_insertions() {
     let next = add(&mut doc, &mut author, Tool::Pen, 1004);
     assert!(!sp.accept_append(&doc, page, next));
 }
+
+#[test]
+fn each_live_tile_uses_the_same_curve_as_lifting_at_that_sample() {
+    // At every possible lift, compare canvas operations and all f64
+    // arguments. Exclude only the surface selection, clear and translation.
+    let target = PageTarget { surf: Surf(1), sx: 2.0, sy: 2.0 };
+    let tile = Surf(2);
+    let mut setup = Cmds::new();
+    setup.ctx(target.surf, false);
+    setup.set_transform(target.sx, 0.0, 0.0, target.sy, 0.0, 0.0);
+    let page_start = setup.take().len();
+    live::clear_tile(&mut setup, tile);
+    setup.set_transform(target.sx, 0.0, 0.0, target.sy, 0.0, 0.0);
+    let tile_start = setup.take().len();
+
+    for pressure in [false, true] {
+        let mut live = Live::default();
+        let mut at = None;
+        let mut xy = Vec::new();
+        let mut p = Vec::new();
+        // Exercise both the point limit and changes in tile origin.
+        for i in 0..144 {
+            let t = i as f64;
+            xy.extend([160.0 + if i < 80 { t } else { 80.0 + 5.0 * (t - 80.0) }, 330.0 + crate::jsmath::sin(t * 0.3) * 14.0]);
+            p.push(if pressure && i > 5 { (0.5 + crate::jsmath::sin(t / 7.0) * 0.4) as f32 } else { 0.5 });
+            let mut s = StrokeRef::new(Tool::Pen, &Color::Hex(0x235678), 2.6, &xy);
+            s.p = Some(&p);
+            let mut actual = Cmds::new();
+            let old = live.curve;
+            at = Some(live::update_tile(&mut actual, &mut live, target, tile, at, &s, &[]).unwrap());
+            let mut expected = Cmds::new();
+            let mut lifted = Live::default();
+            lifted.curve = live.curve;
+            live::commit(&mut expected, &mut PathCache::default(), &mut lifted, target, &s);
+            // A rollover also draws a stable prefix onto the page.
+            let expected = expected.take();
+            let tail = &expected[page_start..];
+            let actual = actual.take();
+            assert!(actual.ends_with(tail), "changed curve at {i}, pressure={pressure}");
+            if old == live.curve { assert_eq!(actual.len(), tile_start + tail.len(), "extra pass at {i}"); }
+        }
+        assert!(live.curve.is_some());
+    }
+}
