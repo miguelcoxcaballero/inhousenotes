@@ -289,6 +289,12 @@ impl Session {
         self.wire_vv = vv;
     }
 
+    /// Only offload when there is already a substantial checkpoint to reuse.
+    pub(super) fn can_plan_history(&self) -> bool {
+        self.writable() && !self.batches_pending() && self.doc.order().len() == 1
+            && self.checkpoint.as_ref().is_some_and(|c| c.data().1.len() >= 64 * 1024 && c.covers_items(&self.doc))
+    }
+
     /// Export can reuse the page just encoded by local compaction. Reads
     /// between checkpoints fall back to normal encoding on every dirty page.
     pub(crate) fn write_snapshot(&self, w: &mut ihn_core::codec::Writer) {

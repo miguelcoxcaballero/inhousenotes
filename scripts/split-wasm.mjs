@@ -47,6 +47,23 @@ function finish(module, what) {
   return bytes;
 }
 
+// Call indices below 128 fit in one byte. Let Binaryen rank the imports
+// by call frequency, keeping the original order of all function bodies
+// for compression. Only change which imports occupy the short slots.
+// Names on the wire, signatures and table positions stay the same.
+function shortenCalls(module) {
+  const ranked = read(module.emitBinary());
+  ranked.runPasses(['reorder-functions']);
+  const hot = new Set(functions(ranked).slice(0, 128).filter(f => f.module === 'p').map(f => f.base));
+  ranked.dispose();
+  const imports = functions(module).filter(f => f.module === 'p');
+  imports.sort((a, b) => Number(hot.has(b.base)) - Number(hot.has(a.base)));
+  for (const f of imports) {
+    module.removeFunction(f.name);
+    module.addFunctionImport(f.name, f.module, f.base, f.params, f.results);
+  }
+}
+
 /** Profiling build: every defined function calls `env.host_mark(i)` first; `names[i]` is its name. */
 export function instrument(bytes) {
   const module = read(bytes);
@@ -105,6 +122,7 @@ export function split(bytes, keep) {
   for (const e of exportsOf(second)) second.removeExport(e.name);
   second.addActiveElementSegment(table.name, '__ihn_split', moved.map(f => f.name), second.i32.const(base));
   second.runPasses(['remove-unused-module-elements']);
+  shortenCalls(second);
   const needed = [];
   for (const f of functions(second)) if (f.module === 'p') needed.push(f.name);
 

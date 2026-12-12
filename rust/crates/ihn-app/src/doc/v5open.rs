@@ -215,7 +215,7 @@ fn post(app: &mut App, host: &mut dyn Host, obj: u32, bytes: &[u8]) {
     worker_post(host.out(), obj, bytes);
 }
 
-fn worker_post(out: &mut OutBuf, obj: u32, bytes: &[u8]) {
+pub(crate) fn worker_post(out: &mut OutBuf, obj: u32, bytes: &[u8]) {
     let m = out.w.rec(fam::FX, fx::WORKER_POST);
     out.w.u32(obj);
     out.room(bytes.len() + 4);

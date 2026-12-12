@@ -69,7 +69,7 @@ test('an open 5.19.0 page with its service worker upgrades into v6', async ({ co
     uncached: (await fetch('/app-v5.js?v=5.17.0')).status
   }), offline);
   // The v6 worker deleted the 5.19.0 shell when it activated (the still-running 5.19.0 page may write it again).
-  expect(during.caches).toContain('inhouse-shell-6.2.81');
+  expect(during.caches).toContain('inhouse-shell-6.2.82');
   expect(during).toEqual({
     caches: during.caches,
     version: 'v5.19.0',
@@ -88,32 +88,32 @@ test('an open 5.19.0 page with its service worker upgrades into v6', async ({ co
   const reloaded = page.waitForEvent('load');
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await reloaded;
-  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.81');
+  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.82');
   await expect(page.locator('#welcome-view')).toBeVisible();
   const after = await page.evaluate(async () => ({
     scriptURL: (await navigator.serviceWorker.getRegistration()).active.scriptURL,
     registrations: (await navigator.serviceWorker.getRegistrations()).length,
     controlled: !!navigator.serviceWorker.controller,
-    v6Host: !!document.querySelector('script[type="module"][src^="host/main.js?v=6.2.81"]'),
+    v6Host: !!document.querySelector('script[type="module"][src^="host/main.js?v=6.2.82"]'),
     v5Scripts: document.querySelectorAll('script[src*="-v5.js"]').length,
     reloadGuard: sessionStorage.getItem('ihn-release-reload'),
     legacy: (await fetch('/app-v5.js?v=5.19.0')).status,
-    shell: (await (await caches.open('inhouse-shell-6.2.81')).keys()).map(request => new URL(request.url).pathname),
+    shell: (await (await caches.open('inhouse-shell-6.2.82')).keys()).map(request => new URL(request.url).pathname),
     caches: (await caches.keys()).filter(key => key.startsWith('inhouse-shell-'))
   }));
   expect(after).toMatchObject({
-    scriptURL: registered, registrations: 1, controlled: true, v6Host: true, v5Scripts: 0, reloadGuard: '6.2.81', legacy: 404
+    scriptURL: registered, registrations: 1, controlled: true, v6Host: true, v5Scripts: 0, reloadGuard: '6.2.82', legacy: 404
   });
   expect(after.shell).toEqual(expect.arrayContaining(['/index.html', '/boot.js', '/host/main.js', '/wasm/ihn.wasm']));
   expect(after.shell.filter(path => /-v5\.js$|jspdf/.test(path))).toEqual([]);
   // Once the page runs v6 (it announced itself), no 5.x shell is left.
-  await expect.poll(() => page.evaluate(async () => (await caches.keys()).filter(key => key.startsWith('inhouse-shell-')))).toEqual(['inhouse-shell-6.2.81']);
+  await expect.poll(() => page.evaluate(async () => (await caches.keys()).filter(key => key.startsWith('inhouse-shell-')))).toEqual(['inhouse-shell-6.2.82']);
   await expect.poll(ask).toEqual({ type: 'ihn6-clients', windows: 1, v6: 1 });
 
   // 5. Offline, v6 starts from its own shell; the worker has no background-sync handlers (N-5).
   site.deny = () => true;
   await page.reload();
-  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.81');
+  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.82');
   await page.evaluate(() => Promise.all(['bullet-page', 'agenda', 'diary'].map(name => {
     const img = new Image();
     img.src = '/icons/' + name + '.svg';

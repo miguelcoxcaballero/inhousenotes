@@ -296,3 +296,41 @@ test('a manual milestone clears the older autosave throttle for the next stroke'
   expect((await versions(page)).entries.at(-1)).toMatchObject({ kind: 'autosave', summary: '+1 stroke', stored: true });
   expect(problems).toEqual([]);
 });
+
+for (const interruption of ['edit', 'pagehide', 'timeout']) {
+  test(`dense history planning survives a delayed worker reply and ${interruption}`, async ({ page, context, mock, problems }) => {
+    await page.addInitScript(() => {
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', e => {
+            if (e.data?.bytes?.[0] !== 2 || window.releaseHistory) return;
+            e.stopImmediatePropagation();
+            window.releaseHistory = () => this.dispatchEvent(new MessageEvent('message', { data: e.data }));
+          });
+        }
+      };
+    });
+    await openScene(page, context, mock, 'dense-page');
+    await edit(page);
+    await expect.poll(async () => (await cmd(page, 'editor.pages.state')).rows[0]?.drawn).toBe(true);
+    await draw(page);
+    await page.waitForFunction(() => !!window.releaseHistory, null, { timeout: 10_000 });
+    expect(await versions(page)).toMatchObject({ dirty: true, captures: 0 });
+    if (interruption === 'edit') {
+      await draw(page, 40);
+      await page.evaluate(() => window.releaseHistory());
+    } else if (interruption === 'pagehide') {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+      expect((await versions(page)).captures).toBe(1);
+    }
+    await expect.poll(async () => (await versions(page)).captures).toBe(1);
+    if (interruption !== 'edit') await page.evaluate(() => window.releaseHistory());
+    const state = await versions(page);
+    expect(state).toMatchObject({ dirty: false, captures: 1 });
+    expect(state.entries.at(-1)).toMatchObject({
+      stored: true, cached: true, summary: interruption === 'edit' ? '+2 strokes' : '+1 stroke'
+    });
+    expect(problems).toEqual([]);
+  });
+}

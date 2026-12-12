@@ -19,6 +19,7 @@
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
 //             BENCH_JOURNAL=1 times the IndexedDB commit callbacks with 30 imported history entries.
+//             BENCH_HISTORY_WORK=1 times history planning across timers and worker replies with BENCH_PEN_GAP_MS=1650.
 //   erase / lasso  the same for the eraser and a lasso loop + release on the dense page
 //   scroll / zoom / pinch  wheel, ctrl+wheel and two-finger pinch: frame interval p95/max, CPU ms per step
 //   export    Export PDF of dense-20 → download event
@@ -161,7 +162,36 @@ function timeJournal() {
 }
 
 // Keep this opt-in so the standard benchmark has no timer instrumentation.
-function timePenGaps({ trackPreviews, trackChunks }) {
+function timePenGaps({ trackPreviews, trackChunks, trackHistory }) {
+  // Before offload the timer also builds the history Blob. With offload
+  // count both sending the plan request and handling the worker response.
+  let sent = 0, assets = 0;
+  if (trackHistory) {
+    const rows = self.__history = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (...args) {
+      if (args[0]?.bytes?.[0] === 2) sent += args[0].bytes.byteLength;
+      return post.apply(this, args);
+    };
+    const handler = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+    Object.defineProperty(Worker.prototype, 'onmessage', {
+      ...handler,
+      set(fn) {
+        if (typeof fn !== 'function') return handler.set.call(this, fn);
+        handler.set.call(this, function (e) {
+          if (e.data?.bytes?.[0] !== 2) return fn.call(this, e);
+          const t = performance.now(), before = assets;
+          try { return fn.call(this, e); }
+          finally { rows.push({ part: 'answer', ms: performance.now() - t, asset: assets - before }); }
+        });
+      }
+    });
+    self.Blob = new Proxy(Blob, { construct(target, args, ctor) {
+      const result = Reflect.construct(target, args, ctor);
+      if (result.type === 'application/x-ihn6-version') assets += result.size;
+      return result;
+    }});
+  }
   let chunks = 0;
   if (trackChunks) {
     const transaction = IDBDatabase.prototype.transaction;
@@ -217,10 +247,18 @@ function timePenGaps({ trackPreviews, trackChunks }) {
         active[delay] = (active[delay] || 0) + 1;
       }
       if (!up) return fn.apply(this, values);
+      const oldSent = sent, oldAssets = assets;
       const before = previewDraws, writes = chunks, oldEncodes = encodes, oldTime = encodeTime;
       const start = performance.now();
       try { return fn.apply(this, values); }
-      finally { timers.push({ index, at: start - up, ms: performance.now() - start, draws: previewDraws - before, checkpoints: chunks - writes, encodes: encodes - oldEncodes, encodeTime: encodeTime - oldTime }); }
+      finally {
+        const ms = performance.now() - start;
+        if (trackHistory && (sent !== oldSent || assets !== oldAssets)) {
+          self.__history.push({ part: 'prepare', ms, sent: sent - oldSent, asset: assets - oldAssets });
+        }
+        timers.push({ index, at: start - up, ms, draws: previewDraws - before, checkpoints: chunks - writes,
+          encodes: encodes - oldEncodes, encodeTime: encodeTime - oldTime });
+      }
     }, ms, ...args);
   };
 }
@@ -301,6 +339,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
     if (process.env.BENCH_JOURNAL) await context.addInitScript(timeJournal);
     if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps, {
+      trackHistory: !!process.env.BENCH_HISTORY_WORK,
       trackPreviews: !!process.env.BENCH_PREVIEW_WORK, trackChunks: !!process.env.BENCH_CHECKPOINT_WORK
     });
     if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
@@ -481,6 +520,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           out.pen.timersDuringContact = await s.page.evaluate(() => __contactTimers);
           const timers = await s.page.evaluate(() => __gapTimers);
           const max = rows => r2(Math.max(0, ...rows.map(t => t.ms)));
+          if (process.env.BENCH_HISTORY_WORK) out.pen.history = await s.page.evaluate(() => self.__history);
           if (process.env.BENCH_CHECKPOINT_WORK) {
             // Include earlier slices even if a new contact interrupts the job.
             // This window may also include unrelated callbacks. A transaction

@@ -134,6 +134,8 @@ pub mod worker_role {
     pub const IMPORT: u8 = 0;
     /// PDF assembly → `export::pdf::worker`.
     pub const EXPORT: u8 = 1;
+    /// Quiet-window preparation of dense edit history.
+    pub const HISTORY: u8 = 2;
 }
 
 /// Timer id of the scheduler's deferred-work poll (module byte `0xff` is never a table index).
@@ -473,6 +475,7 @@ pub fn worker(host: &mut dyn Host, msg: &[u8]) {
     match msg.first() {
         Some(&worker_role::IMPORT) => doc_v5open::worker(host, &msg[1..]),
         Some(&worker_role::EXPORT) => export_pdf::worker(host, &msg[1..]),
+        Some(&worker_role::HISTORY) => doc_versions::prepare::worker(host, &msg[1..]),
         _ => host.log(3, "ihn: unknown worker role"),
     }
 }

@@ -527,6 +527,11 @@ impl Checkpoint {
     pub fn data(&self) -> (Id, &[u8]) { (self.page, &self.bytes) }
     pub fn capacity(&self) -> usize { self.bytes.capacity() }
 
+    /// The caller can send the full snapshot without rebuilding any item.
+    pub fn covers_items(&self, doc: &Doc) -> bool {
+        !doc.chunk_dirty(self.page) && doc.chunk_pages() == [self.page]
+    }
+
     pub fn record(&mut self, doc: &Doc, changes: &Changes) {
         if self.cursor.as_mut().is_some_and(|c| !c.record(doc, changes)) {
             self.cursor = None;

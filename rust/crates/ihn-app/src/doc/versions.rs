@@ -13,7 +13,9 @@
 // v5: app-v5.js:captureVersionSnapshot / captureTimelineRecoveryPoint / restoreVersion / applyRestoredPages /
 // getCurrentVersionAuthor
 
-use crate::abi::{life, tag, Event};
+pub(crate) mod prepare;
+use crate::abi::{chan, life, tag, Event};
+use ihn_core::history::Planned;
 use crate::app::Mod;
 use crate::doc::session;
 use crate::editor::{history as undo, pages, viewport};
@@ -58,6 +60,8 @@ pub struct State {
     reads: Vec<(u32, Hash)>,
     /// A snapshot being hashed by the browser. The document remains dirty.
     pending: Option<Pending>,
+    task: Option<prepare::Task>,
+    local: bool,
     /// Local edits since the last capture.
     dirty: bool,
     /// This tab's seq the last capture (or check) covered: a commit above it is an edit not captured yet.
@@ -163,6 +167,7 @@ fn plan(app: &App, ts: f64, hint: Option<&Hint>, automatic: bool) -> Option<hist
 }
 
 fn discard_pending(app: &mut App, host: &mut dyn Host) {
+    prepare::cancel(app, host);
     if let Some(p) = st(app).pending.take() {
         host.out().obj_release(p.obj);
     }
@@ -200,6 +205,7 @@ fn own_seq(app: &App) -> u32 { session::get(app).and_then(|s| Some(s.doc.vv.get(
 fn cover(app: &mut App, host: &mut dyn Host) {
     // A forced capture can overtake its quiet timer. A later stroke
     // must use its own coalescing deadline, not the superseded job.
+    prepare::cancel(app, host);
     app.sched.cancel(W_CAPTURE);
     if std::mem::take(&mut st(app).timer) {
         app.sched.clear(host.out(), T_CAPTURE);
@@ -226,10 +232,16 @@ fn auto(app: &mut App, host: &mut dyn Host, background: bool) {
         }
         host.out().obj_release(p.obj);
     }
+    if background && prepare::start(app, host) { return; }
+    prepare::cancel(app, host);
     let Some(plan) = plan(app, host.time(), None, true) else {
         cover(app, host);
         return;
     };
+    finish_plan(app, host, plan, background);
+}
+
+fn finish_plan(app: &mut App, host: &mut dyn Host, plan: Planned, background: bool) {
     if background && plan.asset.len() >= ASYNC_HASH_BYTES {
         let Some(vv) = session::get(app).map(|s| s.doc.vv.clone()) else { return };
         let req = app.req(Mod::DocVersions);
@@ -431,6 +443,9 @@ pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match event {
+        Event::Msg(m) if m.chan == chan::WORKER => prepare::received(app, host, m.data),
+        Event::Msg(m) if m.chan == chan::WORKER_ERROR => prepare::failed(app),
+        Event::Timer(prepare::T_PLAN) => prepare::failed(app),
         Event::Msg(m) => match m.chan {
             // The snapshots a capture reads are loaded when this tab may edit (Edit mode, or a local commit), not
             // at open: a document opened to read keeps no version snapshot (megabytes for an imported 5.x
