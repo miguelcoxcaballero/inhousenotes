@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.58
+## Measurements through 6.2.59
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -50,5 +50,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Pinch investigation at 4× CPU slowdown | A trial cap of 6,000 points per raster task lowered the median worst interval from 350 to 300 ms but increased median release-to-sharp from 731 to 784 ms and CPU per step from 19.61 to 21.56 ms. Discarded. | Three alternating pairs on the 6.2.56 workload. `BENCH_TRACE=1` now covers pinch. Listener statistics use pointer moves because the editor receives those events for both contacts. |
 | Pressure pen, dense page with 2,400 strokes, shipping wasm and mock Drive at 4× Chromium CPU slowdown | Three alternating runs per version, 360 moves each. Intervals above 25 ms during contact went from 42 / 12 / 21 to 7 / 5 / 0. Median CPU per move fell from 18.12 to 11.19 ms. Worst contact interval per run was 333 / 150 / 200 ms before and 217 / 67 / 17 ms after. | `BENCH_PRODUCTION=1 BENCH_PRESSURE=1`, pen scene, 6.2.57 vs 6.2.58. These measure animation callbacks and total CPU including gaps, not input-to-display latency. Outliers still need work. |
 | Live strokes and pending Drive work | 120 preview updates delivered without resetting the sync timer. No new journal seal during a five-second contact. The journal and PDF both finish after release. | Rust simulation plus browser checks for the live tip, region boundaries, large jumps, a tap and committed pixels. |
+| New handwriting while an automatic PDF is still being prepared | On 6.2.58 a delayed worker result left the build slot occupied after the next stroke. On 6.2.59 cancellation frees the slot, the browser checks a six-byte header before crossing into wasm, and the worker drops obsolete work at async boundaries. | The browser test holds the actual worker response, delivers it late, requires one successful upload, then compares both edits on a fresh client. A synchronous worker operation already underway may run until its next yield. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

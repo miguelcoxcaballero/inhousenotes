@@ -9,7 +9,8 @@
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const ROLE_IMPORT = 0, OP_STRIP = 2, WORKER = 8;
-const ROLE_EXPORT = 1, OP_BLOB = 1, OP_BUILT = 4, OP_REBUILD = 5, OP_REBUILT = 6, OP_META = 7;
+const ROLE_EXPORT = 1, OP_BLOB = 1, OP_BUILT = 4, OP_REBUILD = 5, OP_REBUILT = 6, OP_META = 7, OP_CANCEL = 8;
+let retiredPdf = 0; // build IDs increase across sessions in the same window
 const jobs = new Map(); // export job → Map(key → Blob)
 let ex = null, memory = null, version = '', ready = null, local = null;
 
@@ -133,6 +134,7 @@ const isPng = b => b.length > 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x
 async function assemble(bytes) {
   const r = reader(bytes, 2), job = r.u32(), blobs = jobs.get(job) || new Map();
   jobs.delete(job);
+  if (job <= retiredPdf) return;
   try {
     const { PDFDocument, PDFName, rgb } = pdfLib();
     const out = await PDFDocument.create();
@@ -154,6 +156,7 @@ async function assemble(bytes) {
     // Source pages: copied with their content objects unchanged (one copy per use).
     for (const [key, uses] of sources) {
       const src = await PDFDocument.load(await bytesOf(key), { ignoreEncryption: true, updateMetadata: false });
+      if (job <= retiredPdf) return;
       const valid = uses.filter(use => use[1] < src.getPageCount());
       const list = await out.copyPages(src, valid.map(use => use[1]));
       valid.forEach((use, i) => { pages[use[0]].copied = list[i]; });
@@ -167,6 +170,7 @@ async function assemble(bytes) {
       return images.get(key);
     };
     for (const p of pages) {
+      if (job <= retiredPdf) return;
       let page;
       if (p.copied) {
         page = out.addPage(p.copied);
@@ -192,11 +196,13 @@ async function assemble(bytes) {
       node.addContentStream(out.context.register(out.context.stream(ink)));
     }
     for (const [name, key] of attachments) {
+      if (job <= retiredPdf) return;
       if (!blobs.has(key)) continue;
       const b = await bytesOf(key);
       await out.attach(b, name, { mimeType: isPng(b) ? 'image/png' : 'image/jpeg' });
     }
     const zlib = new Uint8Array(await new Response(new Blob([snapshot]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+    if (job <= retiredPdf) return;
     call(ex.ihn_worker, answer(OP_META, job, true, zlib));
     const meta = reader(local, 0);
     local = null;
@@ -205,9 +211,11 @@ async function assemble(bytes) {
     out.setCreator(meta.str());
     out.setKeywords([meta.str()]);
     const pdf = await out.save({ useObjectStreams: true, addDefaultPage: false });
+    if (job <= retiredPdf) return;
     const msg = answer(OP_BUILT, job, true, pdf);
     self.postMessage({ bytes: msg }, [msg.buffer]);
   } catch (error) {
+    if (job <= retiredPdf) return;
     console.warn('PDF export failed:', error);
     const msg = answer(OP_BUILT, job, false, encoder.encode(String(error?.message || error)));
     self.postMessage({ bytes: msg }, [msg.buffer]);
@@ -256,6 +264,11 @@ self.onmessage = event => {
   const bytes = data.bytes instanceof Uint8Array ? data.bytes : new Uint8Array(data.bytes || 0);
   ready.then(() => {
     if (bytes[0] === ROLE_IMPORT && bytes[1] === OP_STRIP) return strip(bytes, data.obj);
+    if (bytes[0] === ROLE_EXPORT && bytes[1] === OP_CANCEL) {
+      retiredPdf = reader(bytes, 2).u32();
+      jobs.delete(retiredPdf);
+      return;
+    }
     if (bytes[0] === ROLE_EXPORT && bytes[1] === OP_BLOB) {
       const job = new DataView(bytes.buffer, bytes.byteOffset).getUint32(2, true), key = new DataView(bytes.buffer, bytes.byteOffset).getUint32(6, true);
       if (!jobs.has(job)) jobs.set(job, new Map());

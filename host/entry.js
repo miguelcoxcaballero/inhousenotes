@@ -180,6 +180,11 @@ function coreOps(host) {
   const idles = new Map();
   let raf = 0;
   let worker = null;
+  // export/pdf.rs allocates build IDs monotonically, with one active build.
+  // A completed response can already be in transit when Rust cancels it.
+  // Check its header before copying a whole PDF into the editor wasm.
+  let retiredPdf = 0;
+  const pdfJob = bytes => new DataView(bytes.buffer, bytes.byteOffset, 6).getUint32(2, true);
   let testResult = null;
   const clearTimer = id => {
     const timer = timers.get(id);
@@ -228,12 +233,17 @@ function coreOps(host) {
     [FX | 0x70]: () => {
       worker?.terminate();
       worker = new Worker(window.InhouseAssetUrl(`host/export-worker.js?v=${host.config.version}`));
-      worker.onmessage = event => host.message(CHAN.WORKER, event.data?.bytes || '', host.hold(event.data?.obj));
+      worker.onmessage = event => {
+        const bytes = event.data?.bytes;
+        if (retiredPdf && bytes?.[0] === 1 && bytes[1] === 4 && bytes.length >= 6 && pdfJob(bytes) <= retiredPdf) return;
+        host.message(CHAN.WORKER, bytes || '', host.hold(event.data?.obj));
+      };
       worker.onerror = event => host.message(CHAN.WORKER_ERROR, String(event.message || 'Worker failed'));
       worker.postMessage({ type: 'init', module: host.module, module2: host.split.module(), version: host.config.version, url: location.href });
     },
     [FX | 0x71]: r => {
       const obj = host.obj(r.u32()), bytes = r.copy();
+      if (bytes[0] === 1 && bytes[1] === 8) retiredPdf = pdfJob(bytes);
       worker?.postMessage({ bytes, obj }, [bytes.buffer]);
     },
     [FX | 0x72]: () => { worker?.terminate(); worker = null; },

@@ -208,6 +208,7 @@ pub fn built(app: &mut App, host: &mut dyn Host, purpose: Purpose, out: Built) {
 pub fn desk(app: &mut App, host: &mut dyn Host) {
     let g = gen(app);
     let Some((build, merge, done)) = collab::with_sync(app, |s| (s.core.export.build, s.core.export.merge.as_ref().map(|m| m.0), s.core.export.done.clone())) else { return };
+    pdf::reconcile_desk(app, host, build);
     // A foreign revision found at open (`doc::v5open`): its copy is written before anything else.
     if app.st.export_upload.recovery.is_none() {
         let doc = session::doc_id(app).to_string();

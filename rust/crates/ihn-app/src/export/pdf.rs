@@ -48,6 +48,8 @@ mod op {
     /// worker JS → worker Rust: `[u32 job][u8 1][zlib(snapshot)]` → `fx::WORKER_LOCAL` `[str title][str subject]
     /// [str creator][str keywords]`, set in this order.
     pub const META: u8 = 7;
+    /// main → worker JS: retire an obsolete automatic build, including any queued blobs.
+    pub const CANCEL: u8 = 8;
 }
 
 /// 5.18.0 `buildPdfBlobWithPdfLib`: a page of `w × h` px is a PDF page of `0.75 w × 0.75 h` pt.
@@ -151,6 +153,24 @@ pub fn start(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         return;
     }
     begin(app, host, purpose);
+}
+
+/// The sync engine withdraws its build on contact, before an upload starts.
+/// Drop its pending plan immediately and tell both the worker and the host
+/// to discard the result. Import, creation and explicit download jobs do
+/// not belong to the desk. A late template callback releases its own blob.
+pub fn reconcile_desk(app: &mut App, host: &mut dyn Host, wanted: Option<u32>) {
+    let st = &mut app.st.export_pdf;
+    let stale = |p| matches!(p, Purpose::Desk(job) if Some(job) != wanted);
+    st.queue.retain(|p| !stale(*p));
+    let Some(j) = st.job.take_if(|j| stale(j.purpose)) else { return };
+    for blob in j.owned {
+        host.out().obj_release(blob);
+    }
+    let mut w = Writer::default();
+    header(&mut w, op::CANCEL, j.id);
+    post(app, host, 0, &w.buf);
+    start_next(app, host);
 }
 
 /// Version-snapshot assets attached to an export at most (newest first).
@@ -346,6 +366,10 @@ fn finish(app: &mut App, host: &mut dyn Host, purpose: Purpose, out: Built, erro
         Purpose::Desk(_) | Purpose::Create => super::upload::built(app, host, purpose, out),
         Purpose::User => super::user::built(app, host, out),
     }
+    start_next(app, host);
+}
+
+fn start_next(app: &mut App, host: &mut dyn Host) {
     if app.st.export_pdf.job.is_none() && !app.st.export_pdf.queue.is_empty() {
         let next = app.st.export_pdf.queue.remove(0);
         begin(app, host, next);
