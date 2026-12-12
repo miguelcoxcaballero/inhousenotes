@@ -571,6 +571,14 @@ fn worker_msg(app: &mut App, host: &mut dyn Host, obj: u32, data: &[u8]) {
     }
 }
 
+/// The export role has no other job in flight. Never interrupt an import
+/// sharing the worker. start_worker lazily creates the replacement.
+pub(crate) fn interrupt_export(app: &mut App, host: &mut dyn Host) -> bool {
+    if app.st.doc_v5open.job.is_some() { return false; }
+    stop_worker(app, host);
+    true
+}
+
 fn stop_worker(app: &mut App, host: &mut dyn Host) {
     if std::mem::take(&mut app.st.doc_v5open.worker) {
         host.out().fx0(fx::WORKER_STOP);

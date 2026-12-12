@@ -232,13 +232,17 @@ function coreOps(host) {
     // The export worker gets the compiled module and creates its own instance and memory (ARCHITECTURE §1).
     [FX | 0x70]: () => {
       worker?.terminate();
-      worker = new Worker(window.InhouseAssetUrl(`host/export-worker.js?v=${host.config.version}`));
-      worker.onmessage = event => {
+      const current = new Worker(window.InhouseAssetUrl(`host/export-worker.js?v=${host.config.version}`));
+      worker = current;
+      current.onmessage = event => {
+        if (worker !== current) return;
         const bytes = event.data?.bytes;
         if (retiredPdf && bytes?.[0] === 1 && bytes[1] === 4 && bytes.length >= 6 && pdfJob(bytes) <= retiredPdf) return;
         host.message(CHAN.WORKER, bytes || '', host.hold(event.data?.obj));
       };
-      worker.onerror = event => host.message(CHAN.WORKER_ERROR, String(event.message || 'Worker failed'));
+      current.onerror = event => {
+        if (worker === current) host.message(CHAN.WORKER_ERROR, String(event.message || 'Worker failed'));
+      };
       worker.postMessage({ type: 'init', pdfBlobs: true, module: host.module, module2: host.split.module(), version: host.config.version, url: location.href });
     },
     [FX | 0x71]: r => {

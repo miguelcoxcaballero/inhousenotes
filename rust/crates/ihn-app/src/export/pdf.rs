@@ -173,9 +173,14 @@ pub fn reconcile_desk(app: &mut App, host: &mut dyn Host, wanted: Option<u32>) {
     let stale = |p| matches!(p, Purpose::Desk(job) if Some(job) != wanted);
     st.queue.retain(|p| !stale(*p));
     let Some(j) = st.job.take_if(|j| stale(j.purpose)) else { return };
-    let mut w = Writer::default();
-    header(&mut w, op::CANCEL, j.id);
-    post(app, host, 0, &w.buf);
+    // A worker cannot read CANCEL while synchronous PDF generation is
+    // running. Stop that CPU work at contact unless an import or source
+    // rebuild shares the instance. Those must be allowed to finish.
+    if st.rebuild.is_some() || !crate::doc::v5open::interrupt_export(app, host) {
+        let mut w = Writer::default();
+        header(&mut w, op::CANCEL, j.id);
+        post(app, host, 0, &w.buf);
+    }
     start_next(app, host);
 }
 
@@ -768,6 +773,40 @@ pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) ->
 mod tests {
     use super::*;
     use ihn_core::op::Color;
+
+    #[test]
+    fn only_obsolete_automatic_builds_can_stop_an_exclusive_worker() {
+        let mut app = App::new(Default::default());
+        let mut host = crate::host::FakeHost::default();
+        let job = |purpose| Job {
+            id: 8, purpose, vv: VersionVector::default(), tpl_wait: vec![], paper_wait: vec![], build: vec![],
+        };
+        // Open a shared worker through its real message path.
+        post(&mut app, &mut host, 0, &[]);
+        host.out().w.buf.clear();
+        for purpose in [Purpose::User, Purpose::Create, Purpose::Desk(9)] {
+            app.st.export_pdf.job = Some(job(purpose));
+            reconcile_desk(&mut app, &mut host, Some(9));
+            assert_eq!(app.st.export_pdf.job.as_ref().unwrap().purpose, purpose);
+            assert!(host.out().w.buf.is_empty());
+        }
+        app.st.export_pdf.rebuild = Some(Rebuild {
+            hashes: vec![], media: 0, blob: 0, pdf_req: 0, pdf: 0, keywords: String::new(),
+            inflate_req: 0, posted: vec![([1; 32], 7)],
+        });
+        reconcile_desk(&mut app, &mut host, None);
+        assert!(app.st.export_pdf.job.is_none() && app.st.export_pdf.rebuild.is_some());
+        assert_eq!(host.out().w.buf[1], fx::WORKER_POST);
+        assert_eq!(host.out().w.buf[15], op::CANCEL);
+        host.out().w.buf.clear();
+        app.st.export_pdf.rebuild = None;
+        app.st.export_pdf.job = Some(job(Purpose::Desk(10)));
+        reconcile_desk(&mut app, &mut host, None);
+        assert_eq!(&host.out().w.buf, &[fam::FX, fx::WORKER_STOP, 0, 0, 0, 0]);
+        host.out().w.buf.clear();
+        post(&mut app, &mut host, 0, &[]);
+        assert_eq!(host.out().w.buf[1], fx::WORKER_START);
+    }
 
     #[test]
     fn plan_has_ink_images_and_snapshot() {

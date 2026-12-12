@@ -408,3 +408,52 @@ test('a PDF crosses the UI as one immutable Blob and survives an ETag retry', as
   expect(await page.evaluate(() => window.completedPdfs)).toEqual([{ message: 11, type: 'application/pdf', size: pdf.length }]);
   expect((await container(pdf)).inked[0]).toBe(true);
 });
+
+test('a new pen contact stops an automatic PDF blocked inside synchronous worker code', async ({ browser, mock }) => {
+  addScene(mock, 'inline-images');
+  const id = sceneId('inline-images');
+  const A = await device(browser, mock, { init: () => {
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', e => {
+          if (!e.data?.probe) return;
+          e.stopImmediatePropagation();
+          if (e.data.probe === 'started') window.busyPdf = this;
+          if (e.data.probe === 'finished') window.obsoleteFinished = true;
+        });
+      }
+      terminate() {
+        if (window.busyPdf === this) window.interruptedPdf = true;
+        super.terminate();
+      }
+    };
+  } });
+  // A cancel message cannot run until synchronous PDF code returns. Hold
+  // only the first assembly, then let the actual replacement build run.
+  await A.context.route('**/host/export-worker.js*', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: await response.text() + `
+      self.addEventListener('message', event => {
+        const b = event.data?.bytes;
+        if (b?.[0] !== 1 || b[1] !== 2) return;
+        postMessage({ probe: 'started' });
+        Atomics.wait(new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer), 0, 0, 3000);
+        postMessage({ probe: 'finished' });
+      });` });
+  }, { times: 1 });
+  const page = A.page;
+  await openDoc(page, id);
+  const initial = (await session(page)).live;
+  await stroke(page, line(120, 240));
+  await page.waitForFunction(() => !!window.busyPdf, null, { timeout: 20_000 });
+  await stroke(page, line(130, 380));
+  expect(await page.evaluate(() => [!!window.interruptedPdf, !!window.obsoleteFinished])).toEqual([true, false]);
+  await expect.poll(() => uploads(mock, id).length, { timeout: 25_000 }).toBe(1);
+  const B = await device(browser, mock);
+  await openDoc(B.page, id, { edit: false });
+  expect((await session(B.page)).live).toBe(initial + 2);
+  expect((await session(B.page)).snapshot).toBe((await session(page)).snapshot);
+  expect([...A.problems, ...B.problems]).toEqual([]);
+  await Promise.all([A.context.close(), B.context.close()]);
+});
