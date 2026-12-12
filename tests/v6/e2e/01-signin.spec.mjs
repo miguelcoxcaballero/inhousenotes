@@ -394,12 +394,18 @@ test('offline: NETWORK signal, status line, probe backoff, `online` and recovery
   await page.waitForTimeout(150);
   expect((await cmd(page, 'shell.state')).offline).toBe(true);
   expect(await network()).toEqual(['0']);
+  // One short retry covers the interval between a network notification
+  // and a usable connection. It does not change the normal offline backoff.
+  await page.clock.runFor(1000);
+  await expect.poll(() => probes.length).toBe(6);
+  await page.clock.runFor(5000);
+  expect(probes).toHaveLength(6);
   // A reload in the same tab starts offline (the session flag) and probes at boot.
   await page.reload();
   await page.waitForFunction(() => window.__IHN_TEST_API__);
   await page.evaluate(() => window.__IHN_TEST_API__.ready());
   expect((await cmd(page, 'shell.state')).offline).toBe(true);
-  await expect.poll(() => probes.length).toBe(6);
+  await expect.poll(() => probes.length).toBe(7);
   await page.waitForTimeout(150);
   await page.clock.runFor(100);
 
@@ -407,11 +413,11 @@ test('offline: NETWORK signal, status line, probe backoff, `online` and recovery
   down = false;
   await page.clock.runFor(31_000);
   await expect.poll(async () => (await cmd(page, 'shell.state')).offline).toBe(false);
-  expect(probes).toHaveLength(7);
+  expect(probes).toHaveLength(8);
   expect(await network()).toEqual(['1']);
   expect(await flag()).toBe('0');
   await page.clock.runFor(10 * 60_000);
-  expect(probes).toHaveLength(7);
+  expect(probes).toHaveLength(8);
 });
 
 // ---- executor self-test ---------------------------------------------------------------------------------------

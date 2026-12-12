@@ -40,7 +40,7 @@ struct Current {
 #[derive(Default)]
 pub struct State {
     running: bool,
-    resume_from_library: bool,
+    resume_on_home: bool,
     /// A single handoff per background transition (visibilitychange + pagehide).
     handed_off: bool,
     account: String,
@@ -216,7 +216,7 @@ fn interrupt_foreground(app: &mut App, host: &mut dyn Host) {
         if st.scan_req != 0 {
             st.discarded_scans.push(std::mem::take(&mut st.scan_req));
         }
-        st.resume_from_library = true;
+        st.resume_on_home = true;
         st.running = false;
         st.cur = None;
         st.queue.clear();
@@ -226,7 +226,12 @@ fn interrupt_foreground(app: &mut App, host: &mut dyn Host) {
 
 /// The connection came back: documents left pending are finished from Home a little later.
 fn back_online(app: &mut App, host: &mut dyn Host) {
-    if !headless(app) && auth::token(app).is_some() && !app.st.export_headless.running {
+    if headless(app) || app.st.export_headless.running { return; }
+    // A reconnect can happen inside the editor, before token refresh, or
+    // just before a card tap cancels the timer. Remember the request until
+    // Home can actually start the scan. Never replace the editing session.
+    app.st.export_headless.resume_on_home = true;
+    if shell::view(app) == View::Home && auth::token(app).is_some() && !shell::offline(app) {
         app.sched.timer(host.out(), T_START, FOREGROUND_DELAY_MS);
     }
 }
@@ -248,7 +253,6 @@ fn hand_off(app: &mut App, host: &mut dyn Host) {
 
 /// Home already inspected this account's records. An online cold start has no reconnect event.
 pub fn library_loaded(app: &mut App, host: &mut dyn Host, pending: bool) {
-    app.st.export_headless.resume_from_library = pending;
     if pending {
         back_online(app, host);
         if app.cfg.has(mode::HIDDEN) { hand_off(app, host); }
@@ -268,7 +272,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_START) => {
             if headless(app) || shell::view(app) == View::Home && !shell::offline(app) && auth::token(app).is_some() && !crate::doc::open::busy(app) {
-                app.st.export_headless.resume_from_library = false;
+                app.st.export_headless.resume_on_home = false;
                 start(app, host);
             }
         }
@@ -289,11 +293,11 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Io(io) if app.st.export_headless.cur.as_ref().is_some_and(|c| c.load_req == io.req && !c.loaded) => loaded(app, host, io.status),
         Event::Msg(m) if m.chan == shell::sig::VIEW && m.data == b"editor" => interrupt_foreground(app, host),
         Event::Msg(m) if m.chan == shell::sig::NETWORK && m.data == b"1" => back_online(app, host),
-        Event::Msg(m) if app.st.export_headless.resume_from_library
+        Event::Msg(m) if app.st.export_headless.resume_on_home
             && (m.chan == shell::sig::AUTH || m.chan == shell::sig::VIEW && m.data == b"home") => back_online(app, host),
         Event::Msg(m) if m.chan == shell::sig::SIGNED_OUT => {
             interrupt_foreground(app, host);
-            app.st.export_headless.resume_from_library = false;
+            app.st.export_headless.resume_on_home = false;
             app.st.export_headless.handed_off = false;
             if app.cfg.has(mode::APP) && !headless(app) {
                 fx::background(host.out(), 0, Background::Cancel, "");
@@ -335,6 +339,18 @@ mod tests {
     use crate::shell::testkit::{boot, io, timer};
 
     #[test]
+    fn reconnect_is_remembered_without_claiming_an_editor_session() {
+        let (mut app, mut host) = boot(0, |_| {});
+        shell::show_view(&mut app, &mut host, View::Editor);
+        shell::signal(&mut app, &mut host, shell::sig::NETWORK, "1");
+        timer(&mut app, &mut host, T_START);
+        assert!(app.st.export_headless.resume_on_home);
+        assert!(!running(&app));
+        shell::signal(&mut app, &mut host, shell::sig::SIGNED_OUT, "");
+        assert!(!app.st.export_headless.resume_on_home);
+    }
+
+    #[test]
     fn late_home_scan_cannot_finish_the_next_run() {
         let (mut app, mut host) = boot(0, |_| {});
         let stale = app.req(Mod::ExportHeadless);
@@ -344,7 +360,7 @@ mod tests {
         st.scan_req = stale;
         shell::show_view(&mut app, &mut host, View::Editor);
         assert!(!running(&app));
-        assert!(app.st.export_headless.resume_from_library);
+        assert!(app.st.export_headless.resume_on_home);
         assert_eq!(app.st.export_headless.discarded_scans, [stale]);
 
         let st = &mut app.st.export_headless;
@@ -370,8 +386,8 @@ mod tests {
         timer(&mut app, &mut host, T_POLL);
         let st = &app.st.export_headless;
         assert!(st.cur.is_none() && st.queue.is_empty() && st.errors.is_empty());
-        assert!(!st.running && st.resume_from_library);
+        assert!(!st.running && st.resume_on_home);
         shell::signal(&mut app, &mut host, shell::sig::SIGNED_OUT, "");
-        assert!(!app.st.export_headless.resume_from_library);
+        assert!(!app.st.export_headless.resume_on_home);
     }
 }

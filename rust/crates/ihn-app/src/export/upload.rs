@@ -423,7 +423,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         }
         Event::Timer(T_RETRY) => maybe_create(app, host),
         Event::Msg(m) => match m.chan {
-            session::sig::OPENED | session::sig::COMMITTED => maybe_create(app, host),
+            session::sig::OPENED | session::sig::COMMITTED | shell::sig::AUTH => maybe_create(app, host),
             shell::sig::NETWORK if m.data == b"1" => {
                 app.st.export_upload.retry_at = 0.0;
                 maybe_create(app, host);

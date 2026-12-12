@@ -261,6 +261,9 @@ const THEME_KEY: &str = "inhouse-theme";
 const NETWORK_KEY: &str = "ihn-network-offline";
 const AVATARS: [Node; 4] = [Ui::DRIVE_PROFILE_AVATAR, Ui::DRIVE_PROFILE_AVATAR_MENU, Ui::DRIVE_PROFILE_AVATAR_EDITOR, Ui::DRIVE_PROFILE_AVATAR_MENU_EDITOR];
 // v5: offline-library-v5.js PROBE_BASE_MS / PROBE_MAX_MS
+// A connectivity notification can precede usable DNS and routes. Allow
+// one quick retry before resuming the idle 30 s to 5 min backoff.
+const RECONNECT_RETRY_MS: f64 = 750.0;
 const PROBE_BASE_MS: f64 = 30000.0;
 const PROBE_MAX_MS: f64 = 300000.0;
 // v5: app-v5.js:SAVE_STATES
@@ -741,7 +744,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Timer(T_PROBE) => {
             let st = &mut app.st.shell;
             st.probe_armed = false;
-            st.probe_delay = (st.probe_delay * 2.0).min(PROBE_MAX_MS);
+            st.probe_delay = (st.probe_delay * 2.0).clamp(PROBE_BASE_MS, PROBE_MAX_MS);
             probe_connection(app, host);
         }
         Event::Io(io) if io.req == app.st.shell.ping && io.req != 0 => {
@@ -773,6 +776,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
             life::ONLINE => {
                 stop_probes(app, host);
+                app.st.shell.probe_delay = RECONNECT_RETRY_MS;
                 probe_connection(app, host);
             }
             life::VISIBILITY => {
@@ -949,6 +953,30 @@ mod tests {
         // A Drive answer to an authenticated request outranks the pending probe.
         network_available(&mut app, &mut host);
         assert!(!offline(&app));
+    }
+
+    #[test]
+    fn online_before_routes_are_ready_retries_once_then_backs_off() {
+        let (mut app, mut host) = boot(0, |_| {});
+        let text = out(&mut host);
+        io(&mut app, &mut host, req_of(&text, "gis_init"), 0, b"");
+        let text = text + &out(&mut host);
+        io(&mut app, &mut host, req_of(&text, "fetch"), 401, b"");
+        life(&mut app, &mut host, life::OFFLINE, 0.0);
+        out(&mut host);
+        life(&mut app, &mut host, life::ONLINE, 0.0);
+        for delay in [750, 30000, 60000] {
+            let req = req_of(&out(&mut host), "fetch");
+            io(&mut app, &mut host, req, -1, b"No route");
+            assert!(offline(&app));
+            assert!(out(&mut host).contains(&format!("timer_set {T_PROBE} {delay} 0")));
+            timer(&mut app, &mut host, T_PROBE);
+        }
+        let req = req_of(&out(&mut host), "fetch");
+        io(&mut app, &mut host, req, 401, b"");
+        assert!(!offline(&app));
+        assert!(!app.st.shell.probe_armed);
+        assert_eq!(app.st.shell.probe_delay, PROBE_BASE_MS);
     }
 
     #[test]

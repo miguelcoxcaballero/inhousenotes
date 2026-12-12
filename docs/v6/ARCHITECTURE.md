@@ -965,9 +965,14 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   the page that entered a folder or editor. Navigation resets the callback. Visible dialogs take priority,
   then the folder or editor uses its existing Back or Home button, including the Rust local-save check.
   Root navigation stays with Android. Older APKs without this channel retain their existing handling.
-- **Home uploads** wait 200 ms to coalesce connectivity events before scanning. Entering the editor
-  interrupts the foreground queue before loading the new session, even when both document IDs match.
-  A superseded scan releases its blob handles. A new scan on return to Home reads durable flags again.
+- **Reconnect** checks Drive immediately when the OS reports a connection. If that first request fails, one
+  retry follows after 750 ms, then the usual visible-only backoff from 30 seconds to 5 minutes. An authenticated
+  Drive response also confirms connectivity. A new offline PDF can begin its first export when authentication
+  finishes, even if the network came back earlier.
+- **Home uploads** wait 200 ms to coalesce connectivity events before scanning. A reconnect during editing
+  leaves the scan requested until Home is active and authenticated. Entering the editor interrupts the foreground
+  queue before loading the new session, even when both document IDs match. A superseded scan releases its blob
+  handles. A new scan on return to Home reads durable flags again. Signing out clears the request.
 - **Lifecycle** (`export/lifecycle.rs`): Home button waits only for local durability (`'Saving on this device…'`
   overlay while a batch is uncommitted; in degraded mode, until sealed), then shows Home and lets sync/export
   continue; `pagehide`/hidden → flush journal + view state + keepalive relay flush; `beforeunload` prompts

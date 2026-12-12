@@ -10,21 +10,33 @@ const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_AP
 const session = page => cmd(page, 'doc.session.state');
 const collab = page => cmd(page, 'collab.state');
 
+// Detaching CDP between strokes resets Chromium's offline emulation and
+// fires a spurious online event. Let each page own its pen until it closes.
+const pens = new WeakMap();
 async function stroke(page, index, points) {
   const canvas = page.locator(`canvas.page-canvas[data-page="${index}"]`);
   await canvas.scrollIntoViewIfNeeded();
-  const cdp = await page.context().newCDPSession(page);
+  if (!pens.has(page)) pens.set(page, await page.context().newCDPSession(page));
+  const cdp = pens.get(page);
   const box = await canvas.boundingBox();
   const at = p => [box.x + p[0] * box.width / 794, box.y + Math.min(p[1] * box.height / 1123, 600 - box.y)];
   const send = (type, p, buttons) => cdp.send('Input.dispatchMouseEvent', { type, x: at(p)[0], y: at(p)[1], button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
   await send('mousePressed', points[0], 1);
   for (const p of points.slice(1)) await send('mouseMoved', p, 1);
   await send('mouseReleased', points.at(-1), 0);
-  await cdp.detach();
 }
 const line = (x, y) => Array.from({ length: 8 }, (_, i) => [x + i * 14, y + (i % 2) * 7]);
 
-test('offline edits and an offline document reach Drive when the connection is back', async ({ page, context, mock, problems }) => {
+for (const insideEditor of [false, true]) {
+  const title = insideEditor
+    ? 'reconnection during a second edit keeps the first file queued for Home'
+    : 'offline edits and an offline document reach Drive when the connection is back';
+  test(title, async ({ page, context, mock, problems }) => {
+    await reconnectPair(page, context, mock, problems, insideEditor);
+  });
+}
+
+async function reconnectPair(page, context, mock, problems, insideEditor) {
   await seedSession(context, mock);
   addScene(mock, 'template');
   const id = sceneId('template');
@@ -53,16 +65,30 @@ test('offline edits and an offline document reach Drive when the connection is b
   expect(mock.drive.file(fresh)).toBeUndefined();
   await stroke(page, 0, line(200, 260));
   await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
-  await page.click('#btn-drive-home svg');
-  await expect(page.locator('#drive-home')).toBeVisible();
+  const leave = async () => {
+    await page.click('#btn-drive-home svg');
+    await expect(page.locator('#drive-home')).toBeVisible();
+  };
+  if (!insideEditor) await leave();
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+  const firstProbe = insideEditor && mock.inject({ method: 'GET', path: '/drive/v3/about', query: /fields=kind/, abort: true });
 
-  // Back online: the runner seals the first document's relay and creates the new one with its reserved id.
   mock.offline = false;
   await context.setOffline(false);
-  await expect.poll(() => mock.drive.file(fresh)?.name, { timeout: 60_000 }).toBe('Offline notes.pdf');
+  await expect.poll(() => mock.drive.file(fresh)?.name, { timeout: insideEditor ? 15_000 : 60_000 }).toBe('Offline notes.pdf');
   expect(mock.drive.file(fresh).appProperties.ihn6).toBe('1');
+  if (insideEditor) {
+    expect(firstProbe.hits).toBe(1);
+    // The editor must keep
+    // ownership of the session through confirmation of this document.
+    await expect.poll(async () => (await cmd(page, 'doc.save_state.state')).phase, { timeout: 15_000 }).toBe('saved');
+    await expect(page.locator('#editor-view')).toBeVisible();
+    expect((await session(page)).docId).toBe(fresh);
+    expect((await cmd(page, 'export.headless.state')).running).toBe(false);
+    await leave();
+  }
   // The foreground runner finishes the first document (its relay) once Home is back online.
-  await expect.poll(async () => { const s = await cmd(page, 'export.headless.state'); return s.runs > 0 && !s.running ? s.done : []; }, { timeout: 90_000 }).toContain(id);
+  await expect.poll(async () => { const s = await cmd(page, 'export.headless.state'); return s.runs > 0 && !s.running ? s.done : []; }, { timeout: insideEditor ? 15_000 : 90_000 }).toContain(id);
   await expect(page.locator('#drive-home .document-sync-status')).toHaveCount(0, { timeout: 15_000 });
 
   // Reopened: everything sealed, the indicator is `saved`.
@@ -72,7 +98,7 @@ test('offline edits and an offline document reach Drive when the connection is b
   await expect.poll(async () => (await session(page)).live, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
   await expect.poll(async () => (await cmd(page, 'doc.save_state.state')).phase, { timeout: 20_000 }).toBe('saved');
   expect(problems).toEqual([]);
-});
+}
 
 async function restartWithOfflineStroke(context, page, mock, holdUpload = false) {
   await seedSession(context, mock);

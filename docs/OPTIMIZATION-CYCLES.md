@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.55
+## Measurements through 6.2.56
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -44,5 +44,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Warm navigation with 1,100 ms simulated HTML delay in Chromium | Android Home, both background URLs and browser Home took 1,143 / 1,134 / 1,138 / 1,157 ms to commit on 6.2.52 and 20 / 24 / 45 / 28 ms on 6.2.53. Requests for HTML fell from four to zero. | `14c-shell-launch` measures navigation commit only. It also verifies online reload, offline fallback, repair of missing HTML and preservation of an installing cache. `14-updater` reproduced a reload over an editor opened during registration and verifies it stays open. |
 | Back during a folder opening, Chromium | On 6.2.53 the moving surface was discarded and closure started at full size. On 6.2.54 the original surface stays connected and the computed transforms of both cover and board match across the reversal. | Three repeats at 0% and 32% of root opening and 70% of nested opening. The test pauses the opening, dispatches Escape, then lets the reversed animation run to completion. The original directory and cards are accessible afterwards. |
 | Native Android Back in the next APK | One callback follows the foreground page and releases navigation at the root. The adapter listens for two root class changes, with no polling. | AndroidX Activity 1.10.1 and WebKit 1.12.1 compiled with the SDK. JVM callback tests cover replacement, detach and reset. Three Chromium repeats with a simulated channel closed a nested folder and the save menu, then left immediately after offline ink. Reopening restored the stroke. Physical gesture delivery needs a future APK. |
+| Network recovery inside a second document | On 6.2.55 the first file was still absent from the completed list 13 seconds after returning Home, even with a second online signal and successful creation of the current file. A failed first probe normally cost 30 seconds. On 6.2.56 a single 750 ms retry precedes the normal backoff and the Home scan survives editor use. | Three Chromium repeats with simulated Drive explicitly abort the first probe, confirm the new file while the editor stays open, then finish the other upload on Home and reopen it with all three strokes. The test keeps one pen connection per page to avoid a spurious reconnect from CDP detach. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
