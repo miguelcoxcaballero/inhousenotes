@@ -360,3 +360,29 @@ test('both editors confirm the second shared PDF and a fresh reader gets every s
     await Promise.all(clients.map(d => d.context.close()));
   }
 });
+
+test('a passive editor sees the first shared stroke without waiting for the solo poll', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock, { permissions: [{ type: 'user', role: 'writer', emailAddress: BEN }] });
+  const A = await device(browser, mock, ANA, { block: true });
+  const B = await device(browser, mock, BEN, { block: true });
+  try {
+    await Promise.all([openDoc(A.page), openDoc(B.page, { edit: false })]);
+    for (const d of [A, B]) {
+      await expect.poll(async () => (await collab(d.page)).mode).toBe('Alone');
+    }
+    const base = (await session(B.page)).live;
+    // The second device never draws or sends any discovery-triggering edits.
+    await A.page.waitForTimeout(3000);
+    const started = Date.now();
+    const cdp = await A.context.newCDPSession(A.page);
+    await stroke(A.page, cdp, line(120, 310));
+    await expect.poll(async () => (await session(B.page)).live, { timeout: 8000, intervals: [100] }).toBe(base + 1);
+    test.info().annotations.push({type: 'passive-editor-ms', description: String(Date.now() - started)});
+    // History may be committed after the first stroke has already been sent.
+    await expect.poll(async () => (await session(B.page)).snapshot === (await session(A.page)).snapshot,
+      { timeout: 12_000 }).toBe(true);
+    expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
+  } finally {
+    await Promise.all([A.context.close(), B.context.close()]);
+  }
+});

@@ -1142,14 +1142,15 @@ mod tests {
     fn mode_story(skews: [f64; 3]) -> Vec<Logged> {
         let (mut sim, doc, [a, b, c]) = world(skews);
         trace();
-        // Alone: first poll at once, then one GET per 20 s, no writes; 60 s cadence after 5 idle minutes.
+        // Shared document: initial poll, three discovery reads, then one GET per 20 s. No writes.
         sim.open(a, &doc);
         assert_eq!(sim.phase(a), Phase::Loading { not_created: false });
         sim.run(1000.0);
         assert_eq!(mode_of(&sim, a), Mode::Alone);
         sim.io(a, SyncIo::Lifecycle(Lifecycle::Input));
         sim.run(59_000.0);
-        assert_eq!(sim.drive.count(a, "meta", 0.0, 60_000.0), 3);
+        assert_eq!(sim.drive.count(a, "meta", 0.0, 10_000.0), 4);
+        assert_eq!(sim.drive.count(a, "meta", 10_000.0, 60_000.0), 2);
         sim.run(300_000.0);
         let t = sim.now - T0;
         sim.run(180_000.0);

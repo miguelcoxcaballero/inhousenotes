@@ -11,6 +11,10 @@ pub const PRESENCE_MS: f64 = 120_000.0;
 pub const VOUCH_MS: f64 = 600_000.0;
 /// Minimum spacing of relay writes (file + record) per device; exit flushes are exempt.
 pub const WRITE_CAP_MS: f64 = 2_000.0;
+/// Only on opening a shared file, before another installation is visible.
+pub(crate) const DISCOVERY_READS: u8 = 3;
+pub(crate) const DISCOVERY_POLL_MS: f64 = 2_800.0;
+pub(crate) const FIRST_FLUSH_MS: f64 = 350.0;
 pub const RECORD_REFRESH_MS: f64 = 60_000.0;
 pub const ALONE_IDLE_AFTER_MS: f64 = 300_000.0;
 pub const HIDDEN_SUSPEND_MS: f64 = 60_000.0;

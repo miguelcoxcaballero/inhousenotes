@@ -488,7 +488,12 @@ impl Relay {
         if self.left {
             return None;
         }
-        let cadence = cx.cadence();
+        let mut cadence = cx.cadence();
+        // Make the first edit discoverable before the other editor's next
+        // read. Keep normal write spacing, retry and keepalive rules.
+        if cx.mode == Mode::Alone && cx.discovery_left > 0 && !self.wrote_at.is_finite() {
+            cadence.flush = mode::FIRST_FLUSH_MS;
+        }
         let mut due = f64::INFINITY;
         if Self::unsealed(cx, r) {
             let first = self.pending_since.unwrap_or(cx.now);

@@ -470,6 +470,7 @@ pub struct Core {
     poll_at: f64,
     polled_at: f64,
     poll_fails: u32,
+    discovery_left: u8,
     retained_at: f64,
     migration: ActorId,
 }
@@ -722,6 +723,7 @@ impl Sync {
             poll_at: 0.0,
             polled_at: f64::NEG_INFINITY,
             poll_fails: 0,
+            discovery_left: 0,
             retained_at: 0.0,
         };
         Sync { core, parts, queued: Vec::new(), views: Vec::new(), timer: f64::INFINITY }
@@ -763,6 +765,7 @@ impl Sync {
         let c = &mut self.core;
         let change = match ev {
             Lifecycle::Hidden if c.visible => {
+                c.discovery_left = 0;
                 (c.visible, c.hidden_at) = (false, now);
                 c.flush = c.flush.max(Flush::Keepalive);
                 Change::Hidden
@@ -778,6 +781,7 @@ impl Sync {
                 Change::Online
             }
             Lifecycle::Offline if c.online => {
+                c.discovery_left = 0;
                 c.online = false;
                 Change::Offline
             }
@@ -786,6 +790,7 @@ impl Sync {
                 Change::NetChange
             }
             Lifecycle::PageHide => {
+                c.discovery_left = 0;
                 c.flush = c.flush.max(Flush::Keepalive);
                 Change::PageHide
             }
@@ -834,6 +839,7 @@ impl Sync {
                 _ => {}
             }
             let c = &mut self.core;
+            c.discovery_left = 0;
             c.poll_fails += 1;
             let poll = c.cadence().poll;
             c.poll_at = c.now + c.backoff(poll.max(1000.0), 30_000.0f64.max(poll), c.poll_fails);
@@ -846,6 +852,14 @@ impl Sync {
         let own = c.inst;
         let records = meta.props.iter().filter_map(|(k, v)| Some((mode::record_inst(k)?, v.as_str()))).filter(|(i, _)| *i != own);
         c.presence.observe(records, c.now);
+        // Two editors may open before either has published a record. Give a
+        // passive editor a short discovery window on shared or multi-device
+        // files. Ordinary solo sessions retain their idle request budget.
+        if c.polled {
+            c.discovery_left = c.discovery_left.saturating_sub(1);
+        } else if c.poll_fails == 0 && (meta.permission_ids.len() > 1 || !c.presence.remotes.is_empty()) {
+            c.discovery_left = mode::DISCOVERY_READS;
+        }
         (c.polled, c.catching_up, c.poll_fails, c.polled_at) = (true, false, 0, c.now);
         let can_edit = meta.can_edit;
         c.meta = Some((meta, etag));
@@ -857,6 +871,11 @@ impl Sync {
         self.each(|p, cx| p.meta(cx, r));
         let c = &mut self.core;
         c.poll_at = c.now + c.cadence().poll;
+        if c.mode != Mode::Alone || !c.visible || !c.networking() || c.leaving_since.is_some() {
+            c.discovery_left = 0;
+        } else if c.discovery_left > 0 {
+            c.poll_at = c.now + mode::DISCOVERY_POLL_MS;
+        }
     }
 
     fn update_mode(&mut self, r: &mut dyn Replica) {
@@ -921,11 +940,13 @@ impl Sync {
         // The poll (§8.6): one metadata GET per cadence while visible, online and leader.
         let c = &mut self.core;
         if c.networking() && c.visible && c.leaving_since.is_none() && c.poll.is_none() {
-            if now >= c.poll_at {
+            // Optional startup reads can wait until Contact(false) pumps us
+            // again. Keep the normal recovery and collaboration polls.
+            if now < c.poll_at {
+                c.wake(c.poll_at);
+            } else if c.discovery_left == 0 || !c.contact || c.catching_up || c.mode != Mode::Alone {
                 let file = c.doc_id.clone();
                 c.poll = Some(c.http(HttpReq::Meta { file }));
-            } else {
-                c.wake(c.poll_at);
             }
         }
         self.each(|p, cx| p.tick(cx, r));

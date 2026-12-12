@@ -805,3 +805,65 @@ fn ink_frames_skip_the_drive_pump_and_resume_the_pending_save_on_lift() {
     assert!(until(&mut sim, 10_000.0, |s| s.sync(a).status().unsealed_local == 0 &&
         s.devs[a].stored.export_vv().is_some_and(|vv| vv.covers(&s.devs[a].replica.doc.vv))));
 }
+
+#[test]
+fn first_shared_edit_reaches_a_new_passive_editor() {
+    // Two open editors with no peer channel. Only one of them ever writes.
+    let mut samples = Vec::new();
+    for seed in 120..240 {
+        let (mut sim, doc, d) = world(seed, &[ANN, BOB], false);
+        let (writer, reader) = (d[0], d[1]);
+        sim.open(writer, &doc);
+        sim.open(reader, &doc);
+        go(&mut sim, 500.0 + ((seed - 120) % 12) as f64 * 500.0);
+        let edit = sim.edit(writer);
+        let start = sim.now;
+        assert!(until(&mut sim, 30_000.0, |s| has(s, reader, &edit)));
+        samples.push(sim.now - start);
+    }
+    eprintln!("First edit at the passive editor (ms) {samples:?}");
+    assert!(p95(samples) < 5500.0);
+}
+
+#[test]
+fn discovery_only_spends_reads_on_likely_peers_and_stops_in_background() {
+    let (mut sim, doc, d) = world(246, &[ANN], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 10_000.0);
+    assert_eq!(sim.drive.count(a, "meta", 0.0, 10_000.0), 1);
+    sim.edit(a);
+    go(&mut sim, 5_000.0);
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Leave));
+    go(&mut sim, 5_000.0);
+    assert!(record(&sim, &doc, a).is_some_and(|r| r.flags.contains('l')));
+    // Same owner, different installation. The departed device's record is
+    // sufficient evidence for discovery, even with no other permissions.
+    let b = sim.add_dev(ANN, 0x3000, 0.0, all);
+    sim.open(b, &doc);
+    go(&mut sim, 3500.0);
+    assert_eq!(sim.drive.count(b, "meta", 0.0, f64::MAX), 2);
+    sim.io(b, SyncIo::Lifecycle(Lifecycle::Hidden));
+    go(&mut sim, 10_000.0);
+    assert_eq!(sim.drive.count(b, "meta", 0.0, f64::MAX), 2);
+    assert_eq!(sim.sync(b).core.discovery_left, 0);
+    sim.io(b, SyncIo::Lifecycle(Lifecycle::Visible));
+    go(&mut sim, 10_000.0);
+    assert_eq!(sim.drive.count(b, "meta", 0.0, f64::MAX), 3);
+}
+
+#[test]
+fn discovery_waits_for_the_pen_then_polls_once() {
+    let (mut sim, doc, d) = world(249, &[ANN, BOB], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 1000.0);
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(true)));
+    go(&mut sim, 8000.0);
+    assert_eq!(sim.drive.count(a, "meta", 0.0, f64::MAX), 1);
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+    go(&mut sim, 1000.0);
+    assert_eq!(sim.drive.count(a, "meta", 0.0, f64::MAX), 2);
+    go(&mut sim, 9000.0);
+    assert_eq!(sim.drive.count(a, "meta", 0.0, f64::MAX), 4);
+}
