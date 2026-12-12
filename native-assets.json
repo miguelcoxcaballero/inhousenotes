@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "assets": {
     "/boot.js": {
-      "sha256": "6b9d8472e606a7ce526fcc4fde3f9f19f7a7c951f4f30b5b6a0e555a772a0b8d",
-      "size": 10228,
+      "sha256": "df4c0dbc86d870f21ebc3fa8ad6c0768803e01de59243a7f661a01a7f2f9dc82",
+      "size": 10193,
       "mime": "application/javascript"
     },
     "/host/export-worker.js": {

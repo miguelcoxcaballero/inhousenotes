@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.52
+## Measurements through 6.2.53
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -41,5 +41,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Cold Home after one offline stroke, Chromium 156 and simulated Drive | Elapsed from fresh Home navigation to the first newer PDF revision, sampled every 20 ms, was 5,300 / 5,316 / 5,283 ms on 6.2.49 and 1,224 / 1,198 / 1,326 ms on 6.2.51. | Three alternating pairs of the `09-offline.spec.mjs` restart scenario. The wait before starting the queue dropped from 3,000 to 200 ms. The same-document regression failed on 6.2.50 when Drive writes were held. On 6.2.51 the editor takes over, keeps the offline stroke and saves another. |
 | Android APK subresource access | 32 concurrent requests returned independent copies of the correct JavaScript with one manifest read. Wrong origin, stale digest, navigation, mutation and unlisted HTML all fell through. | `tests/test_android_assets.py`, Android API compilation and JDK 21 with `JSON_JAR` pointing to org.json. The worker and foreground share the same bundled asset index in the next requested APK. Power and physical startup cost remain unmeasured. |
 | Repeated PDF confirmations on two active editors without WebRTC, simulated Drive | Median time from the second edit to confirmation on both clients across 16 paired rounds fell from 59,925 ms on 6.2.51 to 7,185 ms on 6.2.52. Across 320 rounds the new median was 6,920 ms, P95 7,940 ms and maximum 9,330 ms. | `shared_pdf_after_short_edits` alternates who writes first, decodes the uploaded snapshot and checks both edits, the export vector and the elected writer. The Chromium regression timed out on 6.2.51. On 6.2.52 two editors confirm both rounds and a third browser restores the same snapshot with all media except the PDF blocked. Timings are simulated for small files. Larger files retain up to 60 seconds of spacing. |
+| Warm navigation with 1,100 ms simulated HTML delay in Chromium | Android Home, both background URLs and browser Home took 1,143 / 1,134 / 1,138 / 1,157 ms to commit on 6.2.52 and 20 / 24 / 45 / 28 ms on 6.2.53. Requests for HTML fell from four to zero. | `14c-shell-launch` measures navigation commit only. It also verifies online reload, offline fallback, repair of missing HTML and preservation of an installing cache. `14-updater` reproduced a reload over an editor opened during registration and verifies it stays open. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

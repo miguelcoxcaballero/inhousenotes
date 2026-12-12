@@ -95,12 +95,12 @@ test('release watcher: a newer published version reloads exactly once', async ({
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('ihn-release-reload'))).toBe('999.0.0');
   await page.waitForTimeout(2500);
   expect(navigations).toBe(2);
-  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.52');
+  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.53');
 });
 
 test('release watcher: the running version and an open editor never reload', async ({ page }) => {
   await page.route('https://accounts.google.com/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
-  await publish(page, '6.2.52');
+  await publish(page, '6.2.53');
   let navigations = 0;
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations += 1; });
   await page.goto('/?e2e=1');
@@ -120,4 +120,24 @@ test('release watcher: the running version and an open editor never reload', asy
   await expect(page.locator('#editor-view')).toBeVisible();
   await page.waitForTimeout(3000);
   expect(navigations).toBe(1);
+});
+
+test('release check yields when a document opens during a worker update', async ({ page }) => {
+  await page.route('https://accounts.google.com/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+  await publish(page, '999.0.0');
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator.serviceWorker, 'getRegistration', { value: async () => ({
+      update: () => new Promise(resolve => { window.completeUpdate = resolve; })
+    }) });
+  });
+  let navigations = 0;
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+  await page.goto('/?e2e=1');
+  await page.waitForFunction(() => window.completeUpdate);
+  await page.evaluate(() => window.__IHN_TEST_API__.cmd('shell.show', {view: 'editor'}));
+  await expect(page.locator('#editor-view')).toBeVisible();
+  await page.evaluate(() => window.completeUpdate());
+  await page.waitForTimeout(500);
+  expect(navigations).toBe(1);
+  expect(await page.evaluate(() => sessionStorage.getItem('ihn-release-reload'))).toBeNull();
 });

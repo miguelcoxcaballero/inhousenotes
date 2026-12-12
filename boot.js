@@ -84,8 +84,8 @@
     // Pages answers with HTTP caching, and an older service worker serves the
     // page from its offline copy. Ask the live site which release is
     // published (service-worker.js carries it), bypassing every cache. When
-    // it is newer than the running one, drop the old offline copy of the
-    // pages and reload, once per release per tab, and never while a document
+    // it is newer than the running one, refresh the registration and
+    // reload, once per release per tab, and never while a document
     // is open in the editor (that waits until the tab is next shown).
     function readAppVersion() {
         const source = documentRef.getElementById('inhouse-app-version')?.textContent || '';
@@ -138,7 +138,6 @@
         const reloadInto = async (published) => {
             try {
                 if (root.sessionStorage.getItem(RELOAD_KEY) === published) return;
-                root.sessionStorage.setItem(RELOAD_KEY, published);
             } catch (error) {
                 return; // Without a guard against reload loops, do nothing.
             }
@@ -146,13 +145,15 @@
                 const registration = await root.navigator.serviceWorker?.getRegistration();
                 await registration?.update();
             } catch (error) { /* the reload below still revalidates the page */ }
+            // The registration can take seconds. Never discard an offline
+            // fallback or interrupt a document opened during that wait.
+            // A manual or programmatic reload revalidates the HTML anyway.
+            if (isEditing() || root.navigator.onLine === false) return;
             try {
-                for (const key of await root.caches.keys()) {
-                    if (!key.startsWith('inhouse-shell-') || key === `inhouse-shell-${published}`) continue;
-                    const cache = await root.caches.open(key);
-                    await cache.delete('/index.html');
-                }
-            } catch (error) { /* no Cache Storage: nothing stale to drop */ }
+                root.sessionStorage.setItem(RELOAD_KEY, published);
+            } catch (error) {
+                return;
+            }
             root.location.reload();
         };
 

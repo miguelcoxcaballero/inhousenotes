@@ -939,10 +939,12 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
 - No other workers. Thumbnails, compaction and small v5 imports run on the main thread in idle slices (≤ 4 ms),
   gated by the input-priority scheduler (port of `document_work.rs`).
 - **Service worker** (`/service-worker.js`, the URL every 5.x page registered; **classic** script, because an update
-  keeps the registration's type): `const VERSION='6.0.0'`; cache `inhouse-shell-<VERSION>`, atomic `addAll` +
-  `skipWaiting` + `clients.claim`, delete other `inhouse-shell-*` except `inhouse-shell-5.18.0` (§10.4), HTML
-  cached-first with `no-cache` revalidation stored only if it contains `v=<VERSION>`, `?v=` mismatch bypass (a
-  `v=5.18.0` request is answered from the 5.18.0 cache first), `/oauth-callback*` bypass. It also answers the
+  keeps the registration's type). Each release preloads the complete shell and checks both HTML version markers
+  before activation. Normal controlled launches use the installed HTML immediately. A reload revalidates it online
+  with the installed copy as fallback. Home checks the release after startup and checks again that no editor opened
+  while the registration updated. Only activation removes other v6 caches. A late window announcing itself may
+  clean up 5.x caches but must leave a concurrent installation intact. Mismatched `?v=` and `/oauth-callback*`
+  requests bypass the worker. It also answers the
   migration's "which windows are v6" query (§10.2). It has **no background sync**: 5.x's `sync`/`periodicsync`
   outbox run is dropped (a service worker cannot start the export worker, and the relay keepalive flush on
   `pagehide` already makes edits durable); pending exports complete in the Android headless page or the next session
