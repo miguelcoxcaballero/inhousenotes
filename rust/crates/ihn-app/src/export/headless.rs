@@ -8,7 +8,7 @@
 //! the connection comes back while Home is shown, documents left pending by earlier sessions are finished the same
 //! way (an open from Home replaces the runner's session and stops it).
 
-use crate::abi::{mode, Event};
+use crate::abi::{life, mode, Event};
 use crate::app::Mod;
 use crate::doc::session::{self, LOADED_EMPTY};
 use crate::shell::fx::{self, Background};
@@ -40,6 +40,8 @@ struct Current {
 pub struct State {
     running: bool,
     resume_from_library: bool,
+    /// A single handoff per background transition (visibilitychange + pagehide).
+    handed_off: bool,
     account: String,
     scan_req: u32,
     queue: Vec<String>,
@@ -86,7 +88,12 @@ fn needs_work(r: &DocRecord) -> bool { r.upload_pending() }
 fn scanned(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
     let mut reply = Reply::new(io);
     let account = app.st.export_headless.account.clone();
-    let rows = if reply.ok() { reply.rows() } else { Vec::new() };
+    if !reply.ok() {
+        // A failed IndexedDB read is not proof that the outbox is empty.
+        app.st.export_headless.errors.push("Unable to read the upload queue".into());
+        return stop(app, host);
+    }
+    let rows = reply.rows();
     let mut queue = Vec::new();
     for (key, value) in &rows {
         let mut handles = Vec::new();
@@ -201,10 +208,28 @@ fn back_online(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// The native queue persists through process death. Never start another
+/// worker from the headless page itself or on each pen event.
+fn hand_off(app: &mut App, host: &mut dyn Host) {
+    if !app.cfg.has(mode::APP) || headless(app) || app.st.export_headless.handed_off {
+        return;
+    }
+    let session = session::get(app).filter(|s| s.persistent);
+    let pending = session.is_some_and(|s| s.record.upload_pending())
+        || crate::home::pending_except(app, session.map_or("", |s| s.doc_id.as_str()));
+    if pending {
+        app.st.export_headless.handed_off = true;
+        fx::background(host.out(), 0, Background::Schedule, "");
+    }
+}
+
 /// Home already inspected this account's records. An online cold start has no reconnect event.
 pub fn library_loaded(app: &mut App, host: &mut dyn Host, pending: bool) {
     app.st.export_headless.resume_from_library = pending;
-    if pending { back_online(app, host); }
+    if pending {
+        back_online(app, host);
+        if app.cfg.has(mode::HIDDEN) { hand_off(app, host); }
+    }
 }
 
 /// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
@@ -235,9 +260,18 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             && (m.chan == shell::sig::AUTH || m.chan == shell::sig::VIEW && m.data == b"home") => back_online(app, host),
         Event::Msg(m) if m.chan == shell::sig::SIGNED_OUT => {
             app.st.export_headless.resume_from_library = false;
+            app.st.export_headless.handed_off = false;
+            if app.cfg.has(mode::APP) && !headless(app) {
+                fx::background(host.out(), 0, Background::Cancel, "");
+            }
             app.sched.clear(host.out(), T_START);
         }
-        Event::Life(l) if l.code == crate::abi::life::ONLINE => back_online(app, host),
+        Event::Life(l) if l.code == life::ONLINE => back_online(app, host),
+        Event::Life(l) if l.code == life::PAGEHIDE || l.code == life::VISIBILITY && l.a != 0.0 => hand_off(app, host),
+        Event::Life(l) if l.code == life::PAGESHOW || l.code == life::VISIBILITY => {
+            app.st.export_headless.handed_off = false;
+        }
+        Event::Msg(m) if m.chan == session::sig::COMMITTED && app.cfg.has(mode::HIDDEN) => hand_off(app, host),
         _ => {}
     }
     0

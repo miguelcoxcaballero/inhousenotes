@@ -233,6 +233,13 @@ pub fn card_at<'a>(app: &'a App, path: &Handles) -> Option<(Slot, &'a Entry, boo
     })
 }
 
+/// Other pending documents still need WorkManager after leaving the editor.
+/// The active record can be newer than its library badge.
+pub fn pending_except(app: &App, current: &str) -> bool {
+    let catalog = &app.st.home.catalog;
+    catalog.pending_count() > usize::from(catalog.doc(current).is_some_and(|doc| doc.pending))
+}
+
 /// A document's local state changed (opened, pinned, flags written, deleted): its cards follow.
 pub fn doc_changed(app: &mut App, host: &mut dyn Host, id: &str, info: Option<DocInfo>) {
     app.st.home.catalog.set_doc(id, info);

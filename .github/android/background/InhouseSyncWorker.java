@@ -7,6 +7,8 @@ import android.os.Looper;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
 import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
@@ -35,23 +37,31 @@ public final class InhouseSyncWorker extends Worker {
                 webView.getSettings().setAllowContentAccess(false);
                 webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " InhouseNotesApp/Background");
                 webView.setWebViewClient(new WebViewClient() {
+                    @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                        if (request.isForMainFrame()) done.countDown();
+                    }
+                    @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                        if (request.isForMainFrame()) done.countDown();
+                    }
                     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                         Uri url = request.getUrl();
                         return !"https".equals(url.getScheme()) || !"inhousenotes.com".equals(url.getHost());
                     }
                 });
-                InhouseBackgroundSync.attach(getApplicationContext(), webView, result -> {
-                    success.set(result != null && !result.optBoolean("busy") && result.optInt("pending", 0) == 0
-                        && (result.optJSONArray("errors") == null || result.optJSONArray("errors").length() == 0));
+                boolean attached = InhouseBackgroundSync.attach(getApplicationContext(), webView, result -> {
+                    success.set(InhouseSyncReport.drained(result));
                     done.countDown();
                 });
+                if (!attached) { done.countDown(); return; }
                 webView.loadUrl("https://inhousenotes.com/?inhouse_app=1&offline-worker=1");
             } catch (Exception error) { done.countDown(); }
         });
         try { done.await(8, TimeUnit.MINUTES); }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); }
         finally { destroy(); }
-        return success.get() ? Result.success() : Result.retry();
+        if (!success.get() || isStopped()) return Result.retry();
+        InhouseBackgroundSync.retirePolling(getApplicationContext());
+        return Result.success();
     }
     private void destroy() { main.post(() -> { if (webView != null) {webView.stopLoading();webView.destroy();webView=null;} }); }
     @Override public void onStopped() { done.countDown();destroy();super.onStopped(); }

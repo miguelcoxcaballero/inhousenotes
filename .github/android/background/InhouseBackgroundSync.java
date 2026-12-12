@@ -12,11 +12,12 @@ import org.json.JSONObject;
 /** Only the first-party top-level page can schedule account synchronization. */
 public final class InhouseBackgroundSync {
     private static final String ONCE = "inhouse-offline-outbox";
+    // Previous installations kept polling after the last document was saved.
     private static final String PERIODIC = "inhouse-offline-retry";
     public interface Completion { void complete(JSONObject result); }
     public static void attach(Context context, WebView webView) { attach(context, webView, null); }
-    public static void attach(Context context, WebView webView, Completion completion) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+    public static boolean attach(Context context, WebView webView, Completion completion) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false;
         Context app = context.getApplicationContext();
         WebViewCompat.addWebMessageListener(webView, "InhouseBackgroundChannel",
             Collections.singleton("https://inhousenotes.com"), (view, message, origin, mainFrame, reply) -> {
@@ -30,20 +31,24 @@ public final class InhouseBackgroundSync {
                     }
                 } catch (Exception ignored) { /* An invalid message cannot alter the queue. */ }
             });
+        return true;
     }
     public static void schedule(Context context) {
         Constraints online = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
         WorkManager work = WorkManager.getInstance(context);
-        work.enqueueUniqueWork(ONCE, ExistingWorkPolicy.KEEP,
+        // A running scan may already have read the queue. Preserve the final
+        // handoff without cancelling a PDF upload already in progress.
+        work.enqueueUniqueWork(ONCE, ExistingWorkPolicy.APPEND_OR_REPLACE,
             new OneTimeWorkRequest.Builder(InhouseSyncWorker.class).setConstraints(online)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build());
-        work.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
-            new PeriodicWorkRequest.Builder(InhouseSyncWorker.class, 15, TimeUnit.MINUTES)
-                .setConstraints(online).build());
+        work.cancelUniqueWork(PERIODIC);
     }
     public static void cancel(Context context) {
         WorkManager work = WorkManager.getInstance(context);
         work.cancelUniqueWork(ONCE); work.cancelUniqueWork(PERIODIC);
+    }
+    static void retirePolling(Context context) {
+        WorkManager.getInstance(context).cancelUniqueWork(PERIODIC);
     }
     private InhouseBackgroundSync() {}
 }

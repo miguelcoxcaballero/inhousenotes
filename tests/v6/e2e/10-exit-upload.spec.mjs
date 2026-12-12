@@ -34,8 +34,18 @@ async function stroke(page, points) {
 }
 const line = (x, y) => Array.from({ length: 8 }, (_, i) => [x + i * 14, y + (i % 2) * 7]);
 
+async function installAndroid(page) {
+  await page.addInitScript(() => {
+    window.__bg = [];
+    window.InhouseBackgroundChannel = { postMessage: text => window.__bg.push(JSON.parse(text)) };
+    window.InhouseNative = { getAppVersion: () => '1.0.29', getAppVersionCode: () => 30, getUpdateState: () => '{}', saveUpdateState() {} };
+    localStorage.setItem('inhouseNotesAppMode', '1');
+  });
+}
+
 test('close right after writing; the headless page exports; a fresh device opens it', async ({ browser, context, page, mock, problems }) => {
   await seedSession(context, mock);
+  await installAndroid(page);
   addScene(mock, 'template');
   const id = sceneId('template');
   await open(page, id);
@@ -47,9 +57,14 @@ test('close right after writing; the headless page exports; a fresh device opens
   await stroke(page, line(100, 400));
   const live = (await session(page)).live;
   const writes = mock.calls.length;
+  expect(await page.evaluate(() => window.__bg.filter(m => m.type === 'schedule'))).toEqual([]);
   // The page's own `pagehide` is fired here first: requests of an already closed page never reach Playwright's
   // routes, so the flush is observed while the page still exists, then the page closes.
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })));
+  // Android needs an actual schedule request for this worker to ever run.
+  // Some WebViews deliver both hidden and pagehide for a single backgrounding.
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })));
+  await expect.poll(() => page.evaluate(() => window.__bg.filter(m => m.type === 'schedule'))).toEqual([{type:'schedule'}]);
   await new Promise(r => setTimeout(r, 300));
   await page.close({ runBeforeUnload: true });
   await expect.poll(() => mock.calls.slice(writes).filter(c => c.method === 'PATCH' && c.status === 200).length, { timeout: 10_000 }).toBeGreaterThan(0);
@@ -57,13 +72,10 @@ test('close right after writing; the headless page exports; a fresh device opens
 
   // The Android WorkManager page: same origin and storage, no UI; it finishes the export and reports.
   const worker = await context.newPage();
-  await worker.addInitScript(() => {
-    window.__bg = [];
-    window.InhouseBackgroundChannel = { postMessage: text => window.__bg.push(JSON.parse(text)) };
-    window.InhouseNative = { getAppVersion: () => '1.0.28', getAppVersionCode: () => 29, getUpdateState: () => '{}', saveUpdateState() {} };
-  });
+  await installAndroid(worker);
   await worker.goto('/?inhouse_app=1&offline-worker=1&e2e=1');
   await expect.poll(() => worker.evaluate(() => window.__bg.filter(m => m.type === 'complete').map(m => m.result)), { timeout: 90_000 }).toEqual([{ busy: false, pending: 0, errors: [] }]);
+  expect(await worker.evaluate(() => window.__bg.map(m => m.type))).toEqual(['complete']);
   expect(mock.drive.file(id).revisions.length).toBeGreaterThan(head);
   expect(await worker.evaluate(() => !!document.querySelector('#editor-view:not(.hidden)'))).toBe(false);
 
@@ -80,4 +92,38 @@ test('close right after writing; the headless page exports; a fresh device opens
   const sw = fs.readFileSync(new URL('../../../service-worker.js', import.meta.url), 'utf8');
   expect(/addEventListener\(\s*['"](periodic)?sync['"]/.test(sw)).toBe(false);
   expect(problems).toEqual([]);
+});
+
+test('Android only schedules on background with pending work, including offline Home', async ({ context, page, mock }) => {
+  await seedSession(context, mock);
+  await installAndroid(page);
+  const visibility = hidden => page.evaluate(hidden => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: hidden ? 'hidden' : 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  const scheduled = () => page.evaluate(() => window.__bg.filter(m => m.type === 'schedule').length);
+  await page.goto('/?inhouse_app=1&e2e=1');
+  await expect(page.locator('#drive-home')).toBeVisible();
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await visibility(true);
+  await visibility(false);
+  expect(await scheduled()).toBe(0);
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  await open(page, id);
+  await page.click('#mode-toggle-btn');
+  await context.setOffline(true);
+  mock.offline = true;
+  await stroke(page, line(120, 280));
+  await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
+  await page.click('#btn-drive-home svg');
+  await expect(page.locator('#drive-home')).toBeVisible();
+  expect(await scheduled()).toBe(0);
+  await visibility(true);
+  await expect.poll(scheduled).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  expect(await scheduled()).toBe(1);
+  await visibility(false);
+  await visibility(true);
+  await expect.poll(scheduled).toBe(2);
 });
