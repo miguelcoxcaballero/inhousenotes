@@ -308,7 +308,9 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
     // on screen and newer, so the cached paint is skipped. v5: the library is read before the first list request.
     let c = &app.st.home.catalog;
     let early = !c.loaded && (!c.is_empty() || c.views.recents.is_some() || c.views.starred.is_some() || c.views.shared.is_some());
+    let pending = infos.iter().any(|(_, info)| info.pending);
     app.st.home.catalog.load(entries, infos, views, sync_folder, root);
+    crate::export::headless::library_loaded(app, host, pending);
     auth::set_local_library(app, host, true);
     badges::refresh(app, host);
     if early {

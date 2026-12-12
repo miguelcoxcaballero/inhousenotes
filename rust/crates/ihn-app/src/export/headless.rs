@@ -39,6 +39,7 @@ struct Current {
 #[derive(Default)]
 pub struct State {
     running: bool,
+    resume_from_library: bool,
     account: String,
     scan_req: u32,
     queue: Vec<String>,
@@ -200,6 +201,12 @@ fn back_online(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// Home already inspected this account's records. An online cold start has no reconnect event.
+pub fn library_loaded(app: &mut App, host: &mut dyn Host, pending: bool) {
+    app.st.export_headless.resume_from_library = pending;
+    if pending { back_online(app, host); }
+}
+
 /// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
 pub fn init(app: &mut App, host: &mut dyn Host) {
     if headless(app) {
@@ -212,7 +219,8 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_START) => {
-            if headless(app) || shell::view(app) == View::Home && !shell::offline(app) {
+            if headless(app) || shell::view(app) == View::Home && !shell::offline(app) && auth::token(app).is_some() && !crate::doc::open::busy(app) {
+                app.st.export_headless.resume_from_library = false;
                 start(app, host);
             }
         }
@@ -223,6 +231,12 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         }
         Event::Io(io) if app.st.export_headless.cur.as_ref().is_some_and(|c| c.load_req == io.req && !c.loaded) => loaded(app, host, io.status),
         Event::Msg(m) if m.chan == shell::sig::NETWORK && m.data == b"1" => back_online(app, host),
+        Event::Msg(m) if app.st.export_headless.resume_from_library
+            && (m.chan == shell::sig::AUTH || m.chan == shell::sig::VIEW && m.data == b"home") => back_online(app, host),
+        Event::Msg(m) if m.chan == shell::sig::SIGNED_OUT => {
+            app.st.export_headless.resume_from_library = false;
+            app.sched.clear(host.out(), T_START);
+        }
         Event::Life(l) if l.code == crate::abi::life::ONLINE => back_online(app, host),
         _ => {}
     }

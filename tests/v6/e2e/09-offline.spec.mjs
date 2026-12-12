@@ -73,3 +73,27 @@ test('offline edits and an offline document reach Drive when the connection is b
   await expect.poll(async () => (await cmd(page, 'doc.save_state.state')).phase, { timeout: 20_000 }).toBe('saved');
   expect(problems).toEqual([]);
 });
+
+test('online Home cold start resumes edits left offline without opening the editor', async ({ context, page, mock }) => {
+  await seedSession(context, mock);
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  await page.goto(`/?drive=${id}&e2e=1`);
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).log.some(e => e[0] === id && e[1])).toBe(true);
+  await page.click('#mode-toggle-btn');
+  await context.setOffline(true);
+  mock.offline = true;
+  await stroke(page, 0, line(120, 280));
+  await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
+  await page.close();
+  mock.offline = false;
+  await context.setOffline(false);
+  const revisions = mock.drive.file(id).revisions.length;
+  const home = await context.newPage();
+  await home.goto('/?e2e=1');
+  await expect(home.locator('#drive-home')).toBeVisible();
+  await expect.poll(() => mock.drive.file(id).revisions.length, { timeout: 60000 }).toBeGreaterThan(revisions);
+  await expect.poll(async () => (await cmd(home, 'export.headless.state')).done, { timeout: 30000 }).toContain(id);
+  await expect(home.locator('#editor-view')).toBeHidden();
+});
