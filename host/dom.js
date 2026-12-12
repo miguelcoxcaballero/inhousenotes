@@ -29,6 +29,14 @@ export default function install(host) {
     handles.set(node, known === undefined ? h : [].concat(known, h));
   };
   host.node = h => nodes[h] || null;
+  // Transferring a canvas cannot be undone. Only the pointer-transparent pen
+  // surface uses this recovery path. Its listeners live on the page wrapper.
+  host.resetCanvas = h => {
+    const node = nodes[h], fresh = node.cloneNode(false);
+    node.replaceWith(fresh);
+    set(h, fresh);
+    return fresh;
+  };
   for (let h = 1; h < nodes.length; h += 1) handles.set(nodes[h], h);
 
   // Known handles from the event target upwards, nearest first.

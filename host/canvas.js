@@ -37,6 +37,30 @@ export default function install(host) {
     img.src = src;
   }
 
+  // This small, fixed-size preview changes at pen frequency. Let the browser
+  // present its frames independently from the much larger static page. The
+  // drawing commands still run synchronously, with no worker message per point.
+  function bind(id, handle) {
+    const node = host.node(handle);
+    if (!node) return;
+    surfs.set(id, node);
+    if (!node.hasAttribute('data-independent-ink') || !node.transferControlToOffscreen) return;
+    let surface;
+    try {
+      surface = node.transferControlToOffscreen();
+      if (surface.getContext('2d')) {
+        surfs.set(id, surface);
+        surface.addEventListener('contextlost', () => {
+          if (surfs.get(id) !== surface || host.node(handle) !== node) return;
+          ctxs.delete(id);
+          surfs.set(id, host.resetCanvas(handle));
+        }, { once: true });
+        return;
+      }
+    } catch { /* Older WebViews may expose transfer without a working 2D context. */ }
+    if (surface) surfs.set(id, host.resetCanvas(handle));
+  }
+
   function batch(reader) {
     const dv = host.view();
     let p = reader.p;
@@ -58,7 +82,7 @@ export default function install(host) {
           }
           break;
         }
-        case OP.BIND: { const id = u32(), node = host.node(u32()); if (node) surfs.set(id, node); break; }
+        case OP.BIND: bind(u32(), u32()); break;
         case OP.DROP: { const id = u32(); if (ctxs.get(id) === ctx) { ctx = null; target = lost(); } surfs.delete(id); ctxs.delete(id); break; }
         case OP.WIDTH: { const canvas = surfs.get(u32()), px = u32(); if (canvas) canvas.width = px; break; }
         case OP.HEIGHT: { const canvas = surfs.get(u32()), px = u32(); if (canvas) canvas.height = px; break; }

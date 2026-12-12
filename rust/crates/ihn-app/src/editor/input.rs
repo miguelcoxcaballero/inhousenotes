@@ -307,7 +307,7 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     if read_only {
         return 0;
     }
-    if let Some(i) = pages::order(app).iter().position(|&id| id == page) {
+    if let Some(i) = pages::index(app, page) {
         pages::set_active_page(app, i);
     }
     let st = &mut app.st.editor_input;

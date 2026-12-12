@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.71
+## Measurements through 6.2.72
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -71,5 +71,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Standard PDF paper, first save | Main-thread 1,985 × 2,808 JPEG encodes 1 → 0. Forcing worker JPEG rejection produced identical bytes via the compatibility path. | Chromium, 08-save-reopen. Worker reuses the Rust drawing commands, keeps compressed paper only and leaves SVG templates in the editor. |
 | Receiving a completed PDF, 6.2.70 → 6.2.71 | With a 12 MiB synthetic attachment, the median main-thread handler went from 89.7 to 10.0 ms across three runs per build. The message copied into wasm went from ~12,798,000 bytes to 11. The PDF itself remains a separate immutable Blob. | Chromium, 4× CPU slowdown. The timer wraps the UI worker-message handler only. A second check with IHN_PDF_RECEIPT=1 and 08-save-reopen measured 6.2 ms, forced a 412, retried and checked ink in the Drive mock. |
 | PDF upload failure and cleanup | Missing source blocked before fetch. Successful, rejected, timed-out and aborted requests each released their multipart body once. | Node shell and native Rust tests. The original Blob stays available through retries. |
+| Live pressure ink, 2,400-stroke page, 6.2.71 → 6.2.72 | Median CPU per movement 14.25 → 9.82 ms. Median peak interval during contact 183.3 → 133.3 ms. Intervals over 25 ms were 27/1,097 → 29/1,098. | Three alternating pairs in Chromium at 4× CPU slowdown, `bench.mjs --only pen` with BENCH_PRODUCTION, BENCH_PRESSURE and BENCH_STALLS set to 1. Jank remains. |
+| Composited ink visible during 36 contacts per build | Median movement to visible line 32.5 → 17.5 ms, P95 89 → 52 ms. First point median 45 → 48 ms, P95 138 → 125 ms. No ink disappeared in 368 / 381 sampled frames. | Three pairs of `ink-frames.mjs`, 4× CPU slowdown. PNG sampling and automation add latency and can miss frames. 04d also tests context loss, unavailable offscreen 2D and two contacts in one frame. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

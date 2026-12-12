@@ -276,7 +276,7 @@ fn doc(app: &App) -> Option<&Doc> { session::get(app).map(|s| &s.doc) }
 fn page_bg(app: &App, id: Id) -> Background { doc(app).and_then(|d| d.pages.get(&id)).map_or(Background::Template, |p| p.background.v) }
 fn page_template(app: &App, id: Id) -> Template { doc(app).and_then(|d| d.pages.get(&id)).map_or(Template::Default, |p| p.template.v) }
 
-fn index(app: &App, id: Id) -> Option<usize> { app.st.editor_pages.rows.iter().position(|r| r.id == id) }
+pub(super) fn index(app: &App, id: Id) -> Option<usize> { app.st.editor_pages.rows.iter().position(|r| r.id == id) }
 fn row(app: &App, id: Id) -> Option<&Row> { app.st.editor_pages.rows.iter().find(|r| r.id == id) }
 fn row_mut(app: &mut App, id: Id) -> Option<&mut Row> { app.st.editor_pages.rows.iter_mut().find(|r| r.id == id) }
 
@@ -875,14 +875,24 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
     // painted() clears the preview only after the new pixels are on screen.
 }
 
-/// Allocate on first pen use only. Reuse across strokes until the page is released.
+/// Set up just the current sheet on entering edit mode, before the first
+/// press. Other sheets still allocate only when they receive actual ink.
+pub(super) fn prepare_pen(app: &mut App, host: &mut dyn Host) {
+    let page = app.st.editor_pages.active_page;
+    if active(app, page).is_some_and(|a| a.pen_tile.is_none()) {
+        pen_tile(app, host, page);
+        flush(app, host);
+    }
+}
+
+/// Reuse across strokes until the page is released.
 pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<(Node, Surf)> {
     let r = row(app, id)?;
     let a = r.active.as_ref()?;
     if let Some(tile) = a.pen_tile { return Some(tile); }
     let edge = ihn_core::render::live::TILE_PX;
     let node = host.out().insert_html(r.wrapper, a.cursor, &format!(
-        r#"<canvas class="pen-tile" width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
+        r#"<canvas class="pen-tile" data-independent-ink width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
     let surf = with_gfx(app, |_, g| g.cmds.bind(node.0));
     let tile = Some((node, surf));
     row_mut(app, id)?.active.as_mut()?.pen_tile = tile;

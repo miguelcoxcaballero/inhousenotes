@@ -118,6 +118,7 @@ pub fn set_read_only(app: &mut App, host: &mut dyn Host, next: bool, force: bool
         v.overscroll_y = 0.0;
         viewport::update_indicator(app, host);
     } else {
+        pages::prepare_pen(app, host);
         pages::schedule_visible(app, host, false);
     }
     shell::signal(app, host, sig::MODE, if next { "read" } else { "edit" });

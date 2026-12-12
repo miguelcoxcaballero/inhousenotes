@@ -156,6 +156,13 @@ fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, predicted: &[f64]
 pub const TILE_PX: u32 = 384;
 const TILE_POINTS: usize = 48;
 
+/// Discard the previous frame before the compositor reuses this surface at another position.
+pub fn clear_tile(c: &mut Cmds, tile: Surf) {
+    c.ctx(tile, false);
+    c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    c.clear_rect(0.0, 0.0, TILE_PX as f64, TILE_PX as f64);
+}
+
 pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
                    origin: Option<(f64, f64)>, s: &StrokeRef, predicted: &[f64]) -> Option<(f64, f64)> {
     let radii = live.pressure.live(s);
@@ -179,9 +186,7 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
         // caller continues from the same curve without duplicating ink.
         if !fits(at, live.curve.unwrap_or(0)) { return None; }
     }
-    c.ctx(tile, false);
-    c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-    c.clear_rect(0.0, 0.0, edge, edge);
+    clear_tile(c, tile);
     c.set_transform(page.sx, 0.0, 0.0, page.sy, -at.0, -at.1);
     if last == 0 {
         pen::dot(c, s);

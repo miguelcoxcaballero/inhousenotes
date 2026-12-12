@@ -166,54 +166,98 @@ test('a bundled raw pen update preserves the bend before pointermove', async ({ 
   expect(problems).toEqual([]);
 });
 
-test('live pressure ink stays under the pen across tile boundaries and commits on lift', async ({ page, context, mock, problems }) => {
-  await seedSession(context, mock);
-  await seedContainer(page, mock);
-  await open(page, '/?drive=v6-doc&e2e=1');
-  await opened(page, 'v6-doc');
-  await settled(page);
-  await page.click('#mode-toggle-btn');
-  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
-  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
-  const box = await canvas.boundingBox();
-  const base = (await session(page)).live;
-  const cdp = await context.newCDPSession(page);
-  const event = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
-    y: box.y + 340 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
-    clickCount: 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.5 + 0.35 * Math.sin(x / 6) });
-  const tile = page.locator('.page-wrapper[data-page="0"] canvas.pen-tile');
-  const livePixel = x => tile.evaluate((el, x) => {
-    const page = el.parentElement.querySelector('.page-canvas').getBoundingClientRect();
-    const rect = el.getBoundingClientRect();
-    const px = (page.left + x * page.width / 794 - rect.left) * el.width / rect.width;
-    const py = (page.top + 340 * page.height / 1123 - rect.top) * el.height / rect.height;
-    return el.getContext('2d').getImageData(px, py, 1, 1).data[3];
-  }, x);
-  await event('mousePressed', 120);
-  await expect(tile).toBeVisible();
-  expect(await livePixel(120)).toBeGreaterThan(128);
-  for (let x = 124; x <= 172; x += 4) await event('mouseMoved', x);
-  await expect.poll(() => livePixel(156)).toBeGreaterThan(128);
-  expect(await inkHeight(page, 156, 335, 345)).toBe(0);
-  for (let x = 176; x <= 260; x += 4) await event('mouseMoved', x);
-  await expect.poll(() => livePixel(252)).toBeGreaterThan(128);
-  expect(await inkHeight(page, 156, 335, 345)).toBeGreaterThan(0);
-  // A single event longer than the small preview falls back to the full cursor.
-  await event('mouseMoved', 540);
-  await expect(tile).toBeHidden();
-  await event('mouseReleased', 548);
-  await expect.poll(async () => (await session(page)).live).toBe(base + 1);
-  for (const x of [128, 156, 196, 212, 252, 310, 470, 540]) {
-    expect(await inkHeight(page, x, 335, 345)).toBeGreaterThan(0);
-  }
-  await event('mousePressed', 580);
-  await expect(tile).toBeVisible();
-  await event('mouseReleased', 580);
-  await expect(tile).toBeHidden();
-  expect(await inkHeight(page, 580, 335, 345)).toBeGreaterThan(0);
-  await expect.poll(async () => (await session(page)).live).toBe(base + 2);
-  expect(problems).toEqual([]);
-});
+for (const backend of ['offscreen', 'fallback', 'context loss']) {
+  test(`live pressure ink stays under the pen across tile boundaries and commits on lift (${backend})`, async ({ page, context, mock, problems }) => {
+    await page.addInitScript(backend => {
+      window.tileTransfers = [];
+      const transfer = HTMLCanvasElement.prototype.transferControlToOffscreen;
+      HTMLCanvasElement.prototype.transferControlToOffscreen = function () {
+        const surface = transfer.call(this);
+        if (this.classList.contains('pen-tile')) {
+          window.tileTransfers.push(surface);
+          if (backend === 'fallback') surface.getContext = () => null;
+        }
+        return surface;
+      };
+    }, backend);
+    await seedSession(context, mock);
+    await seedContainer(page, mock);
+    await open(page, '/?drive=v6-doc&e2e=1');
+    await opened(page, 'v6-doc');
+    await settled(page);
+    await page.click('#mode-toggle-btn');
+    const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+    await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+    const box = await canvas.boundingBox();
+    const base = (await session(page)).live;
+    const cdp = await context.newCDPSession(page);
+    const event = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
+      y: box.y + 340 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
+      clickCount: 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.5 + 0.35 * Math.sin(x / 6) });
+    const tile = page.locator('.page-wrapper[data-page="0"] canvas.pen-tile');
+    const livePixel = x => tile.evaluate((el, x) => {
+      const page = el.parentElement.querySelector('.page-canvas').getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      const px = (page.left + x * page.width / 794 - rect.left) * el.width / rect.width;
+      const py = (page.top + 340 * page.height / 1123 - rect.top) * el.height / rect.height;
+      // Read the displayed placeholder, independent of which canvas actually drew the pixels.
+      const dest = document.createElement('canvas');
+      dest.width = dest.height = 1;
+      const ctx = dest.getContext('2d');
+      ctx.drawImage(el, Math.floor(px), Math.floor(py), 1, 1, 0, 0, 1, 1);
+      return ctx.getImageData(0, 0, 1, 1).data[3];
+    }, x);
+    // Entering edit mode should pay the binding cost before the first sample.
+    await expect(tile).toBeAttached();
+    await expect(tile).toBeHidden();
+    await event('mousePressed', 120);
+    await expect(tile).toBeVisible();
+    await expect.poll(() => livePixel(120)).toBeGreaterThan(128);
+    expect(await page.evaluate(() => window.tileTransfers.length)).toBe(1);
+    if (backend === 'context loss') await page.evaluate(() => window.tileTransfers[0].dispatchEvent(new Event('contextlost')));
+    for (let x = 124; x <= 172; x += 4) await event('mouseMoved', x);
+    await expect.poll(() => livePixel(156)).toBeGreaterThan(128);
+    expect(await inkHeight(page, 156, 335, 345)).toBe(0);
+    for (let x = 176; x <= 260; x += 4) await event('mouseMoved', x);
+    await expect.poll(() => livePixel(252)).toBeGreaterThan(128);
+    expect(await inkHeight(page, 156, 335, 345)).toBeGreaterThan(0);
+    // A single event longer than the small preview falls back to the full cursor.
+    await event('mouseMoved', 540);
+    await expect(tile).toBeHidden();
+    await event('mouseReleased', 548);
+    await expect.poll(async () => (await session(page)).live).toBe(base + 1);
+    for (const x of [128, 156, 196, 212, 252, 310, 470, 540]) {
+      expect(await inkHeight(page, x, 335, 345)).toBeGreaterThan(0);
+    }
+    await event('mousePressed', 580);
+    await expect(tile).toBeVisible();
+    await expect.poll(() => livePixel(580)).toBeGreaterThan(128);
+    await event('mouseReleased', 580);
+    await expect(tile).toBeHidden();
+    expect(await inkHeight(page, 580, 335, 345)).toBeGreaterThan(0);
+    await expect.poll(async () => (await session(page)).live).toBe(base + 2);
+    // Reuse the same surface before the browser gets a chance to present the first tap.
+    // The pending cleanup must not erase the next contact.
+    await canvas.evaluate(async node => {
+      const rect = node.getBoundingClientRect();
+      const send = (type, x) => node.dispatchEvent(new PointerEvent(type, {
+        pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
+        buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6,
+        clientX: rect.x + x * rect.width / 794, clientY: rect.y + 340 * rect.height / 1123
+      }));
+      send('pointerdown', 600);
+      send('pointerup', 600);
+      send('pointerdown', 630);
+      window.endTap = () => send('pointerup', 630);
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    });
+    await expect.poll(() => livePixel(630)).toBeGreaterThan(128);
+    await page.evaluate(() => window.endTap());
+    await expect.poll(async () => (await session(page)).live).toBe(base + 4);
+    for (const x of [600, 630]) expect(await inkHeight(page, x, 335, 345)).toBeGreaterThan(0);
+    expect(problems).toEqual([]);
+  });
+}
 
 test('one continuous pressure stroke keeps all 4097 samples and resets for the next contact', async ({ page, context, mock, problems }) => {
   await seedSession(context, mock);

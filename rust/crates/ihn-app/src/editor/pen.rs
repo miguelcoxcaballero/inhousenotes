@@ -39,6 +39,8 @@ pub struct State {
     tile: Option<(f64, f64)>,
     full_page: bool,
     frame_armed: bool,
+    /// Wait for the DOM hide and page commit to reach the compositor before erasing a hidden tile.
+    retire_tile: Option<(Id, bool)>,
     /// Live preview packets for remote viewers (only while a sink is attached).
     sink: bool,
     out: Vec<LivePreview>,
@@ -67,6 +69,7 @@ impl Default for State {
             tile: None,
             full_page: false,
             frame_armed: false,
+            retire_tile: None,
             sink: false,
             out: Vec::new(),
             live_id: 0,
@@ -148,7 +151,18 @@ fn paint(app: &mut App, host: &mut dyn Host) {
                         let out = host.out();
                         let (sx, sy) = (target.sx, target.sy);
                         out.style(node, "transform", Some(&format!("translate3d({}px,{}px,0) scale({},{})", at.0 / sx, at.1 / sy, 1.0 / sx, 1.0 / sy)));
-                        if st.tile.is_none() { out.style(node, "visibility", Some("visible")); }
+                        // Give the very first frame a point while the independent surface presents.
+                        // Stay inside the lightest pressure cap. Remove it as soon as the tile moves.
+                        if st.tile.is_none() {
+                            let radius = st.width * 0.5 * ihn_core::render::ink::MIN_FACTOR;
+                            let (x, y) = (st.xy[0] * sx - at.0, st.xy[1] * sy - at.1);
+                            out.style(node, "color", Some(&st.color.css()));
+                            out.style(node, "background-image", Some(&format!(
+                                "radial-gradient(ellipse {}px {}px at {x}px {y}px,currentColor 100%,transparent 100%)", radius * sx, radius * sy)));
+                            out.style(node, "visibility", Some("visible"));
+                        } else {
+                            out.style(node, "background-image", None);
+                        }
                         st.tile = Some(at);
                     }
                     return None;
@@ -202,6 +216,7 @@ impl ToolHandler for Pen {
         let time = host.time();
         let st = &mut app.st.editor_pen;
         st.active = true;
+        st.retire_tile = None;
         st.page = page;
         st.tool = tool;
         st.color = Color::parse(color);
@@ -319,6 +334,12 @@ impl ToolHandler for Pen {
             app.st.editor_pen.out.push(LivePreview::End { live: live_id, item });
         }
         clear_cursor(app, host, page);
+        if app.st.editor_pen.tool == Tool::Pen {
+            app.st.editor_pen.retire_tile = Some((page, false));
+            if !std::mem::replace(&mut app.st.editor_pen.frame_armed, true) {
+                app.sched.frame(host.out(), Mod::EditorPen);
+            }
+        }
         crate::collab::wake(app, host);
     }
 
@@ -409,6 +430,15 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         // v5: the frame is cancelled at lift (`cancelAnimationFrame(paintFrame)`).
         if app.st.editor_pen.active && input::contact(app).is_some() {
             paint(app, host);
+        } else if let Some((page, presented)) = app.st.editor_pen.retire_tile.take() {
+            if !presented {
+                app.st.editor_pen.retire_tile = Some((page, true));
+                app.st.editor_pen.frame_armed = true;
+                app.sched.frame(host.out(), Mod::EditorPen);
+            } else if let Some((_, surf)) = pages::active(app, page).and_then(|a| a.pen_tile) {
+                pages::with_gfx(app, |_, g| live::clear_tile(&mut g.cmds, surf));
+                pages::flush(app, host);
+            }
         }
     }
     0
