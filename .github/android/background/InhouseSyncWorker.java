@@ -27,11 +27,14 @@ public final class InhouseSyncWorker extends Worker {
     private WebView webView;
     public InhouseSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) { super(context, params); }
     private final Runnable start = this::startWhenIdle;
+    private final Runnable released = () -> main.postDelayed(start,
+            InhouseInputPriority.remaining(SystemClock.uptimeMillis()));
 
     private void startWhenIdle() {
         if (done.getCount() == 0) return;
         if (isStopped()) { done.countDown(); return; }
         // Only defer startup. Never cancel an upload that already owns a document.
+        if (InhouseInputPriority.waitForRelease(released)) return;
         long delay = InhouseInputPriority.remaining(SystemClock.uptimeMillis());
         if (delay > 0) {
             main.postDelayed(start, delay);
@@ -82,6 +85,7 @@ public final class InhouseSyncWorker extends Worker {
     private void destroy() {
         done.countDown();
         main.post(() -> {
+            InhouseInputPriority.cancel(released);
             main.removeCallbacks(start);
             if (webView != null) {
                 webView.stopLoading();

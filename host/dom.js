@@ -61,12 +61,49 @@ export default function install(host) {
     for (let i = 0; list && i < list.length; i += 1) w.i32(list[i].identifier).f64(list[i].clientX).f64(list[i].clientY);
   };
 
-  // Chromium pairs an unbuffered raw update with a normal move. Only
-  // reuse Rust's handling of an identical sample on the same listener
-  // node. Multi-point batches always go through the full input pipeline.
-  let raw = null, rawNode = 0, rawResult = 0;
+  // The next pointermove can replay several accepted raw updates. Different
+  // positions may share a timestamp, so compare every sample in order.
+  const rawSamples = [];
+  const RAW_LIMIT = 64;
+  let raw = null, rawNode = 0, rawResult = 0, overflow = false;
   const sameSample = (a, b) => a.timeStamp === b.timeStamp && a.clientX === b.clientX && a.clientY === b.clientY
     && a.pressure === b.pressure && a.buttons === b.buttons && a.tiltX === b.tiltX && a.tiltY === b.tiltY;
+
+  function resetRaw() {
+    raw = null;
+    rawSamples.length = 0;
+    overflow = false;
+  }
+
+  function rememberRaw(h, event, batch, result) {
+    if (raw && (raw.pointerId !== event.pointerId || rawNode !== h || raw.target !== event.target)) resetRaw();
+    // In the usual one-to-one case just retain the event. Never infer a
+    // partial replay after a very long burst, or hold unbounded DOM nodes.
+    if (!overflow && (raw || batch?.length)) {
+      if (!rawSamples.length && raw) rawSamples.push(raw);
+      const n = batch?.length || 0;
+      const append = !n || !sameSample(event, batch[n - 1]);
+      if (rawSamples.length + n + Number(append) > RAW_LIMIT) {
+        overflow = true;
+        rawSamples.length = 0;
+      } else {
+        for (let i = 0; i < n; i++) rawSamples.push(batch[i]);
+        if (append) rawSamples.push(event);
+      }
+    }
+    raw = event;
+    rawNode = h;
+    rawResult = result;
+  }
+
+  function replayLength(batch) {
+    if (overflow) return 0;
+    const n = rawSamples.length;
+    if (!n) return sameSample(raw, batch[0]) ? 1 : 0;
+    if (batch.length < n) return 0;
+    for (let i = 0; i < n; i++) if (!sameSample(rawSamples[i], batch[i])) return 0;
+    return n;
+  }
 
   function encodePointer(id, h, kind, event, coalesced) {
     const count = coalesced ? coalesced.length : 0;
@@ -114,20 +151,23 @@ export default function install(host) {
       try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* synthetic input */ }
       if (coalesced?.length === 1 && sameSample(coalesced[0], event)) coalesced = null;
     }
-    if (raw && kind && event.pointerId === raw.pointerId) {
-      const handled = kind === 2 && !coalesced?.length && rawNode === h && event.pointerType === 'pen'
-        && event.target === raw.target && sameSample(raw, event);
-      raw = null;
+    if (raw && kind && kind !== 9 && event.pointerId === raw.pointerId) {
+      const match = kind === 2 && rawNode === h && event.pointerType === 'pen' && event.target === raw.target;
+      const count = coalesced?.length || 0;
+      const skip = match && count ? replayLength(coalesced) : 0;
+      const handled = match && skip === count && sameSample(raw, event);
+      resetRaw();
       if (handled) return rawResult;
+      // Preserve every extra point, including a different dispatched endpoint.
+      if (skip) coalesced = coalesced.slice(skip);
     }
     const result = host.enter(() => {
       const w = kind ? encodePointer(id, h, kind, event, coalesced) : encodeDom(id, h, event, code);
       return host.ex.ihn_event(kind ? KIND_POINTER : KIND_DOM, w.base, w.length);
     });
-    if (kind === 9 && result && event.pointerType === 'pen' && event.buttons === 1) {
-      raw = event;
-      rawNode = h;
-      rawResult = result;
+    if (kind === 9) {
+      if (result && event.pointerType === 'pen' && event.buttons === 1) rememberRaw(h, event, coalesced, result);
+      else resetRaw();
     }
     return result;
   }

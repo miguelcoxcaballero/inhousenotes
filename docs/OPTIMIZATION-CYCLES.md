@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.97
+## Measurements through 6.2.98
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -129,5 +129,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Timing cost of atomic pen presentation, 2,400-stroke page | Both builds reached an animation callback before lift in 144/144 contacts. Median CPU per step 4.77 → 5.61 ms. Intervals above 25 ms during contact 8/1,130 → 18/1,110, including 15 in the first new run. Two follow-up variants using will-change or willReadFrequently showed no consistent improvement and were discarded | 6.2.95 → 6.2.96, three alternating pairs in bench.mjs with BENCH_PEN_HZ=120 BENCH_PEN_COUNT=48 BENCH_PRESSURE=1 BENCH_STALLS=1 BENCH_PRODUCTION=1 at 4× CPU slowdown. Prioritized eliminating ghost ink. Delivery at 120 Hz remains unverified. |
 | Live pen surface at 1× and 2× screen density, 2,400-stroke page | Both 384² → 256², 576 → 256 KiB per RGBA buffer. Same page resolution. Zooming in and out reuses the element at 256 → 384 → 256, with ink at the contact each time. Real and lifted curves agree at 864 sample boundaries including rollover | 6.2.96 → 6.2.97. 05-pages (old build failed the new size assertion), 04d-pen-pressure, Rust render tests at 1.5×, 2× and 3× backing scales. Buffer sizes exclude compositor copies. |
 | Pen timing with adaptive surface, same page | 1× median CPU per step 5.72 → 5.91 ms, intervals above 25 ms 6/548 → 8/544. 2× 7.16 → 6.75 ms and 13/548 → 10/559. Animation callback before lift in 143 → 144 of 144 contacts. No consistent timing improvement | Three alternating pairs per density, bench.mjs with BENCH_PEN_DPR=1 or 2, BENCH_PEN_COUNT=24, BENCH_PRESSURE=1, BENCH_STALLS=1, BENCH_PRODUCTION=1, BENCH_PEN_HZ=120 and 4× CPU slowdown in Chromium. |
+| Coalesced pen events replayed with identical timestamps | A path of 10 points including an intentional reversal was recorded as 15 → 10. For 120 groups of four movements plus a start, 961 → 481 points. 360 → 240 move callbacks into Rust. Extra samples in a move and a distinct bend at the same endpoint remained visible | 6.2.97 → 6.2.98. Synthetic Chromium events, 04d-pen-pressure. Tests cover two raw updates per move. Matching requires the entire accepted sequence, including pressure and tilt. Bursts over 64 retained samples go through the ordinary input path. |
+| Pending Android worker during a minute with the pen down | While moving at 125 samples/s, 100 → 1 worker checks during contact. A stationary tip used to allow startup after 600 ms, now the worker is notified once at lift and checks for 600 ms of quiet. Pause releases waiting work, cancellation removes its callback | 6.2.97 → 6.2.98 native source. Paired JVM simulations of the main-loop startup policy. Android SDK and AndroidX compilation, no physical measurements or APK. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

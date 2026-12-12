@@ -3,29 +3,44 @@ package com.local.inhousenotes;
 public class InhouseInputPriorityTest {
     public static void main(String[] args) {
         long now = 1234;
-        // New process or no active user. Background work can start immediately.
+        int[] wakes = {0};
+        Runnable worker = () -> wakes[0]++;
+        Runnable cancelled = () -> { throw new AssertionError("Stopped worker restarted"); };
+        assert !InhouseInputPriority.waitForRelease(worker);
         assert InhouseInputPriority.remaining(now) == 0;
-        long wake = now;
-        int checks = 0;
-        // A worker becomes runnable on the first frame of a minute of writing.
-        for (int i = 0; i < 7500; i++, now += 8) {
-            InhouseInputPriority.touch(now);
-            if (wake <= now) {
-                long remaining = InhouseInputPriority.remaining(now);
-                assert remaining > 0;
-                wake = now + remaining;
-                checks++;
-            }
-        }
-        assert checks == 100 : checks;
-        long last = now - 8;
-        // Out-of-order delivery cannot make a newer contact expire early.
-        InhouseInputPriority.touch(last - 300);
-        assert InhouseInputPriority.remaining(last + 599) == 1;
-        assert InhouseInputPriority.remaining(last + 600) == 0;
-        // A user leaving the app hands the outbox back to Android.
-        InhouseInputPriority.touch(last + 900);
+
+        // A 60-second contact needs no polling. Even if the pen stops moving,
+        // starting a second WebView must wait for actual release.
+        InhouseInputPriority.begin();
+        assert InhouseInputPriority.waitForRelease(worker);
+        assert InhouseInputPriority.waitForRelease(cancelled);
+        InhouseInputPriority.cancel(cancelled);
+        now += 60_000;
+        assert InhouseInputPriority.waitForRelease(worker);
+        assert wakes[0] == 0;
+        InhouseInputPriority.end(now);
+        assert wakes[0] == 1;
+        assert !InhouseInputPriority.waitForRelease(worker);
+        assert InhouseInputPriority.remaining(now + 599) == 1;
+        assert InhouseInputPriority.remaining(now + 600) == 0;
+
+        // A timer that fires during another stroke waits again. Releasing
+        // a secondary pointer must not release the primary contact.
+        InhouseInputPriority.begin();
+        InhouseInputPriority.begin();
+        assert InhouseInputPriority.waitForRelease(worker);
+        InhouseInputPriority.end(now + 750);
+        assert wakes[0] == 2;
+        InhouseInputPriority.end(now + 700);
+        assert InhouseInputPriority.remaining(now + 750) == 600;
+        assert wakes[0] == 2;
+
+        // Pausing with the pen still down returns the outbox to Android.
+        InhouseInputPriority.begin();
+        assert InhouseInputPriority.waitForRelease(worker);
         InhouseInputPriority.pause();
-        assert InhouseInputPriority.remaining(last + 901) == 0;
+        assert wakes[0] == 3;
+        assert InhouseInputPriority.remaining(now + 900) == 0;
+        assert !InhouseInputPriority.waitForRelease(worker);
     }
 }

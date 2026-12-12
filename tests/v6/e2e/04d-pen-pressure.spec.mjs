@@ -493,3 +493,58 @@ test('a relocated pen preview never exposes the previous line at the new tip', a
   expect(await inkHeight(page, 480, 335, 345)).toBe(0);
   expect(problems).toEqual([]);
 });
+
+test('coalesced pen moves never retrace raw points with a shared timestamp', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const samples = await canvas.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const t = performance.now();
+    const point = (type, x) => {
+      const e = new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'pen', isPrimary: true,
+        clientX: rect.x + x, clientY: rect.y + 250 + (x % 3) * 4,
+        buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6 });
+      Object.defineProperty(e, 'timeStamp', { value: t });
+      return e;
+    };
+    const send = (type, ...xs) => {
+      const e = point(type, xs.at(-1));
+      if (xs.length > 1) Object.defineProperty(e, 'getCoalescedEvents', { value: () => xs.map(x => point(type, x)) });
+      el.dispatchEvent(e);
+    };
+    const state = () => window.__IHN_TEST_API__.cmd('editor.pen.state').points;
+    send('pointerdown', 100);
+    send('pointerrawupdate', 110);
+    send('pointerrawupdate', 120, 130);
+    const raw = state();
+    send('pointermove', 110, 120, 130);
+    const replay = state();
+    send('pointerrawupdate', 140, 150);
+    send('pointermove', 140, 150, 160);
+    const extra = state();
+    // A real reversal through identical coordinates without raw events is intentional.
+    send('pointermove', 150, 140, 130);
+    const reversal = state();
+    send('pointerup', 130);
+    const events = () => window.__IHN_TEST_API__.cmd('editor.input.state').events;
+    send('pointerdown', 100);
+    const start = events();
+    for (let i = 0; i < 120; i++) {
+      const x = 101 + i * 4;
+      send('pointerrawupdate', x, x + 1);
+      send('pointerrawupdate', x + 2, x + 3);
+      send('pointermove', x, x + 1, x + 2, x + 3);
+    }
+    const burst = { points: state(), events: events() - start };
+    send('pointerup', 580);
+    return { raw, replay, extra, reversal, burst };
+  });
+  expect(samples).toEqual({ raw: 4, replay: 4, extra: 7, reversal: 10, burst: { points: 481, events: 240 } });
+  expect(problems).toEqual([]);
+});

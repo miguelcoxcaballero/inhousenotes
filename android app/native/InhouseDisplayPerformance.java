@@ -89,14 +89,16 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     void touch(MotionEvent event) {
         if (!resumed) return;
         // Also protect pen input on 60 Hz panels and in battery saver.
-        InhouseInputPriority.touch(event.getEventTime());
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            InhouseInputPriority.begin();
             int tool = event.getToolType(event.getActionIndex());
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
                 // Android clears this hint at the end of the gesture. Finger scrolling keeps batching.
                 content.requestUnbufferedDispatch(event);
             }
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            InhouseInputPriority.end(event.getEventTime());
         }
         // Unbuffered stylus dispatch above remains active on every panel.
         // Skip boost/idle callbacks on fixed 60 Hz displays or in power save.
