@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.73
+## Measurements through 6.2.74
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -77,5 +77,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Preparing editable PDF data after a local checkpoint | For 800 / 2,400 / 9,600 strokes the median snapshot step took 75 / 221 / 1,426 µs before and 2 / 8 / 45 µs on a hit. Identical bytes in all 33 pairs. | Native Rust `pdf-checkpoint` example. The cache holds at most one page with capacity up to 2 MiB. Rust tests compare against a fresh encode during an append, a remote edit and a cross-page move. |
 | Android display selection on stylus approach | Querying supported display modes and allocating four temporary arrays for a new interaction → cached mode and rate, refreshed by lifecycle, display and power events. | SDK compilation plus JVM mode selection and invalidation tests. Source for a future APK. |
 | PDF preparation while handwriting, 6.2.72 → 6.2.73 | Median UI time from entry into wasm through the first outgoing worker message went from 11.85 → 4.65 ms, maximum 77.1 → 12.9 ms. Median slowest press round trip 38.73 → 26.96 ms. CPU per step 23.61 → 23.62 ms. Contact intervals over 25 ms went from 4/461 to 6/467. | 12 plans per revision, three alternating pairs in Chromium at 4× slowdown with simulated Drive. `bench.mjs --only pen` with BENCH_PDF_PLAN, BENCH_STALLS, BENCH_PRODUCTION, BENCH_PRESSURE set to 1, BENCH_PEN_COUNT=5 and BENCH_PEN_GAP_MS=2800. Excludes worker and network time. |
+| Interruptible local checkpoints on a page of 2,400 strokes, 6.2.73 → 6.2.74 | Median longest callback in the checkpoint window 11.8 → 6.3 ms, maximum 40.3 → 33.4 ms. Median total callback time 11.8 → 6.3 ms. All 18 writes started in both builds at a median 1,183.6 → 1,182.6 ms from lift. | Three alternating pairs of production builds in Chromium with 4× CPU slowdown and simulated Drive. `bench.mjs --only pen` with BENCH_PRODUCTION, BENCH_PRESSURE, BENCH_STALLS, BENCH_CHECKPOINT_WORK set to 1, BENCH_PEN_COUNT=6, BENCH_PEN_GAP_MS=1500. Measures timers 1,100–1,450 ms after lift, including starting the IndexedDB transaction. A sliced-only prototype took 12.05 ms total vs 10.7 ms baseline in a separate run, so the final build reuses unchanged records on append. |
+| Contact under the same load | CPU per step 16.19 → 15.31 ms, median worst timer between strokes 40.3 → 29.6 ms. Intervals above 25 ms remained 6/550 → 6/557. Worst interval 66.6 → 116.6 ms. Median worst press round trip 26.22 → 31.69 ms. | The checkpoint improvement did not resolve every input stall. Rust tests verify interruption, exit, incremental bytes across the 16,383-item boundary, peer edits, erasure, PDF snapshot and local reopening. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

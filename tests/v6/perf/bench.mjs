@@ -13,6 +13,7 @@
 //             BENCH_PDF_PLAN=1 times the v6 editor event up to the first message per PDF job.
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
+//             BENCH_CHECKPOINT_WORK=1 with BENCH_PEN_GAP_MS=1500 samples timers near the 1200 ms local checkpoint.
 //             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
 //             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
@@ -139,7 +140,16 @@ function tracePdfPlans() {
 
 // Time the browser callbacks that can block the start of the next stroke.
 // Keep this opt-in so the standard benchmark has no timer instrumentation.
-function timePenGaps(trackPreviews) {
+function timePenGaps({ trackPreviews, trackChunks }) {
+  let chunks = 0;
+  if (trackChunks) {
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (stores, mode, ...rest) {
+      const result = transaction.call(this, stores, mode, ...rest);
+      if (mode === 'readwrite' && result.objectStoreNames.contains('chunks')) chunks++;
+      return result;
+    };
+  }
   // Attribute a timer to a preview only if it actually draws ink on
   // a detached 1:4 A4 canvas. Do not wrap live or full-page drawing.
   let previewDraws = 0;
@@ -177,10 +187,10 @@ function timePenGaps(trackPreviews) {
         active[delay] = (active[delay] || 0) + 1;
       }
       if (!up) return fn.apply(this, values);
-      const before = previewDraws;
+      const before = previewDraws, writes = chunks;
       const start = performance.now();
       try { return fn.apply(this, values); }
-      finally { timers.push({ index, at: start - up, ms: performance.now() - start, draws: previewDraws - before }); }
+      finally { timers.push({ index, at: start - up, ms: performance.now() - start, draws: previewDraws - before, checkpoints: chunks - writes }); }
     }, ms, ...args);
   };
 }
@@ -259,7 +269,9 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     await context.addInitScript(entries => { if (!localStorage.getItem('ihn-test-seeded')) { localStorage.setItem('ihn-test-seeded', '1'); for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); } }, mock.session(ANA));
     if (!process.env.NO_INSTR) await context.addInitScript(instrument);
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
-    if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps, !!process.env.BENCH_PREVIEW_WORK);
+    if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps, {
+      trackPreviews: !!process.env.BENCH_PREVIEW_WORK, trackChunks: !!process.env.BENCH_CHECKPOINT_WORK
+    });
     if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
     if (process.env.BENCH_PDF_PLAN) await context.addInitScript(tracePdfPlans);
     if (process.env.BENCH_INK_MESSAGES) await context.addInitScript(trackInkBroadcasts);
@@ -436,6 +448,17 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           out.pen.timersDuringContact = await s.page.evaluate(() => __contactTimers);
           const timers = await s.page.evaluate(() => __gapTimers);
           const max = rows => r2(Math.max(0, ...rows.map(t => t.ms)));
+          if (process.env.BENCH_CHECKPOINT_WORK) {
+            // Include earlier slices even if a new contact interrupts the job.
+            // This window may also include unrelated callbacks. A transaction
+            // counts the start of a write, not its IndexedDB acknowledgement.
+            out.pen.checkpoints = Array.from({ length: count }, (_, i) => {
+              const rows = timers.filter(t => t.index === i + 1 && t.at >= 1100 && t.at < 1450);
+              const writes = rows.filter(t => t.checkpoints);
+              return { callbacks: rows.length, peak: max(rows), total: r2(rows.reduce((n, t) => n + t.ms, 0)),
+                writes: writes.length, writeAt: writes.length ? r2(writes[0].at) : null, writePeak: max(writes) };
+            });
+          }
           if (process.env.BENCH_PREVIEW_WORK) {
             const work = timers.filter(t => t.draws > 0);
             out.pen.previewWork = { callbacks: work.length, peak: max(work),

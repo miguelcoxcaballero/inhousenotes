@@ -15,7 +15,7 @@
 //! reject truncation, overflow, trailing bytes and limit violations as a whole.
 
 use crate::codec::{Reader, Writer};
-use crate::doc::{Doc, Item, Page, Version};
+use crate::doc::{Changes, Doc, Item, Page, Version};
 use crate::id::{ActorId, Hash, Id};
 use crate::op::{Background, Batch, Body, Color, Op, PageProp, Template, Tool, VersionMeta, MIN_PAGE_SIDE, Z};
 use crate::pos::Pos;
@@ -442,12 +442,24 @@ pub fn encode_chunk(doc: &Doc, page: Id) -> Vec<u8> {
 
 /// [`encode_chunk`] appended to `w` (a reused buffer).
 pub fn encode_chunk_into(doc: &Doc, page: Id, w: &mut Writer) {
-    let w = &mut *w;
+    let ids = start_chunk(doc, page, w);
+    write_items(doc, w, &ids);
+}
+
+fn start_chunk(doc: &Doc, page: Id, w: &mut Writer) -> Vec<Id> {
+    let ids = doc.chunk_items(page);
+    chunk_header(w, page, ids.len());
+    ids
+}
+
+fn chunk_header(w: &mut Writer, page: Id, count: usize) {
     w.u8(CODEC_VERSION);
     put_id(w, page);
-    let ids = doc.chunk_items(page);
-    w.leb(ids.len() as u64);
-    for id in ids {
+    w.leb(count as u64);
+}
+
+fn write_items(doc: &Doc, w: &mut Writer, ids: &[Id]) {
+    for &id in ids {
         let Some(it) = doc.items.get(&id) else { continue };
         let at = it.body.at;
         let has_body = !it.body_dropped_in_snapshot();
@@ -476,6 +488,142 @@ pub fn encode_chunk_into(doc: &Doc, page: Id, w: &mut Writer) {
         if has_body {
             put_body(w, &it.body.v);
         }
+    }
+}
+
+/// Scratch space for a single session. Partial bytes never enter the store or a PDF.
+/// The normal encoder and this one use the same canonical item order and records.
+pub struct ChunkEncoder {
+    ids: Vec<Id>,
+    next: usize,
+    pivot: usize,
+    cursor: ChunkCursor,
+    bytes: Writer,
+}
+
+/// Position in the canonical page bytes immediately after the local actor's
+/// last item. A local pen stroke gets a strictly increasing id. Existing
+/// records on either side can be copied unchanged if *all* writes are inserts.
+struct ChunkCursor {
+    page: Id,
+    revision: u64,
+    count: usize,
+    header: usize,
+    split: usize,
+    lower: Option<Id>,
+    upper: Id,
+    inserts: Vec<Id>,
+}
+
+/// One complete page, with its insertion offset kept alongside the exact bytes.
+pub struct Checkpoint {
+    page: Id,
+    bytes: Vec<u8>,
+    cursor: Option<ChunkCursor>,
+}
+
+impl Checkpoint {
+    pub fn new(page: Id, bytes: Vec<u8>) -> Self { Self { page, bytes, cursor: None } }
+    pub fn data(&self) -> (Id, &[u8]) { (self.page, &self.bytes) }
+    pub fn capacity(&self) -> usize { self.bytes.capacity() }
+
+    pub fn record(&mut self, doc: &Doc, changes: &Changes) {
+        if self.cursor.as_mut().is_some_and(|c| !c.record(doc, changes)) {
+            self.cursor = None;
+        }
+    }
+
+    pub fn append(&mut self, doc: &Doc) -> bool {
+        let Some(cursor) = &mut self.cursor else { return false };
+        cursor.append(doc, &mut self.bytes)
+    }
+}
+
+impl ChunkCursor {
+    /// Called only on local commits. Changes contains all written ids, sorted.
+    /// Count growth proves every id is new. Any intervening remote item write
+    /// leaves a revision gap, including an incomplete batch with unchanged VV.
+    fn record(&mut self, doc: &Doc, changes: &Changes) -> bool {
+        if changes.items.is_empty() { return true; }
+        let count = self.count + changes.items.len();
+        if self.revision + 1 != doc.chunk_revision || self.inserts.len() + changes.items.len() > 64
+            || doc.single_dirty_chunk() != Some((self.page, count))
+            || self.lower.is_some_and(|id| changes.items[0] <= id)
+            || changes.items.last().is_some_and(|id| *id > self.upper)
+        {
+            return false;
+        }
+        self.revision = doc.chunk_revision;
+        self.count = count;
+        self.lower = changes.items.last().copied();
+        self.inserts.extend_from_slice(&changes.items);
+        true
+    }
+
+    /// Update the private buffer only at checkpoint time. Grow the count
+    /// field first if LEB128 needs another byte, then shift the suffix once.
+    fn append(&mut self, doc: &Doc, bytes: &mut Vec<u8>) -> bool {
+        if self.inserts.is_empty() || self.revision != doc.chunk_revision
+            || doc.single_dirty_chunk() != Some((self.page, self.count)) { return false; }
+        let mut extra = Writer::default();
+        chunk_header(&mut extra, self.page, self.count);
+        let header = extra.buf.len();
+        write_items(doc, &mut extra, &self.inserts);
+        let old_len = bytes.len();
+        let insert = self.split + (header - self.header);
+        let split = insert + (extra.buf.len() - header);
+        bytes.resize(old_len + (split - self.split), 0);
+        if self.split < old_len { bytes.copy_within(self.split..old_len, split); }
+        if header > self.header { bytes.copy_within(self.header..self.split, header); }
+        bytes[..header].copy_from_slice(&extra.buf[..header]);
+        bytes[insert..split].copy_from_slice(&extra.buf[header..]);
+        self.header = header;
+        self.split = split;
+        self.inserts.clear();
+        true
+    }
+}
+
+pub enum Preparation {
+    Immediate,
+    Yield,
+    Ready(Checkpoint),
+}
+
+impl ChunkEncoder {
+    /// Spend at most one slice on the only dirty page. If a local edit,
+    /// merge or partial batch changed it, restart from the current state.
+    pub fn prepare(job: &mut Option<Self>, doc: &Doc, actor: ActorId, mut expired: impl FnMut() -> bool) -> Preparation {
+        let Some((page, _)) = doc.single_dirty_chunk().filter(|&(_, count)| count > 256) else {
+            *job = None;
+            return Preparation::Immediate;
+        };
+        if job.as_ref().is_none_or(|j| j.cursor.revision != doc.chunk_revision || j.cursor.page != page) {
+            *job = None;
+            let mut bytes = Writer::default();
+            let ids = start_chunk(doc, page, &mut bytes);
+            let upper = Id::new(actor, u64::MAX);
+            let pivot = ids.partition_point(|&id| id <= upper);
+            let cursor = ChunkCursor {
+                page, revision: doc.chunk_revision, count: ids.len(), header: bytes.buf.len(), split: bytes.buf.len(),
+                lower: ids[..pivot].last().copied(), upper, inserts: Vec::new(),
+            };
+            *job = Some(Self { ids, next: 0, pivot, cursor, bytes });
+        }
+        let j = job.as_mut().unwrap();
+        // Keep a hard cap even when the browser coarsens performance.now().
+        let limit = (j.next + 384).min(j.ids.len());
+        while j.next < limit {
+            let mut end = (j.next + 64).min(limit);
+            if j.next < j.pivot { end = end.min(j.pivot); }
+            write_items(doc, &mut j.bytes, &j.ids[j.next..end]);
+            j.next = end;
+            if end == j.pivot { j.cursor.split = j.bytes.buf.len(); }
+            if expired() { break; }
+        }
+        if j.next < j.ids.len() { return Preparation::Yield; }
+        let done = job.take().unwrap();
+        Preparation::Ready(Checkpoint { page, bytes: done.bytes.buf, cursor: Some(done.cursor) })
     }
 }
 
@@ -866,6 +1014,54 @@ mod tests {
             }
         }
         doc
+    }
+
+    #[test]
+    fn incremental_page_is_canonical_across_actor_boundaries_and_count_growth() {
+        let page = Id(2);
+        let mut doc = Doc::default();
+        let author = |n| Author::new(IdGen::new(ActorId(n), 0), 0);
+        let mut local = author(0x200);
+        let add = |doc: &mut Doc, a: &mut Author, n: usize| {
+            let mut tx = Tx::new(doc, a, 1_700_000_100_000);
+            for _ in 0..n {
+                tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: Color::Hex(0),
+                    width: 2.0, xy: vec![20.0, 40.0], p: Some(vec![0.3]) });
+            }
+            doc.apply(&tx.commit())
+        };
+        // One earlier actor, one later actor, no existing local strokes.
+        add(&mut doc, &mut author(0x100), 75);
+        add(&mut doc, &mut author(0x300), 16_383 - 75);
+        let mut job = None;
+        let mut cache = loop {
+            match ChunkEncoder::prepare(&mut job, &doc, local.ids.actor, || false) {
+                Preparation::Yield => continue,
+                Preparation::Ready(cache) => break cache,
+                Preparation::Immediate => panic!("expected a dense page"),
+            }
+        };
+        assert!(cache.data().1 == encode_chunk(&doc, page));
+        for count in [1, 3, 64] {
+            doc.take_dirty();
+            for _ in 0..count {
+                let changes = add(&mut doc, &mut local, 1);
+                cache.record(&doc, &changes);
+            }
+            assert!(cache.append(&doc));
+            assert!(cache.data().1 == encode_chunk(&doc, page));
+        }
+        doc.take_dirty();
+        let changes = add(&mut doc, &mut local, 1);
+        cache.record(&doc, &changes);
+        let mut peer = author(0x400);
+        let mut tx = Tx::new(&doc, &mut peer, 1_700_001_100_000);
+        tx.erase(&[Id::new(ActorId(0x100), 1)]);
+        doc.apply(&tx.commit()); // remote write between the last pen event and the timer
+        assert!(!cache.append(&doc));
+        let changes = add(&mut doc, &mut local, 1);
+        cache.record(&doc, &changes);
+        assert!(!cache.append(&doc));
     }
 
     #[test]

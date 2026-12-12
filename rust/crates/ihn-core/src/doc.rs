@@ -144,6 +144,8 @@ pub struct Doc {
     index: IdMap<PageIndex>,
     members: IdMap<IdSet>,
     dirty: VecSet<Id>,
+    // A partial remote batch can change the bytes before it advances the version vector.
+    pub(crate) chunk_revision: u64,
     header_dirty: bool,
 }
 
@@ -414,7 +416,10 @@ impl Doc {
             }
         }
         items.sort_unstable();
-        self.dirty.extend(pages.iter().copied());
+        if !pages.is_empty() {
+            self.chunk_revision += 1;
+            self.dirty.extend(pages.iter().copied());
+        }
         self.header_dirty = true; // the VV at least
         Changes {
             pages: pages.into_iter().collect(),
@@ -509,6 +514,13 @@ impl Doc {
         let mut ids: Vec<Id> = self.members.iter().filter(|(_, set)| !set.is_empty()).map(|(id, _)| *id).collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// Identify the common one-sheet checkpoint without consuming its dirty marker.
+    pub(crate) fn single_dirty_chunk(&self) -> Option<(Id, usize)> {
+        if self.dirty.len() != 1 { return None; }
+        let page = *self.dirty.first()?;
+        Some((page, self.members.get(&page)?.len()))
     }
 
     /// Local and remote item writes invalidate the same page bytes as the store.

@@ -95,7 +95,10 @@ async function build(features) {
   const strip = async (bytes, name) => {
     const path = `${linked}.${name}`;
     await writeFile(path, bytes);
-    run(process.execPath, [wasmOpt, ...STRIP, ...WASM_FEATURES.map(f => `--enable-${f}`), path, '-o', `${path}.out`]);
+    // The editor can shrink further once the shell functions are imports.
+    // Keep the existing module boundary, table slots and boot code unchanged.
+    const finalPass = name === 'second' ? ['-ocimfs', '20', '-aimfs', '4', '--low-memory-unused', '-Oz'] : [];
+    run(process.execPath, [wasmOpt, ...finalPass, ...STRIP, ...WASM_FEATURES.map(f => `--enable-${f}`), path, '-o', `${path}.out`]);
     return readFile(`${path}.out`);
   };
   if (PROFILE) {

@@ -153,7 +153,8 @@ pub struct Session {
     /// Page → chunk number.
     chunks: Vec<(Id, u32)>,
     /// Owned by this session only. Never substitutes for an IndexedDB acknowledgement.
-    checkpoint: Option<(Id, Vec<u8>)>,
+    checkpoint: Option<snapshot::Checkpoint>,
+    preparing: Option<snapshot::ChunkEncoder>,
     next_chunk: u32,
     full_compact: bool,
     assets: Vec<(Hash, BlobHandle)>,
@@ -247,6 +248,7 @@ impl Session {
             covered: VersionVector::default(),
             chunks: Vec::new(),
             checkpoint: None,
+            preparing: None,
             next_chunk: 1,
             full_compact: false,
             assets: Vec::new(),
@@ -290,7 +292,7 @@ impl Session {
     /// Export can reuse the page just encoded by local compaction. Reads
     /// between checkpoints fall back to normal encoding on every dirty page.
     pub(crate) fn write_snapshot(&self, w: &mut ihn_core::codec::Writer) {
-        let checkpoint = self.checkpoint.as_ref().map(|(id, bytes)| (*id, bytes.as_slice()));
+        let checkpoint = self.checkpoint.as_ref().map(snapshot::Checkpoint::data);
         snapshot::encode_from_checkpoint(&self.doc, w, checkpoint);
     }
 
@@ -729,6 +731,9 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
     let batch = tx.commit();
     let inverse = s.doc.inverse(&batch);
     let changes = s.doc.apply(&batch);
+    if let Some(checkpoint) = &mut s.checkpoint {
+        checkpoint.record(&s.doc, &changes);
+    }
     let encoded = snapshot::encode_batch(&batch);
     let (actor, seq) = (batch.actor.0, batch.seq);
     s.journal_put(actor, seq, batch.clock, encoded.0.clone());
@@ -870,11 +875,35 @@ fn merge_pending(app: &mut App, host: &mut dyn Host, all: bool) {
 /// Folds dirty pages into chunks and trims the journal. Only the `ihn6-net` holder compacts; `force` is for the
 /// tab that just downloaded the document (nothing is stored yet, so there is nothing to race with).
 pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
+    checkpoint(app, host, force, false);
+}
+
+fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool) {
     merge_pending(app, host, true);
     let (wall, degraded, busy) = (host.time() as u64, store::degraded(app), app.st.doc_session.compact_req != 0);
     let Some(s) = get_mut(app) else { return };
     if !s.persistent || degraded || busy || s.partial.is_some() || !s.queue.is_empty() || !(s.net_holder || force) {
         return;
+    }
+    // Keep the append journal and dirty markers intact
+    // between slices. A forced save or exit always writes in one transaction.
+    let mut prepared = s.checkpoint.take_if(|c| !s.full_compact && c.append(&s.doc));
+    if prepared.is_none() && background && !s.full_compact {
+        let actor = s.author.as_ref().map_or_else(ActorId::default, |a| a.ids.actor);
+        let deadline = host.now() + 1.5;
+        match snapshot::ChunkEncoder::prepare(&mut s.preparing, &s.doc, actor, || host.now() >= deadline) {
+            snapshot::Preparation::Yield => {
+                s.checkpoint = None; // the old page bytes are already stale
+                app.sched.cancel(W_COMPACT); // merge_pending can have queued the same job
+                if app.sched.defer(W_COMPACT, COMPACT_QUIET_MS, true) { return; }
+                // A full scheduler queue must not cost us a checkpoint.
+                return compact(app, host, force);
+            }
+            snapshot::Preparation::Ready(chunk) => prepared = Some(chunk),
+            snapshot::Preparation::Immediate => {}
+        }
+    } else {
+        s.preparing = None;
     }
     let (mut pages, header) = s.doc.take_dirty();
     if std::mem::take(&mut s.full_compact) {
@@ -920,9 +949,15 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
                 writes.push((page, Some(s.chunks.swap_remove(at).1), false));
             }
         } else {
-            scratch.buf.clear();
-            snapshot::encode_chunk_into(&s.doc, page, &mut scratch);
-            size += scratch.buf.len() + s.doc_id.len() + 48;
+            let len = if let Some(chunk) = &prepared {
+                debug_assert!(single_page && chunk.data().0 == page);
+                chunk.data().1.len()
+            } else {
+                scratch.buf.clear();
+                snapshot::encode_chunk_into(&s.doc, page, &mut scratch);
+                scratch.buf.len()
+            };
+            size += len + s.doc_id.len() + 48;
             writes.push((page, at.map(|at| s.chunks[at].1), true));
         }
     }
@@ -952,9 +987,14 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
             scratch.buf.clear();
             snapshot::encode_chunk_into(&s.doc, page, &mut scratch);
         }
-        t.chunk_put(&s.doc_id, chunk, &scratch.buf);
-        if single_page && scratch.buf.capacity() <= CHECKPOINT_LIMIT {
-            s.checkpoint = Some((page, std::mem::take(&mut scratch.buf)));
+        if single_page {
+            let encoded = prepared.take().unwrap_or_else(|| snapshot::Checkpoint::new(page, std::mem::take(&mut scratch.buf)));
+            t.chunk_put(&s.doc_id, chunk, encoded.data().1);
+            if encoded.capacity() <= CHECKPOINT_LIMIT {
+                s.checkpoint = Some(encoded);
+            }
+        } else {
+            t.chunk_put(&s.doc_id, chunk, &scratch.buf);
         }
     }
     drop(scratch);
@@ -1136,7 +1176,7 @@ pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_LATER) => loaded(app, host, None),
-        Event::Work { id: W_COMPACT, stale: false } => compact(app, host, false),
+        Event::Work { id: W_COMPACT, stale: false } => checkpoint(app, host, false, true),
         Event::Work { id: W_MERGE, stale: false } => merge_pending(app, host, false),
         Event::Work { id: W_DRAIN, stale: false } | Event::Frame(_) => {
             let budget = if app.sched.is_busy() { CONTACT_BUDGET_MS } else { IDLE_BUDGET_MS };
@@ -1406,6 +1446,123 @@ mod tests {
         receive_owned(&mut app, &mut host, recent);
         db.pump(&mut app, &mut host);
         assert_eq!((get(&app).unwrap().journal.e.len(), db.dbs[store::DB_NAME][2].len()), (2, 2));
+    }
+
+    #[test]
+    fn idle_checkpoint_yields_for_ink_and_restarts_after_a_remote_rewrite() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        let incoming = remote(32);
+        with_replica(&mut app, &mut host, |r| r.receive(&incoming, PeerRef::Tab));
+        db.pump(&mut app, &mut host);
+        work(&mut app, &mut host);
+        assert!(get(&app).unwrap().preparing.is_some());
+        assert_eq!(app.st.doc_session.compact_req, 0);
+        // No page has been written, the complete journal is still durable.
+        db.pump(&mut app, &mut host);
+        assert_eq!(db.dbs[store::DB_NAME][2].len(), 32);
+        app.sched.set_busy(Mod::EditorInput, true);
+        for _ in 0..10 { work(&mut app, &mut host); }
+        assert!(get(&app).unwrap().preparing.is_some());
+        assert_eq!(app.st.doc_session.compact_req, 0);
+        app.sched.set_busy(Mod::EditorInput, false);
+        stroke(&mut app, &mut host, 33.0);
+        db.pump(&mut app, &mut host);
+        work(&mut app, &mut host);
+        let doc = &get(&app).unwrap().doc;
+        let id = doc.chunk_items(doc.order()[0])[0];
+        let mut peer = Author::new(IdGen::new(ActorId::tab(0x0bad_cafe_0000_0500, 7), 0), 0);
+        let mut tx = Tx::new(doc, &mut peer, 1_793_359_400_000);
+        tx.erase(&[id]); // rewrites the very first record without changing the chunk's item count
+        let erased = snapshot::encode_batch(&tx.commit());
+        with_replica(&mut app, &mut host, |r| r.receive(&[erased], PeerRef::Peer(9)));
+        db.pump(&mut app, &mut host);
+        assert!(get(&app).unwrap().doc.live(id).is_none());
+        let before = snap(&app);
+        let vv = get(&app).unwrap().doc.vv.clone();
+        with_replica(&mut app, &mut host, |r| r.retain(&vv));
+        for _ in 0..32 {
+            work(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+            if get(&app).unwrap().preparing.is_none() { break; }
+        }
+        let s = get(&app).unwrap();
+        assert!(s.preparing.is_none() && s.checkpoint.is_some());
+        let mut out = Writer::default();
+        s.write_snapshot(&mut out);
+        assert!(out.buf == before, "the PDF must use the final page bytes");
+        assert!(db.dbs[store::DB_NAME][2].is_empty(), "reopen from chunks alone");
+        close(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        open(&mut app, &mut host, &mut db);
+        assert!(snap(&app) == before);
+    }
+
+    #[test]
+    fn new_pen_strokes_use_one_checkpoint_turn_but_erasure_rebuilds() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        with_replica(&mut app, &mut host, |r| r.receive(&remote(32), PeerRef::Tab));
+        db.pump(&mut app, &mut host);
+        for _ in 0..32 {
+            work(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+            if get(&app).unwrap().checkpoint.is_some() { break; }
+        }
+        for i in 0..3 {
+            stroke(&mut app, &mut host, 100.0 + i as f64);
+            stroke(&mut app, &mut host, 200.0 + i as f64);
+            db.pump(&mut app, &mut host);
+            work(&mut app, &mut host);
+            assert_ne!(app.st.doc_session.compact_req, 0);
+            let s = get(&app).unwrap();
+            assert!(s.preparing.is_none());
+            let mut out = Writer::default();
+            s.write_snapshot(&mut out);
+            assert!(out.buf == snap(&app));
+            db.pump(&mut app, &mut host);
+        }
+        let doc = &get(&app).unwrap().doc;
+        let id = doc.page_items(doc.order()[0])[0];
+        edit(&mut app, &mut host, |tx| tx.erase(&[id])).unwrap();
+        stroke(&mut app, &mut host, 777.0);
+        db.pump(&mut app, &mut host);
+        work(&mut app, &mut host);
+        assert!(get(&app).unwrap().preparing.is_some());
+        let before = snap(&app);
+        for _ in 0..32 {
+            work(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+            if get(&app).unwrap().preparing.is_none() { break; }
+        }
+        close(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        open(&mut app, &mut host, &mut db);
+        assert!(snap(&app) == before);
+    }
+
+    #[test]
+    fn exit_during_a_sliced_checkpoint_writes_the_latest_ink_immediately() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        with_replica(&mut app, &mut host, |r| r.receive(&remote(32), PeerRef::Tab));
+        db.pump(&mut app, &mut host);
+        work(&mut app, &mut host);
+        assert!(get(&app).unwrap().preparing.is_some());
+        stroke(&mut app, &mut host, 77.0);
+        let expected = snap(&app);
+        compact(&mut app, &mut host, false);
+        assert_ne!(app.st.doc_session.compact_req, 0);
+        let s = get(&app).unwrap();
+        assert!(s.preparing.is_none());
+        let mut out = Writer::default();
+        s.write_snapshot(&mut out);
+        assert!(out.buf == expected);
+        db.pump(&mut app, &mut host);
+        close(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        open(&mut app, &mut host, &mut db);
+        assert!(snap(&app) == expected);
     }
 
     #[test]
