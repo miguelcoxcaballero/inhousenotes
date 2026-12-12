@@ -11,7 +11,6 @@ use crate::doc::session;
 use crate::drive::revisions;
 use crate::editor::view;
 use crate::shell::fx::{self, Response};
-use ihn_core::codec::b64_encode;
 use crate::shell::json::Json;
 use crate::shell::{Status, StatusOpts};
 use crate::ui_ids::Ui;
@@ -38,10 +37,9 @@ enum Stage {
     Forcing,
     Downloading(u32),
     Building,
-    /// `beginPdfExport` → chunks → `finishPdfExport` → the result. A chunk is read from the blob (`NativeRead`,
-    /// at its offset), then handed to `appendPdfExportChunk` as base64 (`NativeChunk`, with the next offset).
+    /// One native write at a time. Rust tracks the next offset, the host
+    /// keeps both the source bytes and their bridge encoding outside wasm.
     NativeBegin(u32),
-    NativeRead(u32, f64),
     NativeChunk(u32, f64),
     NativeFinish(u32),
     NativeWait,
@@ -120,7 +118,7 @@ fn status(app: &mut App, host: &mut dyn Host, text: &str, error: bool) {
 
 fn fail(app: &mut App, host: &mut dyn Host, message: &str) {
     if let Some(run) = app.st.export_user.run.take() {
-        if matches!(run.stage, Stage::NativeRead(..) | Stage::NativeChunk(..) | Stage::NativeFinish(_) | Stage::NativeWait) {
+        if matches!(run.stage, Stage::NativeChunk(..) | Stage::NativeFinish(_) | Stage::NativeWait) {
             // Release the unpublished download even if reading the next blob slice failed.
             // Older bridges have no pending stream and ignore this optional call.
             fx::native_call(host.out(), 0, "cancelPdfExport", &[]);
@@ -217,12 +215,12 @@ fn deliver(app: &mut App, host: &mut dyn Host, blob: u32) {
     web_download(app, host);
 }
 
-/// v5 `deliverExportedPdf`: the blob in `CHUNK_BYTES` pieces; an empty read means all were delivered.
-fn read_chunk(app: &mut App, host: &mut dyn Host, at: f64) {
+/// Request one bounded write and wait for its acknowledgement.
+fn write_chunk(app: &mut App, host: &mut dyn Host, at: f64) {
     let Some(blob) = app.st.export_user.run.as_ref().map(|r| r.blob) else { return };
     let req = app.req(Mod::ExportUser);
-    fx::blob_read(host.out(), req, blob, at, at + CHUNK_BYTES);
-    set(app, Stage::NativeRead(req, at));
+    fx::native_pdf_chunk(host.out(), req, blob, at, at + CHUNK_BYTES);
+    set(app, Stage::NativeChunk(req, at + CHUNK_BYTES));
 }
 
 fn set(app: &mut App, stage: Stage) {
@@ -266,27 +264,19 @@ fn io(app: &mut App, host: &mut dyn Host, io: &Io) {
             if io.status < 0 {
                 return share(app, host);
             }
-            read_chunk(app, host, 0.0);
+            write_chunk(app, host, 0.0);
         }
-        Stage::NativeRead(req, at) if req == io.req => {
+        Stage::NativeChunk(req, next) if req == io.req => {
             if io.status < 0 {
                 return fail(app, host, "Android could not save the PDF");
             }
-            if !io.data.is_empty() {
-                let req = app.req(Mod::ExportUser);
-                fx::native_call(host.out(), req, "appendPdfExportChunk", &[&b64_encode(io.data, false)]);
-                return set(app, Stage::NativeChunk(req, at + io.data.len() as f64));
+            if io.status > 0 {
+                return write_chunk(app, host, next);
             }
             app.sched.timer(host.out(), T_NATIVE, NATIVE_WAIT_MS);
             let req = app.req(Mod::ExportUser);
             fx::native_call(host.out(), req, "finishPdfExport", &[]);
             set(app, Stage::NativeFinish(req));
-        }
-        Stage::NativeChunk(req, at) if req == io.req => {
-            if io.status < 0 {
-                return fail(app, host, "Android could not save the PDF");
-            }
-            read_chunk(app, host, at);
         }
         Stage::NativeFinish(req) if req == io.req => {
             if io.status < 0 {

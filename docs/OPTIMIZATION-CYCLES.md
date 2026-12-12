@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.102
+## Measurements through 6.2.103
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -136,5 +136,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Android session persistence on startup, pause and stop | Three UI-thread CookieManager.flush calls → zero. The first blocked write plus 1,000 further requests resulted in two serialized writes including the latest state. The Activity no longer writes just to set cookie policy on launch | 6.2.100. Generated Java and Kotlin lifecycle checks, Java compiled against the SDK, real executor with a blocked JVM cookie stub. WebView still owns normal cookie persistence. Supplemental asynchronous writes may be interrupted by process death. No device or APK. |
 | Service worker upgrade with one changed script, one missing icon and one damaged icon | Shell asset requests 212 → 7, including two localhost-only test modules. 205 verified responses reused, 6,103,692 bytes before compression. Mixed script deployment rejected, old boot script retained, corrected update activated and served the new script and reused PDF worker offline | 6.2.100 → 6.2.101. 14d-shell-delta, Chromium with a local release server. Counts exclude the registration script and imported asset list. The initial local installation still fetches 212 entries. All 208 production subresources of 6.2.100 matched the generated SHA-256 values before rollout. Battery and physical network timings unmeasured. |
 | Pen display events resampled 24 page pixels away from the original horizontal line | 4/4 → 0/4 strokes with stray ink before release, after lift and after reopening. 25 → 17 samples, retaining all 17 distinct input points including a new point after a partial replay. The edited snapshot survives reopen unchanged. | 6.2.101 → 6.2.102. Chromium, synthetic PointerEvents in 04d-pen-pressure. Original samples with and without raw input, complete and partial replays and a shared timestamp. Three independent repeats on the corrected build. No physical tablet trace. |
+| Manual Android PDF export, from begin to finish, 12 MiB + 1 byte | Median 153.9 → 107.65 ms, maximum 224.6 → 194.2 ms. The two first exports were 154.5 and 159.6 → 194.2 and 158.4 ms, so no consistent cold-start gain. Main wasm input for slices 12,582,913 → 0 bytes, SHA-256 identical in every run. Exact chunk boundaries, a one-byte tail and cancellation on a failed second read covered separately. | 6.2.102 → 6.2.103. Two Chromium contexts per version, five exports each, reversed order, tracing off. Run 08-save-reopen with IHN_PDF_EXPORT_BENCH=1. Simulated Android bridge accepts 70 base64 chunks, excluding Drive transfer and physical disk writes. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

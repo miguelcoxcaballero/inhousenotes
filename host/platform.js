@@ -119,6 +119,27 @@ export default function install(host) {
       if (typeof native?.[method] !== 'function') return done(req, -1);
       try { done(req, 0, native[method](...args)); } catch (error) { failed(req, error); }
     },
+    // Encode just one slice in the browser. The legacy Android bridge
+    // accepts base64 and writes synchronously. Acknowledge only after
+    // the write returns, so storage failures never publish a partial PDF.
+    [FX | 0xa5]: r => {
+      const req = r.u32(), blob = host.obj(r.u32()), start = r.f64(), end = r.f64();
+      try {
+        const part = blob.slice(start, end);
+        if (!part.size) throw new Error('Empty PDF chunk');
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          try {
+            if (reader.error) throw reader.error;
+            const data = reader.result, offset = data.indexOf(',') + 1;
+            if (!offset || data.length - offset !== 4 * Math.ceil(part.size / 3)) throw new Error('Incomplete PDF chunk');
+            window.InhouseNative.appendPdfExportChunk(data.slice(offset));
+          } catch (error) { return failed(req, error); }
+          done(req, end < blob.size ? 1 : 0);
+        };
+        reader.readAsDataURL(part);
+      } catch (error) { failed(req, error); }
+    },
     // updater_create(u32 req) → 0, or -1 when the shared updater script is missing. Verbatim from 5.18.0.
     // v5: app-v5.js § 4.1 "Inhouse services updater"
     [FX | 0xa8]: r => {

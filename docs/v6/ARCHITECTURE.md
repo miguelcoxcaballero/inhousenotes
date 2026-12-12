@@ -764,9 +764,10 @@ Export modal (name prefill, `sanitizeFilename`, stores the name as a `DocName` o
 **forced export** (SYNC §14.1) and then download that head revision byte for byte, with 5.18.0's loading texts
 (`'Guardando últimos cambios en Drive...'`, `'Descargando PDF de Drive...'`, `'Generando PDF...'`); viewers download
 the current head; a document not yet created in Drive is built locally with the high-quality profile. Delivery
-through the Android bridge v2 (`beginPdfExport`/`appendPdfExportChunk` ≤ 240,000 chars, read with `blob_read` and
-encoded by Rust one chunk at a time since W6.2x/`finishPdfExport`, await
-`handleInhousePdfExportResult` ≤ 30 s, legacy `savePdf`) / `navigator.share` / `<a download>` exactly as 5.18.0.
+through the Android bridge v2 uses `beginPdfExport`, one acknowledged slice per `appendPdfExportChunk`
+(≤ 240,000 base64 characters), then `finishPdfExport`. The browser encodes each slice directly from the
+Blob. Rust tracks offsets and waits up to 30 s for `handleInhousePdfExportResult`. Failed reads or writes
+cancel the pending download. Without a bridge, use `navigator.share` or `<a download>`.
 
 ---
 

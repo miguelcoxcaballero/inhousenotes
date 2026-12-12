@@ -636,3 +636,77 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
     await expectPdfRestoresSession(browser, mock, page, id);
   });
 }
+
+test('Android receives exact PDF slices without copying payloads into main wasm', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const { page, context, problems } = await device(browser, mock, { init: () => {
+    const read = Blob.prototype.arrayBuffer, slice = Blob.prototype.slice;
+    const slices = new WeakSet();
+    let active = false;
+    Blob.prototype.slice = function (...args) {
+      const part = slice.apply(this, args);
+      if (active && args[1] - args[0] === 180000) slices.add(part);
+      return part;
+    };
+    Blob.prototype.arrayBuffer = function () {
+      if (slices.has(this)) window.bridge.read += this.size;
+      return read.call(this);
+    };
+    window.InhouseNative = {
+      getAppVersion: () => '1.0.29', getAppVersionCode: () => 30, getUpdateState: () => '{}', saveUpdateState() {},
+      beginPdfExport() {
+        window.bridge = { start: performance.now(), chunks: [], read: 0 };
+        active = true;
+      },
+      appendPdfExportChunk(chunk) { window.bridge.chunks.push(chunk); },
+      finishPdfExport() {
+        window.bridge.elapsed = performance.now() - window.bridge.start;
+        active = false;
+        window.handleInhousePdfExportResult({ ok: true });
+      }
+    };
+  } });
+  await openDoc(page, id, { app: true });
+  const benchmark = !!process.env.IHN_PDF_EXPORT_BENCH;
+  const sizes = benchmark ? Array(5).fill(12 * 1024 * 1024 + 1) : [360000, 360001];
+  for (const [i, size] of sizes.entries()) {
+    const body = Buffer.alloc(size);
+    for (let j = 0; j < size; j++) body[j] = (j * 179 + i) % 251;
+    await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
+      route => route.fulfill({ contentType: 'application/pdf', body }), { times: 1 });
+    const name = 'Copy' + i;
+    await cmd(page, 'export.user.export', { name });
+    await expect.poll(async () => (await cmd(page, 'export.user.state')).log, { timeout: 30_000 }).toContain('native:' + name + '.pdf');
+    const result = await page.evaluate(async () => {
+      const { chunks, elapsed, read } = window.bridge;
+      const bytes = Uint8Array.from(atob(chunks.join('')), c => c.charCodeAt(0));
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      return { digest: Array.from(digest), lengths: chunks.map(c => c.length), elapsed, read };
+    });
+    const { createHash } = await import('node:crypto');
+    expect(result.digest).toEqual([...createHash('sha256').update(body).digest()]);
+    expect(result.lengths).toEqual(Array.from({ length: Math.ceil(size / 180000) }, (_, n) =>
+      4 * Math.ceil(Math.min(size - n * 180000, 180000) / 3)));
+    if (benchmark) console.log('Android PDF delivery', result.elapsed, result.read);
+    expect.soft(result.read).toBe(0);
+  }
+  // Abort the second read after a successful first write. Neither a
+  // completed download nor a late extra append may escape the failure.
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function (blob) {
+      read.call(this, blob);
+      if (blob.size === 180000 && window.bridge.chunks.length === 1) this.abort();
+    };
+    window.InhouseNative.cancelPdfExport = () => { window.bridge.cancelled = true; };
+  });
+  await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
+    route => route.fulfill({ contentType: 'application/pdf', body: Buffer.alloc(360000) }), { times: 1 });
+  await cmd(page, 'export.user.export', { name: 'Interrupted read' });
+  await expect.poll(() => page.evaluate(() => window.bridge.cancelled), { timeout: 15_000 }).toBe(true);
+  expect(await page.evaluate(() => [window.bridge.chunks.length, 'elapsed' in window.bridge])).toEqual([1, false]);
+  expect((await cmd(page, 'export.user.state')).log).toContain('error:Android could not save the PDF');
+  expect(problems).toEqual([]);
+  await context.close();
+});

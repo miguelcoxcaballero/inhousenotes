@@ -33,6 +33,7 @@ pub mod op {
     pub const OAUTH_SIGN_OUT: u8 = 0xa2;
     pub const OAUTH_INVALIDATE: u8 = 0xa3;
     pub const NATIVE_CALL: u8 = 0xa4;
+    pub const NATIVE_PDF_CHUNK: u8 = 0xa5;
     pub const UPDATER_CREATE: u8 = 0xa8;
     pub const UPDATER_SETTINGS: u8 = 0xa9;
     pub const BOOT_SIGNED_IN: u8 = 0xaa;
@@ -294,6 +295,15 @@ pub fn native_call(out: &mut OutBuf, req: u32, method: &str, args: &[&str]) {
     args.iter().for_each(|a| out.w.str(a));
     out.w.end(m);
 }
+/// Append one PDF slice on Android. Status 1 requests another slice,
+/// 0 acknowledges the final slice, negative aborts the pending file.
+pub fn native_pdf_chunk(out: &mut OutBuf, req: u32, blob: u32, start: f64, end: f64) {
+    let m = rec(out, op::NATIVE_PDF_CHUNK, req);
+    out.w.u32(blob);
+    out.w.f64(start);
+    out.w.f64(end);
+    out.w.end(m);
+}
 /// `InhouseServicesUpdater.create(…)`, `window.InhouseUpdater`, `start()` → 0, or -1 without the updater script.
 pub fn updater_create(out: &mut OutBuf, req: u32) { out.fx_id(op::UPDATER_CREATE, req); }
 /// `updates.settings()`.
@@ -522,6 +532,7 @@ pub fn dump(bytes: &[u8]) -> String {
         (op::OAUTH_SIGN_OUT, "oauth_sign_out", ""),
         (op::OAUTH_INVALIDATE, "oauth_invalidate", ""),
         (op::NATIVE_CALL, "native_call", "usA"),
+        (op::NATIVE_PDF_CHUNK, "native_pdf_chunk", "uuff"),
         (op::UPDATER_CREATE, "updater_create", "u"),
         (op::UPDATER_SETTINGS, "updater_settings", ""),
         (op::BOOT_SIGNED_IN, "boot_signed_in", "b"),
