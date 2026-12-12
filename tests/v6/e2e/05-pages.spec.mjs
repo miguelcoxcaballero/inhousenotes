@@ -290,3 +290,45 @@ test('the live pen surface follows the visible page before contact and survives 
   }
   expect(problems).toEqual([]);
 });
+
+test('buffered canvases rest offscreen and resume before the first visible frame', async ({ page, context, mock, problems }) => {
+  await openTemplate(page, context, mock);
+  const next = page.locator('.page-canvas[data-page="1"][data-has-page-draw="1"]');
+  await page.click('#mode-toggle-btn');
+  await expect(next).toBeAttached();
+  await expect(next).toHaveCSS('visibility', 'hidden', { timeout: 3500 });
+  await next.evaluate(canvas => {
+    window.buffered = canvas;
+    const result = window.exposure = { misses: 0, frames: 0, check: true };
+    const check = () => {
+      if (!result.check) return;
+      const view = document.querySelector('#canvas-viewport').getBoundingClientRect();
+      for (const el of document.querySelectorAll('.page-canvas')) {
+        const rect = el.getBoundingClientRect();
+        if (rect.top < view.bottom && rect.bottom > view.top) {
+          result.frames++;
+          if (getComputedStyle(el).visibility !== 'visible') result.misses++;
+        }
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  });
+  await page.mouse.move(640, 350);
+  for (let i = 0; i < 13; i++) await page.mouse.wheel(0, 120);
+  await expect(next).toBeInViewport();
+  await expect(page.locator('.page-canvas[data-page="0"]')).toHaveCSS('visibility', 'hidden');
+  expect(await next.evaluate(el => el === window.buffered)).toBe(true);
+  for (let i = 0; i < 13; i++) await page.mouse.wheel(0, -120);
+  await expect(next).toHaveCSS('visibility', 'hidden');
+  await page.setViewportSize({ width: 1280, height: 1450 });
+  await expect(next).toBeInViewport();
+  await expect(next).toBeVisible();
+  const result = await page.evaluate(() => {
+    window.exposure.check = false;
+    return window.exposure;
+  });
+  expect(result.frames).toBeGreaterThan(10);
+  expect(result.misses).toBe(0);
+  expect(problems).toEqual([]);
+});

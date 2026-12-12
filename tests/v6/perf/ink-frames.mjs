@@ -1,4 +1,6 @@
 // IHN_CHROMIUM=/usr/bin/chromium node tests/v6/perf/ink-frames.mjs [overlay] [cpu-slowdown]
+// BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
+// Compare timings separately without tracing, which adds renderer overhead.
 // Sample displayed pixels from Chromium's compositor, including the handoff on lift.
 // These are screencast frames, so the results include CDP overhead and can miss frames.
 // This is a relative check on the shipping wasm, not a physical stylus latency measurement.
@@ -60,6 +62,17 @@ try {
       }, true);
     }
   });
+  const trace = [];
+  if (process.env.BENCH_CANVAS_TRACE) {
+    cdp.on('Tracing.dataCollected', e => {
+      for (const event of e.value) {
+        if (event.ph === 'X' && (event.name === 'Canvas2DResourceProvider::ProduceCanvasResource'
+            || (event.name === 'EventDispatch' && event.args?.data?.type === 'pointerdown'))) trace.push(event);
+      }
+    });
+    await cdp.send('Tracing.start', { transferMode: 'ReportEvents',
+      traceConfig: { includedCategories: ['devtools.timeline', 'blink'], recordMode: 'recordAsMuchAsPossible' } });
+  }
   const frames = [];
   cdp.on('Page.screencastFrame', e => {
     frames.push({ t: e.metadata.timestamp * 1000, data: e.data });
@@ -86,6 +99,21 @@ try {
     strokes.push({ x, y, down, move, up, end: Date.now() });
   }
   await cdp.send('Page.stopScreencast');
+  let canvasResources;
+  if (process.env.BENCH_CANVAS_TRACE) {
+    const complete = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
+    await cdp.send('Tracing.end');
+    await complete;
+    const presses = trace.filter(e => e.name === 'EventDispatch');
+    if (presses.length !== strokes.length) throw Error('Incomplete pen trace');
+    const produced = trace.filter(e => e.name !== 'EventDispatch' && e.pid === presses[0].pid && e.tid === presses[0].tid);
+    if (!produced.length) throw Error('No canvas resource events in this Chromium trace');
+    // Count requests in the first 80 ms after dispatch, before the move.
+    canvasResources = { total: produced.length, afterPress: presses.map(e => {
+      const start = e.ts + e.dur;
+      return produced.filter(p => p.ts >= start && p.ts < start + 80_000).length;
+    }) };
+  }
   const samples = await page.evaluate(() => self.penTiming);
   // PNG frames can finish encoding out of order.
   frames.sort((a, b) => a.t - b.t);
@@ -142,7 +170,7 @@ try {
     row.down = intervals(down, move, 'pointerdown');
     row.move = intervals(move, up, 'pointermove');
   }
-  console.log(JSON.stringify({ frames: frames.length, hover, results }));
+  console.log(JSON.stringify({ frames: frames.length, hover, canvasResources, results }));
   if (results.some(r => r.first === null || !r.beforeLift || r.dropped)) process.exitCode = 1;
 } finally {
   await browser.close();

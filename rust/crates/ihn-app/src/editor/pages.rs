@@ -152,6 +152,8 @@ pub struct State {
     /// v5 `state.activePageIndex` (an id here: indices move).
     active_page: Id,
     desired: Vec<Id>,
+    /// Buffered neighbours whose ink bitmap is outside the viewport.
+    offscreen: Vec<Node>,
     pending: Vec<(Id, usize)>,
     activation_armed: bool,
     visible_frame: bool,
@@ -380,6 +382,7 @@ pub fn clear(app: &mut App, host: &mut dyn Host) {
     }
     let st = &mut app.st.editor_pages;
     st.desired.clear();
+    st.offscreen.clear();
     st.pending.clear();
     st.previews.clear();
     st.new_pages.clear();
@@ -561,6 +564,7 @@ pub fn changed(app: &mut App, host: &mut dyn Host, c: &ihn_core::doc::Changes) {
         }
     }
     if dims_changed {
+        reveal_neighbours(app, host);
         sync_layout(app);
         sync_resolution(app, host, false);
         viewport::update_indicator(app, host);
@@ -1261,6 +1265,15 @@ pub fn schedule_visible_from_frame(app: &mut App, host: &mut dyn Host, force: bo
     }
 }
 
+/// Keep the bitmap and its backing store. A hidden neighbour must rejoin
+/// the compositor in the same DOM batch as the first pan or zoom, before
+/// the deferred activation pass and without reading layout on every move.
+pub(super) fn reveal_neighbours(app: &mut App, host: &mut dyn Host) {
+    for wrapper in app.st.editor_pages.offscreen.drain(..) {
+        host.out().class(wrapper, "page-offscreen", false);
+    }
+}
+
 /// v5: `updateVisiblePages(force)`.
 fn update_visible(app: &mut App, host: &mut dyn Host, force: bool) {
     let now = host.now();
@@ -1285,6 +1298,7 @@ fn update_visible(app: &mut App, host: &mut dyn Host, force: bool) {
     if std::mem::take(&mut app.st.editor_pages.retry_armed) {
         app.sched.clear(host.out(), T_VISIBLE_RETRY);
     }
+    reveal_neighbours(app, host);
     let r = viewport::rect(app, host);
     let (zoom, pan_x, pan_y) = (app.st.editor_viewport.zoom, app.st.editor_viewport.pan_x, app.st.editor_viewport.pan_y);
     let direct_dom = layout::viewport_visible(app, r.w, r.h, pan_x, pan_y, zoom);
@@ -1371,6 +1385,17 @@ fn update_visible(app: &mut App, host: &mut dyn Host, force: bool) {
     if !view::read_only(app) && !viewport::smooth(app) {
         if let Some(&i) = direct.first() {
             prepare_tip(app, host, ids[i]);
+        }
+        // A buffered sheet can be painted after this pass. Mark its wrapper
+        // so the rule also covers replacement canvases after a zoom.
+        // Never cull a partially visible page, even at the active-page cap.
+        for &i in &ordered {
+            let top = layout::page_top(app, i) * zoom + pan_y;
+            let row = &app.st.editor_pages.rows[i];
+            if top > r.h + 32.0 || top + row.h * zoom < -32.0 {
+                host.out().class(row.wrapper, "page-offscreen", true);
+                app.st.editor_pages.offscreen.push(row.wrapper);
+            }
         }
     }
     let stale: Vec<Id> = app.st.editor_pages.rows.iter().enumerate().filter(|(i, r)| r.active.is_some() && !ordered.contains(i)).map(|(_, r)| r.id).collect();

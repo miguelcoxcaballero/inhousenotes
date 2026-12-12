@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.90
+## Measurements through 6.2.91
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -114,5 +114,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Compositor pixel checks, 24 contacts per version | Line visible before lift 24/24, no disappearing ink on either build. Median first point 32.5 → 39.5 ms, worst 146 → 229 ms. Median first segment after movement 20 → 16.5 ms. | `BENCH_HOVER=1 BENCH_INK_TIMING=1` on `ink-frames.mjs`, 6.2.87 → 6.2.89, Chromium. CDP returned 240 → 106 PNG frames across two runs each. First-point latency remains open. |
 | Pen contact after moving among three template pages | 6 → 1 independent surfaces created. 5 → 0 transfers to OffscreenCanvas during presses. Already bound on 4/9 → 9/9 contacts. | 6.2.89 → 6.2.90 Chromium production probe on pages 1,2,3,2,1,2,3,2,1 with 600 ms to settle after scrolling. Counts only. `05-pages` checks live pixels before lift and saved stroke counts across a round trip. |
 | First-point alternatives on 6.2.89 | Rejected isolating the live tile with strict containment and transform promotion. All 24 lines appeared only after lift. Clipping the background dot, desynchronized tip, suppressing the gradient and a separate marker did not consistently improve initial latency. | Exploratory CSS and canvas variants, 24 pixel probes each. No rendering flags changed in 6.2.90. |
+| First ink on template page 1 with page 2 buffered, 48 strokes per release | Median first visible point 45.5 → 31.5 ms, P95 185 → 115 ms, maximum 256 → 177 ms. All four paired medians improved. Median first segment after movement 17 → 16 ms. Both builds showed 48/48 lines before lift without disappearing pixels. | 6.2.90 → 6.2.91, four alternating pairs of `BENCH_HOVER=1 BENCH_INK_TIMING=1 node tests/v6/perf/ink-frames.mjs build 4`, shipping wasm. Chromium CDP PNGs (215 → 211 samples) include recording overhead. Four of 48 new first points still exceeded 100 ms. |
+| Compositing with one adjacent sheet outside the viewport | 90 → 64 main-thread canvas resource production events in a separate 12-contact trace. Neighbour canvas identity preserved across scrolling. The frame probe found no hidden ink when pages entered the viewport during scrolling or resizing. | `BENCH_CANVAS_TRACE=1` on the same scenario, `05-pages` and `internal-editor-view` Chromium regressions. Screen only. The first movement restores visibility before the transform, without reallocating the bitmap. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

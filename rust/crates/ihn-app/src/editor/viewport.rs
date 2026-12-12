@@ -218,6 +218,7 @@ pub fn clamp(app: &mut App, host: &mut dyn Host) {
 
 /// v5: `applyViewportTransformStyle()`.
 fn apply_style(app: &mut App, host: &mut dyn Host) {
+    pages::reveal_neighbours(app, host);
     let st = &app.st.editor_viewport;
     let css = transform_css(st.zoom, st.pan_x, st.pan_y);
     host.out().style(Ui::CANVAS_CONTAINER, "transform", Some(&css));
@@ -884,6 +885,8 @@ fn resized(app: &mut App, host: &mut dyn Host) {
     if shell::view(app) != shell::View::Editor {
         return;
     }
+    // Resize also fires on Home. Keep the editor out of the boot path.
+    pages::reveal_neighbours(app, host);
     app.st.editor_viewport.reads += 1;
     let r = host.rect(Ui::CANVAS_VIEWPORT);
     if r.w == 0.0 || r.h == 0.0 {
