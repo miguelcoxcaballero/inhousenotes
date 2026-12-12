@@ -980,7 +980,7 @@ adds the id to `kv.relay-gc` (SYNC §8.7).
 | Budget | Limit | Gate |
 |---|---|---|
 | `wasm/ihn.wasm` | ≤ 480 KB raw, ≤ 160 KB gzip -9 (includes `jsmath`) | `build-wasm.mjs` fails above |
-| First-party JS (boot, host/*, service worker, export worker) | ≤ 100 KB raw unminified | `build-wasm.mjs` |
+| First-party JS (boot, compiled host, test API, service worker, export worker) | ≤ 100 KB shipped before transport compression (CI ceiling 127,382 bytes) | `build-wasm.mjs` |
 | Critical-path bytes before Home paints from cache | ≤ 40 % of 5.18.0's (no pdf.js/pdf-lib/jsPDF at boot) | perf check |
 | Compile + instantiate | ≤ 15 ms desktop; ≤ 60 ms at 4× CPU throttle | perf check (`performance.mark`) |
 | Pen: script per pointer event | ≤ 0.1 ms mean, 0 allocations in steady state | perf check |
@@ -991,6 +991,8 @@ adds the id to `kv.relay-gc` (SYNC §8.7).
 | Home idle network | 30 s auto-refresh only (≤ 6 req/min) | perf check |
 | Editor idle CPU; JS heap + `wasm memory.buffer.byteLength` (main + export worker) | ≤ 50 % of 5.18.0's CPU and JS heap; memory measured also after opening the largest 5.x fixture | perf check |
 | Pen-up → visible on a second device | P2P ≤ 150 ms p95; relay-only < 4 s p95 (SYNC §1) | two-device test |
+
+The host entry point is `host/entry.js`. The build bundles the adapters into `build/host/main.js` using pinned esbuild. Commit that generated file as `host/main.js` with the other release assets.
 
 ### 14.1 Build (`scripts/build-wasm.mjs`)
 

@@ -1,6 +1,6 @@
 {
   "name": "inhouse-notes-production",
-  "version": "6.2.32",
+  "version": "6.2.33",
   "private": true,
   "scripts": {
     "build": "node scripts/build-wasm.mjs",
@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.62.1",
-    "binaryen": "123.0.0"
+    "binaryen": "123.0.0",
+    "esbuild": "0.25.12"
   }
 }

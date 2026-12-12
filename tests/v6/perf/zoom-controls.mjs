@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
-const source = await readFile(new URL('../../../host/main.js', import.meta.url), 'utf8');
+const source = await readFile(new URL('../../../host/entry.js', import.meta.url), 'utf8');
 const controls = source.slice(source.indexOf('function initZoomAndA4Lock()'), source.lastIndexOf('boot().catch'));
 const browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM || undefined });
 try {

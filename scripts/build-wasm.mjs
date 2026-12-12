@@ -1,17 +1,19 @@
 // `npm run build`: the reproducible v6 build (ARCHITECTURE §14.1). Compiles rust/ to wasm, checks the ABI, the
 // import allowlist, the exact-maths gate and the size budgets, and writes the generated files to build/:
 //   build/wasm/ihn.wasm + ihn-2.wasm, build/wasm/ihn-test.wasm + ihn-test-2.wasm (e2e), build/offline-assets.js,
-//   build/native-assets.json, build/index.html
+//   build/host/main.js, build/native-assets.json, build/index.html
 // 6.2: each wasm is split in two (scripts/split-wasm.mjs): what boots the app and shows Home, and the rest.
 // IHN_SPLIT_PROFILE=1 writes an unsplit, instrumented ihn-test.wasm instead (scripts/profile-wasm-split.mjs).
 // Nothing generated is committed on the v6 branch; `tests/v6/server.mjs --overlay build` serves build/ over the tree.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { build as bundle } from 'esbuild';
+import { hostAssets } from './host-assets.mjs';
 import { instrument, split } from './split-wasm.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url)).replace(/[\\/]$/, '');
@@ -144,14 +146,25 @@ if (!PROFILE && gzip > LIMITS.wasmGzip) sizeError(`ihn.wasm is ${gzip} bytes gzi
 if (!PROFILE && prod.second.length > LIMITS.wasm2) sizeError(`ihn-2.wasm is ${prod.second.length} bytes (limit ${LIMITS.wasm2})`);
 if (!PROFILE && gzip2 > LIMITS.wasm2Gzip) sizeError(`ihn-2.wasm is ${gzip2} bytes gzipped (limit ${LIMITS.wasm2Gzip})`);
 
-// First-party JS budget: boot, host/*, service worker (the export worker lives in host/).
-const scripts = ['boot.js', 'service-worker.js', ...(await readdir(join(root, 'host'))).filter(name => name.endsWith('.js')).sort().map(name => `host/${name}`)];
-let jsBytes = 0;
-for (const script of scripts) jsBytes += (await readFile(join(root, script))).length;
-if (jsBytes > LIMITS.js) sizeError(`First-party JS is ${jsBytes} bytes (limit ${LIMITS.js})`);
-
+// Measure exactly the JavaScript shipped in the offline shell, plus the service worker.
 await rm(out, { recursive: true, force: true });
 await mkdir(join(out, 'wasm'), { recursive: true });
+const entry = 'host/main.js';
+await bundle({
+  absWorkingDir: root,
+  entryPoints: ['host/entry.js'],
+  outfile: join(out, entry),
+  format: 'esm',
+  bundle: true,
+  minify: true,
+  target: 'es2020',
+  banner: { js: '// Generated from host/entry.js by npm run build.' }
+});
+const scripts = ['boot.js', 'service-worker.js', ...hostAssets];
+let jsBytes = 0;
+for (const script of scripts) jsBytes += (await readFile(join(script === entry ? out : root, script))).length;
+if (jsBytes > LIMITS.js) sizeError(`First-party JS is ${jsBytes} bytes (limit ${LIMITS.js})`);
+
 await writeFile(join(out, 'wasm/ihn.wasm'), wasm);
 await writeFile(join(out, 'wasm/ihn-2.wasm'), prod.second); // empty in a profiling build (not split)
 await writeFile(join(out, 'wasm/ihn-test.wasm'), test.first);
@@ -163,7 +176,7 @@ node('build-native-assets.mjs', '--out', 'build');
 
 console.log(`ihn.wasm: ${wasm.length} bytes (${gzip} gzip -9) + ihn-2.wasm: ${prod.second.length} bytes (${gzip2} gzip -9), first-party JS: ${jsBytes} bytes in ${scripts.length} files`);
 console.log(`ihn-test.wasm (e2e only, not budgeted): ${test.first.length} bytes (${gzipSync(test.first, { level: 9 }).length} gzip -9)${PROFILE ? ' — instrumented for the split profile' : ''}`);
-for (const file of ['wasm/ihn.wasm', 'wasm/ihn-2.wasm', 'wasm/ihn-test.wasm', ...(test.second ? ['wasm/ihn-test-2.wasm'] : []), 'offline-assets.js', 'native-assets.json', 'index.html']) {
+for (const file of [entry, 'wasm/ihn.wasm', 'wasm/ihn-2.wasm', 'wasm/ihn-test.wasm', ...(test.second ? ['wasm/ihn-test-2.wasm'] : []), 'offline-assets.js', 'native-assets.json', 'index.html']) {
   if (!existsSync(join(out, file))) throw new Error(`build/${file} was not written`);
   console.log(`${sha256(await readFile(join(out, file)))}  build/${file}`);
 }
