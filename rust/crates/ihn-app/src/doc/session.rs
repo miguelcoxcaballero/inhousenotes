@@ -57,6 +57,8 @@ pub const IDLE_BUDGET_MS: f64 = 4.0;
 const SLICE_OPS: usize = 256;
 /// Quiet time before compaction (5.18.0's burst gating of local checkpoints).
 const COMPACT_QUIET_MS: f64 = 1200.0;
+/// Bound retained capacity, including spare allocation, on large scanned pages.
+const CHECKPOINT_LIMIT: usize = 2 << 20;
 
 const T_LATER: u32 = tag(Mod::DocSession, 1);
 const W_COMPACT: u32 = tag(Mod::DocSession, 2);
@@ -150,6 +152,8 @@ pub struct Session {
     covered: VersionVector,
     /// Page → chunk number.
     chunks: Vec<(Id, u32)>,
+    /// Owned by this session only. Never substitutes for an IndexedDB acknowledgement.
+    checkpoint: Option<(Id, Vec<u8>)>,
     next_chunk: u32,
     full_compact: bool,
     assets: Vec<(Hash, BlobHandle)>,
@@ -242,6 +246,7 @@ impl Session {
             incoming: VecDeque::new(),
             covered: VersionVector::default(),
             chunks: Vec::new(),
+            checkpoint: None,
             next_chunk: 1,
             full_compact: false,
             assets: Vec::new(),
@@ -280,6 +285,13 @@ impl Session {
             }
         }
         self.wire_vv = vv;
+    }
+
+    /// Export can reuse the page just encoded by local compaction. Reads
+    /// between checkpoints fall back to normal encoding on every dirty page.
+    pub(crate) fn write_snapshot(&self, w: &mut ihn_core::codec::Writer) {
+        let checkpoint = self.checkpoint.as_ref().map(|(id, bytes)| (*id, bytes.as_slice()));
+        snapshot::encode_from_checkpoint(&self.doc, w, checkpoint);
     }
 
     fn merge_snapshot(&mut self, snap: &EncodedSnapshot, wall: u64) -> ReceiveResult {
@@ -871,6 +883,11 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
         ihn_core::sort::ord(&mut pages);
         pages.dedup();
     }
+    // take_dirty just cleared the guard observed by snapshot encoding.
+    // Invalidate before any early return, including a moved or deleted page.
+    if !pages.is_empty() {
+        s.checkpoint = None;
+    }
     let through = s.trimmable(wall);
     if pages.is_empty() && !header && through.is_empty() && s.record_stored {
         return;
@@ -936,6 +953,9 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
             snapshot::encode_chunk_into(&s.doc, page, &mut scratch);
         }
         t.chunk_put(&s.doc_id, chunk, &scratch.buf);
+        if single_page && scratch.buf.capacity() <= CHECKPOINT_LIMIT {
+            s.checkpoint = Some((page, std::mem::take(&mut scratch.buf)));
+        }
     }
     drop(scratch);
     for &(actor, seq) in &through {
@@ -1386,6 +1406,66 @@ mod tests {
         receive_owned(&mut app, &mut host, recent);
         db.pump(&mut app, &mut host);
         assert_eq!((get(&app).unwrap().journal.e.len(), db.dbs[store::DB_NAME][2].len()), (2, 2));
+    }
+
+    #[test]
+    fn a_peer_edit_invalidates_the_pdf_checkpoint_before_compaction() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        stroke(&mut app, &mut host, 1.0);
+        db.pump(&mut app, &mut host);
+        compact(&mut app, &mut host, false);
+        db.pump(&mut app, &mut host);
+        assert!(get(&app).unwrap().checkpoint.is_some());
+        let mut author = Author::new(IdGen::new(ActorId::tab(0x0bad_cafe_0000_0200, 3), 0), 0);
+        let doc = &get(&app).unwrap().doc;
+        let mut tx = Tx::new(doc, &mut author, host.time() as u64);
+        tx.add_stroke(doc.order()[0], pen(&[22.0, 18.0, 36.0, 10.0]));
+        let added = snapshot::encode_batch(&tx.commit());
+        with_replica(&mut app, &mut host, |r| r.receive(&[added], PeerRef::Peer(9)));
+        let mut w = Writer::default();
+        get(&app).unwrap().write_snapshot(&mut w);
+        assert_eq!(snapshot::decode(&w.buf).unwrap().items.len(), 2);
+        assert_eq!(w.buf, snap(&app));
+    }
+
+    #[test]
+    fn pdf_checkpoint_cannot_hide_new_ink_or_a_move_to_another_page() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        let compare = |app: &App| {
+            let mut out = Writer::default();
+            out.u32(81);
+            get(app).unwrap().write_snapshot(&mut out);
+            assert_eq!(out.buf[4..], snap(app));
+        };
+        first_page(&mut app, &mut host);
+        stroke(&mut app, &mut host, 1.0);
+        db.pump(&mut app, &mut host);
+        compact(&mut app, &mut host, false);
+        assert!(get(&app).unwrap().checkpoint.is_some());
+        db.pump(&mut app, &mut host);
+        compare(&app);
+        stroke(&mut app, &mut host, 3.0);
+        compare(&app); // ink has changed while its append is in flight
+        db.pump(&mut app, &mut host);
+        compact(&mut app, &mut host, false);
+        db.pump(&mut app, &mut host);
+        compare(&app);
+        let doc = &get(&app).unwrap().doc;
+        let page = doc.order()[0];
+        let ids = doc.page_items(page);
+        edit(&mut app, &mut host, |tx| {
+            let next = tx.page_new(Some(page), Template::Default, A4, Background::Template);
+            tx.move_to_page(&ids, next, 10.0);
+        }).unwrap();
+        compare(&app);
+        db.pump(&mut app, &mut host);
+        compact(&mut app, &mut host, false);
+        db.pump(&mut app, &mut host);
+        assert!(get(&app).unwrap().checkpoint.is_none());
+        compare(&app);
     }
 
     #[test]

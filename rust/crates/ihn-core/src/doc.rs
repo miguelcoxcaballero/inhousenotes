@@ -511,6 +511,9 @@ impl Doc {
         ids
     }
 
+    /// Local and remote item writes invalidate the same page bytes as the store.
+    pub(crate) fn chunk_dirty(&self, page: Id) -> bool { self.dirty.contains(&page) }
+
     /// Pages whose chunks changed since the last call, and whether the header did (dirty tracking for the store).
     pub fn take_dirty(&mut self) -> (Vec<Id>, bool) {
         (std::mem::take(&mut self.dirty).into_iter().collect(), std::mem::take(&mut self.header_dirty))

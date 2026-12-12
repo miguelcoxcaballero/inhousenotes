@@ -10,6 +10,7 @@
 //             heap MB (JS heap after GC) and wasm MB after the open settles
 //   pen       on `dense-page` (2400 strokes × 12 points on page 0): listener ms per pointermove, CPU ms per
 //             move, rAF ms per frame p95, frame interval p95
+//             BENCH_PDF_PLAN=1 times the v6 editor event up to the first message per PDF job.
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
 //             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
@@ -101,6 +102,39 @@ function traceStalls() {
         scripts: scripts.sort((a, b) => b.ms - a.ms).slice(0, 3) });
     }
   }).observe({ type: 'long-animation-frame' });
+}
+
+// Only enabled for the v6 PDF preparation probe. Includes the rest of the
+// wasm event and output queue before the first post, but excludes PDF assembly
+// and upload. Take the first message, since the template can arrive later.
+function tracePdfPlans() {
+  const plans = self.__plans = [], seen = new Set();
+  const api = Object.getOwnPropertyDescriptor(WebAssembly.Instance.prototype, 'exports');
+  const bound = new WeakMap();
+  let started;
+  Object.defineProperty(WebAssembly.Instance.prototype, 'exports', {
+    ...api, get() {
+      const ex = api.get.call(this);
+      if (!ex.ihn_event) return ex;
+      if (!bound.has(this)) bound.set(this, { ...ex, ihn_event(...args) {
+        started = performance.now();
+        return ex.ihn_event(...args);
+      } });
+      return bound.get(this);
+    }
+  });
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...rest) {
+    const b = message?.bytes;
+    if (started !== undefined && b?.[0] === 1 && [1, 2, 9].includes(b[1]) && b.length >= 6) {
+      const id = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(2, true);
+      if (!seen.has(id)) {
+        seen.add(id);
+        plans.push({ id, firstOp: b[1], ms: Math.round((performance.now() - started) * 100) / 100 });
+      }
+    }
+    return post.call(this, message, ...rest);
+  };
 }
 
 // Time the browser callbacks that can block the start of the next stroke.
@@ -227,6 +261,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
     if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps, !!process.env.BENCH_PREVIEW_WORK);
     if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
+    if (process.env.BENCH_PDF_PLAN) await context.addInitScript(tracePdfPlans);
     if (process.env.BENCH_INK_MESSAGES) await context.addInitScript(trackInkBroadcasts);
     const page = await context.newPage();
     const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -382,6 +417,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         if (process.env.BENCH_CALLS) await s.page.evaluate(() => { __cc.by.clear(); __cc.on = true; });
         const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
         if (process.env.BENCH_STALLS) await s.page.evaluate(() => { if (self.__stalls) self.__stalls.length = 0; });
+        if (process.env.BENCH_PDF_PLAN) await s.page.evaluate(() => { self.__plans.length = 0; });
         const pause = Number(process.env.BENCH_PEN_GAP_MS || 60);
         // BENCH_PEN_COUNT=5 BENCH_PEN_GAP_MS=2600 exercises a new contact just as autosave starts.
         // CDP round trip includes browser scheduling and IPC. It does not measure screen latency.
@@ -410,6 +446,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           out.pen.gaps = { pause, pressTimes, between: max(timers.filter(t => t.index < count)),
             after: max(timers.filter(t => t.index === count && t.at <= 1100)) };
         }
+        if (process.env.BENCH_PDF_PLAN) out.pen.plans = await s.page.evaluate(() => self.__plans);
         if (process.env.BENCH_STALLS) out.pen.stalls = await s.page.evaluate(() =>
           self.__stalls?.sort((a, b) => b.duration - a.duration).slice(0, 5) ?? null);
         if (process.env.BENCH_CALLS) out.pen.calls = await s.page.evaluate(() => {

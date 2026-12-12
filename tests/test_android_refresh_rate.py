@@ -74,8 +74,18 @@ class AndroidRefreshRateTests(unittest.TestCase):
         harness.write_text('''package com.local.inhousenotes;
 public class RefreshRatePolicyTest {
     private static void expect(int expected, int current, int[] ids, int[] widths, int[] heights, float[] rates) {
-        int actual = InhouseRefreshRatePolicy.selectMode(1440, 3200, current, ids, widths, heights, rates);
-        if (actual != expected) throw new AssertionError("Expected mode index " + expected + ", got " + actual);
+        InhouseRefreshRatePolicy.Modes modes = new InhouseRefreshRatePolicy.Modes();
+        modes.begin(1440, 3200, current);
+        for (int i = 0; i < ids.length; ++i) {
+            modes.consider(ids[i], widths[i], heights[i], rates[i]);
+        }
+        int id = expected < 0 ? 0 : ids[expected];
+        float rate = expected < 0 ? 0f : rates[expected];
+        for (int i = 0; i < 7500; i++) {
+            if (modes.modeId() != id || modes.rate() != rate) throw new AssertionError("Expected mode " + id);
+        }
+        modes.clear();
+        if (modes.modeId() != 0 || modes.rate() != 0f) throw new AssertionError("Stale display mode");
     }
     public static void main(String[] args) {
         expect(2, 1, new int[]{1,2,3,4}, new int[]{1440,1440,1440,1440},

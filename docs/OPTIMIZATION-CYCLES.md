@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.72
+## Measurements through 6.2.73
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -73,5 +73,9 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | PDF upload failure and cleanup | Missing source blocked before fetch. Successful, rejected, timed-out and aborted requests each released their multipart body once. | Node shell and native Rust tests. The original Blob stays available through retries. |
 | Live pressure ink, 2,400-stroke page, 6.2.71 → 6.2.72 | Median CPU per movement 14.25 → 9.82 ms. Median peak interval during contact 183.3 → 133.3 ms. Intervals over 25 ms were 27/1,097 → 29/1,098. | Three alternating pairs in Chromium at 4× CPU slowdown, `bench.mjs --only pen` with BENCH_PRODUCTION, BENCH_PRESSURE and BENCH_STALLS set to 1. Jank remains. |
 | Composited ink visible during 36 contacts per build | Median movement to visible line 32.5 → 17.5 ms, P95 89 → 52 ms. First point median 45 → 48 ms, P95 138 → 125 ms. No ink disappeared in 368 / 381 sampled frames. | Three pairs of `ink-frames.mjs`, 4× CPU slowdown. PNG sampling and automation add latency and can miss frames. 04d also tests context loss, unavailable offscreen 2D and two contacts in one frame. |
+| Five strokes with 2,600 ms gaps during autosave, 6.2.71 → 6.2.72 | Contact intervals over 25 ms went from 16/455 to 6/463. Median peak interval 83.4 → 49.9 ms. Median slowest press round trip 27.19 → 33.47 ms. | Three alternating pairs in Chromium at 4× CPU slowdown, mock Drive. CDP input round trips include browser scheduling. |
+| Preparing editable PDF data after a local checkpoint | For 800 / 2,400 / 9,600 strokes the median snapshot step took 75 / 221 / 1,426 µs before and 2 / 8 / 45 µs on a hit. Identical bytes in all 33 pairs. | Native Rust `pdf-checkpoint` example. The cache holds at most one page with capacity up to 2 MiB. Rust tests compare against a fresh encode during an append, a remote edit and a cross-page move. |
+| Android display selection on stylus approach | Querying supported display modes and allocating four temporary arrays for a new interaction → cached mode and rate, refreshed by lifecycle, display and power events. | SDK compilation plus JVM mode selection and invalidation tests. Source for a future APK. |
+| PDF preparation while handwriting, 6.2.72 → 6.2.73 | Median UI time from entry into wasm through the first outgoing worker message went from 11.85 → 4.65 ms, maximum 77.1 → 12.9 ms. Median slowest press round trip 38.73 → 26.96 ms. CPU per step 23.61 → 23.62 ms. Contact intervals over 25 ms went from 4/461 to 6/467. | 12 plans per revision, three alternating pairs in Chromium at 4× slowdown with simulated Drive. `bench.mjs --only pen` with BENCH_PDF_PLAN, BENCH_STALLS, BENCH_PRODUCTION, BENCH_PRESSURE set to 1, BENCH_PEN_COUNT=5 and BENCH_PEN_GAP_MS=2800. Excludes worker and network time. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

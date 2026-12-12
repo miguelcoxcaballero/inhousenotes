@@ -23,23 +23,35 @@ final class InhouseRefreshRatePolicy {
         void exited() { nearby = false; }
     }
 
-    static int selectMode(int width, int height, int currentModeId,
-            int[] ids, int[] widths, int[] heights, float[] rates) {
-        int selected = -1;
-        float bestRate = 0f;
-        for (int i = 0; i < ids.length; i++) {
-            float rate = rates[i];
-            if (widths[i] != width || heights[i] != height
-                    || Float.isNaN(rate) || Float.isInfinite(rate)
-                    || rate <= 0f || rate > 120.01f) continue;
-            // Prefer the current mode for equivalent rates, avoiding needless
-            // switches between duplicate panel configurations.
-            if (selected < 0 || rate > bestRate + 0.01f
-                    || (Math.abs(rate - bestRate) <= 0.01f && ids[i] == currentModeId)) {
-                selected = i;
-                bestRate = rate;
+    /** Cached candidates for one display configuration. Zero releases both hints to Android. */
+    static final class Modes {
+        private int width, height, current;
+        private int modeId;
+        private float rate;
+
+        void clear() {
+            modeId = 0;
+            rate = 0f;
+        }
+
+        void begin(int w, int h, int currentId) {
+            clear();
+            width = w;
+            height = h;
+            current = currentId;
+        }
+
+        void consider(int id, int w, int h, float hz) {
+            if (width != w || height != h) return;
+            if (Float.isNaN(hz) || Float.isInfinite(hz) || hz <= 0f || hz > 120.01f) return;
+            // Keep the current mode when two configurations expose the same rate.
+            if (modeId == 0 || hz > rate + 0.01f || (Math.abs(hz - rate) <= 0.01f && id == current)) {
+                modeId = id;
+                rate = hz;
             }
         }
-        return selected;
+
+        int modeId() { return modeId; }
+        float rate() { return rate; }
     }
 }

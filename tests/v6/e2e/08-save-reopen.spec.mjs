@@ -250,6 +250,17 @@ test('export to the user: web download, Android bridge v2 and navigator.share', 
   await C.context.close();
 });
 
+async function expectPdfRestoresSession(browser, mock, page, id) {
+  const fresh = await device(browser, mock);
+  try {
+    await fresh.context.route(/\/files\/[^/?]+\?.*alt=media/, route => route.request().url().includes(id) ? route.fallback() : route.abort());
+    await openDoc(fresh.page, id, { edit: false });
+    expect((await session(fresh.page)).snapshot).toBe((await session(page)).snapshot);
+  } finally {
+    await fresh.context.close();
+  }
+}
+
 test('green waits for both the sealed strokes and the PDF containing the last edit', async ({ browser, page, context, mock }) => {
   await seedSession(context, mock);
   addScene(mock, 'template');
@@ -271,17 +282,10 @@ test('green waits for both the sealed strokes and the PDF containing the last ed
   await expect.poll(() => revisions(mock, id), { timeout: 30000 }).toBeGreaterThanOrEqual(before + 2);
   await expect(page.locator('#save-indicator')).toHaveClass(/\bsaved\b/);
   expect((await container(mock.drive.content(id))).inked[0]).toBe(true);
-  const fresh = await device(browser, mock);
-  try {
-    await fresh.context.route(/\/files\/[^/?]+\?.*alt=media/, route => route.request().url().includes(id) ? route.fallback() : route.abort());
-    await openDoc(fresh.page, id, { edit: false });
-    expect((await session(fresh.page)).snapshot).toBe((await session(page)).snapshot);
-  } finally {
-    await fresh.context.close();
-  }
+  await expectPdfRestoresSession(browser, mock, page, id);
 });
 
-test('two solo edits autosave the PDF and strokes while the editor stays open', async ({ context, page, mock }) => {
+test('two solo edits autosave the PDF and strokes while the editor stays open', async ({ browser, context, page, mock }) => {
   await seedSession(context, mock);
   addScene(mock, 'template');
   const id = sceneId('template');
@@ -296,6 +300,9 @@ test('two solo edits autosave the PDF and strokes while the editor stays open', 
     expect((await container(mock.drive.content(id))).inked[0]).toBe(true);
   }
   await expect(page.locator('#editor-view')).toBeVisible();
+  // Only the uploaded PDF is available on this device. The relay cannot
+  // fill in a second stroke omitted by a stale local checkpoint.
+  await expectPdfRestoresSession(browser, mock, page, id);
 });
 
 for (const [stage, op, scene] of [['assembly', 4, 'inline-images'], ['paper', 10, 'template']]) {

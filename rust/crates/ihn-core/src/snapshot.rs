@@ -487,13 +487,23 @@ pub fn encode(doc: &Doc) -> EncodedSnapshot {
 }
 
 /// Append the snapshot to an existing message, reusing one scratch buffer across pages.
-pub fn encode_into(doc: &Doc, w: &mut Writer) {
+pub fn encode_into(doc: &Doc, w: &mut Writer) { encode_from_checkpoint(doc, w, None); }
+
+/// The last page chunk produced by this document's local checkpoint may
+/// still be current. Always encode the header (versions, VV, page order)
+/// and check dirty membership again even when the version vector matches.
+/// The caller must retire the old checkpoint when taking the dirty set.
+pub fn encode_from_checkpoint(doc: &Doc, w: &mut Writer, checkpoint: Option<(Id, &[u8])>) {
     w.u8(CODEC_VERSION);
     put_bytes(w, &encode_header(doc));
     let pages = doc.chunk_pages();
     w.leb(pages.len() as u64);
     let mut scratch = Writer::default();
     for page in pages {
+        if let Some((_, bytes)) = checkpoint.filter(|(id, _)| *id == page && !doc.chunk_dirty(page)) {
+            put_bytes(w, bytes);
+            continue;
+        }
         scratch.buf.clear();
         encode_chunk_into(doc, page, &mut scratch);
         put_bytes(w, &scratch.buf);

@@ -35,7 +35,11 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     };
     private int displayId = -1;
     private float requestedRate = Float.NaN;
-    private final Runnable refreshTask = this::applyPreference;
+    private final InhouseRefreshRatePolicy.Modes modes = new InhouseRefreshRatePolicy.Modes();
+    private final Runnable refreshTask = this::readDisplay;
+    private final Runnable boostTask = () -> {
+        if (resumed && interactive) setPreference(modes.modeId(), modes.rate());
+    };
     private final BroadcastReceiver powerReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { refresh(); }
     };
@@ -77,8 +81,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         } else if (proximity.entered(event.getEventTime(), interactive)) {
             // Let the display switch before tip-down. A real touch takes
             // over the idle deadline and keeps unbuffered dispatch.
-            interactive = true;
-            refresh();
+            beginInteraction();
             main.postDelayed(idleTask, InhouseRefreshRatePolicy.Proximity.WARM_MS);
         }
     }
@@ -96,13 +99,18 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         if (action == MotionEvent.ACTION_DOWN) {
             main.removeCallbacks(idleTask);
             if (!interactive) {
-                interactive = true;
-                refresh();
+                beginInteraction();
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             main.removeCallbacks(idleTask);
             main.postDelayed(idleTask, SETTLE_MS);
         }
+    }
+
+    private void beginInteraction() {
+        interactive = true;
+        // Deliver the input first. The display listener has already chosen the mode.
+        main.post(boostTask);
     }
 
     void pause() {
@@ -111,6 +119,8 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         interactive = false;
         main.removeCallbacks(idleTask);
         main.removeCallbacks(refreshTask);
+        main.removeCallbacks(boostTask);
+        modes.clear();
         if (listening) {
             displays.unregisterDisplayListener(this);
             listening = false;
@@ -129,39 +139,30 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
 
     void refresh() {
         if (!resumed) return;
-        // Coalesce lifecycle/display callbacks; never run a per-frame polling
-        // loop, and never rewrite identical window or view preferences.
+        // Invalidate immediately on power/display changes. Coalesce repeated callbacks.
+        modes.clear();
+        main.removeCallbacks(boostTask);
         main.removeCallbacks(refreshTask);
         main.post(refreshTask);
     }
 
-    private void applyPreference() {
+    /** Query Android on resume or configuration change, outside hover and touch dispatch. */
+    private void readDisplay() {
         if (!resumed) return;
         Display display = content.getDisplay();
         PowerManager power = (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
-        if (!interactive || display == null || !content.isAttachedToWindow()
-                || (power != null && power.isPowerSaveMode())) {
-            setPreference(0, 0f);
-            return;
+        if (display != null && content.isAttachedToWindow()
+                && (power == null || !power.isPowerSaveMode())) {
+            displayId = display.getDisplayId();
+            Display.Mode current = display.getMode();
+            modes.begin(current.getPhysicalWidth(), current.getPhysicalHeight(), current.getModeId());
+            for (Display.Mode candidate : display.getSupportedModes()) {
+                modes.consider(candidate.getModeId(), candidate.getPhysicalWidth(),
+                        candidate.getPhysicalHeight(), candidate.getRefreshRate());
+            }
         }
-        displayId = display.getDisplayId();
-        Display.Mode current = display.getMode();
-        Display.Mode[] modes = display.getSupportedModes();
-        int[] ids = new int[modes.length];
-        int[] widths = new int[modes.length];
-        int[] heights = new int[modes.length];
-        float[] rates = new float[modes.length];
-        for (int i = 0; i < modes.length; i++) {
-            ids[i] = modes[i].getModeId();
-            widths[i] = modes[i].getPhysicalWidth();
-            heights[i] = modes[i].getPhysicalHeight();
-            rates[i] = modes[i].getRefreshRate();
-        }
-        int selected = InhouseRefreshRatePolicy.selectMode(current.getPhysicalWidth(),
-                current.getPhysicalHeight(), current.getModeId(), ids, widths, heights, rates);
-        // A panel exposing only modes above 120 Hz is left to Android rather
-        // than requesting a nonexistent mode or changing its resolution.
-        setPreference(selected < 0 ? 0 : ids[selected], selected < 0 ? 0f : rates[selected]);
+        if (interactive) boostTask.run();
+        else setPreference(0, 0f);
     }
 
     private void setPreference(int modeId, float rate) {
@@ -193,6 +194,8 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         proximity.exited();
         main.removeCallbacks(idleTask);
         main.removeCallbacks(refreshTask);
+        main.removeCallbacks(boostTask);
+        modes.clear();
         idleTask.run();
         requestedRate = Float.NaN;
     }

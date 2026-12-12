@@ -294,7 +294,7 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         finish(app, host, purpose, None, "a PDF background source is missing".into());
         return rebuild(app, host, missing);
     }
-    snapshot::encode_into(doc, &mut plan);
+    s.write_snapshot(&mut plan);
     let st = &mut app.st.export_pdf;
     st.next = job_id;
     st.job = Some(Job { id: job_id, purpose, vv, tpl_wait: Vec::new(), paper_wait: Vec::new(), build: plan.buf });
