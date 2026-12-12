@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.38
+## Measurements through 6.2.39
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -26,5 +26,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Dense document, native release build, Xeon Platinum 8573C | 21,000-stroke snapshot encode 58.39 → 47.91 ms, single page 68.00 → 24.17 ms, snapshot decode and index 27.92 → 29.23 ms. 20,000-operation batch encode and decode 49.53 → 34.02 ms | Nine alternating runs per revision of `cargo test --manifest-path rust/Cargo.toml --release -p ihn-core perf_probe -- --ignored --nocapture`, 6.2.35 → 6.2.36, medians. |
 | Dense page with 2,400 strokes, headless Chromium 156 at 4× CPU slowdown | Repaint CPU 3,114 → 64 ms. Pinch worst frame 7,166 → 5,266 ms. Pen worst frame 67 → 150 ms, scroll 333 → 183 ms, wheel zoom 17 → 83 ms. | One paired run of `tests/v6/perf/bench.mjs --app v6 --overlay build --only pen,scroll,zoom,pinch --throttle 4`, 6.2.36 → 6.2.37. The JPEG removal is tested independently. The 60 Hz simulation still stalls and frame extremes vary. |
 | Same dense interaction run at 1× pixel density, Chromium 156 at 4× CPU slowdown | At 300% zoom, A4 backing 4,367 × 6,177 → 2,382 × 3,369. Pinch worst frame 5,266 → 1,417 ms. Scroll 183 → 150 ms, wheel zoom 83 → 17 ms, pen 150 → 117 ms. | 6.2.37 → 6.2.38. One run per revision. The device-density tests cover both 1× and 2× displays. Peak frame time remains far above budget. |
+| Android PDF export bridge, Java 21 with a 16 MiB heap | 400 consecutive writes of 180,000 bytes, 72 MB total. No final publication on a write failure or an unconfirmed MediaStore update. A previous local copy survived cancellation. | `tests/test_android_pdf_export.py`, 6.2.39. Simulated storage plus SDK compilation. The Android writer ships with the next requested APK. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

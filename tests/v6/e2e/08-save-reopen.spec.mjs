@@ -222,6 +222,16 @@ test('export to the user: web download, Android bridge v2 and navigator.share', 
   expect(got.name).toBe('Android copy.pdf');
   expect(Math.max(...got.sizes)).toBeLessThanOrEqual(240000);
   expect(Buffer.compare(Buffer.from(got.data, 'base64'), mock.drive.content(id))).toBe(0);
+  // A native write failure must discard the unpublished download and never call finish.
+  await B.page.evaluate(() => {
+    window.InhouseNative.appendPdfExportChunk = () => { throw new Error('Storage full'); };
+    window.InhouseNative.cancelPdfExport = () => { window.__cancelled = true; };
+    window.InhouseNative.finishPdfExport = () => { window.__unexpectedFinish = true; };
+  });
+  await cmd(B.page, 'export.user.export', { name: 'Interrupted' });
+  await expect.poll(() => B.page.evaluate(() => window.__cancelled), { timeout: 60_000 }).toBe(true);
+  expect(await B.page.evaluate(() => !!window.__unexpectedFinish)).toBe(false);
+  expect((await cmd(B.page, 'export.user.state')).log).toContain('error:Android could not save the PDF');
   await B.context.close();
 
   // Android without the bridge: navigator.share with the PDF file.

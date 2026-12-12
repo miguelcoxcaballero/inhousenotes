@@ -1552,6 +1552,9 @@ class ApkBuilderApp(tk.Tk):
 
     def patch_oauth_persistence(self, project_dir: Path, package_id: str):
         self.patch_display_performance(project_dir, package_id)
+        java_root = project_dir / "android" / "app" / "src" / "main" / "java" / Path(*package_id.split("."))
+        pdf_source = (ROOT / "native" / "InhousePdfExport.java").read_text(encoding="utf-8")
+        (java_root / "InhousePdfExport.java").write_text(pdf_source.replace("__PACKAGE__", package_id), encoding="utf-8")
         main_src_root = project_dir / "android" / "app" / "src" / "main"
         java_file = main_src_root / "java" / Path(*package_id.split(".")) / "MainActivity.java"
         kotlin_file = main_src_root / "kotlin" / Path(*package_id.split(".")) / "MainActivity.kt"
@@ -1561,18 +1564,13 @@ class ApkBuilderApp(tk.Tk):
                 f"""package {package_id};
 
 import android.content.Intent;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.net.Uri;
-import android.util.Base64;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.provider.MediaStore;
 import android.provider.Settings;
 
 import androidx.browser.customtabs.CustomTabsIntent;
@@ -1582,7 +1580,6 @@ import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.OutputStream;
 import java.io.BufferedInputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -1592,6 +1589,8 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {{
     private InhouseDisplayPerformance displayPerformance;
+    private final InhousePdfExport pdfExport = new InhousePdfExport(this,
+        file -> FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file));
     @Override
     public void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
@@ -1665,8 +1664,6 @@ public class MainActivity extends BridgeActivity {{
     }}
 
     public class InhouseNativeBridge {{
-        private String pendingPdfName = "cuaderno.pdf";
-        private StringBuilder pendingPdfBase64 = new StringBuilder();
         private volatile boolean updateDownloadRunning = false;
 
         @JavascriptInterface
@@ -1811,82 +1808,39 @@ public class MainActivity extends BridgeActivity {{
         @JavascriptInterface
         public void savePdf(String fileName, String base64Pdf) {{
             try {{
-                savePdfBytes(fileName, Base64.decode(base64Pdf, Base64.DEFAULT));
-            }} catch (Exception e) {{
-                e.printStackTrace();
-                notifyPdfExportResult(false, fileName, e.getMessage());
+                pdfExport.begin(fileName);
+                pdfExport.append(base64Pdf);
+                finishPdfExport();
+            }} catch (Exception error) {{
+                pdfExport.cancel();
+                notifyPdfExportResult(false, fileName, error.getMessage());
             }}
         }}
 
         @JavascriptInterface
-        public void beginPdfExport(String fileName) {{
-            pendingPdfName = fileName;
-            pendingPdfBase64 = new StringBuilder();
+        public void beginPdfExport(String fileName) throws java.io.IOException {{
+            pdfExport.begin(fileName);
         }}
 
         @JavascriptInterface
-        public void appendPdfExportChunk(String chunk) {{
-            if (chunk != null) pendingPdfBase64.append(chunk);
+        public void appendPdfExportChunk(String chunk) throws java.io.IOException {{
+            pdfExport.append(chunk);
+        }}
+
+        @JavascriptInterface
+        public void cancelPdfExport() {{
+            pdfExport.cancel();
         }}
 
         @JavascriptInterface
         public void finishPdfExport() {{
+            String name = pdfExport.filename();
             try {{
-                byte[] bytes = Base64.decode(pendingPdfBase64.toString(), Base64.DEFAULT);
-                savePdfBytes(pendingPdfName, bytes);
-            }} catch (Exception e) {{
-                e.printStackTrace();
-                notifyPdfExportResult(false, pendingPdfName, e.getMessage());
-            }} finally {{
-                pendingPdfBase64 = new StringBuilder();
+                openPdfChooser(pdfExport.finish(), name);
+                notifyPdfExportResult(true, name, "PDF saved. Choose an app to open or share it");
+            }} catch (Exception error) {{
+                notifyPdfExportResult(false, name, error.getMessage());
             }}
-        }}
-
-        private void savePdfBytes(String fileName, byte[] bytes) throws Exception {{
-            String safeName = fileName == null || fileName.trim().isEmpty()
-                ? "cuaderno.pdf"
-                : fileName.replaceAll("[\\\\/:*?\\\"<>|]+", "_");
-            if (!safeName.toLowerCase().endsWith(".pdf")) safeName += ".pdf";
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
-                ContentResolver resolver = getContentResolver();
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-                values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                values.put(MediaStore.Downloads.IS_PENDING, 1);
-                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (uri == null) throw new Exception("Android could not create the download");
-                try {{
-                    try (OutputStream out = resolver.openOutputStream(uri)) {{
-                        if (out == null) throw new Exception("Android could not open the download");
-                        out.write(bytes);
-                    }}
-                    values.clear();
-                    values.put(MediaStore.Downloads.IS_PENDING, 0);
-                    resolver.update(uri, values, null, null);
-                }} catch (Exception error) {{
-                    resolver.delete(uri, null, null);
-                    throw error;
-                }}
-                openPdfChooser(uri, safeName);
-                notifyPdfExportResult(true, safeName, "PDF saved; choose an app to open or share it");
-                return;
-            }}
-
-            File dir = new File(getCacheDir(), "exports");
-            if (!dir.exists()) dir.mkdirs();
-            File file = new File(dir, safeName);
-            try (FileOutputStream out = new FileOutputStream(file)) {{
-                out.write(bytes);
-            }}
-            Uri uri = FileProvider.getUriForFile(
-                MainActivity.this,
-                getPackageName() + ".fileprovider",
-                file
-            );
-            openPdfChooser(uri, safeName);
-            notifyPdfExportResult(true, safeName, "PDF saved; choose an app to open or share it");
         }}
 
         private void openPdfChooser(Uri uri, String safeName) {{
@@ -1942,6 +1896,7 @@ public class MainActivity extends BridgeActivity {{
 
     @Override
     public void onDestroy() {{
+        pdfExport.dispose();
         if (displayPerformance != null) displayPerformance.dispose();
         super.onDestroy();
     }}
@@ -1970,13 +1925,8 @@ public class MainActivity extends BridgeActivity {{
                 f"""package {package_id}
 
 import android.content.Intent
-import android.content.ContentValues
-import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.net.Uri
-import android.util.Base64
-import android.provider.MediaStore
 import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -1985,10 +1935,12 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.getcapacitor.BridgeActivity
-import java.io.File
 
 class MainActivity : BridgeActivity() {{
     private var displayPerformance: InhouseDisplayPerformance? = null
+    private val pdfExport = InhousePdfExport(this) {{ file ->
+        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+    }}
     override fun onCreate(savedInstanceState: Bundle?) {{
         super.onCreate(savedInstanceState)
 
@@ -2056,8 +2008,6 @@ class MainActivity : BridgeActivity() {{
     }}
 
     inner class InhouseNativeBridge {{
-        private var pendingPdfName: String? = "cuaderno.pdf"
-        private var pendingPdfBase64 = StringBuilder()
 
         @JavascriptInterface
         fun getPdfExportApiVersion(): Int {{
@@ -2076,77 +2026,33 @@ class MainActivity : BridgeActivity() {{
         @JavascriptInterface
         fun savePdf(fileName: String?, base64Pdf: String?) {{
             try {{
-                savePdfBytes(fileName, Base64.decode(base64Pdf ?: "", Base64.DEFAULT))
-            }} catch (e: Exception) {{
-                e.printStackTrace()
-                notifyPdfExportResult(false, fileName, e.message)
+                pdfExport.begin(fileName)
+                pdfExport.append(base64Pdf)
+                finishPdfExport()
+            }} catch (error: Exception) {{
+                pdfExport.cancel()
+                notifyPdfExportResult(false, fileName, error.message)
             }}
         }}
 
         @JavascriptInterface
-        fun beginPdfExport(fileName: String?) {{
-            pendingPdfName = fileName
-            pendingPdfBase64 = StringBuilder()
-        }}
+        fun beginPdfExport(fileName: String?) = pdfExport.begin(fileName)
 
         @JavascriptInterface
-        fun appendPdfExportChunk(chunk: String?) {{
-            if (chunk != null) pendingPdfBase64.append(chunk)
-        }}
+        fun appendPdfExportChunk(chunk: String?) = pdfExport.append(chunk)
+
+        @JavascriptInterface
+        fun cancelPdfExport() = pdfExport.cancel()
 
         @JavascriptInterface
         fun finishPdfExport() {{
+            val name = pdfExport.filename() ?: "cuaderno.pdf"
             try {{
-                val bytes = Base64.decode(pendingPdfBase64.toString(), Base64.DEFAULT)
-                savePdfBytes(pendingPdfName, bytes)
-            }} catch (e: Exception) {{
-                e.printStackTrace()
-                notifyPdfExportResult(false, pendingPdfName, e.message)
-            }} finally {{
-                pendingPdfBase64 = StringBuilder()
+                openPdfChooser(pdfExport.finish(), name)
+                notifyPdfExportResult(true, name, "PDF saved. Choose an app to open or share it")
+            }} catch (error: Exception) {{
+                notifyPdfExportResult(false, name, error.message)
             }}
-        }}
-
-        private fun savePdfBytes(fileName: String?, bytes: ByteArray) {{
-            var safeName = (fileName ?: "cuaderno.pdf")
-                .ifBlank {{ "cuaderno.pdf" }}
-                .replace(Regex("[\\\\/:*?\\\"<>|]+"), "_")
-            if (!safeName.lowercase().endsWith(".pdf")) safeName += ".pdf"
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
-                val values = ContentValues().apply {{
-                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }}
-                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: error("Android could not create the download")
-                try {{
-                    contentResolver.openOutputStream(uri)?.use {{ it.write(bytes) }}
-                        ?: error("Android could not open the download")
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    contentResolver.update(uri, values, null, null)
-                }} catch (error: Exception) {{
-                    contentResolver.delete(uri, null, null)
-                    throw error
-                }}
-                openPdfChooser(uri, safeName)
-                notifyPdfExportResult(true, safeName, "PDF saved; choose an app to open or share it")
-                return
-            }}
-
-            val dir = File(cacheDir, "exports").apply {{ mkdirs() }}
-            val file = File(dir, safeName)
-            file.writeBytes(bytes)
-            val uri = FileProvider.getUriForFile(
-                this@MainActivity,
-                "$packageName.fileprovider",
-                file
-            )
-            openPdfChooser(uri, safeName)
-            notifyPdfExportResult(true, safeName, "PDF saved; choose an app to open or share it")
         }}
 
         private fun openPdfChooser(uri: Uri, safeName: String) {{
@@ -2199,6 +2105,7 @@ class MainActivity : BridgeActivity() {{
     }}
 
     override fun onDestroy() {{
+        pdfExport.dispose()
         displayPerformance?.dispose()
         super.onDestroy()
     }}

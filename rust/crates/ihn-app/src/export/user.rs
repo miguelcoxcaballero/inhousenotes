@@ -120,6 +120,11 @@ fn status(app: &mut App, host: &mut dyn Host, text: &str, error: bool) {
 
 fn fail(app: &mut App, host: &mut dyn Host, message: &str) {
     if let Some(run) = app.st.export_user.run.take() {
+        if matches!(run.stage, Stage::NativeRead(..) | Stage::NativeChunk(..) | Stage::NativeFinish(_) | Stage::NativeWait) {
+            // Release the unpublished download even if reading the next blob slice failed.
+            // Older bridges have no pending stream and ignore this optional call.
+            fx::native_call(host.out(), 0, "cancelPdfExport", &[]);
+        }
         host.out().obj_release(run.blob);
     }
     app.sched.clear(host.out(), T_NATIVE);
