@@ -80,6 +80,8 @@ pub struct State {
     built_job: (u32, u32),
     /// Original PDF retained across head checks and 412 retries. Each HTTP attempt owns its multipart body.
     pending_pdf: Option<u32>,
+    /// One inbound revision per engine. May wait for a recovery copy or pen-up.
+    download: Option<u32>,
     merge_job: (u32, u32),
     merge: Option<Merge>,
     deferred: Option<MergeStep>,
@@ -239,10 +241,28 @@ fn release_pdf(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// Take ownership before the HTTP completion can synchronously start a merge.
+pub(crate) fn downloaded(app: &mut App, host: &mut dyn Host, generation: u32, blob: u32) -> bool {
+    if gen(app) != generation || generation == 0 {
+        host.out().obj_release(blob);
+        return false;
+    }
+    release_download(app, host);
+    app.st.export_upload.download = Some(blob);
+    true
+}
+
+fn release_download(app: &mut App, host: &mut dyn Host) {
+    if let Some(id) = app.st.export_upload.download.take() {
+        host.out().obj_release(id);
+    }
+}
+
 /// A new engine can reuse the same desk job number. Retire the old worker job before switching documents.
 pub fn stop(app: &mut App, host: &mut dyn Host) {
     pdf::reconcile_desk(app, host, None);
     release_pdf(app, host);
+    release_download(app, host);
     cancel_merge(app, host);
 }
 
@@ -288,6 +308,7 @@ pub fn desk(app: &mut App, host: &mut dyn Host) {
         app.st.export_upload.merge_job = (g, job);
         let head = collab::with_sync(app, |s| s.core.export.merge.as_ref().map(|m| m.1.clone())).flatten().unwrap_or_default();
         if app.st.export_upload.preserved.contains(&head) {
+            release_download(app, host);
             collab::with_sync(app, |s| s.core.export.merged = Some((job, Some(VersionVector::default()))));
             collab::kick(app, host);
         } else {
@@ -332,11 +353,10 @@ pub fn pushed_name(app: &mut App, host: &mut dyn Host, name: String, actor: ihn_
 }
 
 fn start_merge(app: &mut App, host: &mut dyn Host, gen: u32, job: u32) {
-    // The engine needs only the head and job to acknowledge this revision.
-    // Move the payload once instead of retaining a second PDF through the merge.
-    let Some(bytes) = collab::with_sync(app, |s| s.core.export.merge.as_mut().map(|m| std::mem::take(&mut m.3))).flatten() else { return };
-    let blob = sfx::new_obj(app);
-    sfx::blob_new(host.out(), blob, "application/pdf", &bytes);
+    let Some(blob) = app.st.export_upload.download.take() else {
+        collab::with_sync(app, |s| s.core.export.merged = Some((job, None)));
+        return collab::kick(app, host);
+    };
     let req = app.req(Mod::ExportUpload);
     pdfjs::open(host.out(), req, blob);
     app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, copy_req: 0 });
@@ -515,7 +535,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 app.st.export_upload.retry_at = 0.0;
                 maybe_create(app, host);
             }
-            session::sig::CLOSED => cancel_merge(app, host),
+            session::sig::CLOSED => {
+                release_download(app, host);
+                cancel_merge(app, host);
+            }
             _ => {}
         },
         Event::Life(l) if l.code == crate::abi::life::ONLINE => {
@@ -536,5 +559,26 @@ pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) ->
             Some(format!("{{\"creating\":{},\"deferred\":{},\"log\":[{}]}}", st.create.is_some(), st.deferred.is_some(), log.join(",")))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_during_contact_releases_pending_revision_and_rejects_late_downloads() {
+        let mut app = App::new(Default::default());
+        let mut host = crate::host::FakeHost::default();
+        app.st.export_upload.download = Some(42);
+        app.st.export_upload.deferred = Some(MergeStep::Start);
+        assert!(app.sched.defer(W_MERGE, 180.0, true));
+        stop(&mut app, &mut host);
+        assert!(app.st.export_upload.deferred.is_none());
+        assert!(app.st.export_upload.download.is_none());
+        assert!(app.sched.defer(W_MERGE, 180.0, true), "next document can schedule its own merge");
+        assert!(!downloaded(&mut app, &mut host, 7, 43));
+        stop(&mut app, &mut host);
+        assert_eq!(host.take(), "obj_release 42\nobj_release 43\n");
     }
 }

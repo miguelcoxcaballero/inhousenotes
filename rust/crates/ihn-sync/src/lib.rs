@@ -76,8 +76,12 @@ pub enum HttpReq {
     /// capabilities(canEdit),permissionIds`, `Cache-Control: no-cache` (§8.6 poll, §14.2 CheckHead). The answer's
     /// `etag` is the v2 file etag.
     Meta { file: String },
-    /// `GET files/{file}?alt=media`.
+    /// `GET files/{file}?alt=media` for journal records, decoded by the engine.
     Media { file: String },
+    /// A PDF revision is consumed by the export desk, never parsed by sync.
+    /// The browser holds the Blob until the desk takes it and returns an
+    /// empty body. In-memory hosts may return the PDF bytes instead.
+    Pdf { file: String },
     /// Multipart create with a reserved id in the sync folder (§8.3), `application/octet-stream`.
     Create { file: String, name: String, app: Vec<(String, String)>, bytes: Vec<u8>, keepalive: bool },
     /// Media `PATCH` of a relay file (single writer, no `If-Match`).

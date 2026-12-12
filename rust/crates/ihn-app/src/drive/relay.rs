@@ -23,6 +23,7 @@ pub const SYNC_FOLDER_NAME: &str = "Inhouse Notes sync";
 #[derive(Clone, PartialEq, Debug)]
 enum Step {
     Plain,
+    Pdf,
     Meta,
     PeerHint,
     Ids,
@@ -104,12 +105,17 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
     }
     let folder = &folder[..];
     let mut step = Step::Plain;
+    let pdf = matches!(req, HttpReq::Pdf { .. });
     let r = match req {
         HttpReq::Meta { file } => {
             step = Step::Meta;
             Req { url: format!("{API}/{}?fields={}", fx::url_encode(&file), fx::url_encode(META_FIELDS)), headers: "Cache-Control: no-cache\n".into(), accept: ACCEPT, timeout_ms: 30000.0, ..Req::default() }
         }
-        HttpReq::Media { file } => Req { url: format!("{API}/{}?alt=media", fx::url_encode(&file)), accept: ACCEPT, timeout_ms: 30000.0, ..Req::default() },
+        HttpReq::Pdf { file } | HttpReq::Media { file } => {
+            if pdf { step = Step::Pdf; }
+            // Preserve the single 30 s deadline for the entire revision, including token acquisition.
+            Req { url: format!("{API}/{}?alt=media", fx::url_encode(&file)), accept: ACCEPT, timeout_ms: 30000.0, body_idle_ms: 30000.0, blob: pdf, ..Req::default() }
+        }
         HttpReq::Create { file, name, app: props, bytes, keepalive } => {
             let parents = if folder.is_empty() { String::new() } else { format!(",\"parents\":[{}]", json_str(folder)) };
             let meta = format!("{{\"id\":{},\"name\":{},\"mimeType\":\"application/octet-stream\"{parents},\"appProperties\":{}}}", json_str(&file), json_str(&name), json_map(&json_pairs(&props)));
@@ -227,8 +233,19 @@ fn folder_known(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, folder: S
 
 fn done(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
     let st = &mut app.st.drive_relay;
-    let Some(at) = st.pending.iter().position(|p| p.req == io.req) else { return };
+    let Some(at) = st.pending.iter().position(|p| p.req == io.req) else {
+        if io.obj != 0 { host.out().obj_release(io.obj); }
+        return;
+    };
     let p = st.pending.swap_remove(at);
+    if matches!(p.step, Step::Pdf) && io.status == 200 {
+        // Only document revisions take this path. Journal file responses
+        // still reach sync as bytes, even if a remote supplies the same ID.
+        let ok = io.obj != 0 && crate::export::upload::downloaded(app, host, p.gen, io.obj);
+        return collab::http_answer(app, host, p.gen, SyncIo::Http {
+            id: p.id, status: if ok { 200 } else { 0 }, etag: String::new(), body: Vec::new(),
+        });
+    }
     if io.obj != 0 {
         host.out().obj_release(io.obj);
     }

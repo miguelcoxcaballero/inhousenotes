@@ -57,6 +57,13 @@ export default function install(host) {
       inBody = true;
       let head = '';
       response.headers.forEach((value, name) => { head += `${name}: ${value}\n`; });
+      // When the total deadline wins, the browser can stream the file into
+      // its Blob store. Keep the reader for a shorter inactivity timeout.
+      if ((flags & 2) && !(flags & 16) && (!idle || (deadline > 0 && deadline <= idle))) {
+        const blob = await response.blob();
+        host.io(req, response.status, host.hold(blob), pack(head, blob.size));
+        return;
+      }
       const chunks = [];
       if (flags & 16) void response.body?.cancel().catch(() => {});
       else if (response.body) {

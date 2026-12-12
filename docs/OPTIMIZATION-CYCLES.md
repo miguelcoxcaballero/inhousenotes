@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.93
+## Measurements through 6.2.94
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -121,5 +121,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Native high-refresh policy on fixed-rate and power-limited screens | Removed the 60 Hz window request and idle reset while retaining unbuffered stylus input. On a 60 Hz panel the new no-boost test failed before the change. 9 native tests passed including Android SDK compilation | Java policy and generated hosts, 6.2.92 source only. No APK or on-device energy measurement. |
 | Drive revision delivered under the pen after an HTTP 412 | 6.2.92 processed the replacement PDF during contact. 6.2.93 held the work through lift, saved the foreign document intact and reopened the edited PDF on a fresh browser. An editable revision paused even after decompression. A deliberately truncated snapshot showed an error and left Drive unchanged until the intact retry succeeded | Three Chromium tests with simulated Drive in 08-save-reopen. A queued step belongs to one document session. This delays PDF work, not the network transfer or the journal. |
 | Import and merge of one 9,600-stroke snapshot into an empty replica | Native median 17.40 → 11.19 ms after removing a second full decode. 2,400 strokes 3.70 → 2.34 ms. Re-encoded bytes identical after every merge | 11 alternating pairs in cargo run --release --manifest-path rust/Cargo.toml -p ihn-core --example pdf-checkpoint. Excludes HTTP, PDF.js and the final correctness comparison. |
+| Receiving a 12 MiB Drive conflict during active pen contact | Median synchronous handoff 103.0 → 1.5 ms (88.7–163.3 → 1.3–2.6 ms). Message 12,583,402 → 158 bytes. No JS read of the revision before lift, file released after recovery, both strokes restored on a fresh client | 6.2.93 → 6.2.94, three runs each, Chromium at 4× CPU slowdown with simulated Drive. IHN_REVISION_RECEIPT=1 in 08-save-reopen. Excludes HTTP, later PDF.js work and display latency. The old build failed the new file-handle assertion. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

@@ -536,14 +536,16 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
     await seedSession(context, mock);
     addScene(mock, 'inline-images');
     const id = sceneId('inline-images');
-    await openDoc(page, id);
     const editable = stage !== 'PDF', corrupt = stage === 'truncated snapshot';
+    const profile = !editable && process.env.IHN_REVISION_RECEIPT;
+    const plain = profile ? await (await import('../perf/pdf-receipt.mjs')).profileRevisionReceipt(page, blankPdf()) : blankPdf();
+    await openDoc(page, id);
     if (editable) {
       await stroke(page, line(120, 450));
       await expect(page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 20_000 });
     }
     const original = (await session(page)).live;
-    const foreign = editable ? mock.drive.content(id) : blankPdf();
+    const foreign = editable ? mock.drive.content(id) : plain;
     mock.inject({
       method: 'PATCH', path: `/upload/drive/v3/files/${id}`, query: /uploadType=multipart/, times: 1,
       respond: () => {
@@ -570,6 +572,14 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
         };
       }, { expected: [...snapshot], corrupt });
     } else {
+      await page.evaluate(size => {
+        window.revisionReads = 0;
+        const read = Blob.prototype.arrayBuffer;
+        Blob.prototype.arrayBuffer = function () {
+          if (this.size === size) window.revisionReads++;
+          return read.call(this);
+        };
+      }, foreign.length);
       mock.inject({
         method: 'GET', path: `/drive/v3/files/${id}`, query: /alt=media/, times: 1,
         respond: async request => {
@@ -593,7 +603,16 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
       await expect.poll(async () => (await cmd(page, 'export.upload.state')).deferred).toBe(true);
       await pen('mouseMoved', 175);
       expect((await cmd(page, 'editor.pen.state')).active).toBe(true);
-      if (!editable) expect((await cmd(page, 'export.upload.state')).log).not.toContain('merge:Plain');
+      if (!editable) {
+        expect((await cmd(page, 'export.upload.state')).log).not.toContain('merge:Plain');
+        if (profile) {
+          const receipt = await page.evaluate(() => window.revisionReceipt);
+          console.log('Revision receipt', receipt);
+          expect(receipt.blob).toBe(foreign.length);
+          expect(receipt.message).toBeLessThan(4096);
+        }
+        expect(await page.evaluate(() => window.revisionReads)).toBe(0);
+      }
       await expect(page.locator('#save-indicator')).not.toHaveClass(/\bsaved\b/);
     } finally {
       resume.resolve();
@@ -611,7 +630,9 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
     await expect(page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 30_000 });
     expect((await cmd(page, 'export.upload.state')).log).toContain(editable ? 'merge:V6' : 'merge:Plain');
     const copies = [...mock.drive.files.values()].filter(f => f.name.endsWith('(recovered Drive version).pdf'));
-    expect(copies.map(f => f.revisions.at(-1).data)).toEqual(editable ? [] : [foreign]);
+    expect(copies).toHaveLength(editable ? 0 : 1);
+    if (!editable) expect(Buffer.compare(copies[0].revisions.at(-1).data, foreign)).toBe(0);
+    if (profile) expect(await page.evaluate(() => window.revisionReleased())).toBe(true);
     await expectPdfRestoresSession(browser, mock, page, id);
   });
 }

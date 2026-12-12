@@ -170,7 +170,11 @@ fn fail(app: &mut App, host: &mut dyn Host, key: u32, status: i32, message: &str
 
 fn completed(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
     let key = io.req;
-    let Some(p) = app.st.drive_client.pending.iter().find(|p| p.key == key) else { return };
+    let Some(p) = app.st.drive_client.pending.iter().find(|p| p.key == key) else {
+        // Abort may race the final body read. The caller is gone.
+        if io.obj != 0 { host.out().obj_release(io.obj); }
+        return;
+    };
     if !p.fetching {
         // The token arrived (or did not).
         return match io.status {
@@ -379,6 +383,15 @@ mod flow_tests {
         app.event(&mut host, crate::abi::kind::IO, &w.buf);
         let got = results(&mut app);
         assert_eq!((got[0].0, got[0].1), (200, 55));
+        // A completed Blob racing an abort has no owner left.
+        let id = request(&mut app, &mut host, Mod::Shell, Req { blob: true, ..Req::get("https://www.googleapis.com/drive/v3/files/f?alt=media") });
+        let late = req_of(&out(&mut host), "fetch");
+        abort(&mut app, &mut host, id);
+        out(&mut host);
+        w.buf[..4].copy_from_slice(&late.to_le_bytes());
+        app.event(&mut host, crate::abi::kind::IO, &w.buf);
+        assert_eq!(out(&mut host), "obj_release 55\n");
+        assert!(results(&mut app).is_empty());
         // Abort: the fetch is cancelled and the caller hears nothing more.
         let id = request(&mut app, &mut host, Mod::Shell, Req::get("https://www.googleapis.com/drive/v3/files"));
         let key = req_of(&out(&mut host), "fetch");

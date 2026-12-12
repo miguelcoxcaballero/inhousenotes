@@ -289,7 +289,7 @@ pub const PROP_KEYS: usize = 30;
 pub fn kind(req: &HttpReq) -> &'static str {
     match req {
         HttpReq::Meta { .. } => "meta",
-        HttpReq::Media { .. } => "media",
+        HttpReq::Media { .. } | HttpReq::Pdf { .. } => "media",
         HttpReq::Create { .. } => "create",
         HttpReq::Update { .. } => "update",
         HttpReq::Props { .. } => "props",
@@ -302,7 +302,7 @@ pub fn kind(req: &HttpReq) -> &'static str {
 
 fn file_of(req: &HttpReq) -> &str {
     match req {
-        HttpReq::Meta { file } | HttpReq::Media { file } | HttpReq::Create { file, .. } | HttpReq::Update { file, .. } | HttpReq::Props { file, .. } | HttpReq::Put { file, .. } | HttpReq::Delete { file } => file,
+        HttpReq::Meta { file } | HttpReq::Media { file } | HttpReq::Pdf { file } | HttpReq::Create { file, .. } | HttpReq::Update { file, .. } | HttpReq::Props { file, .. } | HttpReq::Put { file, .. } | HttpReq::Delete { file } => file,
         _ => "",
     }
 }
@@ -404,7 +404,7 @@ impl Drive {
                         };
                         (200, f.etag_id(), meta.encode())
                     }
-                    HttpReq::Media { .. } => (200, f.etag_id(), f.bytes.clone()),
+                    HttpReq::Media { .. } | HttpReq::Pdf { .. } => (200, f.etag_id(), f.bytes.clone()),
                     _ if !can_edit => err(403, "insufficientFilePermissions"),
                     HttpReq::Update { bytes, .. } => {
                         f.bytes = bytes.clone();
@@ -701,7 +701,7 @@ impl Sim {
     fn latency(&mut self, req: &HttpReq) -> f64 {
         let (lo, hi) = match req {
             HttpReq::Meta { .. } => (100.0, 300.0),
-            HttpReq::Media { .. } => (150.0, 400.0),
+            HttpReq::Media { .. } | HttpReq::Pdf { .. } => (150.0, 400.0),
             _ => (300.0, 700.0),
         };
         self.rng.range(lo, hi) * self.latency_scale / 2.0

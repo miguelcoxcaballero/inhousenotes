@@ -27,3 +27,49 @@ for (const missing of [false, true]) {
     if (!missing) assert.deepEqual(Buffer.from(await requests[0].arrayBuffer()), Buffer.from('head\x00\xff\r\ntail', 'latin1'));
   });
 }
+
+for (const streamed of [true, false]) {
+  test(streamed ? 'a Drive revision uses the browser Blob directly' : 'a shorter body timeout retains per-chunk progress', async t => {
+    const data = Uint8Array.of(0x25, 0x50, 0x44, 0x46, 0x00, 0xff);
+    const response = new Response(data, { headers: { 'Content-Type': 'application/pdf' } });
+    t.mock.method(globalThis, 'fetch', async () => response);
+    const read = t.mock.method(response.body, 'getReader');
+    const blob = t.mock.method(response, 'blob');
+    let held;
+    const result = await new Promise(resolve => {
+      const fx = installFetch({
+        hold(file) { held = file; return 42; },
+        io: (id, status, obj, payload) => resolve({ id, status, obj, payload })
+      });
+      fx[0x330](reader(1, 'GET', 'https://example.invalid/', '', 2, 30000, streamed ? 30000 : 15000, 0));
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.obj, 42);
+    assert.equal(blob.mock.callCount(), Number(streamed));
+    if (streamed) assert.equal(held, await blob.mock.calls[0].result);
+    else assert.equal(read.mock.callCount(), 1);
+    assert.equal(held.type, 'application/pdf');
+    assert.deepEqual(new Uint8Array(await held.arrayBuffer()), data);
+    const view = new DataView(result.payload.buffer);
+    assert.equal(view.getFloat64(4 + view.getUint32(0, true), true), data.length);
+  });
+}
+
+for (const abort of [true, false]) {
+  test(abort ? 'cancel a pending Drive Blob' : 'a pending Drive Blob respects the request deadline', async t => {
+    const started = Promise.withResolvers();
+    t.mock.method(globalThis, 'fetch', async (_, { signal }) => ({
+      status: 200, headers: new Headers(),
+      blob() {
+        started.resolve();
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+      }
+    }));
+    const done = Promise.withResolvers();
+    const fx = installFetch({ io: (id, status, obj) => done.resolve({ id, status, obj }) });
+    fx[0x330](reader(17, 'GET', 'https://example.invalid/', '', 2, abort ? 30000 : 20, 30000, 0));
+    await started.promise;
+    if (abort) fx[0x331](reader(17));
+    assert.deepEqual(await done.promise, { id: 17, status: abort ? -3 : -5, obj: 0 });
+  });
+}

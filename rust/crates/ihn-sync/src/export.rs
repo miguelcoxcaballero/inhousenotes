@@ -216,7 +216,7 @@ impl Export {
     }
 
     fn fetch(&mut self, cx: &mut Core, head: String, modified: u64) {
-        let req = cx.http(HttpReq::Media { file: cx.doc_id.clone() });
+        let req = cx.http(HttpReq::Pdf { file: cx.doc_id.clone() });
         self.st = St::Fetch { req, head, modified };
         cx.status.export = ExportPhase::Merging;
     }
