@@ -209,6 +209,10 @@ pub mod listen {
     pub const ONCE: u8 = 4;
     /// `{passive:false}` given explicitly (wheel/touch listeners that call `preventDefault`).
     pub const ACTIVE: u8 = 8;
+    /// The drawing listener is idle. Only a chorded side-button move can begin drawing.
+    pub const BARREL_START: u8 = 16;
+    /// Pan and pinch read the latest non-pen location only.
+    pub const VIEWPORT_MOVE: u8 = 32;
 }
 
 /// [`Config::flags`] (`ihn_init`).

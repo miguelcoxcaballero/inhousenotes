@@ -901,7 +901,7 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     }
     let out = host.out();
     for (event, id) in [("pointerdown", L_DOWN), ("pointermove", L_MOVE), ("pointerup", L_UP), ("pointercancel", L_CANCEL), ("pointerleave", L_LEAVE)] {
-        out.listen(Ui::CANVAS_VIEWPORT, event, id, 0);
+        out.listen(Ui::CANVAS_VIEWPORT, event, id, if id == L_MOVE { listen::VIEWPORT_MOVE } else { 0 });
     }
     out.listen(Ui::CANVAS_VIEWPORT, "wheel", L_WHEEL, listen::ACTIVE);
     // v5: app-v5.js:1842 — the indicator is the container's last child.

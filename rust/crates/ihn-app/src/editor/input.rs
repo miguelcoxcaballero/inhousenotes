@@ -11,7 +11,7 @@
 //! needs them; `editor::toolbar` owns the toolbar's drag and the eraser menu (called where 5.18.0 opens/closes it).
 
 use super::{eraser, pages, pen, toolbar, view, viewport};
-use crate::abi::{ety, ev, life, ptr, ret, PointerBatch, Sample};
+use crate::abi::{ety, ev, life, listen, ptr, ret, PointerBatch, Sample};
 use crate::{tag, App, Event, Host, LsOp, Mod, Node, Prop, Rect, Ui};
 use ihn_core::id::Id;
 use ihn_core::jsmath;
@@ -327,6 +327,9 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     let Some((w, ht)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return 0 };
     let rect = host.rect(canvas);
     let c = Contact { pointer_id: p.pointer_id, ptype: p.ptype, tool, page, canvas, rect, sx: w / rect.w.max(1.0), sy: ht / rect.h.max(1.0), last_t: p.raw.t };
+    // During a contact even a move with no buttons matters: it recovers a
+    // missing pen-up. Between contacts only the barrel shortcut can start here.
+    host.out().listen(Ui::CANVAS_CONTAINER, "pointermove", L_MOVE, 0);
     // Raw input is useful only during ink contact. Keeping this listener
     // registered while panning or hovering asks Chromium for every sample.
     if p.ptype == ptr::PEN && matches!(tool, Tool::Pen | Tool::Highlighter) {
@@ -400,6 +403,7 @@ fn finish(app: &mut App, host: &mut dyn Host, pointer_id: i32) {
     if c.ptype == ptr::PEN && matches!(c.tool, Tool::Pen | Tool::Highlighter) {
         host.out().unlisten(L_RAW);
     }
+    host.out().listen(Ui::CANVAS_CONTAINER, "pointermove", L_MOVE, listen::BARREL_START);
     host.out().pointer_capture(c.canvas, pointer_id, false);
     // The handler still sees the contact through its own state; `contact()` is already `None`.
     if let Some(h) = handler(c.tool) {
@@ -490,7 +494,8 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     }
     let out = host.out();
     out.listen(Ui::CANVAS_CONTAINER, "pointerdown", L_DOWN, 0);
-    for (e, id) in [("pointermove", L_MOVE), ("pointerup", L_UP), ("pointercancel", L_CANCEL), ("lostpointercapture", L_LOST)] {
+    out.listen(Ui::CANVAS_CONTAINER, "pointermove", L_MOVE, listen::BARREL_START);
+    for (e, id) in [("pointerup", L_UP), ("pointercancel", L_CANCEL), ("lostpointercapture", L_LOST)] {
         out.listen(Ui::CANVAS_CONTAINER, e, id, 0);
     }
     // v5: app-v5.js:1943 — a release that did not pass through the canvas.

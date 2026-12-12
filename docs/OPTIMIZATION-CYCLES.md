@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.75
+## Measurements through 6.2.76
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -81,5 +81,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Contact under the same load | CPU per step 16.19 → 15.31 ms, median worst timer between strokes 40.3 → 29.6 ms. Intervals above 25 ms remained 6/550 → 6/557. Worst interval 66.6 → 116.6 ms. Median worst press round trip 26.22 → 31.69 ms. | The checkpoint improvement did not resolve every input stall. Rust tests verify interruption, exit, incremental bytes across the 16,383-item boundary, peer edits, erasure, PDF snapshot and local reopening. |
 | Interrupting an already running automatic PDF plan, 6.2.74 → 6.2.75 | With the old message-only cancellation the synchronous worker returned a median 110.1 ms after a new press (91.8–172.1). The new handler called Worker.terminate() after a median 1.2 ms (1.1–18.7). Median pointer handler duration 1.2 → 1.3 ms. | Five alternating production pairs of `tests/v6/perf/interrupt-pdf.mjs`, dense-page, desktop Chromium, no CPU throttle, simulated Drive, overlapping browser tests. The probe observes the API call, not the exact time the OS stops work or screen latency. The next export restarts the worker and may encode the template again. |
 | Durability across worker interruption | A blocked worker stayed active after pen input before the fix. Afterward the next automatic PDF included both strokes and a fresh client reopened the exact snapshot. | 08 browser regression using a blocked first assembly and real replacement. The Rust test checks manual downloads, first uploads, current jobs, a concurrent source rebuild and lazy restart. |
+| Pen hover dispatch, 6.2.75 → 6.2.76 | Median 32.0 → 15.3 ms per 1,200 synthetic events. New browser regression found 240 coalesced histories for 120 idle moves before the change, zero after it. | BENCH_HOVER=1 BENCH_INK_TIMING=1 ink-frames.mjs, three pairs, five timed bursts per browser, 4× Chromium CPU slowdown. Active pen strokes keep all coalesced samples. |
+| First visible pixels in the same runs | First point median 44.5 → 38.5 ms, P95 78 → 107 ms. Line median 17.5 → 23 ms, P95 164 → 106 ms, worst 220 → 172 ms. All 36 lines per build visible before lift, no missing ink after appearance across 381 and 384 frames. | CDP PNG sampling includes input dispatch and compositing. Variable tails and mixed medians preclude a general latency claim. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

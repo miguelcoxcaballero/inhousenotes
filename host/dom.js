@@ -3,6 +3,7 @@
 
 const DOM = 1 << 8;
 const KIND_DOM = 1, KIND_POINTER = 2;
+const BARREL_START = 16, VIEWPORT_MOVE = 32; // abi::listen
 const POINTER_TYPE = { mouse: 1, pen: 2, touch: 3 };
 export default function install(host) {
   // Handles are chosen by Rust: 1..4 fixed, 16.. the ids of index.html, 1024.. dynamic.
@@ -108,9 +109,9 @@ export default function install(host) {
     return w;
   }
 
-  function dispatch(id, h, kind, event, code) {
+  function dispatch(id, h, kind, event, code, latestOnly = false) {
     let coalesced;
-    if (kind === 2 || (kind === 9 && event.pointerType === 'pen' && event.buttons & 1)) {
+    if (!latestOnly && (kind === 2 || (kind === 9 && event.pointerType === 'pen' && event.buttons & 1))) {
       try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* synthetic input */ }
       if (coalesced?.length === 1 && sameSample(coalesced[0], event)) coalesced = null;
     }
@@ -136,21 +137,34 @@ export default function install(host) {
   function listen(h, type, id, bits, code) {
     const node = nodes[h];
     if (!node) return;
+    let byType = listeners.get(id);
+    if (!byType) listeners.set(id, byType = new Map());
+    const old = byType.get(type);
+    // A stroke toggles only the idle filter. Preserve registration order
+    // and avoid allocating two new handlers for every letter.
+    if (old?.node === node && old.h === h && old.code === code && (old.bits ^ bits) === BARREL_START) {
+      old.bits = bits;
+      return;
+    }
     const kind = code > 128 ? code - 128 : 0;
+    const viewport = !!(bits & VIEWPORT_MOVE);
     const options = { capture: !!(bits & 1), once: !!(bits & 4) };
     if (bits & 2) options.passive = true;
     else if (bits & 8) options.passive = false;
+    const registration = { node, h, code, bits, capture: options.capture, fn: null };
     const fn = event => {
       if (options.once) listeners.get(id)?.delete(type);
-      const result = dispatch(id, h, kind, event, code);
+      // abi::listen. Filter before asking the browser for coalesced events
+      // or crossing into wasm. The active drawing listener has neither flag.
+      if ((registration.bits & BARREL_START) && (event.pointerType !== 'pen' || !(event.buttons & 2))) return;
+      if (viewport && event.pointerType === 'pen') return;
+      const result = dispatch(id, h, kind, event, code, viewport);
       if (!result) return;
       if (result & 1) event.preventDefault();
       if (result & 2) event.stopPropagation();
       if (result & 4) event.stopImmediatePropagation();
       if (result & 8 && event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     };
-    let byType = listeners.get(id);
-    if (!byType) listeners.set(id, byType = new Map());
     if (type === 'ready') {
       // An Animation's `ready` promise (there is no event): one dispatch when it resolves, unless unlistened before.
       const entry = { node, fn: null, capture: false };
@@ -162,9 +176,9 @@ export default function install(host) {
       }, () => {});
       return;
     }
-    const old = byType.get(type);
     if (old) old.node.removeEventListener(type, old.fn, { capture: old.capture });
-    byType.set(type, { node, fn, capture: options.capture });
+    registration.fn = fn;
+    byType.set(type, registration);
     node.addEventListener(type, fn, options);
   }
   function unlisten(id) {

@@ -351,3 +351,46 @@ test('each matching raw and move sample enters the editor once without dropping 
   expect(await inkHeight(page, 375, 405, 435)).toBeGreaterThan(0);
   expect(problems).toEqual([]);
 });
+
+test('hover and pan skip ink sampling but the first hover recovers a missing pen release', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const initial = (await session(page)).live;
+  const counts = await canvas.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    let reads = 0;
+    const event = (type, x, buttons, pointerType = 'pen') => {
+      const e = new PointerEvent(type, { pointerType, pointerId: 7, isPrimary: true,
+        bubbles: true, cancelable: true, buttons, pressure: buttons & 1 ? 0.6 : 0,
+        clientX: rect.x + x * rect.width / 794, clientY: rect.y + 340 * rect.height / 1123 });
+      Object.defineProperty(e, 'getCoalescedEvents', { value: () => { reads++; return []; } });
+      el.dispatchEvent(e);
+    };
+    const hover = () => {
+      reads = 0;
+      for (let i = 0; i < 120; i++) event('pointermove', 100 + i, 0);
+      return reads;
+    };
+    const idle = hover();
+    reads = 0;
+    event('pointerdown', 180, 1, 'touch');
+    event('pointermove', 183, 1, 'touch');
+    event('pointerup', 183, 0, 'touch');
+    const pan = reads;
+    event('pointerdown', 140, 1);
+    event('pointermove', 220, 1);
+    // An in-air move without an up must still reach the active contact once.
+    event('pointermove', 260, 0);
+    return { idle, pan, after: hover() };
+  });
+  expect(counts).toEqual({ idle: 0, pan: 0, after: 0 });
+  await expect.poll(async () => (await session(page)).live).toBe(initial + 1);
+  expect(await inkHeight(page, 180, 335, 345)).toBeGreaterThan(0);
+  expect(problems).toEqual([]);
+});

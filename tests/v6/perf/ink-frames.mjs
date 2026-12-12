@@ -31,6 +31,35 @@ try {
   const rect = await canvas.boundingBox();
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.argv[3] || 4) });
+  // Optional synthetic dispatch probe. No OS, rendering or sampling time.
+  // Run before installing any measurement listeners.
+  const hover = process.env.BENCH_HOVER ? await canvas.evaluate(el => {
+    const events = Array.from({ length: 1200 }, (_, i) => new PointerEvent('pointermove', {
+      pointerType: 'pen', pointerId: 7, isPrimary: true, bubbles: true,
+      buttons: 0, pressure: 0, clientX: 420 + i % 100, clientY: 210
+    }));
+    const dispatch = () => {
+      const t = performance.now();
+      for (const event of events) el.dispatchEvent(event);
+      return performance.now() - t;
+    };
+    dispatch();
+    return Array.from({ length: 5 }, dispatch);
+  }) : undefined;
+  // Measure from capture to the next animation frame. A raw update may
+  // have reached the drawing tool before the corresponding pointermove.
+  if (process.env.BENCH_INK_TIMING) await page.evaluate(() => {
+    const now = () => performance.timeOrigin + performance.now();
+    const events = self.penTiming = [];
+    for (const type of ['pointerdown', 'pointermove']) {
+      window.addEventListener(type, e => {
+        if (e.pointerType !== 'pen') return;
+        const row = { type, start: now() };
+        events.push(row);
+        requestAnimationFrame(() => { row.frame = now(); });
+      }, true);
+    }
+  });
   const frames = [];
   cdp.on('Page.screencastFrame', e => {
     frames.push({ t: e.metadata.timestamp * 1000, data: e.data });
@@ -57,6 +86,7 @@ try {
     strokes.push({ x, y, down, move, up, end: Date.now() });
   }
   await cdp.send('Page.stopScreencast');
+  const samples = await page.evaluate(() => self.penTiming);
   // PNG frames can finish encoding out of order.
   frames.sort((a, b) => a.t - b.t);
   // Decode after the last contact, outside the measured page.
@@ -98,8 +128,22 @@ try {
     reference.close();
     return results;
   }, { strokes, frames });
-  console.log(JSON.stringify({ frames: frames.length, results }));
-  if (results.some(r => r.first === null || r.line === null || r.dropped)) process.exitCode = 1;
+  for (const [i, row] of results.entries()) {
+    const { down, move, up } = strokes[i];
+    // A stroke visible only after lift is a failure even if its final pixels are correct.
+    row.beforeLift = row.line !== null && move + row.line < up;
+    if (!samples) continue;
+    const intervals = (at, until, type) => {
+      const t = samples.find(e => e.type === type && e.start >= at - 1 && e.start < until);
+      if (!t?.frame) return null;
+      const round = n => Math.round(n * 10) / 10;
+      return { wait: round(t.start - at), raf: round(t.frame - t.start) };
+    };
+    row.down = intervals(down, move, 'pointerdown');
+    row.move = intervals(move, up, 'pointermove');
+  }
+  console.log(JSON.stringify({ frames: frames.length, hover, results }));
+  if (results.some(r => r.first === null || !r.beforeLift || r.dropped)) process.exitCode = 1;
 } finally {
   await browser.close();
   await server.close();
