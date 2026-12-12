@@ -334,3 +334,35 @@ for (const interruption of ['edit', 'pagehide', 'timeout']) {
     expect(problems).toEqual([]);
   });
 }
+
+test('long editing sessions keep automatic history off the pen thread after coalescing', async ({ page, context, mock, problems }) => {
+  await page.addInitScript(() => {
+    window.historyJobs = [];
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (...args) {
+      if (args[0]?.bytes?.[0] === 2) window.historyJobs.push(args[0].bytes.byteLength);
+      return post.apply(this, args);
+    };
+  });
+  await openScene(page, context, mock, 'dense-page');
+  await edit(page);
+  await expect.poll(async () => (await cmd(page, 'editor.pages.state')).rows[0]?.drawn).toBe(true);
+  // Four revisions of the same entry in the previous five-minute window.
+  // Together their assets exceed 2 MiB. Only the latest can be a base.
+  const base = Date.now() - 600_000;
+  for (let i = 0; i < 4; i++) {
+    await draw(page, i * 35);
+    await cmd(page, 'doc.versions.capture', { ts: base + i * 45_000 });
+  }
+  expect((await versions(page)).captures).toBe(4);
+  const old = (await versions(page)).entries;
+  await draw(page, 175);
+  await expect.poll(async () => (await versions(page)).captures, { timeout: 12_000 }).toBe(5);
+  const state = await versions(page);
+  expect(state.entries).toHaveLength(old.length + 1);
+  expect(state.entries.at(-1)).toMatchObject({ cached: true, stored: true, delta: true, summary: '+1 stroke' });
+  const jobs = await page.evaluate(() => window.historyJobs);
+  expect(jobs).toHaveLength(1);
+  expect(jobs[0]).toBeLessThan(2 * 1024 * 1024);
+  expect(problems).toEqual([]);
+});

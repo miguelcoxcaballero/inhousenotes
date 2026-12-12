@@ -17,6 +17,13 @@ pub(super) struct Task {
     vv: VersionVector,
 }
 
+/// Read only the newest version and the author's delta chain. The timeline
+/// cache may also contain obsolete captures and unrelated restored assets.
+pub(super) struct Inputs {
+    pub vv: VersionVector,
+    pub roots: [Option<Hash>; 3],
+}
+
 // Only an automatic capture may be deferred. Keep copying bounded even
 // after the user has opened the whole history panel.
 pub(super) fn start(app: &mut App, host: &mut dyn Host) -> bool {
@@ -25,8 +32,9 @@ pub(super) fn start(app: &mut App, host: &mut dyn Host) -> bool {
     let Some(s) = session::get(app).filter(|s| s.can_plan_history()) else { return false };
     let Some(author) = s.author.as_ref() else { return false };
     let actor = author.actor;
-    let cache = &app.st.doc_versions.cache;
-    if cache.iter().map(|(_, b)| b.len()).sum::<usize>() > 2 * 1024 * 1024 { return false; }
+    let Some(inputs) = app.st.doc_versions.inputs.as_ref().filter(|i| i.vv == s.doc.vv) else { return false };
+    let Some(cache) = ihn_core::history::capture_assets(&inputs.roots, &|h| super::bytes(app, h), 2 * 1024 * 1024)
+        else { return false };
 
     let mut w = Writer::default();
     w.u8(HISTORY);
@@ -36,7 +44,7 @@ pub(super) fn start(app: &mut App, host: &mut dyn Host) -> bool {
     let (email, name, photo) = who(app);
     for text in [email, name, photo] { w.str(&text); }
     w.u32(cache.len() as u32);
-    for (hash, bytes) in cache {
+    for (hash, bytes) in &cache {
         w.raw(hash);
         w.bytes(bytes);
     }

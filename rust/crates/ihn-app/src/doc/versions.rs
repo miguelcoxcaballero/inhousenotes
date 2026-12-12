@@ -60,6 +60,7 @@ pub struct State {
     reads: Vec<(u32, Hash)>,
     /// A snapshot being hashed by the browser. The document remains dirty.
     pending: Option<Pending>,
+    inputs: Option<prepare::Inputs>,
     task: Option<prepare::Task>,
     local: bool,
     /// Local edits since the last capture.
@@ -128,11 +129,19 @@ fn preload(app: &mut App, host: &mut dyn Host) -> Option<f64> {
     let recent = list.last().filter(|(id, r)| !r.milestone && Some((id.0 >> 64) as u64) == actor).map(|(_, r)| r.ts);
     let mine = s.doc.versions.iter().rev().filter(|(id, _)| Some((id.0 >> 64) as u64) == actor).find_map(|(_, v)| Record::decode(&v.data.v));
     let mut need = Vec::new();
-    for h in list.last().map(|e| e.1.snapshot).into_iter().chain(mine.map(|r| r.snapshot)) {
+    for h in list.last().map(|e| e.1.snapshot).into_iter().chain(mine.as_ref().map(|r| r.snapshot)) {
         if !need.contains(&h) {
             need.extend(chain(app, h));
         }
     }
+    // A replacement may depend on the last record's base even when
+    // the last asset is missing. Keep these roots from the same scan.
+    let last = list.last().map(|e| &e.1);
+    let inputs = prepare::Inputs {
+        vv: s.doc.vv.clone(),
+        roots: [last.map(|r| r.snapshot), last.and_then(|r| r.base), mine.map(|r| r.snapshot)],
+    };
+    st(app).inputs = Some(inputs);
     want(app, host, need);
     recent
 }

@@ -296,6 +296,29 @@ impl Snapshot {
     }
 }
 
+/// Assets an automatic capture may read. Walk the actual snapshot headers,
+/// including pruned bases, and share overlapping chains. No page is decoded.
+/// Missing assets remain missing just as they would with a local capture.
+pub fn capture_assets<'a>(
+    roots: &[Option<Hash>],
+    assets: &dyn Fn(&Hash) -> Option<&'a [u8]>,
+    mut remaining: usize,
+) -> Option<Vec<(Hash, &'a [u8])>> {
+    let mut selected = Vec::new();
+    for &root in roots.iter().flatten() {
+        let mut next = Some(root);
+        for _ in 0..MAX_CHAIN {
+            let Some(h) = next else { break };
+            if selected.iter().any(|(hash, _)| *hash == h) { break; }
+            let Some(data) = assets(&h) else { break };
+            remaining = remaining.checked_sub(data.len())?;
+            selected.push((h, data));
+            next = data.get(1..).and_then(|b| get_opt_hash(&mut Reader::new(b))).flatten();
+        }
+    }
+    Some(selected)
+}
+
 /// The snapshot stored under `hash`, following its delta chain. `None` when an asset of the chain is missing or
 /// damaged (fail closed).
 pub fn materialize<'a>(hash: &Hash, assets: &dyn Fn(&Hash) -> Option<&'a [u8]>) -> Option<Snapshot> {
@@ -853,6 +876,22 @@ mod tests {
         let read = |h: &Hash| store.get(h).map(Vec::as_slice);
         assert!(plan_auto(&doc, a.actor, &w, MIN, &read).is_none());
         assert!(plan_capture(&doc, a.actor, &w, MIN, None, &read).is_some());
+    }
+
+    #[test]
+    fn capture_inputs_select_bases_once_and_bound_their_size() {
+        let full = [1u8, 0];
+        let mut delta = vec![1u8, 1];
+        delta.extend([7; 32]);
+        let lookup = |h: &Hash| match h[0] {
+            7 => Some(full.as_slice()),
+            8 => Some(delta.as_slice()),
+            _ => None,
+        };
+        let roots = [Some([8; 32]), Some([7; 32]), Some([9; 32])];
+        let selected = capture_assets(&roots, &lookup, 36).unwrap();
+        assert_eq!(selected, [([8; 32], delta.as_slice()), ([7; 32], full.as_slice())]);
+        assert!(capture_assets(&roots, &lookup, 35).is_none());
     }
 
     #[test]
