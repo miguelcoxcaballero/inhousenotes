@@ -442,3 +442,52 @@ test('folder zoom fills the first screen and returns to a scrolled child without
   expect(Math.abs(await scroll.evaluate(el => el.scrollTop) - before)).toBeLessThan(2);
   expect(problems).toEqual([]);
 });
+
+test('Back during a folder zoom reverses the same lid and contents without jumping', async ({ page, context, mock, problems }) => {
+  await open(page, context, mock);
+  await page.click('#home-nav [data-home-tab="files"]');
+  const school = page.locator('#drive-folders [data-drive-item-id="lib-folder-school"]');
+  const maths = page.locator('#drive-view-folders [data-drive-item-id="lib-folder-maths"]');
+  const scene = page.locator('.drive-folder-transition');
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const result = animate.apply(this, args);
+      if (this.closest('.drive-folder-transition')) result.pause();
+      return result;
+    };
+  });
+  const interrupt = async (card, parent, fraction) => {
+    await card.click();
+    await expect(scene.locator('#drive-folder-view')).toBeAttached();
+    const result = await scene.evaluate((layer, fraction) => {
+      const ghost = layer.querySelector('.drive-folder-ghost');
+      const lid = ghost.querySelector(':scope > .drive-folder-cover');
+      const animations = layer.getAnimations({subtree:true}).filter(a => a.effect.getTiming().fill === 'both');
+      for (const a of animations) a.currentTime = a.effect.getTiming().duration * fraction;
+      const sample = () => [ghost, lid].map(node => getComputedStyle(node).transform);
+      const before = sample();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const after = sample();
+      return { same: ghost.isConnected && layer.isConnected, before, after };
+    }, fraction);
+    expect(result.same).toBe(true);
+    expect(result.after).toEqual(result.before);
+    await expect(scene).toHaveCount(0, {timeout: 2000});
+    expect((await state(page)).stack).toEqual(parent);
+    await expect(card).toBeVisible();
+    await expect(card.locator('.drive-folder-art')).toBeVisible();
+    expect(await page.locator('#drive-folder-view').count()).toBe(1);
+  };
+  await interrupt(school, ['My Drive'], 0);
+  await interrupt(school, ['My Drive'], 0.32);
+  await school.click();
+  await expect(scene.locator('#drive-folder-view')).toBeAttached();
+  await scene.evaluate(layer => layer.getAnimations({subtree:true}).forEach(a => a.finish()));
+  await expect(scene).toHaveCount(0);
+  await expect(maths).toBeVisible();
+  await interrupt(maths, ['My Drive', 'School'], 0.7);
+  await expect(page.locator('#drive-folder-view-title')).toHaveText('School');
+  await expect(page.locator('#drive-view-files [data-drive-item-id="lib-doc-syllabus"]')).toBeVisible();
+  expect(problems).toEqual([]);
+});

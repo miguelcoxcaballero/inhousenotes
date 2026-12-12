@@ -32,6 +32,7 @@ pub enum AnimPlay {
     Keep = 0,
     Play = 1,
     Pause = 2,
+    Reverse = 3,
 }
 
 /// `dialog` actions.
@@ -267,7 +268,7 @@ impl OutBuf {
     }
     pub fn anim_cancel(&mut self, anim: Node) { self.dom_h(op::ANIM_CANCEL, anim); }
     pub fn anim_finish(&mut self, anim: Node) { self.dom_h(op::ANIM_FINISH, anim); }
-    /// `anim.effect.setKeyframes(keyframes)` when given, then `anim.play()` / `anim.pause()` ([`AnimPlay`]), then
+    /// `anim.effect.setKeyframes(keyframes)` when given, then `anim.play()` / `anim.pause()` / reverse ([`AnimPlay`]), then
     /// `anim.startTime = with.startTime` when `with` is an animation: an effect joins another one's timeline.
     pub fn anim_set(&mut self, anim: Node, play: AnimPlay, keyframes_json: Option<&str>, with: Node) {
         let m = self.dom(op::ANIM_SET, anim);

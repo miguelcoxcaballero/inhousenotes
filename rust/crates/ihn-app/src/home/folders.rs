@@ -51,6 +51,8 @@ type Tail = (std::vec::IntoIter<Entry>, std::vec::IntoIter<Entry>);
 /// A running folder zoom (5.18.0 `driveFolderAnimation`).
 pub struct Anim {
     backwards: bool,
+    /// Reuse an opening scene in reverse until its original card is reached.
+    returning: bool,
     swap: Option<Swap>,
     entry: Crumb,
     layer: Node,
@@ -529,6 +531,17 @@ pub(super) fn close_view(app: &mut App, host: &mut dyn Host, animate: bool) {
 
 // v5: app-v5.js:navigateDriveFolderUp
 pub(super) fn navigate_up(app: &mut App, host: &mut dyn Host) {
+    // The parent is still painted underneath. Keep the very same surfaces,
+    // transforms and shadows until the hinge touches the original card.
+    if let Some(anim) = app.st.home.anim.as_mut().filter(|a| !a.backwards) {
+        if !anim.returning {
+            anim.returning = true;
+            for &effect in anim.anims.iter().chain([&anim.zoom]) {
+                host.out().anim_set(effect, AnimPlay::Reverse, None, Node::NONE);
+            }
+        }
+        return;
+    }
     let depth = app.st.home.stack.len();
     if depth <= 2 {
         close_view(app, host, true);
@@ -542,19 +555,28 @@ pub(super) fn navigate_to(app: &mut App, host: &mut dyn Host, index: usize) {
     if index == 0 {
         return close_view(app, host, true);
     }
-    if index >= app.st.home.stack.len() - 1 {
+    if index + 1 >= app.st.home.stack.len() {
         return;
     }
     finish_animation(app, host);
+    restore_parent(app, host, index, true);
+}
+
+fn restore_parent(app: &mut App, host: &mut dyn Host, index: usize, animate: bool) {
     let st = &mut app.st.home;
-    let closing = st.stack[index + 1].clone();
+    let Some(closing) = st.stack.get(index + 1).cloned() else { return };
     st.shown_stack = Some(st.stack.clone());
     st.stack.truncate(index + 1);
     let entry = st.stack[index].clone();
     st.current = entry.id.clone();
     st.nav_id += 1;
     let scroll_top = closing.origin.as_ref().map_or(0.0, |o| o.scroll_top);
-    play(app, host, Node::NONE, closing, Swap::Parent { entry, scroll_top }, true);
+    let what = Swap::Parent { entry, scroll_top };
+    if animate {
+        play(app, host, Node::NONE, closing, what, true);
+    } else {
+        swap(app, host, what);
+    }
 }
 
 fn swap(app: &mut App, host: &mut dyn Host, what: Swap) {
@@ -776,7 +798,7 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     let zoom_listener = crate::tag(Mod::Home, super::L_DYNAMIC + st.next_dyn);
     out.listen(zoom, "finish", zoom_listener, 0);
     st.anim = Some(Box::new(Anim {
-        backwards, swap: Some(what), entry, layer, ghost, surface, shade, zoom, zoom_listener, anims, nodes, rect, bounds, motion: m, art, dest_art: Node::NONE,
+        backwards, returning: false, swap: Some(what), entry, layer, ghost, surface, shade, zoom, zoom_listener, anims, nodes, rect, bounds, motion: m, art, dest_art: Node::NONE,
         previous, prepared: false, preparing: false, live_moved: false,
         focus_before, focus_target: Node::NONE, refresh: None, pending_contents: None, tail: None,
     }));
@@ -967,6 +989,18 @@ pub(super) fn cleanup(app: &mut App, host: &mut dyn Host) {
         if active == Node::BODY || active == anim.focus_before {
             host.out().focus(anim.focus_target, true);
         }
+    }
+    if anim.returning {
+        // The child's pending listing must never replace its parent. Restore
+        // the cached directory and its scroll offset before the next paint.
+        lists::release_motion_waiters(app, host);
+        let depth = app.st.home.stack.len();
+        if depth <= 2 {
+            close_view(app, host, false);
+        } else {
+            restore_parent(app, host, depth - 2, false);
+        }
+        return;
     }
     // Let the completed scene paint before reconciliation or thumbnail work takes the main thread.
     app.st.home.settle = Some(Settle { nav: app.st.home.nav_id, pending_contents: anim.pending_contents, refresh: anim.refresh, tail: anim.tail });

@@ -271,6 +271,15 @@ export default function install(host) {
         if (keyframes !== null) animation?.effect?.setKeyframes(JSON.parse(keyframes));
         if (play === 1) animation?.play();
         else if (play === 2) animation?.pause();
+        else if (play === 3 && animation) {
+          // WAAPI reverse() at time zero rewinds from the far endpoint.
+          // An immediate Back should finish here without showing the far end.
+          if (animation.currentTime > 0) animation.reverse();
+          else {
+            animation.playbackRate = -1;
+            animation.finish();
+          }
+        }
         if (sync && animation) animation.startTime = sync.startTime;
       });
     }

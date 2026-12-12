@@ -59,7 +59,7 @@ pub(super) fn close_card_menu(app: &mut App, host: &mut dyn Host) { super::dialo
 /// Escape leaves the open folder unless something is open above it.
 // v5: app-v5.js:setupEventListeners `document keydown`
 pub(super) fn escape(app: &mut App, host: &mut dyn Host) {
-    if !folders::view_open(app) || crate::shell::view(app) != crate::shell::View::Home {
+    if (!folders::view_open(app) && app.st.home.anim.is_none()) || crate::shell::view(app) != crate::shell::View::Home {
         return;
     }
     let overlay = host.out().query(Node::DOCUMENT, ".modal-overlay.visible, .drive-card-dropdown:not(.hidden), .drive-color-popup, #drive-profile-menu:not(.hidden)");
