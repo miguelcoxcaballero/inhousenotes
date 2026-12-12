@@ -123,10 +123,13 @@ function createHost(config) {
       return result;
     },
     // Completion of an asynchronous effect.
-    io(req, status, obj = 0, bytes = null) {
+    io(req, status, obj = 0, bytes = null, chunks = null) {
       this.enter(() => {
-        const w = this.writer.begin(12 + (bytes ? bytes.length : 0)).u32(req).i32(status).u32(obj);
+        let size = 12 + (bytes ? bytes.length : 0);
+        if (chunks) for (const chunk of chunks) size += chunk.length;
+        const w = this.writer.begin(size).u32(req).i32(status).u32(obj);
         if (bytes) w.raw(bytes);
+        if (chunks) for (const chunk of chunks) w.raw(chunk);
         return this.ex.ihn_event(KIND.IO, w.base, w.length);
       });
     },

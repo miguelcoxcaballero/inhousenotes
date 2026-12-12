@@ -2144,7 +2144,7 @@ class MainActivity : BridgeActivity() {{
         """Request supported high refresh rates without changing display resolution."""
         java_root = project_dir / "android" / "app" / "src" / "main" / "java" / Path(*package_id.split("."))
         java_root.mkdir(parents=True, exist_ok=True)
-        for name in ("InhouseRefreshRatePolicy.java", "InhouseDisplayPerformance.java"):
+        for name in ("InhouseRefreshRatePolicy.java", "InhouseDisplayPerformance.java", "InhouseInputPriority.java"):
             source = (ROOT / "native" / name).read_text(encoding="utf-8")
             (java_root / name).write_text(source.replace("__PACKAGE__", package_id), encoding="utf-8")
 

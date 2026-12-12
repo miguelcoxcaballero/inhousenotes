@@ -2,7 +2,7 @@
 // rust/crates/ihn-app/src/shell/fx.rs. Rust builds every request (URL, headers, body, deadlines) and decides what a
 // result means; nothing here knows about Drive.
 //
-// Results: host.io(req, status, obj, bytes). status >= 0 is success (the HTTP status for a fetch); failures are
+// Results: host.io(req, status, obj, bytes, optionalChunks). status >= 0 is success (the HTTP status for a fetch); failures are
 // -1 failed (bytes = the error message), -2 deadline before the response headers, -3 aborted by Rust,
 // -5 deadline or idle timeout while the body was being read.
 // Object handles >= 0x80000000 are chosen by Rust (blob_new, blob_slice, …); lower ones come from host.hold().
@@ -75,13 +75,13 @@ export default function install(host) {
           chunks.push(chunk.value);
         }
       }
-      const blob = new Blob(chunks, { type: response.headers.get('Content-Type') || '' });
-      if (flags & 2) host.io(req, response.status, host.hold(blob), pack(head, blob.size));
-      else {
-        const prefix = pack(head), out = new Uint8Array(prefix.length + blob.size);
-        out.set(prefix);
-        out.set(await bytes(blob), prefix.length);
-        host.io(req, response.status, 0, out);
+      if (flags & 2) {
+        const blob = new Blob(chunks, { type: response.headers.get('Content-Type') || '' });
+        host.io(req, response.status, host.hold(blob), pack(head, blob.size));
+      } else {
+        // Append the response to its header in the wasm event buffer.
+        // No temporary Blob, arrayBuffer() read or combined JS copy.
+        host.io(req, response.status, 0, pack(head), chunks);
       }
     } catch (error) {
       fail(req, error, reason);

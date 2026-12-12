@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
@@ -25,41 +26,52 @@ public final class InhouseSyncWorker extends Worker {
     private final AtomicBoolean success = new AtomicBoolean(false);
     private WebView webView;
     public InhouseSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) { super(context, params); }
+    private final Runnable start = this::startWhenIdle;
+
+    private void startWhenIdle() {
+        if (done.getCount() == 0) return;
+        if (isStopped()) { done.countDown(); return; }
+        // Only defer startup. Never cancel an upload that already owns a document.
+        long delay = InhouseInputPriority.remaining(SystemClock.uptimeMillis());
+        if (delay > 0) {
+            main.postDelayed(start, delay);
+            return;
+        }
+        try {
+            webView = new WebView(getApplicationContext());
+            webView.getSettings().setJavaScriptEnabled(true);
+            webView.getSettings().setDomStorageEnabled(true);
+            webView.getSettings().setDatabaseEnabled(true);
+            webView.getSettings().setAllowFileAccess(false);
+            webView.getSettings().setAllowContentAccess(false);
+            webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " InhouseNotesApp/Background");
+            Context app = getApplicationContext();
+            webView.setWebViewClient(new WebViewClient() {
+                @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    return InhouseAssetStore.intercept(app, request);
+                }
+                @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                    if (request.isForMainFrame()) done.countDown();
+                }
+                @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                    if (request.isForMainFrame()) done.countDown();
+                }
+                @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri url = request.getUrl();
+                    return !"https".equals(url.getScheme()) || !"inhousenotes.com".equals(url.getHost());
+                }
+            });
+            boolean attached = InhouseBackgroundSync.attach(getApplicationContext(), webView, result -> {
+                success.set(InhouseSyncReport.drained(result));
+                done.countDown();
+            });
+            if (!attached) { done.countDown(); return; }
+            webView.loadUrl("https://inhousenotes.com/sync.html?inhouse_app=1&offline-worker=1");
+        } catch (Exception error) { done.countDown(); }
+    }
+
     @NonNull @Override public Result doWork() {
-        main.post(() -> {
-            if (isStopped()) { done.countDown(); return; }
-            try {
-                webView = new WebView(getApplicationContext());
-                webView.getSettings().setJavaScriptEnabled(true);
-                webView.getSettings().setDomStorageEnabled(true);
-                webView.getSettings().setDatabaseEnabled(true);
-                webView.getSettings().setAllowFileAccess(false);
-                webView.getSettings().setAllowContentAccess(false);
-                webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " InhouseNotesApp/Background");
-                Context app = getApplicationContext();
-                webView.setWebViewClient(new WebViewClient() {
-                    @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                        return InhouseAssetStore.intercept(app, request);
-                    }
-                    @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                        if (request.isForMainFrame()) done.countDown();
-                    }
-                    @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
-                        if (request.isForMainFrame()) done.countDown();
-                    }
-                    @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                        Uri url = request.getUrl();
-                        return !"https".equals(url.getScheme()) || !"inhousenotes.com".equals(url.getHost());
-                    }
-                });
-                boolean attached = InhouseBackgroundSync.attach(getApplicationContext(), webView, result -> {
-                    success.set(InhouseSyncReport.drained(result));
-                    done.countDown();
-                });
-                if (!attached) { done.countDown(); return; }
-                webView.loadUrl("https://inhousenotes.com/sync.html?inhouse_app=1&offline-worker=1");
-            } catch (Exception error) { done.countDown(); }
-        });
+        main.post(start);
         try { done.await(8, TimeUnit.MINUTES); }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); }
         finally { destroy(); }
@@ -67,6 +79,16 @@ public final class InhouseSyncWorker extends Worker {
         InhouseBackgroundSync.retirePolling(getApplicationContext());
         return Result.success();
     }
-    private void destroy() { main.post(() -> { if (webView != null) {webView.stopLoading();webView.destroy();webView=null;} }); }
-    @Override public void onStopped() { done.countDown();destroy();super.onStopped(); }
+    private void destroy() {
+        done.countDown();
+        main.post(() -> {
+            main.removeCallbacks(start);
+            if (webView != null) {
+                webView.stopLoading();
+                webView.destroy();
+                webView = null;
+            }
+        });
+    }
+    @Override public void onStopped() { destroy(); super.onStopped(); }
 }

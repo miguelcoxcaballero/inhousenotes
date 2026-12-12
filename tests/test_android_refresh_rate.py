@@ -140,7 +140,26 @@ public class RefreshRatePolicyTest {
         subprocess.run([javac, "-Xlint:deprecation", "-classpath", jar,
                         "-d", str(self.project / "android-classes"),
                         str(self.java / "InhouseRefreshRatePolicy.java"),
+                        str(self.java / "InhouseInputPriority.java"),
                         str(self.java / "InhouseDisplayPerformance.java")], check=True)
+
+    def test_native_background_waits_for_a_pause_in_input(self):
+        javac, java = java_tool("javac"), java_tool("java")
+        if not javac or not java:
+            self.skipTest("JDK required for input priority execution")
+        classes = self.project / "classes"
+        subprocess.run([javac, "-d", classes, self.java / "InhouseInputPriority.java",
+                        ROOT / "tests/android/InhouseInputPriorityTest.java"], check=True)
+        subprocess.run([java, "-ea", "-cp", classes, PACKAGE + ".InhouseInputPriorityTest"], check=True)
+
+    def test_worker_and_foreground_compile_together(self):
+        androidx, jar, javac = os.environ.get("ANDROIDX_CLASSPATH"), android_jar(), java_tool("javac")
+        if not (androidx and jar and javac):
+            self.skipTest("Set ANDROIDX_CLASSPATH, ANDROID_JAR and JAVA_HOME to compile AndroidX WorkManager")
+        background = ROOT / ".github/android/background"
+        subprocess.run([javac, "-proc:none", "-d", self.project / "worker-classes",
+                        "-classpath", os.pathsep.join([androidx, jar]),
+                        *self.java.glob("*.java"), *background.glob("*.java")], check=True)
 
     def test_manifest_and_java_kotlin_hosts_activate_the_controller(self):
         manifest = self.source / "AndroidManifest.xml"

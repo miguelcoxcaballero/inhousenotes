@@ -73,3 +73,40 @@ for (const abort of [true, false]) {
     assert.deepEqual(await done.promise, { id: 17, status: abort ? -3 : -5, obj: 0 });
   });
 }
+
+test('byte responses hand the host original chunks, including subarray offsets and empty chunks', async t => {
+  const chunks = [Uint8Array.of(9, 255, 0, 8).subarray(1, 3), new Uint8Array(), Uint8Array.of(1, 2, 3)];
+  const body = new ReadableStream({ start(c) {
+    for (const chunk of chunks) c.enqueue(chunk);
+    c.close();
+  } });
+  const response = new Response(body, { status: 409, headers: { 'x-test': 'yes' } });
+  t.mock.method(globalThis, 'fetch', async () => response);
+  const read = t.mock.method(Blob.prototype, 'arrayBuffer');
+  const done = Promise.withResolvers();
+  const fx = installFetch({ io: (...args) => done.resolve(args) });
+  fx[0x330](reader(1, 'GET', 'https://example.invalid/', '', 0, 5000, 1500, 0));
+  const [id, status, obj, prefix, parts] = await done.promise;
+  assert.deepEqual([id, status, obj], [1, 409, 0]);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(new DataView(prefix.buffer).getUint32(0, true), prefix.length - 4);
+  assert.equal(new TextDecoder().decode(prefix.subarray(4)), 'x-test: yes\n');
+  assert.equal(parts.length, chunks.length);
+  for (const [index, chunk] of chunks.entries()) assert.equal(parts[index], chunk);
+});
+
+test('a failed response never delivers partial sync data', async t => {
+  let sent = false;
+  const body = new ReadableStream({ pull(c) {
+    if (!sent) c.enqueue(Uint8Array.of(0, 1, 2));
+    else c.error(new Error('interrupted'));
+    sent = true;
+  } });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body));
+  const done = Promise.withResolvers();
+  const fx = installFetch({ io: (...args) => done.resolve(args) });
+  fx[0x330](reader(4, 'GET', 'https://example.invalid/', '', 0, 5000, 1500, 0));
+  const [id, status, obj, message, parts] = await done.promise;
+  assert.deepEqual([id, status, obj, parts], [4, -1, 0, undefined]);
+  assert.equal(new TextDecoder().decode(message), 'interrupted');
+});

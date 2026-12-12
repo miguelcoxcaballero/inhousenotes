@@ -465,6 +465,24 @@ test('executors: fetch, blobs, digest and deflate (host/fetch.js)', async ({ pag
   expect(got.text.endsWith('echo:héllo')).toBe(true);
   expect(seen.at(-1)).toMatchObject({ method: 'POST', body: 'héllo' });
   expect(seen.at(-1).headers).toMatchObject({ 'x-one': '1', 'content-type': 'text/plain' });
+  // Split inside a UTF-8 code point and exceed the host's default event buffer.
+  await page.evaluate(url => {
+    const fetch = window.fetch;
+    window.fetch = function(input, init) {
+      if (input !== url) return fetch.call(this, input, init);
+      window.fetch = fetch;
+      const data = new TextEncoder().encode('x'.repeat(8192) + 'á✓fin');
+      return Promise.resolve(new Response(new ReadableStream({ start(c) {
+        c.enqueue(data.subarray(0, 8193));
+        c.enqueue(data.subarray(8193, 8196));
+        c.enqueue(data.subarray(8196));
+        c.close();
+      } })));
+    };
+  }, base + 'split');
+  got = await result(page, (await fetchOp(page, 'GET', base + 'split', '', 0, 5000, 0)).req);
+  expect(got.status).toBe(200);
+  expect(got.text.endsWith('x'.repeat(8192) + 'á✓fin')).toBe(true);
   // A 404 is a result too (Rust decides what it means).
   got = await result(page, (await fetchOp(page, 'GET', base + 'missing', '', 0, 5000, 0)).req);
   expect(got.status).toBe(404);
