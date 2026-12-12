@@ -124,6 +124,8 @@ public class RefreshRatePolicyTest {
         self.assertIn("new InhouseDisplayPerformance(this, webView)", java_source)
         for callback in ("resume", "pause", "refresh", "dispose"):
             self.assertIn("displayPerformance." + callback + "()", java_source)
+        self.assertIn("displayPerformance.touch(event.getActionMasked())", java_source)
+        self.assertIn("return super.dispatchTouchEvent(event)", java_source)
         java_activity.unlink()
         kotlin_activity = self.source / "kotlin/com/local/inhousenotes/MainActivity.kt"
         kotlin_activity.parent.mkdir(parents=True)
@@ -131,6 +133,8 @@ public class RefreshRatePolicyTest {
         self.builder.patch_oauth_persistence(self.project, PACKAGE)
         kotlin_source = kotlin_activity.read_text()
         self.assertIn("InhouseDisplayPerformance(this, webView)", kotlin_source)
+        self.assertIn("displayPerformance?.touch(event.actionMasked)", kotlin_source)
+        self.assertIn("return super.dispatchTouchEvent(event)", kotlin_source)
         for callback in ("resume", "pause", "refresh", "dispose"):
             self.assertIn("displayPerformance?." + callback + "()", kotlin_source)
 

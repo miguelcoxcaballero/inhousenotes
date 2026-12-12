@@ -1923,6 +1923,12 @@ public class MainActivity extends BridgeActivity {{
     }}
 
     @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {{
+        if (displayPerformance != null) displayPerformance.touch(event.getActionMasked());
+        return super.dispatchTouchEvent(event);
+    }}
+
+    @Override
     public void onResume() {{
         super.onResume();
         if (displayPerformance != null) displayPerformance.resume();
@@ -2177,6 +2183,11 @@ class MainActivity : BridgeActivity() {{
         }}
     }}
 
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {{
+        displayPerformance?.touch(event.actionMasked)
+        return super.dispatchTouchEvent(event)
+    }}
+
     override fun onResume() {{
         super.onResume()
         displayPerformance?.resume()
@@ -2270,6 +2281,13 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     private boolean resumed;
     private boolean listening;
     private boolean powerReceiverRegistered;
+    private boolean interactive;
+    // Leave enough time for a fling or a folder transition after the finger lifts.
+    private static final long SETTLE_MS = 1500;
+    private final Runnable idleTask = () -> {
+        interactive = false;
+        setPreference(0, 0f);
+    };
     private int displayId = -1;
     private float requestedRate = Float.NaN;
     private final Runnable refreshTask = this::applyPreference;
@@ -2302,8 +2320,25 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         refresh();
     }
 
+    void touch(int action) {
+        if (!resumed) return;
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            main.removeCallbacks(idleTask);
+            if (!interactive) {
+                interactive = true;
+                refresh();
+            }
+        } else if (action == android.view.MotionEvent.ACTION_UP
+                || action == android.view.MotionEvent.ACTION_CANCEL) {
+            main.removeCallbacks(idleTask);
+            main.postDelayed(idleTask, SETTLE_MS);
+        }
+    }
+
     void pause() {
         resumed = false;
+        interactive = false;
+        main.removeCallbacks(idleTask);
         main.removeCallbacks(refreshTask);
         if (listening) {
             displays.unregisterDisplayListener(this);
@@ -2333,7 +2368,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         if (!resumed) return;
         Display display = content.getDisplay();
         PowerManager power = (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
-        if (display == null || !content.isAttachedToWindow()
+        if (!interactive || display == null || !content.isAttachedToWindow()
                 || (power != null && power.isPowerSaveMode())) {
             setPreference(0, 0f);
             return;
@@ -2384,7 +2419,9 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         refresh();
     }
     @Override public void onViewDetachedFromWindow(View view) {
+        main.removeCallbacks(idleTask);
         main.removeCallbacks(refreshTask);
+        idleTask.run();
         requestedRate = Float.NaN;
     }
 }
