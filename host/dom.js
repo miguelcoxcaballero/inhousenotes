@@ -100,9 +100,15 @@ export default function install(host) {
     if (overflow) return 0;
     const n = rawSamples.length;
     if (!n) return sameSample(raw, batch[0]) ? 1 : 0;
-    if (batch.length < n) return 0;
-    for (let i = 0; i < n; i++) if (!sameSample(rawSamples[i], batch[i])) return 0;
-    return n;
+    // The display batch can start part-way through our raw history.
+    // Only skip a contiguous overlap ending at the last accepted sample.
+    for (let len = Math.min(n, batch.length); len > 0; len--) {
+      if (!sameSample(raw, batch[len - 1])) continue;
+      let i = 0;
+      while (i < len - 1 && sameSample(rawSamples[n - len + i], batch[i])) i++;
+      if (i === len - 1) return len;
+    }
+    return 0;
   }
 
   function encodePointer(id, h, kind, event, coalesced) {
@@ -152,13 +158,16 @@ export default function install(host) {
       if (coalesced?.length === 1 && sameSample(coalesced[0], event)) coalesced = null;
     }
     if (raw && kind && kind !== 9 && event.pointerId === raw.pointerId) {
-      const match = kind === 2 && rawNode === h && event.pointerType === 'pen' && event.target === raw.target;
+      const match = kind === 2 && rawNode === h && event.pointerType === 'pen'
+        && event.buttons === 1 && event.target === raw.target;
       const count = coalesced?.length || 0;
       const skip = match && count ? replayLength(coalesced) : 0;
-      const handled = match && skip === count && sameSample(raw, event);
+      // Like PointerBatch::samples, use either the original samples or
+      // the display event. The latter can contain a resampled position.
+      const handled = match && (count ? skip === count : sameSample(raw, event));
       resetRaw();
       if (handled) return rawResult;
-      // Preserve every extra point, including a different dispatched endpoint.
+      // Preserve every additional hardware sample, even at the same timestamp.
       if (skip) coalesced = coalesced.slice(skip);
     }
     const result = host.enter(() => {

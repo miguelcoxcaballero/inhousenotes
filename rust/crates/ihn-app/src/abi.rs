@@ -634,17 +634,18 @@ impl<'a> PointerBatch<'a> {
             path: handles(&mut r)?,
         })
     }
-    /// `event.getCoalescedEvents()` (empty for every type but `pointermove`, and on WebViews that report none).
+    /// Original samples on pointermove and pointerrawupdate, empty on WebViews that report none.
     pub fn coalesced(&self) -> impl Iterator<Item = Sample> + 'a {
         self.coalesced.chunks_exact(40).filter_map(|c| sample(&mut Reader::new(c)))
     }
-    /// The samples 5.18.0 consumes for this event, without allocating: the coalesced list, then the dispatched
-    /// event unless the list already ends with it.
-    // v5: app-v5.js:samplesForEvent / appendPenSamples
+    /// A pen pointermove can be resampled for display. If the device supplied
+    /// original samples, the parent event is not an extra point on that path.
+    /// Keep the dispatched endpoint on raw updates and other inputs.
     pub fn samples(&self) -> impl Iterator<Item = Sample> + 'a {
         let tail = self.coalesced.rchunks_exact(40).next().and_then(|c| sample(&mut Reader::new(c)));
         let raw = self.raw;
-        let include = tail.is_none_or(|l| l.x != raw.x || l.y != raw.y || l.t < raw.t);
+        let pen_move = self.ptype == ptr::PEN && self.kind == ptr::MOVE && raw.buttons == 1;
+        let include = tail.is_none_or(|l| !pen_move && (l.x != raw.x || l.y != raw.y || l.t < raw.t));
         self.coalesced().chain(include.then_some(raw))
     }
 }
@@ -924,8 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn pointer_samples_follow_v5_rule() {
-        // v5: the dispatched event is appended unless the coalesced list already ends with it.
+    fn pen_moves_use_original_samples_when_available() {
         let batch = |coalesced: &[(f64, f64, f64)], raw: (f64, f64, f64)| {
             let mut w = Writer::default();
             w.u32(tag(Mod::EditorInput, 1));
@@ -950,8 +950,15 @@ mod tests {
         };
         assert_eq!(xs(&batch(&[], (3.0, 0.0, 10.0))), [3.0]);
         assert_eq!(xs(&batch(&[(1.0, 0.0, 8.0), (3.0, 0.0, 10.0)], (3.0, 0.0, 10.0))), [1.0, 3.0]);
-        assert_eq!(xs(&batch(&[(1.0, 0.0, 8.0), (2.0, 0.0, 9.0)], (3.0, 0.0, 10.0))), [1.0, 2.0, 3.0]);
-        assert_eq!(xs(&batch(&[(3.0, 0.0, 9.0)], (3.0, 0.0, 10.0))), [3.0, 3.0]);
+        assert_eq!(xs(&batch(&[(3.0, 0.0, 9.0)], (3.0, 0.0, 10.0))), [3.0]);
+        let bytes = batch(&[(1.0, 0.0, 8.0), (2.0, 0.0, 9.0)], (3.0, 0.0, 10.0));
+        assert_eq!(xs(&bytes), [1.0, 2.0]);
+        let mut p = PointerBatch::decode(&bytes).unwrap();
+        for (ptype, kind) in [(ptr::PEN, ptr::RAW_UPDATE), (ptr::TOUCH, ptr::MOVE), (ptr::MOUSE, ptr::MOVE)] {
+            p.ptype = ptype;
+            p.kind = kind;
+            assert_eq!(p.samples().map(|s| s.x).collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+        }
     }
 
     #[test]

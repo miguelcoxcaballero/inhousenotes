@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.101
+## Measurements through 6.2.102
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -135,5 +135,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Signed-in Home startup with a small library | 60 → 30 placeholders attached. No request for the hidden 37,234-byte Welcome illustration. It loads correctly on logout. First card visible in 505.5 → 478.5 ms (median of four medians). Three of four paired medians improved | 6.2.99 → 6.2.100. Chromium, simulated Drive, four alternating pairs of three fresh contexts per version using BENCH_PRODUCTION=1 bench.mjs --only boot --runs 3. First load of each group made 27–28 → 26 requests by first card. Mutation counts in 02-home. |
 | Android session persistence on startup, pause and stop | Three UI-thread CookieManager.flush calls → zero. The first blocked write plus 1,000 further requests resulted in two serialized writes including the latest state. The Activity no longer writes just to set cookie policy on launch | 6.2.100. Generated Java and Kotlin lifecycle checks, Java compiled against the SDK, real executor with a blocked JVM cookie stub. WebView still owns normal cookie persistence. Supplemental asynchronous writes may be interrupted by process death. No device or APK. |
 | Service worker upgrade with one changed script, one missing icon and one damaged icon | Shell asset requests 212 → 7, including two localhost-only test modules. 205 verified responses reused, 6,103,692 bytes before compression. Mixed script deployment rejected, old boot script retained, corrected update activated and served the new script and reused PDF worker offline | 6.2.100 → 6.2.101. 14d-shell-delta, Chromium with a local release server. Counts exclude the registration script and imported asset list. The initial local installation still fetches 212 entries. All 208 production subresources of 6.2.100 matched the generated SHA-256 values before rollout. Battery and physical network timings unmeasured. |
+| Pen display events resampled 24 page pixels away from the original horizontal line | 4/4 → 0/4 strokes with stray ink before release, after lift and after reopening. 25 → 17 samples, retaining all 17 distinct input points including a new point after a partial replay. The edited snapshot survives reopen unchanged. | 6.2.101 → 6.2.102. Chromium, synthetic PointerEvents in 04d-pen-pressure. Original samples with and without raw input, complete and partial replays and a shared timestamp. Three independent repeats on the corrected build. No physical tablet trace. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

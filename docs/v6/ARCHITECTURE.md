@@ -32,9 +32,11 @@ your work unit. `BUILD-PLAN.md` says which files you own; `TESTING.md` says how 
 5. **Least code.** Zero external crates (runtime and dev). One wasm module. One JS host (< 3,000 lines total
    including boot, service worker and export worker). No compatibility code except the 5.x *readers* (§9) and the
    one-time migration (§10). No dead code: if 5.18.0 has an unreachable function (spec quirk lists), it is not ported.
-6. **Same frame, less work.** Pen input is handled exactly when 5.18.0 handles it (coalesced samples on
-   `pointermove`, drawing in the next `requestAnimationFrame`) but with no GC, no object allocation per sample,
-   no layout reads and no background work during contact.
+6. **Pen input.** Paint the contact and first segment immediately on a page-aligned tile, then
+   batch updates by animation frame. A pen move with coalesced samples uses their positions. The
+   browser may resample the parent event for display, so appending it could introduce a spurious bend.
+   Match the suffix of previous raw updates to the start of the next batch before sending new points to Rust.
+   Preserve distinct samples with the same timestamp and accept single moves on older WebViews.
 
 ---
 
@@ -255,7 +257,7 @@ pub trait Host {
 | Kind | Payload |
 |---|---|
 | `DOM` | listener id, handle, `type` code, `key/code/ctrl/shift/alt/meta/isComposing`, `button/buttons`, client x/y, `target` handle if known (`data-ihn` lookup via a `WeakMap<Node,handle>`), input `value`/`checked`, `deltaX/Y/mode`, file list handle |
-| `POINTER` | batch: per sample `{type, pointerId, pointerType, buttons, x, y (client), pressure, tiltX, tiltY, t}`; for `pointermove`, the coalesced samples **plus** the raw event as v5 does (`getCoalescedEvents()`, empty list → raw sample) |
+| `POINTER` | batch: per sample `{type, pointerId, pointerType, buttons, x, y (client), pressure, tiltX, tiltY, t}`; dispatched event with optional coalesced samples on `pointermove` and `pointerrawupdate`. Pen moves use the parent position only for an empty list |
 | `FRAME` | `t` |
 | `TIMER` / `IDLE` | timer id / deadline |
 | `IO` | family, request id, status, payload (bytes in wasm memory, or a JS handle for Blobs/ImageBitmaps/PDF documents) |

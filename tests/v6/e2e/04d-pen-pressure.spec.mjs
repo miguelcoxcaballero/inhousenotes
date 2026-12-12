@@ -548,3 +548,71 @@ test('coalesced pen moves never retrace raw points with a shared timestamp', asy
   expect(samples).toEqual({ raw: 4, replay: 4, extra: 7, reversal: 10, burst: { points: 481, events: 240 } });
   expect(problems).toEqual([]);
 });
+
+test('resampled move positions stay out of pen previews and saved ink', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const base = (await session(page)).live;
+  const cases = ['move only', 'raw replay', 'raw suffix', 'raw suffix plus new point'];
+  const samples = await canvas.evaluate(async (node, cases) => {
+    const rect = node.getBoundingClientRect();
+    const tile = node.parentElement.querySelector('.pen-tile');
+    const seen = [];
+    for (const [i, mode] of cases.entries()) {
+      // The display event is resampled away from a horizontal line. Its
+      // coalesced samples are the real ones, even on a coarse event clock.
+      const t = performance.now();
+      const point = (type, x, y = 0) => {
+        const e = new PointerEvent(type, {
+          bubbles: true, isPrimary: true, pointerId: 7, pointerType: 'pen',
+          buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6,
+          clientX: rect.x + (150 + i * 120 + x) * rect.width / 794,
+          clientY: rect.y + (350 + y) * rect.height / 1123
+        });
+        Object.defineProperty(e, 'timeStamp', { value: t });
+        return e;
+      };
+      node.dispatchEvent(point('pointerdown', 0));
+      if (mode !== 'move only') {
+        for (const x of [8, 16, 24]) node.dispatchEvent(point('pointerrawupdate', x));
+      }
+      const xs = [[8, 16, 24], [8, 16, 24], [16, 24], [16, 24, 32]][i];
+      const move = point('pointermove', xs.at(-1), 24);
+      Object.defineProperty(move, 'getCoalescedEvents', { value: () => xs.map(x => point('pointermove', x)) });
+      node.dispatchEvent(move);
+      await new Promise(requestAnimationFrame);
+      const ctx = tile.getContext('2d');
+      const visible = (y, h) => ctx.getImageData(tile.width / 2 + 5, tile.height / 2 + y, 80, h).data
+        .some((v, j) => j % 4 === 3 && v > 100);
+      seen.push({ mode, points: window.__IHN_TEST_API__.cmd('editor.pen.state').points,
+        line: visible(-4, 8), ghost: visible(9, 60) });
+      node.dispatchEvent(point('pointerup', xs.at(-1)));
+    }
+    return seen;
+  }, cases);
+  await expect.poll(async () => (await session(page)).live).toBe(base + cases.length);
+  expect.soft(samples).toEqual(cases.map((mode, i) => ({ mode, points: i === 3 ? 5 : 4, line: true, ghost: false })));
+  const checkLines = async () => {
+    for (const [i, mode] of cases.entries()) {
+      const x = 150 + 120 * i + (i === 3 ? 32 : 24);
+      expect(await inkHeight(page, x - 2, 345, 355), mode).toBeGreaterThan(0);
+      expect.soft(await inkHeight(page, x, 360, 375), mode).toBe(0);
+    }
+  };
+  await checkLines();
+  await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
+  const saved = (await session(page)).snapshot;
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  expect((await session(page)).snapshot).toBe(saved);
+  await checkLines();
+  expect(problems).toEqual([]);
+});
