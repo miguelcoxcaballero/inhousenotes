@@ -414,12 +414,16 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     const steps = 15, ms = 1000 / hz;
     const times = [];
     const pen = await phase(s, 'pointermove', count * steps, drive);
-    const rows = await s.page.evaluate(() => window.penContacts);
+    const { rows, down, up } = await s.page.evaluate(() => {
+      const times = type => __bench.events.filter(e => e.type === type).map(e => e.ms);
+      return { rows: window.penContacts, down: times('pointerdown'), up: times('pointerup') };
+    });
     const stats = ns => ({ p50: r2(pct(ns, 0.5)), p95: r2(pct(ns, 0.95)), max: r2(Math.max(...ns)) });
     if (rows.length !== count || rows.some(row => !row.complete || row.frame == null)) {
       throw Error('A timed pen contact was lost, cancelled or never reached an animation frame');
     }
     pen.cadence = { hz, contacts: rows.length, withoutFrameBeforeLift: rows.filter(row => !row.beforeLift).length,
+      pressListeners: stats(down), liftListeners: stats(up),
       driverLateness: stats(times), dispatchDelay: stats(rows.map(row => row.dispatch)), firstFrame: stats(rows.map(row => row.frame)) };
     return pen;
 

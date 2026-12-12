@@ -907,6 +907,23 @@ impl Sync {
         }
     }
 
+    /// A press without a live audience only needs to inhibit new seals,
+    /// snapshots and exports. Keep the existing timer and let ordinary IO,
+    /// the timer or the lift run the next pump. An export in progress needs
+    /// Change::Contact immediately so the host can stop its worker.
+    pub fn try_begin_contact(&mut self, now: f64) -> bool {
+        let c = &self.core;
+        if c.closed || c.contact || !c.visible || c.leaving_since.is_some() || c.flush != Flush::None
+            || !self.queued.is_empty() || !c.effects.is_empty() || c.export.force
+            || c.status.export != ihn_core::doc::ExportPhase::Idle {
+            return false;
+        }
+        let c = &mut self.at(now).core;
+        c.contact = true;
+        c.last_input_at = c.now;
+        true
+    }
+
     /// Point packets have no replica, persistence or scheduling effects.
     /// Keep the already armed timer. A full pump on every display frame
     /// would run the journal, Drive and export paths and re-arm the timer.

@@ -780,15 +780,40 @@ fn shared_pdf_after_short_edits() {
 }
 
 #[test]
+fn quiet_press_cannot_skip_pdf_cancellation_or_overtake_a_queued_packet() {
+    use ihn_core::doc::ExportPhase;
+    let (mut sim, doc, d) = world(247, &[ANN], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 6000.0);
+    let now = sim.local(a);
+    let s = sim.sync(a);
+    for phase in [ExportPhase::Building, ExportPhase::Checking] {
+        s.core.status.export = phase;
+        assert!(!s.try_begin_contact(now));
+        assert!(!s.core.contact);
+    }
+    s.core.status.export = ExportPhase::Idle;
+    s.live(LivePreview::Cancel { live: 3 });
+    assert!(!s.try_begin_contact(now));
+    assert_eq!(s.queued.len(), 1);
+    assert!(!s.core.contact);
+}
+
+#[test]
 fn ink_frames_skip_the_drive_pump_and_resume_the_pending_save_on_lift() {
     let (mut sim, doc, d) = world(247, &[ANN], false);
     let a = d[0];
     sim.open(a, &doc);
     go(&mut sim, 6000.0);
     sim.edit(a);
-    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(true)));
     let start = sim.now - T0;
+    let now = sim.local(a);
     let timer = sim.sync(a).timer;
+    assert!(sim.sync(a).try_begin_contact(now));
+    assert!(sim.core(a).contact);
+    assert_eq!(sim.core(a).last_input_at, now);
+    assert_eq!(sim.sync(a).timer, timer);
     for i in 0..120 {
         let now = sim.now + i as f64 * 8.0;
         let packets = [LivePreview::Points { live: 3, from: i, xy: vec![i as f64, 21.0], p: Some(vec![0.4]) }];
