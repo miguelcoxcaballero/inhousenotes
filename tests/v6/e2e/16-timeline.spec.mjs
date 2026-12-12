@@ -207,3 +207,55 @@ test('a second device sees the same entries', async ({ browser, page, context, m
   await other.close();
   expect(problems).toEqual([]);
 });
+
+test('history waits through short handwriting pauses while each stroke commits locally', async ({ page, context, mock, problems }) => {
+  await openScene(page, context, mock, 'template');
+  await edit(page);
+  const initial = await cmd(page, 'doc.session.state');
+  for (let i = 1; i <= 3; i++) {
+    await draw(page, 25 * i);
+    await page.waitForTimeout(300);
+    expect(await cmd(page, 'doc.session.state')).toMatchObject({
+      live: initial.live + i, uncommitted: 0, persistent: true, failed: false,
+    });
+    expect((await versions(page)).dirty).toBe(true);
+    expect((await versions(page)).captures).toBe(0);
+  }
+  await expect.poll(async () => (await versions(page)).captures).toBe(1);
+  expect((await versions(page)).entries.at(-1).summary).toBe('+3 strokes');
+  expect(problems).toEqual([]);
+});
+
+for (const flush of [false, true]) {
+  test(`dense history ignores a late digest after ${flush ? 'pagehide' : 'a new edit'}`, async ({ page, context, mock, problems }) => {
+    await openScene(page, context, mock, 'dense-page');
+    await edit(page);
+    await expect.poll(async () => (await cmd(page, 'editor.pages.state')).rows[0]?.drawn, { timeout: 20_000 }).toBe(true);
+    await page.evaluate(() => {
+      const digest = crypto.subtle.digest.bind(crypto.subtle);
+      crypto.subtle.digest = async (algorithm, bytes) => {
+        if (bytes.byteLength >= 65536 && !window.releaseDigest) {
+          await new Promise(resolve => { window.releaseDigest = resolve; });
+        }
+        return digest(algorithm, bytes);
+      };
+    });
+    await draw(page);
+    await page.waitForFunction(() => !!window.releaseDigest, null, { timeout: 10_000 });
+    expect((await versions(page)).dirty).toBe(true);
+    if (flush) {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+      expect((await versions(page)).captures).toBe(1);
+    } else {
+      await draw(page, 40);
+    }
+    await page.evaluate(() => window.releaseDigest());
+    await expect.poll(async () => (await versions(page)).captures, { timeout: 8_000 }).toBe(1);
+    const v = await versions(page);
+    expect(v.dirty).toBe(false);
+    expect(v.entries.at(-1)).toMatchObject({ cached: true, stored: true });
+    // The imported baseline already includes 2,400 strokes. The summary counts additions.
+    expect(v.entries.at(-1).summary).toBe(flush ? '+1 stroke' : '+2 strokes');
+    expect(problems).toEqual([]);
+  });
+}

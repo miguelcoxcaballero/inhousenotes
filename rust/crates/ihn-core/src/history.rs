@@ -353,12 +353,39 @@ pub fn plan_capture<'a>(
     hint: Option<&Hint>,
     assets: &dyn Fn(&Hash) -> Option<&'a [u8]>,
 ) -> Option<Planned> {
+    plan(doc, actor, who, ts, hint, false, assets)
+}
+
+/// Automatic entries ignore a rename or an undo to the newest visible state.
+/// Reuse the materialized version that the summary needs for this check.
+pub fn plan_auto<'a>(
+    doc: &Doc,
+    actor: ActorId,
+    who: &Who,
+    ts: f64,
+    assets: &dyn Fn(&Hash) -> Option<&'a [u8]>,
+) -> Option<Planned> {
+    plan(doc, actor, who, ts, None, true, assets)
+}
+
+fn plan<'a>(
+    doc: &Doc,
+    actor: ActorId,
+    who: &Who,
+    ts: f64,
+    hint: Option<&Hint>,
+    automatic: bool,
+    assets: &dyn Fn(&Hash) -> Option<&'a [u8]>,
+) -> Option<Planned> {
     let snap = Snapshot::of(doc);
     if snap.pages.is_empty() {
         return None;
     }
     let milestone = hint.is_some_and(|h| h.milestone);
-    let content = snap.content_hash();
+    // A checkpoint is exactly the byte sequence we hash. Only delta
+    // versions need a second encoding against an earlier snapshot.
+    let full = snap.encode(None);
+    let content = fnv1a64(&full);
     let list = entries(doc);
     let last = list.last();
     if !milestone && last.is_some_and(|(_, l)| l.content == content) {
@@ -378,11 +405,16 @@ pub fn plan_capture<'a>(
         (true, Some((_, l))) => l.base.map(|h| (h, l.depth)),
         _ => chain_tail(doc, actor).map(|t| (t.snapshot, t.depth.saturating_add(1))),
     };
-    let base = prior.filter(|p| p.1 < CHECKPOINT_EVERY).and_then(|(h, d)| Some((h, d, materialize(&h, assets)?)));
+    let prior = prior.filter(|p| p.1 < CHECKPOINT_EVERY);
+    let full = prior.is_none().then_some(full);
+    let base = prior.and_then(|(h, d)| Some((h, d, materialize(&h, assets)?)));
     // The newest entry's snapshot (for the summary) is usually the base just materialised.
     let reuse = |l: &Record| base.as_ref().filter(|b| b.0 == l.snapshot).map(|b| &b.2);
     let other = last.filter(|(_, l)| reuse(l).is_none()).and_then(|(_, l)| materialize(&l.snapshot, assets));
     let prev = last.map(|(_, l)| reuse(l).or(other.as_ref()));
+    if automatic && matches!(prev, Some(Some(p)) if p.pages == snap.pages) {
+        return None;
+    }
     let summary = match hint.filter(|h| !h.summary.is_empty()) {
         Some(h) => h.summary.clone(),
         None => match prev {
@@ -406,7 +438,7 @@ pub fn plan_capture<'a>(
         base: base.as_ref().map(|b| b.0),
         depth: base.as_ref().map_or(0, |b| b.1),
     };
-    let asset = snap.encode(base.as_ref().map(|(h, _, s)| (h, s)));
+    let asset = full.unwrap_or_else(|| snap.encode(base.as_ref().map(|(h, _, s)| (h, s))));
     Some(Planned { replace: coalesce.then(|| last.map(|l| l.0)).flatten(), record, asset })
 }
 
@@ -805,6 +837,22 @@ mod tests {
         assert!(v7 != v6 && record(&doc, v7).depth == 0 && record(&doc, v7).base.is_none());
         // An empty document has nothing to capture.
         assert!(plan_capture(&Doc::default(), a.actor, &d1, 0.0, None, &|_| None).is_none());
+    }
+
+    #[test]
+    fn auto_uses_one_checkpoint_and_skips_a_rename() {
+        let (mut doc, mut a, mut store) = (Doc::default(), author(1), Store::new());
+        let w = who("Ann", "d1");
+        edit(&mut doc, &mut a, |tx| { tx.page_new(None, Template::Default, A4, Background::Template); });
+        let plan = plan_auto(&doc, a.actor, &w, 0.0, &|_| None).unwrap();
+        let snap = Snapshot::of(&doc);
+        assert_eq!(plan.record.content, snap.content_hash());
+        assert_eq!(plan.asset, snap.encode(None));
+        capture(&mut doc, &mut a, &mut store, &w, 0.0, None).unwrap();
+        edit(&mut doc, &mut a, |tx| tx.set_name("Renamed"));
+        let read = |h: &Hash| store.get(h).map(Vec::as_slice);
+        assert!(plan_auto(&doc, a.actor, &w, MIN, &read).is_none());
+        assert!(plan_capture(&doc, a.actor, &w, MIN, None, &read).is_some());
     }
 
     #[test]

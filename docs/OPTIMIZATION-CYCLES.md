@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.59
+## Measurements through 6.2.60
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -51,5 +51,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Pressure pen, dense page with 2,400 strokes, shipping wasm and mock Drive at 4× Chromium CPU slowdown | Three alternating runs per version, 360 moves each. Intervals above 25 ms during contact went from 42 / 12 / 21 to 7 / 5 / 0. Median CPU per move fell from 18.12 to 11.19 ms. Worst contact interval per run was 333 / 150 / 200 ms before and 217 / 67 / 17 ms after. | `BENCH_PRODUCTION=1 BENCH_PRESSURE=1`, pen scene, 6.2.57 vs 6.2.58. These measure animation callbacks and total CPU including gaps, not input-to-display latency. Outliers still need work. |
 | Live strokes and pending Drive work | 120 preview updates delivered without resetting the sync timer. No new journal seal during a five-second contact. The journal and PDF both finish after release. | Rust simulation plus browser checks for the live tip, region boundaries, large jumps, a tap and committed pixels. |
 | New handwriting while an automatic PDF is still being prepared | On 6.2.58 a delayed worker result left the build slot occupied after the next stroke. On 6.2.59 cancellation frees the slot, the browser checks a six-byte header before crossing into wasm, and the worker drops obsolete work at async boundaries. | The browser test holds the actual worker response, delivers it late, requires one successful upload, then compares both edits on a fresh client. A synchronous worker operation already underway may run until its next yield. |
+| Handwriting pauses of 205 ms, 12 strokes on 2,400 existing strokes, Chromium at 4× CPU slowdown | Longest timer callbacks between strokes were 55.9 / 105.7 / 65.3 ms on 6.2.59 and 1.9 / 3.3 / 3.9 ms on 6.2.60. During the final 1.1 s pause they were 16 / 75.4 / 20.7 and 24.4 / 29.8 / 35.9 ms. | Three alternating runs with `BENCH_PEN_GAP_MS=205 BENCH_PRODUCTION=1 BENCH_PRESSURE=1`. Timer stalls fell. Frame delivery remains variable, with one contact interval of 483 ms on the candidate and a maximum of 233 ms on the baseline. |
+| Local journal vs automatic history | All three local transactions committed across 300 ms pauses before a single history capture. A delayed SHA-256 callback cannot cover a newer edit or duplicate a pagehide capture. | Repeated each case three times. Large automatic history assets use Web Crypto. A forced flush can finish even if the callback never arrives. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

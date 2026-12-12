@@ -2,11 +2,10 @@
 //! conversion of imported 5.x timelines. Owned by W5.3; the rules are `ihn-core::history` (W2.9).
 //!
 //! * Capture: every local batch (`session::sig::COMMITTED`) marks the document dirty. A capture that would start a new
-//!   entry runs after 180 ms of quiet input (5.18.0 `DRIVE_BUILD_IDLE_WINDOW_MS`, the moment 5.18.0 built its next
-//!   PDF and captured); one that would coalesce into this tab's newest entry runs at most every [`THROTTLE_MS`]
+//!   entry waits for a pause in writing. One that would coalesce into this tab's newest entry runs at most every [`THROTTLE_MS`]
 //!   (SYNC §14.6: ≤ 12 version assets per hour of writing). Pending edits are captured at once on Home / pagehide /
 //!   hidden, when the Timeline opens and before a restore.
-//! * Assets: a capture stores its snapshot as an asset (SHA-256 in Rust, `blob_new`, `session::put_asset`) and keeps
+//! * Assets: Web Crypto hashes large automatic snapshots. Explicit flushes also work synchronously in Rust. Keep
 //!   the bytes here. Other snapshots are read from their blobs on demand ([`load`]): the chains the next capture
 //!   needs once the tab may edit (Edit mode or a local commit), everything when the Timeline opens.
 //! * Restore (5.18.0 `restoreVersion`): `pre-restore` milestone, `plan_restore` in one batch, `restore` /
@@ -31,8 +30,17 @@ use ihn_core::v5::pages::{dimension, A4};
 use ihn_core::v5::sha256::sha256;
 use ihn_core::v5::timeline::V5Version;
 
-/// v5 `DRIVE_BUILD_IDLE_WINDOW_MS`.
-pub const QUIET_MS: f64 = 180.0;
+/// Keep full-document history out of the pauses between letters. Local
+/// journal writes and live peer updates are independent of this timer.
+pub const QUIET_MS: f64 = 850.0;
+const ASYNC_HASH_BYTES: usize = 64 * 1024;
+
+struct Pending {
+    req: u32,
+    obj: u32,
+    vv: ihn_core::stamp::VersionVector,
+    plan: history::Planned,
+}
 /// Shortest interval between two captures that rewrite the same (coalesced) entry; below the 5-minute window.
 pub const THROTTLE_MS: f64 = 290_000.0;
 /// MIME type of version-snapshot assets.
@@ -47,6 +55,8 @@ pub struct State {
     cache: Vec<(Hash, Vec<u8>)>,
     /// Blob reads in flight: (request, hash).
     reads: Vec<(u32, Hash)>,
+    /// A snapshot being hashed by the browser. The document remains dirty.
+    pending: Option<Pending>,
     /// Local edits since the last capture.
     dirty: bool,
     /// This tab's seq the last capture (or check) covered: a commit above it is an edit not captured yet.
@@ -120,18 +130,40 @@ fn who(app: &App) -> (String, String, String) {
 /// Captures the document now (5.18.0 `captureVersionSnapshot`): `None` when nothing was written (no writable
 /// session, no pages, or the content equals the newest entry and `hint` is not a milestone).
 pub fn capture(app: &mut App, host: &mut dyn Host, hint: Option<&Hint>, ts: Option<f64>) -> Option<Id> {
+    discard_pending(app, host);
     st(app).dirty = false;
-    let ts = ts.unwrap_or_else(|| host.time());
+    let plan = plan(app, ts.unwrap_or_else(|| host.time()), hint, false)?;
+    finish_now(app, host, plan)
+}
+
+fn plan(app: &App, ts: f64, hint: Option<&Hint>, automatic: bool) -> Option<history::Planned> {
     let (email, name, photo) = who(app);
     let s = session::get(app).filter(|s| s.writable())?;
     let actor = s.author.as_ref()?.actor;
     let device = format!("{:016x}", actor.0);
     let w = Who { email: &email, name: &name, photo: &photo, device: &device };
-    let mut planned = history::plan_capture(&s.doc, actor, &w, ts, hint, &|h| bytes(app, h))?;
-    let asset = std::mem::take(&mut planned.asset);
-    let hash = sha256(&asset);
+    if automatic {
+        history::plan_auto(&s.doc, actor, &w, ts, &|h| bytes(app, h))
+    } else {
+        history::plan_capture(&s.doc, actor, &w, ts, hint, &|h| bytes(app, h))
+    }
+}
+
+fn discard_pending(app: &mut App, host: &mut dyn Host) {
+    if let Some(p) = st(app).pending.take() {
+        host.out().obj_release(p.obj);
+    }
+}
+
+fn finish_now(app: &mut App, host: &mut dyn Host, plan: history::Planned) -> Option<Id> {
+    let hash = sha256(&plan.asset);
     let obj = fx::new_obj(app);
-    fx::blob_new(host.out(), obj, MIME, &asset);
+    fx::blob_new(host.out(), obj, MIME, &plan.asset);
+    commit(app, host, plan, obj, hash)
+}
+
+fn commit(app: &mut App, host: &mut dyn Host, mut planned: history::Planned, obj: u32, hash: Hash) -> Option<Id> {
+    let asset = std::mem::take(&mut planned.asset);
     session::put_asset(app, host, hash, obj, MIME, asset.len() as f64);
     let vs = st(app);
     if !vs.cache.iter().any(|e| e.0 == hash) {
@@ -161,22 +193,44 @@ fn cover(app: &mut App) {
 
 /// An automatic capture. Edits that leave every page as the newest entry shows it (a Drive-side rename the session
 /// applied, an undo back to it) are not captured on their own.
-fn auto(app: &mut App, host: &mut dyn Host) {
-    let same = session::get(app).and_then(|s| {
-        let (_, last) = history::entries(&s.doc).pop()?;
-        Some(snapshot(app, &last.snapshot)?.pages == Snapshot::of(&s.doc).pages)
-    });
-    if same == Some(true) {
-        cover(app);
-    } else {
-        capture(app, host, None, None);
+fn auto(app: &mut App, host: &mut dyn Host, background: bool) {
+    if background && st(app).pending.is_some() {
+        return;
     }
+    // A flush must not depend on a future callback (Home, hide, restore).
+    // If the pending version still matches, use it without rebuilding it.
+    if let Some(p) = st(app).pending.take() {
+        if current(app, &p) {
+            let hash = sha256(&p.plan.asset);
+            commit(app, host, p.plan, p.obj, hash);
+            return;
+        }
+        host.out().obj_release(p.obj);
+    }
+    let Some(plan) = plan(app, host.time(), None, true) else {
+        cover(app);
+        return;
+    };
+    if background && plan.asset.len() >= ASYNC_HASH_BYTES {
+        let Some(vv) = session::get(app).map(|s| s.doc.vv.clone()) else { return };
+        let req = app.req(Mod::DocVersions);
+        let obj = fx::new_obj(app);
+        fx::blob_new(host.out(), obj, MIME, &plan.asset);
+        fx::digest(host.out(), req, fx::Src::blob(obj));
+        st(app).pending = Some(Pending { req, obj, vv, plan });
+    } else {
+        finish_now(app, host, plan);
+    }
+}
+
+fn current(app: &App, p: &Pending) -> bool {
+    session::get(app).is_some_and(|s| s.writable() && s.doc.vv == p.vv)
 }
 
 /// Captures pending local edits now (Home, pagehide, Timeline open).
 pub fn flush(app: &mut App, host: &mut dyn Host) {
     if st(app).dirty {
-        auto(app, host);
+        auto(app, host, false);
     }
 }
 
@@ -365,6 +419,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             // at open: a document opened to read keeps no version snapshot (megabytes for an imported 5.x
             // timeline) in memory.
             session::sig::OPENED => {
+                discard_pending(app, host);
                 *st(app) = State::default();
                 cover(app);
                 if !crate::editor::view::read_only(app) {
@@ -380,7 +435,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 }
             }
             session::sig::CHANGED => timeline::versions_changed(app, host),
-            session::sig::CLOSED => *st(app) = State::default(),
+            session::sig::CLOSED => {
+                discard_pending(app, host);
+                *st(app) = State::default();
+            }
             shell::sig::VIEW if m.data != b"editor" => flush(app, host),
             _ => {}
         },
@@ -392,13 +450,26 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Work { id: W_CAPTURE, stale: false } if app.st.doc_versions.dirty => {
             // Wait for the snapshot reads the capture uses (its delta base, the summary's previous entry).
             if st(app).reads.is_empty() {
-                auto(app, host);
+                auto(app, host, true);
             } else {
                 st(app).timer = true;
                 app.sched.timer(host.out(), T_CAPTURE, 100.0);
             }
         }
         Event::Io(io) => {
+            if let Some(p) = st(app).pending.take_if(|p| p.req == io.req) {
+                // A new edit invalidates both the summary and the version that
+                // cover() would acknowledge. Never mark newer ink as captured.
+                if !current(app, &p) || app.sched.is_busy() {
+                    host.out().obj_release(p.obj);
+                    app.sched.defer(W_CAPTURE, QUIET_MS, true);
+                } else {
+                    let hash = if io.status >= 0 { Hash::try_from(io.data).ok() } else { None };
+                    let hash = hash.unwrap_or_else(|| sha256(&p.plan.asset));
+                    commit(app, host, p.plan, p.obj, hash);
+                }
+                return 0;
+            }
             let vs = st(app);
             if let Some(at) = vs.reads.iter().position(|r| r.0 == io.req) {
                 let (_, h) = vs.reads.remove(at);
