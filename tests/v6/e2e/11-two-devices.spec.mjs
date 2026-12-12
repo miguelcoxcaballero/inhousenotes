@@ -6,6 +6,7 @@
 // once, closing the `ihn6-net` holder hands polling and the relay to tab 2; (e) a Drive-side rename reaches the open
 // document's title. Presence avatars go `p2p-connecting` → `p2p-connected`.
 import zlib from 'node:zlib';
+import { trackInkBroadcasts } from '../fixtures/pen.mjs';
 import { test, expect, seedSession, ANA, BEN, CHO } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 }, launchOptions: { ...(process.env.IHN_CHROMIUM ? { executablePath: process.env.IHN_CHROMIUM } : {}), args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] } });
@@ -384,5 +385,38 @@ test('a passive editor sees the first shared stroke without waiting for the solo
     expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
   } finally {
     await Promise.all([A.context.close(), B.context.close()]);
+  }
+});
+
+test('solo ink skips broadcasts and a second tab sees the in-progress stroke from its first point', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(trackInkBroadcasts);
+    await openDoc(a.page);
+    const base = (await session(a.page)).live;
+    const cdp = await a.context.newCDPSession(a.page);
+    const canvas = a.page.locator('canvas.page-canvas[data-page="0"]');
+    await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+    const box = await canvas.boundingBox();
+    const send = (type, x) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + x * box.width / 794,
+      y: box.y + 250 * box.height / 1123, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1,
+      pointerType: 'pen', force: 0.6, clickCount: 1 });
+    await send('mousePressed', 100);
+    for (let x = 104; x <= 180; x += 4) await send('mouseMoved', x);
+    expect(await a.page.evaluate(() => window.inkFrames)).toEqual([]);
+    const tab = await a.context.newPage();
+    await openDoc(tab, { edit: false });
+    await expect.poll(async () => (await cmd(tab, 'collab.live'))[0]?.points, { timeout: 3000 }).toBe(21);
+    await send('mouseMoved', 184);
+    await expect.poll(async () => (await cmd(tab, 'collab.live'))[0]?.points, { timeout: 3000 }).toBe(22);
+    expect((await session(tab)).live).toBe(base);
+    await send('mouseReleased', 184);
+    await expect.poll(async () => (await session(tab)).live).toBe(base + 1);
+    await expect.poll(async () => (await cmd(tab, 'collab.live')).length).toBe(0);
+    expect(await a.page.evaluate(() => window.inkFrames[0])).toBe(0x10);
+    expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
   }
 });

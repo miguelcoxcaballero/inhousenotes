@@ -12,13 +12,14 @@
 //             move, rAF ms per frame p95, frame interval p95
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 measures timer stalls between letters and during the final 1100 ms pause.
+//             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
 //   erase / lasso  the same for the eraser and a lasso loop + release on the dense page
 //   scroll / zoom / pinch  wheel, ctrl+wheel and two-finger pinch: frame interval p95/max, CPU ms per step
 //   export    Export PDF of dense-20 → download event
 //   longpen   --only longpen measures one pressure-varying input of 4,097 samples on the same dense page.
-import { holdLongPen, liftLongPen } from '../fixtures/pen.mjs';
+import { holdLongPen, liftLongPen, trackInkBroadcasts } from '../fixtures/pen.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -198,6 +199,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
     if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps);
     if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
+    if (process.env.BENCH_INK_MESSAGES) await context.addInitScript(trackInkBroadcasts);
     const page = await context.newPage();
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     // CDP attaches only after the boot or open being timed: with a CDP session attached from the start, 5.18.0's
@@ -353,6 +355,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         const pause = Number(process.env.BENCH_PEN_GAP_MS || 60);
         out.pen = await phase(s, 'pointermove', 12 * 30, () => strokes(s, r, 12, 30, { pause }));
         if (trace) out.pen.trace = await trace();
+        if (process.env.BENCH_INK_MESSAGES) out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);
         if (process.env.BENCH_PRESSURE) {
           const times = await s.page.evaluate(() => __bench.contactIntervals);
           out.pen.contact = { frames: times.length, p95: r2(pct(times, 0.95)), max: r2(Math.max(...times)),

@@ -87,6 +87,9 @@ pub struct Run {
     account: String,
     /// The document's BroadcastChannel (`ihn6:` + fnv1a64hex(account) + `:` + docId).
     bc: String,
+    /// BroadcastChannel never echoes our own messages. Remember a sibling
+    /// for the entire session so a quiet tab never misses the next stroke.
+    heard_tab: bool,
     detached: Option<Detached>,
     want_lock: bool,
     leaving: bool,
@@ -365,9 +368,7 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
     host.out().w.end(m);
     let phase_code = save_state::phase(app).code();
     let st = &mut app.st.collab;
-    st.run = Some(Box::new(Run { sync: Sync::new(cfg), gen: st.gen, doc, account, bc, detached: None, want_lock: false, leaving: false, hidden: false, phase_code }));
-    pen::set_live_sink(app, true);
-    eraser::set_live_sink(app, true);
+    st.run = Some(Box::new(Run { sync: Sync::new(cfg), gen: st.gen, doc, account, bc, heard_tab: false, detached: None, want_lock: false, leaving: false, hidden: false, phase_code }));
     // Batches committed before the engine existed (the open itself, an edit while the keys were read).
     let early = session::drain_local(app);
     let now = host.now();
@@ -396,7 +397,7 @@ fn stop(app: &mut App, host: &mut dyn Host) {
     host.out().w.end(m);
     app.sched.clear(host.out(), T_TICK);
     app.sched.clear(host.out(), T_LOCK);
-    pen::set_live_sink(app, false);
+    pen::set_live_sink(app, host, false);
     eraser::set_live_sink(app, false);
     session::set_sync_status(app, host, None);
     save_state::set_catching_up(app, host, false);
@@ -426,7 +427,7 @@ fn leave(app: &mut App, host: &mut dyn Host) {
     if let Some(run) = app.st.collab.run.as_mut() {
         run.detached = Some(detached.unwrap_or(Detached { doc_id: doc, vv: VersionVector::default(), batches: Vec::new() }));
     }
-    pen::set_live_sink(app, false);
+    pen::set_live_sink(app, host, false);
     eraser::set_live_sink(app, false);
     clear_overlays(app, host);
     presence::clear(app, host);
@@ -610,10 +611,15 @@ fn after(app: &mut App, host: &mut dyn Host) {
     let catching = matches!(run.sync.phase(), Phase::CatchingUp);
     let status = run.sync.status();
     let live_ver = run.sync.core.live.version;
+    // Drive exchanges committed batches. Only another tab or an open
+    // data channel can consume the transient per-frame coordinates.
+    let audience = run.heard_tab || run.sync.core.presence.remotes.iter().any(|(_, r)| r.link == ihn_sync::mode::Link::Open);
     if closed {
         stop(app, host);
         return;
     }
+    pen::set_live_sink(app, host, audience);
+    eraser::set_live_sink(app, audience);
     let mut status = status;
     crate::export::upload::overlay(app, &mut status);
     session::set_sync_status(app, host, Some(status));
@@ -748,12 +754,13 @@ fn clear_overlays(app: &mut App, host: &mut dyn Host) {
 
 /// `host/peer.js` events (`chan::PEER`): `[u8 ev][u32 lo][u32 hi][rest]`, tab messages `[16][u32 n][name][data]`.
 fn peer_message(app: &mut App, host: &mut dyn Host, data: &[u8]) {
-    let Some(run) = app.st.collab.run.as_ref() else { return };
+    let Some(run) = app.st.collab.run.as_mut() else { return };
     let mut r = Reader::new(data);
     let Some(ev) = r.u8() else { return };
     if ev == 16 {
         let Some(name) = r.bytes() else { return };
         if name == run.bc.as_bytes() {
+            run.heard_tab = true;
             let bytes = r.buf.to_vec();
             io(app, host, SyncIo::Tab(bytes));
         }

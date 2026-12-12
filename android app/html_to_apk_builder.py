@@ -1877,6 +1877,12 @@ public class MainActivity extends BridgeActivity {{
     }}
 
     @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {{
+        if (displayPerformance != null) displayPerformance.hover(event);
+        return super.dispatchGenericMotionEvent(event);
+    }}
+
+    @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent event) {{
         if (displayPerformance != null) displayPerformance.touch(event);
         return super.dispatchTouchEvent(event);
@@ -2089,6 +2095,11 @@ class MainActivity : BridgeActivity() {{
         }}
     }}
 
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {{
+        displayPerformance?.hover(event)
+        return super.dispatchGenericMotionEvent(event)
+    }}
+
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {{
         displayPerformance?.touch(event)
         return super.dispatchTouchEvent(event)
@@ -2133,214 +2144,9 @@ class MainActivity : BridgeActivity() {{
         """Request supported high refresh rates without changing display resolution."""
         java_root = project_dir / "android" / "app" / "src" / "main" / "java" / Path(*package_id.split("."))
         java_root.mkdir(parents=True, exist_ok=True)
-        (java_root / "InhouseRefreshRatePolicy.java").write_text(
-            """package __PACKAGE__;
-
-/** Pure selection policy, shared by every generated Activity. */
-final class InhouseRefreshRatePolicy {
-    private InhouseRefreshRatePolicy() {}
-
-    static int selectMode(int width, int height, int currentModeId,
-            int[] ids, int[] widths, int[] heights, float[] rates) {
-        int selected = -1;
-        float bestRate = 0f;
-        for (int i = 0; i < ids.length; i++) {
-            float rate = rates[i];
-            if (widths[i] != width || heights[i] != height
-                    || Float.isNaN(rate) || Float.isInfinite(rate)
-                    || rate <= 0f || rate > 120.01f) continue;
-            // Prefer the current mode for equivalent rates, avoiding needless
-            // switches between duplicate panel configurations.
-            if (selected < 0 || rate > bestRate + 0.01f
-                    || (Math.abs(rate - bestRate) <= 0.01f && ids[i] == currentModeId)) {
-                selected = i;
-                bestRate = rate;
-            }
-        }
-        return selected;
-    }
-}
-""".replace("__PACKAGE__", package_id), encoding="utf-8")
-        (java_root / "InhouseDisplayPerformance.java").write_text(
-            """package __PACKAGE__;
-
-import android.app.Activity;
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
-import android.hardware.display.DisplayManager;
-import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.PowerManager;
-import android.view.Display;
-import android.view.MotionEvent;
-import android.view.View;
-import android.view.WindowManager;
-
-/** Lifecycle-driven hints; Android retains control over thermal/battery limits. */
-final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
-        View.OnAttachStateChangeListener {
-    private final Activity activity;
-    private final View content;
-    private final DisplayManager displays;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private boolean resumed;
-    private boolean listening;
-    private boolean powerReceiverRegistered;
-    private boolean interactive;
-    // Leave enough time for a fling or a folder transition after the finger lifts.
-    private static final long SETTLE_MS = 1500;
-    private final Runnable idleTask = () -> {
-        interactive = false;
-        setPreference(0, 0f);
-    };
-    private int displayId = -1;
-    private float requestedRate = Float.NaN;
-    private final Runnable refreshTask = this::applyPreference;
-    private final BroadcastReceiver powerReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { refresh(); }
-    };
-
-    InhouseDisplayPerformance(Activity activity, View content) {
-        this.activity = activity;
-        this.content = content;
-        displays = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
-        content.addOnAttachStateChangeListener(this);
-    }
-
-    void resume() {
-        if (!resumed) {
-            resumed = true;
-            if (displays != null) {
-                displays.registerDisplayListener(this, main);
-                listening = true;
-            }
-            IntentFilter filter = new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
-            if (Build.VERSION.SDK_INT >= 33) {
-                activity.registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                activity.registerReceiver(powerReceiver, filter);
-            }
-            powerReceiverRegistered = true;
-        }
-        refresh();
-    }
-
-    void touch(MotionEvent event) {
-        if (!resumed) return;
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            int tool = event.getToolType(event.getActionIndex());
-            if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
-                // Android clears this hint at the end of the gesture. Finger scrolling keeps batching.
-                content.requestUnbufferedDispatch(event);
-            }
-        }
-        if (action == MotionEvent.ACTION_DOWN) {
-            main.removeCallbacks(idleTask);
-            if (!interactive) {
-                interactive = true;
-                refresh();
-            }
-        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            main.removeCallbacks(idleTask);
-            main.postDelayed(idleTask, SETTLE_MS);
-        }
-    }
-
-    void pause() {
-        resumed = false;
-        interactive = false;
-        main.removeCallbacks(idleTask);
-        main.removeCallbacks(refreshTask);
-        if (listening) {
-            displays.unregisterDisplayListener(this);
-            listening = false;
-        }
-        if (powerReceiverRegistered) {
-            activity.unregisterReceiver(powerReceiver);
-            powerReceiverRegistered = false;
-        }
-        setPreference(0, 0f);
-    }
-
-    void dispose() {
-        pause();
-        content.removeOnAttachStateChangeListener(this);
-    }
-
-    void refresh() {
-        if (!resumed) return;
-        // Coalesce lifecycle/display callbacks; never run a per-frame polling
-        // loop, and never rewrite identical window or view preferences.
-        main.removeCallbacks(refreshTask);
-        main.post(refreshTask);
-    }
-
-    private void applyPreference() {
-        if (!resumed) return;
-        Display display = content.getDisplay();
-        PowerManager power = (PowerManager) activity.getSystemService(Context.POWER_SERVICE);
-        if (!interactive || display == null || !content.isAttachedToWindow()
-                || (power != null && power.isPowerSaveMode())) {
-            setPreference(0, 0f);
-            return;
-        }
-        displayId = display.getDisplayId();
-        Display.Mode current = display.getMode();
-        Display.Mode[] modes = display.getSupportedModes();
-        int[] ids = new int[modes.length];
-        int[] widths = new int[modes.length];
-        int[] heights = new int[modes.length];
-        float[] rates = new float[modes.length];
-        for (int i = 0; i < modes.length; i++) {
-            ids[i] = modes[i].getModeId();
-            widths[i] = modes[i].getPhysicalWidth();
-            heights[i] = modes[i].getPhysicalHeight();
-            rates[i] = modes[i].getRefreshRate();
-        }
-        int selected = InhouseRefreshRatePolicy.selectMode(current.getPhysicalWidth(),
-                current.getPhysicalHeight(), current.getModeId(), ids, widths, heights, rates);
-        // A panel exposing only modes above 120 Hz is left to Android rather
-        // than requesting a nonexistent mode or changing its resolution.
-        setPreference(selected < 0 ? 0 : ids[selected], selected < 0 ? 0f : rates[selected]);
-    }
-
-    private void setPreference(int modeId, float rate) {
-        WindowManager.LayoutParams attributes = activity.getWindow().getAttributes();
-        if (attributes.preferredDisplayModeId != modeId
-                || Math.abs(attributes.preferredRefreshRate - rate) > 0.01f) {
-            attributes.preferredDisplayModeId = modeId;
-            attributes.preferredRefreshRate = rate;
-            activity.getWindow().setAttributes(attributes);
-        }
-        if (Build.VERSION.SDK_INT >= 35 && Float.compare(requestedRate, rate) != 0) {
-            content.setRequestedFrameRate(rate > 0f
-                    ? rate : View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE);
-        }
-        requestedRate = rate;
-    }
-
-    @Override public void onDisplayAdded(int id) { refresh(); }
-    @Override public void onDisplayRemoved(int id) { if (id == displayId) refresh(); }
-    @Override public void onDisplayChanged(int id) {
-        Display current = content.getDisplay();
-        if (current != null && current.getDisplayId() == id) refresh();
-    }
-    @Override public void onViewAttachedToWindow(View view) {
-        requestedRate = Float.NaN;
-        refresh();
-    }
-    @Override public void onViewDetachedFromWindow(View view) {
-        main.removeCallbacks(idleTask);
-        main.removeCallbacks(refreshTask);
-        idleTask.run();
-        requestedRate = Float.NaN;
-    }
-}
-""".replace("__PACKAGE__", package_id), encoding="utf-8")
+        for name in ("InhouseRefreshRatePolicy.java", "InhouseDisplayPerformance.java"):
+            source = (ROOT / "native" / name).read_text(encoding="utf-8")
+            (java_root / name).write_text(source.replace("__PACKAGE__", package_id), encoding="utf-8")
 
     def patch_startup_theme(self, project_dir: Path):
         """Use one launch/WebView colour so Android never exposes black or white frames."""

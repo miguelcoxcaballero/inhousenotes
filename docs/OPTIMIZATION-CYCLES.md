@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.63
+## Measurements through 6.2.64
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -57,5 +57,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Single continuous pressure stroke with 4,097 samples on a dense page at 4× Chromium CPU slowdown | Median P95 animation callback time fell from 12.2 to 3.0 ms. Median P95 interval fell from 33.3 to 16.8 ms. The longest interval in each new run was 183.3 / 33.4 / 83.4 ms. | Three alternating runs per revision with `BENCH_PRODUCTION=1` and `--only longpen`. Separate live bitmap checks require 4,097 points during contact, then verify the tip after lift and ink from the next stroke. |
 | Matching raw and move events during handwriting on 6.2.62 | A 100-move trace previously entered Rust 202 times including down and up. Each matching pair now enters once. Separate tests check a bend with a repeated endpoint and a move without raw input. | Three alternating 4× Chromium runs with 12 pressure strokes. Median listener time fell from 220 to 191 ms and median pointermove P95 from 0.8 to 0.6 ms. Frame P95 stayed at 16.8 ms. Contact intervals over 25 ms totaled 12 → 13 and the worst rose from 117 to 200 ms. Fewer input callbacks did not eliminate stalls. |
 | First edit seen by a passive editor on a shared document, P2P blocked | 120 paired simulations on 6.2.62 and 6.2.63, writer starts 0.5–6 seconds after open. Median 14,855 → 2,445 ms, P95 17,450 → 3,970 ms, maximum 17,970 → 7,230 ms. | A previously failing browser test with two contexts and simulated Drive passed three consecutive runs within the 8 s limit. Up to three extra metadata checks on shared or previously multi-device files. No extra reads on ordinary solo opens. Optional checks wait for the pen and stop on backgrounding, offline or failure. |
+| Single editor, no separate tab or open direct connection | A 20-move contact sent 22 transient messages on 6.2.63, zero on 6.2.64. For 12 strokes of 30 moves each, the first production comparison went from 396 to zero both online and offline. | Counted with `BENCH_INK_MESSAGES=1`. Three browser runs checked that a tab joining during a stationary contact receives the first 21 points, the next point and the committed stroke. A session remembers a previously detected tab until the document closes. |
+| Android stylus approach | 7,500 hover events spanning 30 seconds give one 400 ms request. Tool exit and re-entry cannot trigger a second boost within two seconds. A touch takes over until 1.5 s after lift. | JVM policy checks, Android SDK compilation, and generated Java and Kotlin host checks. Requires a subsequent APK. Android controls actual display timing. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

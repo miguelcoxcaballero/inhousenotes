@@ -957,9 +957,31 @@ mod tests {
     }
 
     #[test]
+    fn attaching_mid_contact_replays_once_and_detaching_keeps_local_ink() {
+        use ihn_core::doc::LivePreview::{Begin, Points};
+        let mut t = boot();
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
+        t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(120.0, 70.0, 2.0)], 1);
+        t.frame();
+        assert!(pen::drain_live(&mut t.app).is_empty());
+        for _ in 0..2 {
+            pen::set_live_sink(&mut t.app, &mut t.host, true);
+            pen::set_live_sink(&mut t.app, &mut t.host, true);
+            t.frame();
+            let packets = pen::drain_live(&mut t.app);
+            assert!(matches!(packets.as_slice(), [Begin { live, .. }, Points { live: id, from: 0, xy, .. }]
+                if live == id && xy == &[10.0, 10.0, 20.0, 20.0]));
+            pen::set_live_sink(&mut t.app, &mut t.host, false);
+        }
+        t.send(L_UP, ptr::UP, ptr::PEN, &[(130.0, 75.0, 3.0)], 0);
+        assert!(pen::drain_live(&mut t.app).is_empty());
+        assert_eq!(t.live_strokes(), vec![vec![10.0, 10.0, 20.0, 20.0, 30.0, 25.0]]);
+    }
+
+    #[test]
     fn live_packets_describe_the_contact_when_a_sink_is_attached() {
         let mut t = boot();
-        pen::set_live_sink(&mut t.app, true);
+        pen::set_live_sink(&mut t.app, &mut t.host, true);
         t.stroke(ptr::PEN, &[(10.0, 10.0), (20.0, 10.0), (30.0, 10.0)]);
         let kinds: Vec<&str> = pen::drain_live(&mut t.app).iter().map(|p| match p {
             ihn_core::doc::LivePreview::Begin { .. } => "begin",

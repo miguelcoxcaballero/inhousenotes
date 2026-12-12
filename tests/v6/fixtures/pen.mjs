@@ -26,3 +26,17 @@ export function liftLongPen(node) {
     clientY: rect.top + (356 + Math.sin(4096 / 12) * 11) * rect.height / 1123
   }));
 }
+
+// Observe the sender without opening a second channel or acknowledging Hello.
+// The 0x10–0x13 range is InkBegin through InkCancel in ihn-sync/src/wire.rs.
+export function trackInkBroadcasts() {
+  const send = BroadcastChannel.prototype.postMessage;
+  window.inkFrames = [];
+  BroadcastChannel.prototype.postMessage = function (bytes) {
+    if (this.name.startsWith('ihn6:') && bytes instanceof ArrayBuffer) {
+      const kind = new Uint8Array(bytes)[0];
+      if (kind >= 0x10 && kind <= 0x13) window.inkFrames.push(kind);
+    }
+    return send.apply(this, arguments);
+  };
+}

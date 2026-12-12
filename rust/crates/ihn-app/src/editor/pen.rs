@@ -78,12 +78,27 @@ impl Default for State {
     }
 }
 
-/// Attaches (or detaches) the consumer of [`drain_live`]; without one no packet is built.
-pub fn set_live_sink(app: &mut App, on: bool) {
+fn begin_preview(st: &mut State) {
+    st.out.push(LivePreview::Begin {
+        live: st.live_id, page: st.page, tool: st.tool, color: st.color.clone(), width: st.width, has_p: true,
+    });
+}
+
+/// Attaches (or detaches) the consumer of [`drain_live`]. Local contact
+/// still enters the sync engine on down/up even without a preview sink.
+pub fn set_live_sink(app: &mut App, host: &mut dyn Host, on: bool) {
     let st = &mut app.st.editor_pen;
-    st.sink = on;
+    if std::mem::replace(&mut st.sink, on) == on { return; }
     if !on {
         st.out.clear();
+    } else if st.active {
+        // The first listener arrived mid-stroke. Send the header before
+        // replaying the existing points, even when the pen is stationary.
+        st.sent = 0;
+        begin_preview(st);
+        if !std::mem::replace(&mut st.frame_armed, true) {
+            app.sched.frame(host.out(), Mod::EditorPen);
+        }
     }
 }
 
@@ -207,7 +222,7 @@ impl ToolHandler for Pen {
         st.live_seq += 1;
         st.live_id = (time as u64) << 16 | (st.live_seq & 0xffff);
         if st.sink {
-            st.out.push(LivePreview::Begin { live: st.live_id, page, tool, color: st.color.clone(), width, has_p: true });
+            begin_preview(st);
         }
         paint(app, host);
     }

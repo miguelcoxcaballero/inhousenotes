@@ -91,7 +91,22 @@ public class RefreshRatePolicyTest {
             new int[]{3200,3200,3200,3200}, new float[]{Float.NaN,Float.POSITIVE_INFINITY,-1,144});
         expect(-1, 1, new int[]{1}, new int[]{1080}, new int[]{2400}, new float[]{120});
         expect(-1, 1, new int[]{}, new int[]{}, new int[]{}, new float[]{});
-        System.out.println("10 native display selection cases passed");
+        InhouseRefreshRatePolicy.Proximity pen = new InhouseRefreshRatePolicy.Proximity();
+        int boosts = 0;
+        for (long t = 0; t < 30000; t += 4) {
+            if (pen.entered(t, false)) boosts++;
+        }
+        if (boosts != 1) throw new AssertionError("Sustained hover refreshed the boost");
+        pen.exited();
+        if (!pen.entered(30000, false)) throw new AssertionError("New approach ignored");
+        pen.exited();
+        if (pen.entered(30500, false)) throw new AssertionError("Noisy re-entry refreshed the boost");
+        pen.exited();
+        if (pen.entered(33000, true)) throw new AssertionError("Hover replaced the touch deadline");
+        if (pen.entered(35000, false)) throw new AssertionError("Hover outlived the touch deadline");
+        pen.exited();
+        if (!pen.entered(36000, false)) throw new AssertionError("Proximity did not rearm");
+        System.out.println("Native mode selection and stylus proximity cases passed");
     }
 }
 ''')
@@ -125,6 +140,8 @@ public class RefreshRatePolicyTest {
         for callback in ("resume", "pause", "refresh", "dispose"):
             self.assertIn("displayPerformance." + callback + "()", java_source)
         self.assertIn("displayPerformance.touch(event)", java_source)
+        self.assertIn("displayPerformance.hover(event)", java_source)
+        self.assertIn("return super.dispatchGenericMotionEvent(event)", java_source)
         self.assertIn("return super.dispatchTouchEvent(event)", java_source)
         java_activity.unlink()
         kotlin_activity = self.source / "kotlin/com/local/inhousenotes/MainActivity.kt"
@@ -134,6 +151,8 @@ public class RefreshRatePolicyTest {
         kotlin_source = kotlin_activity.read_text()
         self.assertIn("InhouseDisplayPerformance(this, webView)", kotlin_source)
         self.assertIn("displayPerformance?.touch(event)", kotlin_source)
+        self.assertIn("displayPerformance?.hover(event)", kotlin_source)
+        self.assertIn("return super.dispatchGenericMotionEvent(event)", kotlin_source)
         self.assertIn("return super.dispatchTouchEvent(event)", kotlin_source)
         for callback in ("resume", "pause", "refresh", "dispose"):
             self.assertIn("displayPerformance?." + callback + "()", kotlin_source)
