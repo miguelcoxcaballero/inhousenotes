@@ -54,6 +54,13 @@ const T_CLEAN_SWAP: u32 = tag(Mod::EditorPages, 31);
 /// v5: `SELECTION_ALLOWED_COLORS` (= `ink-palette.js`).
 pub const INK_PALETTE: [&str; 3] = ["#4D4D4D", "#002FD9", "#E81010"];
 
+#[derive(Clone, Copy)]
+pub struct PenTile {
+    pub node: Node,
+    pub surf: Surf,
+    edge: u32,
+}
+
 /// The canvases of an active page (v5 `attachPageCanvases`).
 pub struct Active {
     pub canvas: Node,
@@ -64,7 +71,7 @@ pub struct Active {
     pub surf: Surf,
     pub lasso_surf: Surf,
     pub cursor_surf: Surf,
-    pub pen_tile: Option<(Node, Surf)>,
+    pub pen_tile: Option<PenTile>,
     pub remote_surf: Surf,
     /// Backing size of the page canvas and its `dataset.renderScale`.
     pub px: (u32, u32),
@@ -928,45 +935,48 @@ pub(super) fn prepare_pen(app: &mut App, host: &mut dyn Host) {
 }
 
 fn prepare_tip(app: &mut App, host: &mut dyn Host, page: Id) {
-    if active(app, page).is_some_and(|a| a.pen_tile.is_none()) {
+    if active(app, page).is_some_and(|a| a.pen_tile.is_none_or(|t| t.edge != ihn_core::render::live::tile_px(a.scale))) {
         pen_tile(app, host, page);
         flush(app, host);
     }
 }
 
-/// There is one drawing contact. Move its fixed-size overlay between sheets
-/// without rebinding the canvas or losing its prewarmed 2D context. Each
-/// contact clears the tile and sets its transform for the new page density.
-pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<(Node, Surf)> {
+/// Move the same prewarmed canvas between pages. Match the displayed
+/// backing, even while a replacement page is rendering at a new zoom.
+pub fn pen_tile(app: &mut App, host: &mut dyn Host, id: Id) -> Option<PenTile> {
     let r = row(app, id)?;
     let a = r.active.as_ref()?;
-    if let Some(tile) = a.pen_tile { return Some(tile); }
+    let edge = ihn_core::render::live::tile_px(a.scale);
     let (wrapper, cursor) = (r.wrapper, a.cursor);
-    let previous = app.st.editor_pages.rows.iter_mut().find_map(|r| r.active.as_mut()?.pen_tile.take());
-    if let Some(tile) = previous {
-        host.out().insert(wrapper, cursor, tile.0);
-        row_mut(app, id)?.active.as_mut()?.pen_tile = Some(tile);
-        return Some(tile);
+    let mut tile = if let Some(tile) = a.pen_tile {
+        if tile.edge == edge { return Some(tile); }
+        tile
+    } else if let Some(tile) = app.st.editor_pages.rows.iter_mut().find_map(|r| r.active.as_mut()?.pen_tile.take()) {
+        host.out().insert(wrapper, cursor, tile.node);
+        tile
+    } else {
+        let node = host.out().insert_html(wrapper, cursor, &format!(
+            r#"<canvas class="pen-tile" data-live-ink width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
+        PenTile { node, surf: with_gfx(app, |_, g| g.cmds.bind(node.0)), edge }
+    };
+    if tile.edge != edge {
+        with_gfx(app, |_, g| g.cmds.size(tile.surf, edge, edge));
+        tile.edge = edge;
     }
-    let edge = ihn_core::render::live::TILE_PX;
-    let node = host.out().insert_html(wrapper, cursor, &format!(
-        r#"<canvas class="pen-tile" data-live-ink width="{edge}" height="{edge}" aria-hidden="true" style="position:absolute;left:0;top:0;pointer-events:none;visibility:hidden;transform-origin:0 0"></canvas>"#));
-    let surf = with_gfx(app, |_, g| g.cmds.bind(node.0));
-    let tile = Some((node, surf));
-    row_mut(app, id)?.active.as_mut()?.pen_tile = tile;
-    tile
+    row_mut(app, id)?.active.as_mut()?.pen_tile = Some(tile);
+    Some(tile)
 }
 
 fn drop_active(app: &mut App, host: &mut dyn Host, a: Active) {
     with_gfx(app, |_, g| {
-        if let Some((_, surf)) = a.pen_tile { g.cmds.drop_surf(surf); }
+        if let Some(tile) = a.pen_tile { g.cmds.drop_surf(tile.surf); }
         for s in [a.surf, a.lasso_surf, a.cursor_surf, a.remote_surf] {
             g.cmds.drop_surf(s);
         }
     });
     flush(app, host);
     let out = host.out();
-    for n in [a.canvas, a.lasso, a.cursor, a.remote, a.selection_box].into_iter().chain(a.pen_tile.map(|t| t.0)) {
+    for n in [a.canvas, a.lasso, a.cursor, a.remote, a.selection_box].into_iter().chain(a.pen_tile.map(|t| t.node)) {
         out.remove(n);
         out.release(n);
     }
@@ -1174,7 +1184,11 @@ fn painted(app: &mut App, host: &mut dyn Host, id: Id) {
     if !std::mem::replace(&mut a.drawn, true) {
         host.out().attr(a.canvas, "data-has-page-draw", Some("1"));
     }
-    if resized { app.st.editor_pages.resizes += 1; }
+    if resized {
+        let warm = a.pen_tile.is_some();
+        app.st.editor_pages.resizes += 1;
+        if warm { prepare_tip(app, host, id); }
+    }
     clear_preview(app, host, id);
 }
 

@@ -332,3 +332,42 @@ test('buffered canvases rest offscreen and resume before the first visible frame
   expect(result.misses).toBe(0);
   expect(problems).toEqual([]);
 });
+
+test('the pen preview adapts to settled zoom without losing pressure ink or replacing the surface', async ({ page, context, mock, problems }) => {
+  await openTemplate(page, context, mock);
+  await page.click('#mode-toggle-btn');
+  const tile = page.locator('.page-wrapper[data-page="0"] canvas.pen-tile');
+  await expect(tile).toBeAttached();
+  const base = (await doc(page)).pages[0].strokes.length;
+  await tile.evaluate(el => { window.originalTip = el; });
+  const cdp = await context.newCDPSession(page);
+  const send = (type, x, y, force) => cdp.send('Input.dispatchMouseEvent', {
+    type, x, y, pointerType: 'pen', button: 'left', buttons: force ? 1 : 0, force
+  });
+  for (const [i, edge] of [256, 384, 256].entries()) {
+    if (i) {
+      await page.mouse.move(640, 360);
+      await page.keyboard.down('Control');
+      for (let k = 0; k < 16; k++) await page.mouse.wheel(0, i === 1 ? -100 : 100);
+      await page.keyboard.up('Control');
+    }
+    await expect(tile).toHaveAttribute('width', String(edge));
+    await expect(tile).toHaveAttribute('height', String(edge));
+    expect(await tile.evaluate(el => el === window.originalTip)).toBe(true);
+    const y = 320 + i * 40;
+    await send('mousePressed', 610, y, 0.4);
+    await send('mouseMoved', 650, y, 0.7);
+    await expect(tile).toBeVisible();
+    expect(await tile.evaluate((el, y) => {
+      const r = el.getBoundingClientRect();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(el, (630 - r.x) * el.width / r.width - 2, (y - r.y) * el.height / r.height - 2, 4, 4, 0, 0, 4, 4);
+      return ctx.getImageData(0, 0, 4, 4).data.some((v, j) => j % 4 === 3 && v > 100);
+    }, y)).toBe(true);
+    await send('mouseReleased', 650, y, 0);
+    await expect(tile).toBeHidden();
+    await expect.poll(async () => (await doc(page)).pages[0].strokes.length).toBe(base + i + 1);
+  }
+  await cdp.detach();
+  expect(problems).toEqual([]);
+});

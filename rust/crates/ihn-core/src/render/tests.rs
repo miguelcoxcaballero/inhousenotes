@@ -780,15 +780,21 @@ fn preview_accepts_only_an_unbroken_sequence_of_tail_insertions() {
 
 #[test]
 fn each_live_tile_uses_the_same_curve_as_lifting_at_that_sample() {
+    for scale in [1.5, 2.0, 3.0] {
+        compare_live_curve(scale);
+    }
+}
+
+fn compare_live_curve(scale: f64) {
     // At every possible lift, compare canvas operations and all f64
     // arguments. Exclude only the surface selection, clear and translation.
-    let target = PageTarget { surf: Surf(1), sx: 2.0, sy: 2.0 };
+    let target = PageTarget { surf: Surf(1), sx: scale, sy: scale };
     let tile = Surf(2);
     let mut setup = Cmds::new();
     setup.ctx(target.surf, false);
     setup.set_transform(target.sx, 0.0, 0.0, target.sy, 0.0, 0.0);
     let page_start = setup.take().len();
-    live::clear_tile(&mut setup, tile);
+    live::clear_tile(&mut setup, tile, live::tile_px(target.sx) as f64);
     setup.set_transform(target.sx, 0.0, 0.0, target.sy, 0.0, 0.0);
     let tile_start = setup.take().len();
 

@@ -143,20 +143,24 @@ fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, radii: Option<&[f
 /// A small transparent surface at the exact pixel density of the visible
 /// page. Keep the actual canvas unchanged until the pen leaves this region
 /// or lifts. Only real samples can advance the committed curve.
-pub const TILE_PX: u32 = 384;
+pub fn tile_px(scale: f64) -> u32 {
+    // For a 2.6 px pen at 2×, 52 page pixels fit with padding before
+    // rollover. Leave headroom for the larger excursions at higher zoom.
+    if scale <= 2.01 { 256 } else { 384 }
+}
 const TILE_POINTS: usize = 48;
 
 /// Discard the previous frame before the compositor reuses this surface at another position.
-pub(super) fn clear_tile(c: &mut Cmds, tile: Surf) {
+pub(super) fn clear_tile(c: &mut Cmds, tile: Surf, edge: f64) {
     c.ctx(tile, false);
     c.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-    c.clear_rect(0.0, 0.0, TILE_PX as f64, TILE_PX as f64);
+    c.clear_rect(0.0, 0.0, edge, edge);
 }
 
 pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
                    origin: Option<(f64, f64)>, s: &StrokeRef) -> Option<(f64, f64)> {
     let radii = live.pressure.live(s);
-    let edge = TILE_PX as f64;
+    let edge = tile_px(page.sx) as f64;
     let last = s.len().checked_sub(1)?;
     let (x, y) = s.pt(last);
     let centre = || (crate::jsmath::round(page.sx * x - edge * 0.5), crate::jsmath::round(page.sy * y - edge * 0.5));
@@ -176,7 +180,7 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
         // caller continues from the same curve without duplicating ink.
         if !fits(at, live.curve.unwrap_or(0)) { return None; }
     }
-    clear_tile(c, tile);
+    clear_tile(c, tile, edge);
     c.set_transform(page.sx, 0.0, 0.0, page.sy, -at.0, -at.1);
     if last == 0 {
         pen::dot(c, s);

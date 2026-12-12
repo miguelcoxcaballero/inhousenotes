@@ -17,6 +17,7 @@
 //             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
 //             BENCH_INK_MESSAGES=1 counts live points, presence and committed batches over BroadcastChannel.
 //             BENCH_SAVE_PAINT=1 counts editor save-trigger mutations and colour transitions during timed strokes.
+//             BENCH_PEN_DPR=2 also exercises high-density backing stores and reports preview size.
 //             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
@@ -331,7 +332,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
   const out = { app, throttle };
 
   async function session({ scene, touch = false, library = false } = {}) {
-    const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, serviceWorkers: 'block', hasTouch: touch, acceptDownloads: true });
+    const density = scene === 'dense-page' ? Number(process.env.BENCH_PEN_DPR || 1) : 1;
+    const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: density, serviceWorkers: 'block', hasTouch: touch, acceptDownloads: true });
     const mock = createMock({ drive: { now: () => Date.now() } });
     addAccounts(mock);
     if (library) fixtures.library(mock);
@@ -585,6 +587,11 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           ? await timedPen(s, r, count, pause, Number(process.env.BENCH_PEN_HZ), pressTimes)
           : await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
         if (trace) out.pen.trace = await trace();
+        if (process.env.BENCH_PEN_DPR) out.pen.surface = await s.page.evaluate(() => {
+          const tip = document.querySelector('canvas.pen-tile');
+          const page = document.querySelector('canvas.page-canvas[data-page="0"]');
+          return { dpr: devicePixelRatio, page: [page.width, page.height], tip: tip && [tip.width, tip.height] };
+        });
         if (process.env.BENCH_JOURNAL) out.pen.journal = (await s.page.evaluate(() => self.__journalTimes)).map(r2);
         if (process.env.BENCH_INK_MESSAGES) {
           out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);

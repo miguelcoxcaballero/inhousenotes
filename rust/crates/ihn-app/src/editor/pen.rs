@@ -135,7 +135,7 @@ fn paint(app: &mut App, host: &mut dyn Host) {
         let ink = pages::with_gfx(app, |app, g| {
             let st = &mut app.st.editor_pen;
             let s = stroke(st.tool, &st.color, st.width, &st.xy, &st.p);
-            if let Some((node, surf)) = tile {
+            if let Some(pages::PenTile { node, surf, .. }) = tile {
                 if let Some(at) = live::update_tile(&mut g.cmds, &mut st.live, target, surf, st.tile, &s) {
                     if st.tile != Some(at) {
                         let out = host.out();
@@ -174,7 +174,7 @@ fn paint(app: &mut App, host: &mut dyn Host) {
 /// v5: `clearEraserPreview(pageIndex)` (how the live tip is removed at lift).
 fn clear_cursor(app: &mut App, host: &mut dyn Host, page: Id) {
     if app.st.editor_pen.tile.take().is_some() {
-        if let Some((node, _)) = pages::active(app, page).and_then(|a| a.pen_tile) {
+        if let Some(pages::PenTile { node, .. }) = pages::active(app, page).and_then(|a| a.pen_tile) {
             host.out().style(node, "visibility", Some("hidden"));
         }
         return;
