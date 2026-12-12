@@ -45,6 +45,9 @@ enum Swap {
     Parent { entry: Crumb, scroll_top: f64 },
 }
 
+/// Entries below the initial viewport, in display order.
+type Tail = (std::vec::IntoIter<Entry>, std::vec::IntoIter<Entry>);
+
 /// A running folder zoom (5.18.0 `driveFolderAnimation`).
 pub struct Anim {
     backwards: bool,
@@ -72,12 +75,14 @@ pub struct Anim {
     pub(super) focus_target: Node,
     pub(super) refresh: Option<bool>,
     pub(super) pending_contents: Option<(Vec<Entry>, Vec<Entry>)>,
+    tail: Option<Tail>,
 }
 
 /// Work left for after the finished scene has painted.
 pub struct Settle {
     nav: u32,
-    pending_contents: Option<(Vec<Entry>, Vec<Entry>)>,
+    pub(super) pending_contents: Option<(Vec<Entry>, Vec<Entry>)>,
+    pub(super) tail: Option<Tail>,
     refresh: Option<bool>,
 }
 
@@ -218,7 +223,7 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
     host.out().text(Ui::DRIVE_FOLDER_VIEW_TITLE, name);
     host.out().attr(Ui::DRIVE_FOLDER_VIEW, "aria-label", Some(&format!("{name} folder")));
     // Paint the saved directory immediately, even online: Drive reconciles it in the background.
-    let (folder_list, file_list) = lists::cached_folder(app, host, &entry.id);
+    let (mut folder_list, mut file_list) = lists::cached_folder(app, host, &entry.id);
     invalidate_plans(app);
     for slot in VIEW_SLOTS {
         lists::clear_slot(app, host, slot);
@@ -226,6 +231,17 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
     if !folder_list.is_empty() || !file_list.is_empty() || shell::offline(app) {
         app.st.home.folders = folder_list.clone();
         app.st.home.files = file_list.clone();
+        // Lay out only the first screen and an overscan row while the lid moves.
+        // Keep the full list for a scrolled return so scrollTop cannot be clamped.
+        let capacity = initial_rows(app, Slot::ViewFolders);
+        let limit = (capacity + 6).max(12);
+        if capacity > 0 && folder_list.len() + file_list.len() > limit {
+            if let Some(anim) = app.st.home.anim.as_mut() {
+                let folders = folder_list.split_off(folder_list.len().min(limit));
+                let files = file_list.split_off(file_list.len().min(limit - folder_list.len()));
+                anim.tail = Some((folders.into_iter(), files.into_iter()));
+            }
+        }
         lists::render_folder_contents(app, host, folder_list, file_list);
     } else {
         host.out().html(Ui::DRIVE_VIEW_FILES, &cards::CARD_SKELETON.repeat(4));
@@ -759,7 +775,7 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     st.anim = Some(Box::new(Anim {
         backwards, swap: Some(what), entry, layer, ghost, surface, zoom, zoom_listener, anims, nodes, rect, bounds, motion: m, art, dest_art: Node::NONE,
         previous, prepared: false, preparing: false, live_moved: false,
-        focus_before, focus_target: Node::NONE, refresh: None, pending_contents: None,
+        focus_before, focus_target: Node::NONE, refresh: None, pending_contents: None, tail: None,
     }));
     // Right after the first frame, the next screen is built underneath the turning lid.
     st.frames |= super::F_PREPARE;
@@ -859,6 +875,31 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
         }
         anim.live_moved = true;
     }
+    if anim.tail.is_some() {
+        host.out().class(Ui::DRIVE_FOLDER_VIEW, "is-filling", true);
+        app.st.home.frames |= super::F_FILL;
+        app.sched.frame(host.out(), Mod::Home);
+    }
+}
+
+/// Populate below the fold a few rows per frame. Never measure the moving
+/// scene. If navigation interrupts the zoom, cleanup owns the remainder.
+pub(super) fn fill_frame(app: &mut App, host: &mut dyn Host) {
+    let Some(anim) = app.st.home.anim.as_mut() else { return };
+    let Some((mut folders, mut files)) = anim.tail.take() else { return };
+    if anim.pending_contents.is_some() { return; }
+    const BATCH: usize = 20;
+    let group: Vec<_> = folders.by_ref().take(BATCH).collect();
+    let sheets: Vec<_> = files.by_ref().take(BATCH - group.len()).collect();
+    lists::append_directory(app, host, Slot::ViewFolders, &group, true);
+    lists::append_directory(app, host, Slot::ViewFiles, &sheets, true);
+    if folders.len() + files.len() > 0 {
+        if let Some(anim) = app.st.home.anim.as_mut() {
+            anim.tail = Some((folders, files));
+            app.st.home.frames |= super::F_FILL;
+            app.sched.frame(host.out(), Mod::Home);
+        }
+    }
 }
 
 // v5: app-v5.js:finishDriveFolderAnimation
@@ -873,7 +914,7 @@ pub(super) fn finish_animation(app: &mut App, host: &mut dyn Host) {
 pub(super) fn cleanup(app: &mut App, host: &mut dyn Host) {
     prepare_scene(app, host);
     app.sched.clear(host.out(), super::T_PREPARE);
-    app.st.home.frames &= !super::F_PREPARE;
+    app.st.home.frames &= !(super::F_PREPARE | super::F_FILL);
     let Some(anim) = app.st.home.anim.take() else { return };
     if anim.live_moved {
         let scroll_top = host.metric(Ui::DRIVE_FOLDER_VIEW_SCROLL, Metric::ScrollTop);
@@ -917,6 +958,7 @@ pub(super) fn cleanup(app: &mut App, host: &mut dyn Host) {
     }
     out.prop(Ui::DRIVE_FOLDER_VIEW, "inert", Prop::Bool(false));
     out.class(Ui::DRIVE_FOLDER_VIEW, "is-leaving", false);
+    out.class(Ui::DRIVE_FOLDER_VIEW, "is-filling", false);
     if !anim.focus_target.is_none() {
         let active = host.active().first().copied().unwrap_or(Node::BODY);
         if active == Node::BODY || active == anim.focus_before {
@@ -924,7 +966,7 @@ pub(super) fn cleanup(app: &mut App, host: &mut dyn Host) {
         }
     }
     // Let the completed scene paint before reconciliation or thumbnail work takes the main thread.
-    app.st.home.settle = Some(Settle { nav: app.st.home.nav_id, pending_contents: anim.pending_contents, refresh: anim.refresh });
+    app.st.home.settle = Some(Settle { nav: app.st.home.nav_id, pending_contents: anim.pending_contents, refresh: anim.refresh, tail: anim.tail });
     app.st.home.frames |= super::F_SETTLE;
     app.sched.frame(host.out(), Mod::Home);
     scroll::schedule(app, host);
@@ -945,6 +987,11 @@ pub(super) fn settle(app: &mut App, host: &mut dyn Host) {
     }
     if let Some((folder_list, file_list)) = work.pending_contents {
         lists::render_folder_contents(app, host, folder_list, file_list);
+    } else if let Some((folders, files)) = work.tail {
+        // A fresh directory response supersedes the whole cached listing.
+        invalidate_plans(app);
+        lists::append_directory(app, host, Slot::ViewFolders, folders.as_slice(), true);
+        lists::append_directory(app, host, Slot::ViewFiles, files.as_slice(), true);
     }
     if let Some(silent) = work.refresh {
         lists::refresh_folder_contents(app, host, silent, None);

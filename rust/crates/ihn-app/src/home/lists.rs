@@ -422,6 +422,12 @@ pub(super) fn render_folder_contents(app: &mut App, host: &mut dyn Host, folder_
             return;
         }
     }
+    // A replacement may arrive between animation cleanup and the settle task.
+    // Never append the old tail to an already reconciled grid.
+    if let Some(settle) = app.st.home.settle.as_mut() {
+        settle.tail = None;
+        settle.pending_contents = None;
+    }
     let nested = app.st.home.stack.len() > 1;
     if nested {
         folders::invalidate_plans(app);
@@ -480,7 +486,7 @@ fn decoded_sheet(url: String, width: f64, height: f64) -> Sheet {
     Sheet { url, loading: false, landscape: width > height, ratio }
 }
 
-fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: &mut Today, deferred: bool) -> (Card, String) {
+fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: &mut Today, deferred: bool, landed: bool) -> (Card, String) {
     let folder = item.is_folder();
     let deco = if folder { Deco::default() } else { badges::deco(app, &item.id) };
     let reduced = app.cfg.has(crate::abi::mode::REDUCED_MOTION);
@@ -498,7 +504,7 @@ fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: 
     }
     let (html, arrive) = if deferred {
         // v5: createDeferredDriveFolderCard — the arrival fade is decided when the slot is made.
-        let arrive = app.st.home.anim.is_none() && !reduced;
+        let arrive = !landed && app.st.home.anim.is_none() && !reduced;
         (cards::deferred_card(item, arrive, (!folder).then_some(&deco)), arrive)
     } else {
         // v5: diffRenderDriveList — cards built straight into the folder view fade in.
@@ -523,33 +529,45 @@ fn bind_card(out: &mut crate::OutBuf, card: &mut Card, node: Node) {
     }
 }
 
-/// Parse many placeholders in one fragment. Prepend the batches in reverse
-/// so every child index fits the DOM protocol's one-byte path component.
-fn mount_directory(app: &mut App, host: &mut dyn Host, slot: Slot, items: &[Entry]) {
+/// Parse each group of placeholders in a single fragment.
+pub(super) fn append_directory(app: &mut App, host: &mut dyn Host, slot: Slot, items: &[Entry], landed: bool) {
+    if items.is_empty() { return; }
     const BATCH: usize = u8::MAX as usize + 1;
     let mut today = Today::new(host);
-    let mut seen = std::collections::BTreeSet::new();
-    let initial = folders::initial_rows(app, slot);
+    let prefix = &app.st.home.slots[slot as usize].cards;
+    let offset = prefix.len();
+    let mut seen: std::collections::BTreeSet<_> = prefix.iter().map(|card| card.id.as_str()).collect();
+    let initial = folders::initial_rows(app, slot).saturating_sub(offset);
     let mut cards = Vec::with_capacity(items.len());
     for item in items {
         if !item.id.is_empty() && seen.insert(item.id.as_str()) {
-            cards.push(card_markup(app, host, slot, item, &mut today, cards.len() >= initial));
+            cards.push(card_markup(app, host, slot, item, &mut today, cards.len() >= initial, landed));
         }
     }
     let out = host.out();
-    let mut before = Node::NONE;
-    for batch in cards.rchunks_mut(BATCH) {
+    // A one-byte child path can address only the first 256 elements.
+    // Bind later batches in a detached container before moving their nodes.
+    let mut start = offset;
+    for batch in cards.chunks_mut(BATCH) {
+        let detached = start + batch.len() > BATCH;
+        let parent = if detached { out.create("div") } else { slot.node() };
+        let base = if detached { 0 } else { start };
         let html: String = batch.iter().map(|(_, text)| text.as_str()).collect();
-        before = out.insert_html(slot.node(), before, &html);
+        let first = out.insert_html(parent, Node::NONE, &html);
         for (i, (card, _)) in batch.iter_mut().enumerate() {
-            let node = if i == 0 { before } else { out.child(slot.node(), &[i as u8]) };
+            let node = if i == 0 { first } else { out.child(parent, &[(base + i) as u8]) };
             bind_card(out, card, node);
         }
+        if detached {
+            for (card, _) in batch.iter() { out.insert(slot.node(), Node::NONE, card.node); }
+            out.release(parent);
+        }
+        start += batch.len();
     }
     let ready = initial.min(cards.len());
-    app.st.home.slots[slot as usize].cards = cards.into_iter().map(|(card, _)| card).collect();
+    app.st.home.slots[slot as usize].cards.extend(cards.into_iter().map(|(card, _)| card));
     if slot == Slot::ViewFiles {
-        for i in 0..ready {
+        for i in offset..offset + ready {
             refresh_thumb(app, host, slot, i);
         }
     }
@@ -562,7 +580,7 @@ pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items:
         clear_slot(app, host, slot);
     }
     if deferred && app.st.home.slots[slot as usize].cards.is_empty() {
-        return mount_directory(app, host, slot, items);
+        return append_directory(app, host, slot, items, false);
     }
     let mut old: Vec<Option<Card>> = std::mem::take(&mut app.st.home.slots[slot as usize].cards).into_iter().map(Some).collect();
     // The children of the grid, in DOM order.
@@ -617,7 +635,7 @@ pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items:
                     (Some(_), Some(c)) => c.node,
                     _ => before(&order, cursor),
                 };
-                let (mut card, html) = card_markup(app, host, slot, item, &mut today, deferred);
+                let (mut card, html) = card_markup(app, host, slot, item, &mut today, deferred, false);
                 let node = host.out().insert_html(slot.node(), anchor, &html);
                 bind_card(host.out(), &mut card, node);
                 match (at, replaced) {

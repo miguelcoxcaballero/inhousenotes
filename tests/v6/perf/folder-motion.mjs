@@ -54,7 +54,18 @@ try {
                 requestAnimationFrame(frame);
               } else if (times.length) {
                 const gaps = times.slice(1).map((time, i) => time - times[i]);
-                resolve({ first: times[0], frames: times.length, duration: t, maxGap: Math.max(0, ...gaps, t-times.at(-1)), late: gaps.filter(n => n > 25).length });
+                // Also measure the landing. Deferring a long task until the lid
+                // disappears must not turn a visible stall into an invisible score.
+                const end = performance.now(), after = [end];
+                const landed = () => {
+                  const now = performance.now();
+                  after.push(now);
+                  if (now - end < 200) return requestAnimationFrame(landed);
+                  const settleGap = Math.max(...after.slice(1).map((v, i) => v - after[i]));
+                  resolve({ first: times[0], frames: times.length, duration: t, maxGap: Math.max(0, ...gaps, t-times.at(-1)),
+                    late: gaps.filter(n => n > 25).length, settleGap });
+                };
+                requestAnimationFrame(landed);
               } else reject(new Error('Missing folder motion'));
             }
             requestAnimationFrame(frame);

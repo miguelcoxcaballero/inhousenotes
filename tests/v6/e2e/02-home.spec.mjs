@@ -373,6 +373,14 @@ test('folder zoom fills the first screen and returns to a scrolled child without
     };
   });
   const scene = page.locator('.drive-folder-transition');
+  await grid.evaluate(el => {
+    const observer = new MutationObserver(() => {
+      if (!el.querySelector('.drive-folder-art')) return;
+      window.firstMount = el.childElementCount;
+      observer.disconnect();
+    });
+    observer.observe(el, {childList:true});
+  });
   const finish = async () => {
     await scene.evaluate(layer => layer.getAnimations({subtree:true}).forEach(a => a.finish()));
     await settled();
@@ -384,13 +392,19 @@ test('folder zoom fills the first screen and returns to a scrolled child without
     for (const a of layer.getAnimations({subtree:true})) a.currentTime = a.effect.getTiming().duration * 0.9;
     const bottom = el.getBoundingClientRect().bottom;
     const cards = [...el.querySelectorAll('.drive-folder-card')];
-    const visible = cards.filter(c => c.getBoundingClientRect().top < bottom);
-    return { count:visible.length, empty:visible.some(c => !c.querySelector('.drive-folder-art')),
+    const visible = cards.filter(c => {
+      const r = c.getBoundingClientRect();
+      return r.height > 0 && r.top < bottom;
+    });
+    return { count:visible.length, bottomGap:bottom-visible.at(-1).getBoundingClientRect().bottom, empty:visible.some(c => !c.querySelector('.drive-folder-art')),
       lazy:cards.at(-1).classList.contains('drive-card-deferred') };
   });
   expect(coverage.count).toBeGreaterThan(8);
+  expect(coverage.bottomGap).toBeLessThan(42);
+  expect(await page.evaluate(() => window.firstMount)).toBeLessThan(40);
   expect(coverage).toMatchObject({empty:false, lazy:true});
   await finish();
+  await expect(grid.locator('[data-drive-item-id]')).toHaveCount(81);
   await child.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}));
   await expect(child.locator('.drive-folder-art')).toBeVisible();
   const before = await scroll.evaluate(el => el.scrollTop);

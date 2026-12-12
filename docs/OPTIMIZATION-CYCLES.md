@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.45
+## Measurements through 6.2.46
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -33,5 +33,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Two adjacent pages with 800 extra strokes each, Chromium 156 at 1280 × 1600, device scale 2 | On 6.2.42 both active canvases still reported undrawn after 10 s. On 6.2.43 both completed and had dark ink before and after a zoom in three consecutive runs. | `internal-editor-view.spec.mjs`, adjacent dense pages. The check reads canvas pixels as well as renderer status. |
 | Android outbox handoff | No native schedule call after editing in 6.2.43. In 6.2.44 a pending editor or offline Home sends one request per background transition. An idle Home sends none. The worker's report must explicitly confirm an empty queue. | `10-exit-upload.spec.mjs` uses Chromium, a simulated native channel and a Drive mock. Java compiled against Android, WorkManager 2.10.1 and WebKit 1.12.1. `tests/android/InhouseSyncReportTest.java` checks malformed and failed reports. Removing the periodic job requires a future APK. |
 | Two editors initially alone, no WebRTC, writing 700 ms apart | Worst time until both replicas matched after the second edit 17.46 → 2.79 s across 16 paired simulator seeds. Additional 160 runs on 6.2.45 gave median 2.54 s, P95 2.65 s. Solo seed 54 retained 2.01/0.59 s to seal and 3.37/6.81 s to confirm the PDF. | `simultaneous_writers_discover_a_peer_on_their_first_save` with seeds 55–70, then `IHN_SEED` offsets 16 through 160 in steps of 16. Simulated Drive. An idle reader still waits for the scheduled poll. |
+| 241 PDFs, 24 transitions per revision, Chromium 156 at 4× CPU slowdown | Median peak interval from tap to 200 ms after landing 99.6 → 70.3 ms. Opening 127.4 → 80.1 ms, nested opening 91.1 → 71.0 ms, return 98.6 → 66.0 ms, close to root 62.6 → 71.3 ms. Worst individual interval 164.6 → 122.6 ms. | `tests/v6/perf/folder-motion.mjs <overlay> 4 240`, 6.2.45 → 6.2.46. Large folders fill below the viewport in batches of 20. A single batch after landing doubled the median opening settle gap and was discarded. Final median opening settle gap 49.9 → 37.0 ms. Intermediate intervals over 25 ms rose from 39 to 42 across all transitions. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

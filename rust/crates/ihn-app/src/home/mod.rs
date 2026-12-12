@@ -201,6 +201,7 @@ const F_SCROLL: u32 = 2;
 const F_PREPARE: u32 = 4;
 const F_SETTLE: u32 = 8;
 const F_LABELS: u32 = 16;
+const F_FILL: u32 = 32;
 
 // ---- what other units use ---------------------------------------------------------------------------------------
 
@@ -570,6 +571,9 @@ fn frame(app: &mut App, host: &mut dyn Host) {
     }
     if work & F_SETTLE != 0 {
         folders::settle_frame(app, host);
+    }
+    if work & F_FILL != 0 {
+        folders::fill_frame(app, host);
     }
     if work & F_LABELS != 0 {
         folders::labels_frame(app, host);
