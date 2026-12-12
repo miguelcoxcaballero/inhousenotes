@@ -397,6 +397,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           if (process.env.BENCH_PREVIEW_WORK) {
             const work = timers.filter(t => t.draws > 0);
             out.pen.previewWork = { callbacks: work.length, peak: max(work),
+              between: work.filter(t => t.index < 12).length,
+              after: work.filter(t => t.index === 12).length,
               draws: work.reduce((n, t) => n + t.draws, 0), total: r2(work.reduce((n, t) => n + t.ms, 0)) };
           }
           out.pen.gaps = { pause, between: max(timers.filter(t => t.index < 12)),

@@ -46,6 +46,8 @@ const T_STAGED: u32 = tag(Mod::EditorPages, 5);
 const T_PREVIEW: u32 = tag(Mod::EditorPages, 6);
 const T_NEW_PAGE: u32 = tag(Mod::EditorPages, 7);
 const T_REPAINT: u32 = tag(Mod::EditorPages, 8);
+const W_INK_PREVIEW: u32 = tag(Mod::EditorPages, 9);
+const PREVIEW_QUIET_MS: f64 = 640.0;
 /// v5 PDF import: `setTimeout(() => scheduleVisiblePageUpdate(false), 80)` after the deferred `renderAllPages`.
 const T_OPEN_VISIBLE: u32 = tag(Mod::EditorPages, 30);
 const T_CLEAN_SWAP: u32 = tag(Mod::EditorPages, 31);
@@ -375,6 +377,10 @@ pub fn clear(app: &mut App, host: &mut dyn Host) {
 }
 
 fn cancel_jobs(app: &mut App, host: &mut dyn Host) {
+    app.sched.cancel(W_INK_PREVIEW);
+    if std::mem::take(&mut app.st.editor_pages.preview_armed) {
+        app.sched.clear(host.out(), T_PREVIEW);
+    }
     if let Some(job) = app.st.editor_pages.staged.take() {
         job.cancel(app, host);
     }
@@ -1606,8 +1612,11 @@ pub fn init(app: &mut App, _host: &mut dyn Host) {
 /// Replacing a still-pending timer by id is safe. Let the final viewport
 /// settle before activating neighbours and generating thumbnails.
 pub(super) fn resume_after_ink(app: &mut App, host: &mut dyn Host) {
-    // Refresh previews once for the burst, including the final stroke.
-    queue_scroll_previews(app, host, false);
+    // A word gap is long enough to resume visible work, but rebuilding
+    // the same thumbnail between letters competes with the next contact.
+    // The scheduler tracks subsequent input and deduplicates this job.
+    // Scrolling or releasing the page still requests its preview directly.
+    app.sched.defer(W_INK_PREVIEW, PREVIEW_QUIET_MS, true);
     let st = &app.st.editor_pages;
     if st.staged.is_some() { app.sched.timer(host.out(), T_STAGED, 0.0); }
     if st.repaint_armed { app.sched.timer(host.out(), T_REPAINT, 0.0); }
@@ -1656,6 +1665,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         }
         Event::Timer(T_STAGED) => {
             staged_slice(app, host);
+            0
+        }
+        Event::Work { id: W_INK_PREVIEW, stale: false } => {
+            queue_scroll_previews(app, host, false);
             0
         }
         Event::Timer(T_PREVIEW) => {
@@ -1784,6 +1797,54 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_gaps_keep_the_cached_preview_and_one_refresh_follows_the_last_stroke() {
+        let (mut app, mut host, _) = crate::store::fake::boot();
+        host.rects.insert(Ui::CANVAS_VIEWPORT, Rect { x: 0.0, y: 0.0, w: 800.0, h: 700.0 });
+        let mut row = make_row(&mut app, &mut host, Id(7), 0, false);
+        row.preview = Some(Rc::from("first"));
+        app.st.editor_pages.rows.push(row);
+        sync_layout(&mut app);
+        let poll = |app: &mut App, host: &mut crate::host::FakeHost| {
+            app.event(host, abi::kind::TIMER, &0xff00_0000u32.to_le_bytes());
+        };
+        for _ in 0..5 {
+            app.sched.activity(host.now);
+            ink_committed(&mut app, Id(7));
+            host.advance(180.0);
+            resume_after_ink(&mut app, &mut host);
+            host.advance(240.0);
+            poll(&mut app, &mut host);
+            assert!(app.st.editor_pages.previews.is_empty());
+            assert!(!app.st.editor_pages.preview_armed);
+        }
+        host.advance(300.0);
+        poll(&mut app, &mut host);
+        assert!(app.st.editor_pages.preview_armed);
+        assert_eq!(app.st.editor_pages.previews, [(Id(7), 0)]);
+    }
+
+    #[test]
+    fn scrolling_requests_dirty_ink_before_the_quiet_deadline() {
+        let (mut app, mut host, _) = crate::store::fake::boot();
+        host.rects.insert(Ui::CANVAS_VIEWPORT, Rect { x: 0.0, y: 0.0, w: 800.0, h: 700.0 });
+        let mut row = make_row(&mut app, &mut host, Id(7), 0, false);
+        row.preview = Some(Rc::from("first"));
+        app.st.editor_pages.rows.push(row);
+        sync_layout(&mut app);
+        app.sched.activity(host.now);
+        ink_committed(&mut app, Id(7));
+        host.advance(180.0);
+        resume_after_ink(&mut app, &mut host);
+        assert!(app.st.editor_pages.previews.is_empty());
+        queue_scroll_previews(&mut app, &mut host, false);
+        assert_eq!(app.st.editor_pages.previews, [(Id(7), 0)]);
+        assert!(app.st.editor_pages.preview_armed);
+        clear(&mut app, &mut host);
+        assert!(!app.st.editor_pages.preview_armed);
+        assert!(app.sched.defer(W_INK_PREVIEW, PREVIEW_QUIET_MS, true), "old session left a job behind");
+    }
 
     #[test]
     fn background_page_timers_wait_for_handwriting_then_resume() {
