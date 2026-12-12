@@ -60,6 +60,8 @@ fn finish(app: &mut App, host: &mut dyn Host, waited: bool) {
         shell::hide_loading(app, host);
         return shell::status(app, host, "Could not finish saving. The document is still open; please try Home again.", Status::Error);
     }
+    // Include queued peer edits in both the checkpoint and the Home badge.
+    session::compact(app, host, false);
     let status = session::sync_status(app);
     let pending = status.unsealed_local > 0 || status.not_created || status.export_pending;
     // Home's badges read the persisted flags (ARCHITECTURE §6.6): own batches not sealed yet = `relay_pending` (the
@@ -68,8 +70,6 @@ fn finish(app: &mut App, host: &mut dyn Host, waited: bool) {
         session::persist(app, host, Record::Flags { relay_pending: Some(true), export_pending: None, created: None });
     }
     note_home(app, host);
-    // Compaction folds the dirty pages before the document leaves the screen.
-    session::compact(app, host, false);
     home::show(app, host);
     let text = if pending { "Saved on this device · waiting to sync" } else { "All changes saved." };
     shell::home_status(host, text);

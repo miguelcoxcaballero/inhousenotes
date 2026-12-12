@@ -512,3 +512,54 @@ test('finishing a local stroke keeps ink that arrived during contact visible on 
     await a.context.close();
   }
 });
+
+test('receiving a full copy while writing waits for a pause and keeps the local stroke', async ({ browser, mock, problems }) => {
+  const a = await device(browser, mock);
+  const { page } = a;
+  try {
+    await page.addInitScript(() => {
+      const Native = window.BroadcastChannel;
+      window.BroadcastChannel = class extends Native {
+        set onmessage(fn) {
+          if (!this.name.startsWith('ihn6:') || !fn) { super.onmessage = fn; return; }
+          window.incomingTab = new Native(this.name);
+          window.mergeTimes = [];
+          super.onmessage = event => {
+            const start = performance.now();
+            fn.call(this, event);
+            if (new Uint8Array(event.data)[0] === 8) window.mergeTimes.push(performance.now() - start);
+          };
+        }
+      };
+    });
+    await boot(page, '/?e2e=1');
+    expect(await cmd(page, 'doc.create.new', { folder: '', name: 'Local' })).toBe(true);
+    await expect.poll(async () => (await collab(page)).active).toBe(true);
+    const send = await penInput(a);
+    const snapshot = await cmd(page, 'doc.session.dense-fixture');
+    await send('mousePressed', 100);
+    await send('mouseMoved', 130);
+    await page.evaluate(base64 => {
+      const body = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      const header = [8];
+      for (let n = body.length; ; n >>>= 7) {
+        header.push(n < 128 ? n : (n & 127) | 128);
+        if (n < 128) break;
+      }
+      const frame = new Uint8Array(header.length + body.length);
+      frame.set(header);
+      frame.set(body, header.length);
+      for (let i = 0; i < 3; i++) window.incomingTab.postMessage(frame.buffer);
+    }, snapshot);
+    await page.waitForFunction(() => window.mergeTimes?.length === 3);
+    if (process.env.BENCH_RECEIVE) console.log('snapshot ms', JSON.stringify(await page.evaluate(() => window.mergeTimes)));
+    await send('mouseMoved', 180);
+    expect((await session(page)).pages).toBe(1);
+    await send('mouseReleased', 180);
+    await expect.poll(async () => (await session(page)).live).toBe(1604);
+    expect(await session(page)).toMatchObject({ pages: 4, uncommitted: 0 });
+    expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

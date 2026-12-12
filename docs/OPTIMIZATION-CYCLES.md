@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.66
+## Measurements through 6.2.67
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -63,5 +63,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | A second tab needs history older than the journal during a stroke | On 6.2.64 three requests returned three identical full documents while writing. On 6.2.65 zero full documents crossed during contact, live points continued, and a single snapshot matched the local document hash after lift and journal commit. | Three repeated Chromium tests using the real BroadcastChannel. Rust covers repeated peer requests, compacted history, release on backgrounding, and journal visibility. Incoming full snapshots may still require a synchronous merge. |
 | Handwriting on a page with 2,400 strokes, 6.2.65 → 6.2.66 | Median timer callbacks during contact fell from 201 to 8 per 12 strokes. Intervals above 25 ms fell from 37 of 1,088 to 9 of 1,092. Worst interval 199.9 → 50 ms. Median script time per move 2.25 → 1.85 ms. | Three alternating pairs in production Chromium at 4× CPU slowdown, 30 moves per stroke, varying pressure, 60 ms gaps. The baseline had 28, 7 and 2 slow intervals, the candidate had 5, 2 and 2. Long frames remain. |
 | A second tab adds a stroke on the same page while the local pen is down | Before the fix both document hashes converged but the remote stroke was missing from the first canvas after lift. Both strokes are now visible. | Real BroadcastChannel and bitmap checks, repeated three times. Rust tests check that local ink alone still skips a full repaint and that zoom and page work resume after writing. |
+| Receiving a full document during a local stroke on 6.2.66 and 6.2.67 | Median first BroadcastChannel callback 12.1 → 1.3 ms. Across three deliveries per run, median total callback time 21.5 → 2.2 ms. All three original runs changed the page count before lift. All three updated runs merged the 1,603 incoming items with the local stroke after lift. | Chromium test build, three runs each, real tab channel with the same snapshot delivered three times. Measures synchronous reception, excludes the later merge and drawing. Rust tests check close and reopen, withholding unmerged versions and local appends, identical retries, and distinct copies under pressure. Beyond four copies or the 8 MiB buffer for multiple copies, a distinct arrival merges synchronously. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

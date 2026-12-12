@@ -61,6 +61,11 @@ const COMPACT_QUIET_MS: f64 = 1200.0;
 const T_LATER: u32 = tag(Mod::DocSession, 1);
 const W_COMPACT: u32 = tag(Mod::DocSession, 2);
 const W_DRAIN: u32 = tag(Mod::DocSession, 3);
+const W_MERGE: u32 = tag(Mod::DocSession, 4);
+const MERGE_QUIET_MS: f64 = 180.0;
+const MAX_PENDING_COPIES: usize = 4;
+/// One complete message always fits. Additional copies share this budget.
+const MAX_PENDING_BYTES: usize = 8 << 20;
 
 struct Entry {
     actor: u64,
@@ -139,6 +144,9 @@ pub struct Session {
     /// (see [`receive_owned`]).
     folded: Vec<(u64, u32)>,
     partial: Option<Partial>,
+    /// Complete peer/tab documents waiting for a pause in handwriting.
+    /// Only applied changes belong in doc.vv and wire_vv.
+    incoming: VecDeque<EncodedSnapshot>,
     covered: VersionVector,
     /// Page → chunk number.
     chunks: Vec<(Id, u32)>,
@@ -231,6 +239,7 @@ impl Session {
             queued_keys: Vec::new(),
             folded: Vec::new(),
             partial: None,
+            incoming: VecDeque::new(),
             covered: VersionVector::default(),
             chunks: Vec::new(),
             next_chunk: 1,
@@ -271,6 +280,18 @@ impl Session {
             }
         }
         self.wire_vv = vv;
+    }
+
+    fn merge_snapshot(&mut self, snap: &EncodedSnapshot, wall: u64) -> ReceiveResult {
+        let Ok(other) = snap.decode() else { return ReceiveResult::default() };
+        if let Some(author) = &mut self.author {
+            author.clock.observe(other.max_clock(wall), wall);
+        }
+        let changes = self.doc.merge(&other);
+        let pages = changes.pages.clone();
+        self.note(Changes { applied: true, ..changes });
+        self.refresh_wire();
+        ReceiveResult { applied: 1, duplicate: 0, queued: 0, changed_pages: pages }
     }
 
     fn note(&mut self, c: Changes) {
@@ -511,20 +532,26 @@ impl Replica for Rep<'_> {
     }
 
     fn snapshot(&self) -> Option<EncodedSnapshot> {
-        (self.s.unstored.is_empty() && self.s.partial.is_none()).then(|| snapshot::encode(&self.s.doc))
+        (self.s.unstored.is_empty() && self.s.partial.is_none() && self.s.incoming.is_empty()).then(|| snapshot::encode(&self.s.doc))
     }
 
-    fn load_snapshot(&mut self, snap: &EncodedSnapshot, _from: PeerRef) -> ReceiveResult {
-        let Ok(other) = snap.decode() else { return ReceiveResult::default() };
-        let (s, wall) = (&mut *self.s, self.host.time() as u64);
-        if let Some(author) = &mut s.author {
-            author.clock.observe(other.max_clock(wall), wall);
+    fn load_snapshot(&mut self, snap: &EncodedSnapshot, from: PeerRef) -> ReceiveResult {
+        let s = &mut *self.s;
+        // Downloads and imports need the result synchronously. A peer can
+        // retry while we write, so collapse only byte-identical copies.
+        if matches!(from, PeerRef::Peer(_) | PeerRef::Tab) && (self.contact || !s.incoming.is_empty()) {
+            if s.incoming.contains(snap) {
+                return ReceiveResult { duplicate: 1, ..Default::default() };
+            }
+            // Under exceptional pressure use the synchronous path instead
+            // of losing a distinct edit or retaining unbounded history.
+            let bytes = s.incoming.iter().map(|x| x.0.len()).sum::<usize>();
+            if s.incoming.is_empty() || (s.incoming.len() < MAX_PENDING_COPIES && snap.0.len() <= MAX_PENDING_BYTES.saturating_sub(bytes)) {
+                s.incoming.push_back(snap.clone());
+                return ReceiveResult { queued: 1, ..Default::default() };
+            }
         }
-        let changes = s.doc.merge(&other);
-        let pages = changes.pages.clone();
-        s.note(Changes { applied: true, ..changes });
-        s.refresh_wire();
-        ReceiveResult { applied: 1, duplicate: 0, queued: 0, changed_pages: pages }
+        s.merge_snapshot(snap, self.host.time() as u64)
     }
 
     fn missing_assets(&self) -> Vec<Hash> { self.s.referenced_assets().into_iter().filter(|h| self.s.asset_blob(h).is_none()).collect() }
@@ -544,10 +571,16 @@ impl Replica for Rep<'_> {
 /// produced (journal entries, assets), announces changes and schedules the queue and compaction.
 pub fn with_replica<R>(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut dyn Replica) -> R) -> Option<R> {
     let mut s = app.st.doc_session.s.take()?;
-    let contact = app.sched.is_busy();
+    let contact = app.sched.is_busy() || app.st.editor_viewport.pen_writing;
     s.refresh_wire();
+    let empty = s.incoming.is_empty();
     let r = f(&mut Rep { s: &mut s, host, contact });
+    let queued = empty && !s.incoming.is_empty();
     app.st.doc_session.s = Some(s);
+    if queued {
+        app.sched.defer(W_MERGE, MERGE_QUIET_MS, true);
+        shell::signal(app, host, sig::STATE, "");
+    }
     after(app, host);
     Some(r)
 }
@@ -633,7 +666,7 @@ pub fn sync_status(app: &App) -> SyncStatus {
     if s.sync.is_some() {
         st.unsealed_local += s.unstored.len() as u32;
     }
-    st.export_pending |= s.record.flags.export_pending;
+    st.export_pending |= s.record.flags.export_pending || !s.incoming.is_empty();
     if s.sync.is_none() { st.export_pending |= s.record.upload_pending(); }
     st
 }
@@ -801,11 +834,31 @@ pub fn write_record(app: &mut App, host: &mut dyn Host) {
     compact(app, host, true);
 }
 
+/// A queued copy has no journal entries of its own. Finish it before
+/// the last checkpoint on Home, pagehide or a document switch. During
+/// editing return to the event loop between distinct copies.
+fn merge_pending(app: &mut App, host: &mut dyn Host, all: bool) {
+    let Some(s) = get_mut(app).filter(|s| !s.incoming.is_empty()) else { return };
+    while let Some(copy) = s.incoming.pop_front() {
+        s.merge_snapshot(&copy, host.time() as u64);
+        if !all { break; }
+    }
+    if s.incoming.is_empty() {
+        app.sched.cancel(W_MERGE);
+    } else {
+        app.sched.defer(W_MERGE, MERGE_QUIET_MS, true);
+    }
+    after(app, host);
+    crate::collab::kick(app, host);
+    shell::signal(app, host, sig::STATE, "");
+}
+
 // ---- compaction ---------------------------------------------------------------------------------------------------
 
 /// Folds dirty pages into chunks and trims the journal. Only the `ihn6-net` holder compacts; `force` is for the
 /// tab that just downloaded the document (nothing is stored yet, so there is nothing to race with).
 pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
+    merge_pending(app, host, true);
     let (wall, degraded, busy) = (host.time() as u64, store::degraded(app), app.st.doc_session.compact_req != 0);
     let Some(s) = get_mut(app) else { return };
     if !s.persistent || degraded || busy || s.partial.is_some() || !s.queue.is_empty() || !(s.net_holder || force) {
@@ -911,6 +964,7 @@ pub fn close(app: &mut App, host: &mut dyn Host) {
     }
     app.sched.cancel(W_COMPACT);
     app.sched.cancel(W_DRAIN);
+    app.sched.cancel(W_MERGE);
     shell::signal(app, host, sig::CLOSED, &s.doc_id);
 }
 
@@ -1063,6 +1117,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_LATER) => loaded(app, host, None),
         Event::Work { id: W_COMPACT, stale: false } => compact(app, host, false),
+        Event::Work { id: W_MERGE, stale: false } => merge_pending(app, host, false),
         Event::Work { id: W_DRAIN, stale: false } | Event::Frame(_) => {
             let budget = if app.sched.is_busy() { CONTACT_BUDGET_MS } else { IDLE_BUDGET_MS };
             if let Some(s) = get_mut(app) {
@@ -1457,6 +1512,79 @@ mod tests {
         // A damaged batch is dropped whole.
         let r = with_replica(&mut app, &mut host, |r| r.receive(&[EncodedBatch(vec![1, 2, 3])], PeerRef::Tab)).unwrap();
         assert_eq!((r.applied, r.duplicate), (0, 1));
+    }
+
+    #[test]
+    fn delayed_snapshot_neither_interrupts_ink_nor_acknowledges_unapplied_edits() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        let snap = snapshot::encode(&fixture_with_lines(800));
+        let before = get(&app).unwrap().doc.vv.clone();
+        app.sched.set_busy(Mod::EditorInput, true);
+        let first = with_replica(&mut app, &mut host, |r| r.load_snapshot(&snap, PeerRef::Peer(3))).unwrap();
+        assert_eq!((first.queued, first.applied), (1, 0));
+        let duplicate = with_replica(&mut app, &mut host, |r| r.load_snapshot(&snap, PeerRef::Tab)).unwrap();
+        assert_eq!(duplicate.duplicate, 1);
+        work(&mut app, &mut host);
+        assert!(sync_status(&app).export_pending);
+        with_replica(&mut app, &mut host, |r| {
+            assert_eq!(r.version_vector(), &before);
+            assert!(r.snapshot().is_none());
+        }).unwrap();
+        stroke(&mut app, &mut host, 100.0);
+        app.sched.set_busy(Mod::EditorInput, false);
+        work(&mut app, &mut host);
+        let s = get(&app).unwrap();
+        assert_eq!((s.doc.order().len(), s.doc.items.len()), (4, 1604));
+        assert!(s.doc.vv.covers(&snap.version_vector().unwrap()));
+        assert!(with_replica(&mut app, &mut host, |r| r.snapshot().is_none()).unwrap(), "local append still pending");
+        db.pump(&mut app, &mut host);
+        assert!(with_replica(&mut app, &mut host, |r| r.snapshot().is_some()).unwrap());
+    }
+
+    #[test]
+    fn bounded_inbox_merges_distinct_edits_and_skips_a_damaged_copy() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        app.sched.set_busy(Mod::EditorInput, true);
+        let mut doc = Doc::default();
+        for (i, batch) in remote(MAX_PENDING_COPIES + 1).iter().enumerate() {
+            doc.apply(&batch.decode().unwrap());
+            let copy = snapshot::encode(&doc);
+            let r = with_replica(&mut app, &mut host, |r| r.load_snapshot(&copy, PeerRef::Peer(1))).unwrap();
+            assert_eq!(r.applied, (i >= MAX_PENDING_COPIES) as u32);
+        }
+        assert_eq!(get(&app).unwrap().incoming.len(), MAX_PENDING_COPIES);
+        app.sched.set_busy(Mod::EditorInput, false);
+        merge_pending(&mut app, &mut host, false);
+        assert_eq!(get(&app).unwrap().incoming.len(), MAX_PENDING_COPIES - 1);
+        with_replica(&mut app, &mut host, |r| r.load_snapshot(&EncodedSnapshot(vec![0]), PeerRef::Tab)).unwrap();
+        merge_pending(&mut app, &mut host, true);
+        assert!(get(&app).unwrap().incoming.is_empty());
+        assert_eq!(snap(&app), snapshot::encode(&doc).0);
+    }
+
+    #[test]
+    fn exiting_during_contact_folds_the_queued_snapshot_with_local_ink() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        stroke(&mut app, &mut host, 100.0);
+        db.pump(&mut app, &mut host);
+        app.sched.set_busy(Mod::EditorInput, true);
+        let incoming = snapshot::encode(&fixture());
+        let res = with_replica(&mut app, &mut host, |r| r.load_snapshot(&incoming, PeerRef::Tab)).unwrap();
+        assert_eq!(res.queued, 1);
+        compact(&mut app, &mut host, false);
+        db.pump(&mut app, &mut host);
+        let expected = snap(&app);
+        assert_eq!(get(&app).unwrap().doc.items.len(), 4);
+        close(&mut app, &mut host);
+        app.sched.set_busy(Mod::EditorInput, false);
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(snap(&app), expected);
     }
 
     #[test]
