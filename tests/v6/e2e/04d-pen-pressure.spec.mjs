@@ -145,7 +145,7 @@ test('a bundled raw pen update preserves the bend before pointermove', async ({ 
   await expect(page.locator('#editor-view')).not.toHaveClass(/read-only/);
   const base = (await session(page)).live;
   const canvas = page.locator('canvas.page-canvas[data-page="0"]');
-  await canvas.evaluate(node => {
+  const painted = await canvas.evaluate(node => {
     const rect = node.getBoundingClientRect();
     const point = (type, x, y) => new PointerEvent(type, {
       pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
@@ -153,13 +153,18 @@ test('a bundled raw pen update preserves the bend before pointermove', async ({ 
       clientX: rect.x + x * rect.width / 794, clientY: rect.y + y * rect.height / 1123
     });
     node.dispatchEvent(point('pointerdown', 180, 400));
+    const count = () => window.__IHN_TEST_API__.cmd('editor.pen.state').frames;
+    const before = count();
     const samples = [[220, 320], [250, 320], [280, 320], [310, 320], [340, 320], [380, 400]]
       .map(([x, y]) => point('pointerrawupdate', x, y));
     const raw = samples.at(-1);
     Object.defineProperty(raw, 'getCoalescedEvents', { value: () => samples });
     node.dispatchEvent(raw);
+    const frames = count() - before;
     node.dispatchEvent(point('pointerup', 380, 400));
+    return frames;
   });
+  expect(painted).toBe(1);
   await expect.poll(async () => (await session(page)).live).toBe(base + 1);
   await expect.poll(() => inkHeight(page, 280, 310, 330)).toBeGreaterThan(0);
   expect(await inkHeight(page, 280, 390, 410)).toBe(0);

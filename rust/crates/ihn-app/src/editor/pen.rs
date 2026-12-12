@@ -217,6 +217,9 @@ impl ToolHandler for Pen {
         let st = &mut app.st.editor_pen;
         st.active = true;
         st.retire_tile = None;
+        // A scheduled cleanup belongs to the previous stroke. The host
+        // frame can still deliver a new paint request if one comes in.
+        st.frame_armed = false;
         st.page = page;
         st.tool = tool;
         st.color = Color::parse(color);
@@ -283,11 +286,19 @@ impl ToolHandler for Pen {
             }
         }
         let appended = st.p.len() != before || had || !st.pred.is_empty();
-        if appended && !std::mem::replace(&mut st.frame_armed, true) {
+        // A short mark can be complete before the next animation frame.
+        // Send its first segment to the small live surface now. Continue
+        // batching later samples and translucent highlighter work as usual.
+        let first = before == 1 && st.p.len() > 1 && st.tile.is_some() && !st.frame_armed
+            && c.ptype == ptr::PEN && p.kind != ptr::UP;
+        if appended && !first && !std::mem::replace(&mut st.frame_armed, true) {
             app.sched.frame(host.out(), Mod::EditorPen);
         }
         if let Some(c) = input::contact_mut(app) {
             c.last_t = last_t;
+        }
+        if first {
+            paint(app, host);
         }
     }
 
@@ -426,7 +437,9 @@ pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 /// Events addressed to this module (ids made with `abi::tag`) and broadcasts (`Life`, `Msg`). Returns `abi::ret` bits.
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     if let Event::Frame(_) = event {
-        app.st.editor_pen.frame_armed = false;
+        if !std::mem::take(&mut app.st.editor_pen.frame_armed) {
+            return 0;
+        }
         // v5: the frame is cancelled at lift (`cancelAnimationFrame(paintFrame)`).
         if app.st.editor_pen.active && input::contact(app).is_some() {
             paint(app, host);

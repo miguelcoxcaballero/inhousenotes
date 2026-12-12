@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.77
+## Measurements through 6.2.78
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -86,5 +86,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Interrupting a contact with a 1,603-item batch sent three times | Before, four pages replaced the one-page layout while the pen was down. First dispatch 10.8 ms. After, the layout stayed fixed for 16 frames and all 1,604 items appeared once after lift. First dispatch 2.1 / 1.7 / 1.2 ms. | Real BroadcastChannel, simulated Drive, one baseline and three fixed runs of 11-two-devices. The timing measures receipt only. Rust tests cover a pending close and small messages arriving beside large ones. |
 | Thumbnail refresh while handwriting, 6.2.76 → 6.2.77 | 17,003 → 7 draw calls per run. Median elapsed time across callbacks drawing thumbnails 354 → 63.9 ms. Median worst timer between strokes 52.6 → 30.9 ms. Undo recreated the exact prior JPEG after an incremental pen update. | Three alternating pairs in Chromium at 4× slowdown on 2,400 strokes. BENCH_PRESSURE=1 BENCH_PREVIEW_WORK=1 BENCH_PEN_COUNT=7 BENCH_PEN_GAP_MS=920 BENCH_STALLS=1 on production wasm. |
 | Pen intervals and manual saves | Worst interval in each pair 183.2 / 133.4 / 66.7 → 150.1 / 83.3 / 50 ms, but intervals over 25 ms rose 11/647 → 13/647. P95 press round trip 108.95 → 42.11 ms. The thumbnail-only prototype had 30/1,299 such intervals vs 15/1,295 and was withheld. | Timing includes driver scheduling. The final change also separates history from short pauses. A delayed history entry initially made a forced PDF stale. The manual save covers it before export. Three held-upload tests matched the complete snapshot reopened from just the PDF. |
+| First segment of a pen stroke, 6.2.77 → 6.2.78 | In one event turn from down through coalesced raw input and lift, 0 → 1 intermediate paints before lift. All 3 regression runs preserved the curve. Median visible line after motion 20 → 16 ms, P95 123 → 54 ms, worst 144 → 55 ms. | Three alternating pairs of production builds in ink-frames.mjs with BENCH_HOVER=1 BENCH_INK_TIMING=1. CDP screenshot timestamps on Chromium, 4× CPU slowdown, 36 contacts per build. Includes input delivery and scheduling variation. |
+| First point and continuity | First point median 45.5 → 40.5 ms, P95 200 → 148 ms, maximum 236 → 168 ms. No disappearing pixels after initial appearance or lines first seen after lift in 390 / 370 sampled frames. | Same runs. The first point still has a slow tail. These are browser samples and do not establish device input latency or 120 Hz delivery. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
