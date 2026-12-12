@@ -241,7 +241,7 @@ impl Export {
         self.last_pdf_bytes = self.bytes.len();
         let vv = std::mem::take(&mut self.vv);
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
-        cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.now.max(0.0) as u64 });
+        cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
         cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
         cx.send_all(&Frame::ExportDone { head: head.clone(), vv });
         // The descriptor goes into our next relay write (§14.2 Done), so relay-only readers need no download.
@@ -332,7 +332,7 @@ impl Part for Export {
         }
         // §14.7: a Drive name we did not push or observe is a rename made outside the editor.
         if !name.is_empty() && cx.stored.drive_name.as_ref().is_none_or(|(v, _)| *v != name) {
-            let at = Stamp::new(cx.now.max(0.0) as u64, cx.actor, 0);
+            let at = Stamp::new(cx.record_time(), cx.actor, 0);
             // The first observation of a document only records the name (it opened from that name's state).
             if cx.stored.drive_name.is_some() {
                 cx.export.rename = Some(name.clone());
@@ -347,6 +347,7 @@ impl Part for Export {
                 let Some(meta) = (status == 200).then(|| DriveMeta::decode(body)).flatten() else {
                     return if matches!(status, 403 | 404) { self.idle(cx) } else { self.fail(cx, &status.to_string()) };
                 };
+                cx.notice_peer(&meta);
                 if matches!(self.st, St::Recheck(_)) && meta.head == self.checked {
                     // Metadata churn (another device's record write moved the etag): the same bytes at once.
                     self.fast += 1;

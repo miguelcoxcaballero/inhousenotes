@@ -687,7 +687,8 @@ impl Relay {
         if !w.rec_ok && w.rec_req.is_none() {
             let mut set = vec![(record_key(cx.inst), Some(w.record.clone()))];
             set.extend(w.nulls.iter().cloned());
-            let req = HttpReq::Props { file: doc, set, app: w.app_nulls.clone(), keepalive: w.keepalive };
+            let discover = cx.mode == Mode::Alone && cx.visible && !w.keepalive && !w.left;
+            let req = HttpReq::Props { file: doc, set, app: w.app_nulls.clone(), keepalive: w.keepalive, discover };
             w.rec_req = Some(cx.http(req));
         }
     }
@@ -786,7 +787,14 @@ impl Relay {
         } else {
             w.rec_req = None;
             match status {
-                s if ok(s) => w.rec_ok = true,
+                s if ok(s) => {
+                    w.rec_ok = true;
+                    if !w.keepalive && cx.mode == Mode::Alone {
+                        if let Some(hint) = DriveMeta::decode(body) {
+                            cx.notice_peer(&hint);
+                        }
+                    }
+                }
                 403 if !rate_limited(status, body) => {
                     // §12.3: no right to write properties any more; the next poll makes the session a viewer.
                     self.demoted = true;

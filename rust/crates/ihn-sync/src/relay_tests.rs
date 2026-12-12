@@ -672,3 +672,65 @@ fn lone_short_edits_reach_both_drive_copies_promptly() {
     assert!(elapsed.iter().all(|(sealed, _)| *sealed <= 3000.0));
     assert!(elapsed[0].1 <= 4000.0 && elapsed[1].1 <= 9000.0);
 }
+
+#[test]
+fn simultaneous_writers_discover_a_peer_on_their_first_save() {
+    // Both clients have already polled an empty document. A writes first.
+    // B should see A's edit without waiting for its 20-second solo poll.
+    let mut samples = Vec::new();
+    let mut both = Vec::new();
+    for seed in 55..71 {
+        let (mut sim, doc, d) = world(seed, &[ANN, BOB], false);
+        let (a, b) = (d[0], d[1]);
+        sim.open(a, &doc);
+        sim.open(b, &doc);
+        go(&mut sim, 5_000.0);
+        let first = sim.edit(a);
+        go(&mut sim, 700.0);
+        let start = sim.now;
+        let second = sim.edit(b);
+        assert!(until(&mut sim, 30_000.0, |s| has(s, b, &first)));
+        samples.push(sim.now - start);
+        assert!(until(&mut sim, 30_000.0, |s| has(s, a, &second) && s.converged(&[a, b])));
+        both.push(sim.now - start);
+        assert!(sim.drive.log.iter().all(|l| l.status != 400));
+    }
+    eprintln!("First remote edit on the second writer in ms {samples:?}");
+    eprintln!("Both editors in ms {both:?}");
+    assert!(p95(samples) < 3000.0);
+    assert!(p95(both) < 4000.0);
+}
+
+#[test]
+fn discovery_hints_never_replace_a_poll_or_bypass_backoff() {
+    let (mut sim, doc, d) = world(71, &[ANN], false);
+    sim.open(d[0], &doc);
+    go(&mut sim, 5_000.0);
+    let cx = &mut sim.sync(d[0]).core;
+    let original = cx.meta.clone();
+    let version = original.as_ref().unwrap().0.version;
+    let due = cx.poll_at;
+    assert!(due > cx.now);
+    let peer = record_key(0x2000);
+    let valid = "1|1|1|file|AAAAAAAAAAAAAAAA|";
+    let hint = |key: String, v: &str, version| DriveMeta {
+        props: vec![(key, v.into())], version, ..Default::default()
+    };
+    cx.notice_peer(&hint(peer.clone(), valid, version));
+    cx.notice_peer(&hint(record_key(cx.inst), valid, version + 1));
+    cx.notice_peer(&hint(peer.clone(), "broken", version + 1));
+    cx.notice_peer(&hint(peer.clone(), &format!("{valid}l"), version + 1));
+    let active = hint(peer, valid, version + 1);
+    cx.poll_fails = 1;
+    cx.notice_peer(&active);
+    cx.poll_fails = 0;
+    cx.visible = false;
+    cx.notice_peer(&active);
+    cx.visible = true;
+    assert_eq!(cx.poll_at, due);
+    cx.notice_peer(&active);
+    assert_eq!(cx.poll_at, cx.now);
+    assert_eq!(cx.meta, original);
+    assert!(cx.can_edit);
+    assert_eq!(cx.mode, Mode::Alone);
+}

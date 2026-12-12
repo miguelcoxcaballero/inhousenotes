@@ -462,6 +462,14 @@ The popup (`Actividad del documento`) transport line uses 5.18.0's texts: `This 
 All writes obey the 2 s cap (§8.5). Entering Company from Alone writes the own record at once (flag `c`) so the
 newcomer sees us, then the P2P handshake starts. A newcomer polls immediately on open.
 
+**Discovery on save (6.2.45).** A visible solo writer asks Drive for `version` and `properties` alongside the id
+in its normal record PATCH. A newer response, or the PDF preflight, can reveal a changed record for another
+installation. If the record is valid and active, bring the next poll forward once. An outstanding poll or retry
+backoff takes precedence. Only the regular metadata GET can change presence, permissions or the file head. The
+reader still verifies the relay digest and document id. A missing hint has no effect on the write result.
+Keepalive and shared sessions retain their smaller PATCH response. A reader who makes no edits still depends
+on the regular poll.
+
 **Why the lone device still polls.** Without a server, Drive offers no push to a browser (`changes.watch` needs an
 HTTPS webhook; Web Push needs a sender). A lone device therefore keeps one small GET per 20 s (60 s idle) while
 visible and **zero** requests while hidden, with no writes unless the user edits. A newcomer has the whole document
@@ -761,6 +769,10 @@ asset uploads per hour of writing per editor (counted in §1 and in the sim's re
 the newest version assets within 5.18.0's 3.5 MB budget; older ones stay as relay assets (not GC'd, §8.7).
 
 ### 14.7 Document name
+
+Drive name observations and completed exports persist Unix milliseconds, in the same time domain as document
+edits. Scheduling uses monotonic elapsed milliseconds. Comparing an embedded title's edit clock with uptime
+could rename a Drive file on the first PDF upload, including the name used for a recovered sibling.
 
 - An in-editor rename emits a `DocName` op and PATCHes the Drive `name` at once (5.18.0 behaviour).
 - The Drive `name` from every poll/open is an input: `docs.drive_name` holds the last name this replica pushed or

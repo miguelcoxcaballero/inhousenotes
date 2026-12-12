@@ -152,6 +152,8 @@ test('412 with an unchanged head re-sends the same bytes; 412 with a new head me
   expect(puts[0].status).toBe(412);
   expect((await cmd(A.page, 'export.pdf.state')).log.filter(l => l[0].startsWith('Desk')).length).toBe(1);
 
+  // The embedded title is “Inline images”. A save must not rename the file on Drive.
+  expect(mock.drive.file(id).name).toBe('inline-images.pdf');
   // A new head (a foreign app wrote a plain PDF) arrives with the 412: merged = saved as the sibling copy first.
   await openDoc(A.page, id);
   mock.inject({

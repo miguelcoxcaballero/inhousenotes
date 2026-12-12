@@ -292,3 +292,33 @@ test('(e) a Drive-side rename reaches the open document and stays', async ({ bro
   expect([...A.problems, ...problems]).toEqual([]);
   await A.context.close();
 });
+
+test('two solo editors discover concurrent work on the first save without P2P', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const A = await device(browser, mock, ANA, { block: true });
+  const B = await device(browser, mock, ANA, { block: true });
+  try {
+    await Promise.all([openDoc(A.page), openDoc(B.page)]);
+    for (const d of [A, B]) {
+      await expect(d.page.locator('canvas.page-canvas[data-page="0"]')).toHaveAttribute('data-has-page-draw', '1');
+      await expect.poll(async () => (await collab(d.page)).mode).toBe('Alone');
+    }
+    const base = (await session(A.page)).live;
+    const cdpA = await A.context.newCDPSession(A.page), cdpB = await B.context.newCDPSession(B.page);
+    await stroke(A.page, cdpA, line(120, 310));
+    await expect.poll(async () => (await session(A.page)).live).toBe(base + 1);
+    // Stagger the edits so B publishes after A, before either PDF is exported.
+    await A.page.waitForTimeout(700);
+    const started = Date.now();
+    await stroke(B.page, cdpB, line(410, 340));
+    await expect.poll(async () => {
+      const [x, y] = await Promise.all([session(A.page), session(B.page)]);
+      return x.live === base + 2 && y.live === x.live && x.snapshot === y.snapshot;
+    }, { timeout: 9000, intervals: [100] }).toBe(true);
+    test.info().annotations.push({type:'first-convergence-ms', description:String(Date.now() - started)});
+    expect(A.writes.some(w => w.includes('/files/v6-doc?fields=id,version,properties'))).toBe(true);
+    expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
+  } finally {
+    await Promise.all([A.context.close(), B.context.close()]);
+  }
+});

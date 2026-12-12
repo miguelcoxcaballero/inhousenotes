@@ -411,7 +411,7 @@ impl Drive {
                         f.touch(now, true);
                         ok(Vec::new())
                     }
-                    HttpReq::Props { set, app, .. } => {
+                    HttpReq::Props { set, app, discover, .. } => {
                         let mut props = f.props.clone();
                         for (k, v) in set {
                             match v {
@@ -437,7 +437,12 @@ impl Drive {
                             }
                         }
                         f.touch(now, false);
-                        ok(Vec::new())
+                        if *discover {
+                            let hint = DriveMeta { props: f.props.clone().into_iter().collect(), version: f.version, ..Default::default() };
+                            ok(hint.encode())
+                        } else {
+                            ok(Vec::new())
+                        }
                     }
                     HttpReq::Put { if_match, bytes, app, .. } => {
                         if *if_match != f.etag_id() {
@@ -935,7 +940,7 @@ mod tests {
     const EVE: &str = "eve@example.org";
 
     fn props(file: &str, set: &[(&str, Option<&str>)]) -> HttpReq {
-        HttpReq::Props { file: file.into(), set: set.iter().map(|(k, v)| (k.to_string(), v.map(str::to_string))).collect(), app: Vec::new(), keepalive: false }
+        HttpReq::Props { file: file.into(), set: set.iter().map(|(k, v)| (k.to_string(), v.map(str::to_string))).collect(), app: Vec::new(), discover: false, keepalive: false }
     }
     fn meta(drive: &mut Drive, account: &str, file: &str) -> (DriveMeta, String) {
         let (status, etag, body) = drive.request(0, account, &HttpReq::Meta { file: file.into() }, T0);
@@ -1069,7 +1074,7 @@ mod tests {
             self.gen += 1;
             (self.wrote_at, self.writing) = (cx.now, true);
             let value = format!("1|{}|{}|relay-{:x}|AAAAAAAAAAAAAAAA|{flags}", self.gen, self.gen, cx.inst);
-            cx.http(HttpReq::Props { file: cx.doc_id.clone(), set: vec![(record_key(cx.inst), Some(value))], app: Vec::new(), keepalive });
+            cx.http(HttpReq::Props { file: cx.doc_id.clone(), set: vec![(record_key(cx.inst), Some(value))], app: Vec::new(), discover: false, keepalive });
         }
     }
 

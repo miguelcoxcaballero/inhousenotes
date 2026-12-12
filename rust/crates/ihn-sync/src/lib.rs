@@ -65,8 +65,9 @@ pub enum HttpReq {
     Create { file: String, name: String, app: Vec<(String, String)>, bytes: Vec<u8>, keepalive: bool },
     /// Media `PATCH` of a relay file (single writer, no `If-Match`).
     Update { file: String, bytes: Vec<u8>, keepalive: bool },
-    /// `PATCH files/{file}?fields=id` merging `properties` / `appProperties`; `None` deletes a key (§8.4).
-    Props { file: String, set: Vec<(String, Option<String>)>, app: Vec<(String, Option<String>)>, keepalive: bool },
+    /// Merge properties (§8.4). A solo writer may also request version and
+    /// properties as a discovery hint. All other replies need only the id.
+    Props { file: String, set: Vec<(String, Option<String>)>, app: Vec<(String, Option<String>)>, keepalive: bool, discover: bool },
     /// The export upload: media `PUT` with `If-Match` (§14.2); 412 when the etag moved.
     Put { file: String, if_match: String, bytes: Vec<u8>, app: Vec<(String, String)> },
     Delete { file: String },
@@ -405,8 +406,10 @@ pub struct Config {
 
 /// The session state every part works on.
 pub struct Core {
-    /// Host time (ms) of the current call.
+    /// Monotonic host time for scheduling. Never compare this to DocName stamps.
     pub now: f64,
+    /// Unix milliseconds for persisted records. Simulations use their virtual clock.
+    pub wall_ms: Option<u64>,
     pub doc_id: DocId,
     pub inst: u64,
     pub actor: ActorId,
@@ -586,6 +589,28 @@ impl Core {
             self.effects.push(SyncEffect::Lock { hold });
         }
     }
+    /// PATCH replies and the export's preflight can reveal a second editor
+    /// before the next solo poll. Only use them as a hint. The normal GET
+    /// still owns presence, permissions, the PDF head and digest verification.
+    fn notice_peer(&mut self, incoming: &DriveMeta) {
+        if self.mode != Mode::Alone || !self.visible || !self.networking() || self.leaving_since.is_some()
+            || self.poll.is_some() || self.poll_fails != 0 || !self.polled {
+            return;
+        }
+        let Some((known, _)) = &self.meta else { return };
+        if incoming.version <= known.version { return; }
+        for (key, value) in &incoming.props {
+            let Some(inst) = mode::record_inst(key) else { continue };
+            if inst == self.inst || known.props.iter().any(|(k, v)| k == key && v == value) { continue; }
+            if relay::Record::parse(value).is_some_and(|r| !r.flags.contains('l')) {
+                self.poll_now();
+                return;
+            }
+        }
+    }
+
+    fn record_time(&self) -> u64 { self.wall_ms.unwrap_or(self.now.max(0.0) as u64) }
+
     fn poll_now(&mut self) { self.poll_at = self.now }
 
     /// Journal entries every destination already has (§7.3).
@@ -651,6 +676,7 @@ impl Sync {
     pub fn with_parts(cfg: Config, parts: Vec<Box<dyn Part>>) -> Sync {
         let core = Core {
             now: 0.0,
+            wall_ms: None,
             migration: ActorId::import(&migration_source(cfg.inst, &cfg.doc_id)),
             doc_id: cfg.doc_id,
             inst: cfg.inst,

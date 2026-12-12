@@ -46,7 +46,7 @@ impl Mailman {
         let file = relay_file(cx.inst);
         let value = format!("1|{}|{}|{file}|AAAAAAAAAAAAAAAA|{flags}", self.gen, self.gen);
         cx.http(HttpReq::Update { file, bytes: w.buf, keepalive });
-        cx.http(HttpReq::Props { file: cx.doc_id.clone(), set: vec![(record_key(cx.inst), Some(value))], app: Vec::new(), keepalive });
+        cx.http(HttpReq::Props { file: cx.doc_id.clone(), set: vec![(record_key(cx.inst), Some(value))], app: Vec::new(), discover: false, keepalive });
         (cx.record_due, cx.mail_changed) = (false, false);
     }
     fn read(&mut self, cx: &mut Core, inst: u64, value: String) {

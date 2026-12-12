@@ -23,6 +23,7 @@ pub const SYNC_FOLDER_NAME: &str = "Inhouse Notes sync";
 enum Step {
     Plain,
     Meta,
+    PeerHint,
     Ids,
     Head,
     FolderFind,
@@ -123,7 +124,7 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
             keepalive,
             ..Req::default()
         },
-        HttpReq::Props { file, set, app: props, keepalive } => {
+        HttpReq::Props { file, set, app: props, keepalive, discover } => {
             let mut parts = Vec::new();
             if !set.is_empty() {
                 parts.push(format!("\"properties\":{}", json_map(&set)));
@@ -131,9 +132,13 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
             if !props.is_empty() {
                 parts.push(format!("\"appProperties\":{}", json_map(&props)));
             }
+            let fields = if !discover { "id" } else {
+                step = Step::PeerHint;
+                "id,version,properties"
+            };
             Req {
                 method: "PATCH",
-                url: format!("{API}/{}?fields=id", fx::url_encode(&file)),
+                url: format!("{API}/{}?fields={fields}", fx::url_encode(&file)),
                 headers: "Content-Type: application/json\n".into(),
                 body: Body::Bytes(format!("{{{}}}", parts.join(",")).into_bytes()),
                 accept: ACCEPT,
@@ -232,6 +237,9 @@ fn done(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
     let ok = (200..300).contains(&status);
     let json = || Json::parse(std::str::from_utf8(&body).unwrap_or(""));
     let body = match (&p.step, ok) {
+        // The extra fields are optional. Missing JSON must never turn a
+        // successful record upload into a failed save.
+        (Step::PeerHint, true) => json().map_or_else(Vec::new, |j| meta_of(&j).encode()),
         (Step::Meta, true) => match json() {
             Some(j) => meta_of(&j).encode(),
             None => return collab::http_answer(app, host, p.gen, SyncIo::Http { id: p.id, status: 0, etag, body: Vec::new() }),

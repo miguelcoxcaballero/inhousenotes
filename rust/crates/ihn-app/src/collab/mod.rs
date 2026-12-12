@@ -438,6 +438,7 @@ fn leave(app: &mut App, host: &mut dyn Host) {
 /// Calls the engine with the replica (the session, or the detached copy while leaving) and executes the effects.
 fn drive(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Sync, &mut dyn Replica) -> Vec<SyncEffect>) {
     let Some(mut run) = app.st.collab.run.take() else { return };
+    run.sync.core.wall_ms = Some(host.time() as u64);
     let effects = match run.detached.as_mut() {
         Some(d) => f(&mut run.sync, d),
         None => {
