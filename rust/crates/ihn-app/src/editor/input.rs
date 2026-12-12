@@ -17,7 +17,7 @@ use ihn_core::id::Id;
 use ihn_core::jsmath;
 
 // A listener id is attached to one event type: each type has its own.
-const L_DOWN: u32 = tag(Mod::EditorInput, 1);
+pub(super) const L_DOWN: u32 = tag(Mod::EditorInput, 1);
 const L_MOVE: u32 = tag(Mod::EditorInput, 2);
 const L_RAW: u32 = tag(Mod::EditorInput, 9);
 const L_UP: u32 = tag(Mod::EditorInput, 3);
@@ -277,14 +277,11 @@ fn note_pen(app: &mut App) { app.st.editor_viewport.pen_writing = true; }
 
 // ---- contacts ---------------------------------------------------------------------------------------------------
 
-/// The page canvas in an event path (nearest first).
-fn canvas_in(app: &App, p: &PointerBatch) -> Option<(Node, Id)> {
-    p.path.iter().find_map(|n| pages::page_of_node(app, n).filter(|&id| pages::active(app, id).is_some_and(|a| a.canvas == n)).map(|id| (n, id)))
-}
-
-/// v5: the canvas' `pointerdown` (`setupCanvasEvents`).
+/// Delegate canvas, preview and selection contacts from their common container.
 fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
-    let Some((canvas, page)) = canvas_in(app, p) else { return 0 };
+    let Some((canvas, page, w, ht)) = pages::contact_canvas(app, host, p.path) else {
+        return if p.kind == ptr::DOWN { super::selection::box_down(app, host, p) } else { 0 };
+    };
     // W7: the side button pressed while the pen is in the air (no tip, no pressure) is a pointerdown of its own;
     // the contact starts when the tip touches (a move with the tip bit, see `moved`).
     if p.ptype == ptr::PEN && p.raw.buttons == PEN_BARREL && p.raw.pressure == 0.0 {
@@ -307,9 +304,6 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     if read_only {
         return 0;
     }
-    if let Some(i) = pages::index(app, page) {
-        pages::set_active_page(app, i);
-    }
     let st = &mut app.st.editor_input;
     if !accepts(st, p.ptype, p.raw.t) {
         return 0;
@@ -324,7 +318,6 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
         viewport::claim(app, p.pointer_id);
         return 0;
     };
-    let Some((w, ht)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return 0 };
     let rect = host.rect(canvas);
     let c = Contact { pointer_id: p.pointer_id, ptype: p.ptype, tool, page, canvas, rect, sx: w / rect.w.max(1.0), sy: ht / rect.h.max(1.0), last_t: p.raw.t };
     // During a contact even a move with no buttons matters: it recovers a

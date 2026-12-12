@@ -217,3 +217,38 @@ test('photo page in both fit modes; Import PDF replaces the pages', async ({ pag
   await expect.poll(async () => (await cmd(page, 'doc.session.state')).uncommitted).toBe(0);
   expect(problems).toEqual([]);
 });
+
+test('pressing any unloaded page activates its canvas immediately in edit mode only', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  addScene(mock, 'dense-20');
+  await open(page, `/?drive=${sceneId('dense-20')}&e2e=1`);
+  await settled(page);
+  await expect(page.locator('.page-row')).toHaveCount(20);
+  // A contact can land on a preview before the visibility frame attaches the canvas.
+  // Dispatch without scrolling so viewport activation can't mask a lost listener.
+  const press = index => page.locator(`.page-wrapper[data-page="${index}"]`).evaluate(wrapper => {
+    const hasCanvas = () => !!wrapper.querySelector('.page-canvas');
+    const before = hasCanvas();
+    const r = wrapper.getBoundingClientRect();
+    for (const [step, type] of ['pointerdown', 'pointermove', 'pointerup'].entries()) {
+      wrapper.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 7, pointerType: 'pen', buttons: type === 'pointerup' ? 0 : 1,
+        clientX: r.x + 120 + step * 30, clientY: r.y + 100 + step * 10, pressure: 0.6
+      }));
+    }
+    return [before, hasCanvas()];
+  });
+  const counts = async () => (await doc(page)).pages.map(p => p.strokes.length);
+  const expected = await counts();
+  expect(await press(9)).toEqual([false, false]);
+  expect(await counts()).toEqual(expected);
+  await page.click('#mode-toggle-btn');
+  await expect(page.locator('#editor-view')).not.toHaveClass(/read-only/);
+  expect(await press(9)).toEqual([false, true]);
+  expect(await press(4)).toEqual([false, true]);
+  // The press which activated each page must itself become editable ink.
+  expected[9]++;
+  expected[4]++;
+  expect(await counts()).toEqual(expected);
+  expect(problems).toEqual([]);
+});

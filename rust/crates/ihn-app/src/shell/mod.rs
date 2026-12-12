@@ -250,7 +250,7 @@ const L_POINTER_CANCEL: u32 = id(25);
 const L_ACT_TOUCH: u32 = id(26);
 const L_ACT_WHEEL: u32 = id(27);
 const L_ACT_KEY: u32 = id(28);
-const L_ACT_DOWN: u32 = id(29);
+pub(crate) const L_ACT_DOWN: u32 = id(29);
 const T_SOON: u32 = id(40);
 const T_LOADING_FADE: u32 = id(41);
 const T_LOADING_CLEANUP: u32 = id(42);
@@ -721,6 +721,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Dom(e) if e.listener == fx::PROBE_FILES => fx::probe_files(app, host, e.obj),
         Event::Dom(e) => return on_dom(app, host, &e),
         Event::Pointer(p) if p.listener == L_ACT_DOWN => {
+            crate::editor::images::remember(app, p.raw.x, p.raw.y);
             // App::dispatch has already recorded input activity. The stylus
             // never pans this viewport. Treating every letter as a gesture
             // saves an unchanged view and starts a resolution retry loop.

@@ -11,7 +11,9 @@
 //! Placement uses the page's real size (BEHAVIOUR-CHANGES B-E1).
 
 use super::{history, input, pages, selection, view, viewport};
-use crate::abi::{ety, ev, listen, ptr, ret};
+use crate::abi::{ety, ev, listen, ret};
+#[cfg(test)]
+use crate::abi::ptr;
 use crate::doc::session;
 use crate::shell::{self, fx, json::Json, StatusOpts};
 use crate::{tag, App, Event, Host, Mod, Node, Ui};
@@ -25,7 +27,6 @@ use std::collections::VecDeque;
 const L_PASTE: u32 = tag(Mod::EditorImages, 1);
 const L_DRAGOVER: u32 = tag(Mod::EditorImages, 2);
 const L_DROP: u32 = tag(Mod::EditorImages, 3);
-const L_POINTER: u32 = tag(Mod::EditorImages, 4);
 const L_MOUSE: u32 = tag(Mod::EditorImages, 5);
 
 /// v5 `IMAGE_INSERT_MAX_DIM`, `IMAGE_INSERT_MAX_PIXELS`, `IMAGE_ORIGINAL_MAX_BYTES`.
@@ -333,12 +334,11 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     out.listen(Node::DOCUMENT, "paste", L_PASTE, 0);
     out.listen(Ui::CANVAS_VIEWPORT, "dragover", L_DRAGOVER, 0);
     out.listen(Ui::CANVAS_VIEWPORT, "drop", L_DROP, 0);
-    // v5 `rememberPointerClientPoint`: pointer downs, and mouse/pen hover (a `mousemove` costs no coalesced list).
-    out.listen(Node::DOCUMENT, "pointerdown", L_POINTER, listen::CAPTURE | listen::PASSIVE);
+    // The shell already captures pointer downs. Track hover separately for paste.
     out.listen(Node::DOCUMENT, "mousemove", L_MOUSE, listen::CAPTURE | listen::PASSIVE);
 }
 
-fn remember(app: &mut App, x: f64, y: f64) {
+pub(crate) fn remember(app: &mut App, x: f64, y: f64) {
     if x.is_finite() && y.is_finite() {
         app.st.editor_images.last = (x, y);
     }
@@ -347,10 +347,6 @@ fn remember(app: &mut App, x: f64, y: f64) {
 /// Events addressed to this module (ids made with `abi::tag`) and broadcasts (`Life`, `Msg`). Returns `abi::ret` bits.
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match event {
-        Event::Pointer(p) if p.listener == L_POINTER && p.kind == ptr::DOWN => {
-            remember(app, p.raw.x, p.raw.y);
-            0
-        }
         Event::Dom(e) if e.listener == L_MOUSE => {
             remember(app, e.x, e.y);
             0
@@ -598,7 +594,7 @@ mod tests {
         let mut t = boot();
         // The last pointer position aims the paste: page 1 at (300, 250) page px.
         let mut p = Writer::default();
-        p.u32(L_POINTER);
+        p.u32(crate::shell::L_ACT_DOWN);
         p.u32(Node::DOCUMENT.0);
         p.u8(ptr::DOWN);
         p.u8(ptr::MOUSE);

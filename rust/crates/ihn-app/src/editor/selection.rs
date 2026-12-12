@@ -17,7 +17,9 @@ use super::{history, pages, view};
 use crate::abi::{ptr, ret, PointerBatch};
 use crate::doc::session;
 use crate::shell::{self, Status, StatusOpts};
-use crate::{tag, App, Event, Host, Mod, Node, Rect, Ui};
+use crate::{tag, App, Event, Host, Mod, Node, Rect};
+#[cfg(test)]
+use crate::Ui;
 use ihn_core::doc::Doc;
 use ihn_core::geom::{self, js_max, js_min, Affine};
 use ihn_core::id::Id;
@@ -30,7 +32,6 @@ use ihn_core::render::page::{self as rpage, PageView};
 use ihn_core::render::{ImageRef, PageItems, StrokeRef};
 use ihn_core::stamp::Stamp;
 
-const L_BOX: u32 = tag(Mod::EditorSelection, 1);
 const L_DOC_MOVE: u32 = tag(Mod::EditorSelection, 2);
 const L_DOC_UP: u32 = tag(Mod::EditorSelection, 3);
 const L_DOC_CANCEL: u32 = tag(Mod::EditorSelection, 4);
@@ -672,7 +673,7 @@ fn end(app: &mut App, host: &mut dyn Host) {
 }
 
 /// v5: the selection box's `pointerdown` (`setupSelectionBoxEvents`).
-fn box_down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
+pub(super) fn box_down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     let page = app.st.editor_selection.page;
     if page == Id::NONE || view::read_only(app) || app.st.editor_input.tool != input::Tool::Lasso || app.st.editor_selection.tf.is_some() {
         return 0;
@@ -789,19 +790,13 @@ impl ToolHandler for Lasso {
 
 // ---- module contract --------------------------------------------------------------------------------------------
 
-/// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
-pub fn init(app: &mut App, host: &mut dyn Host) {
-    if app.cfg.has(crate::abi::mode::HEADLESS) {
-        return;
-    }
-    host.out().listen(Ui::CANVAS_CONTAINER, "pointerdown", L_BOX, 0);
-}
+/// Pointer downs are delegated by editor::input.
+pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 
 /// Events addressed to this module (ids made with `abi::tag`) and broadcasts (`Life`, `Msg`). Returns `abi::ret` bits.
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Pointer(p) => match p.listener {
-            L_BOX if p.kind == ptr::DOWN => box_down(app, host, &p),
             L_DOC_MOVE | L_DOC_UP | L_DOC_CANCEL => {
                 let Some(tf) = app.st.editor_selection.tf.as_mut().filter(|t| t.pointer_id == p.pointer_id) else { return 0 };
                 tf.pending = Some((p.raw.x, p.raw.y));
@@ -999,7 +994,7 @@ mod tests {
     fn drag(t: &mut T, node: Node, from: (f64, f64), to: (f64, f64)) {
         let boxn = kid(t, |k| k.boxn);
         let path: Vec<Node> = if node == boxn { vec![boxn] } else { vec![node, boxn] };
-        send(t, L_BOX, ptr::DOWN, from.0 + CANVAS.x, from.1 + CANVAS.y, &path);
+        send(t, input::L_DOWN, ptr::DOWN, from.0 + CANVAS.x, from.1 + CANVAS.y, &path);
         send(t, L_DOC_MOVE, ptr::MOVE, to.0 + CANVAS.x, to.1 + CANVAS.y, &[]);
         frame(t);
         send(t, L_DOC_UP, ptr::UP, to.0 + CANVAS.x, to.1 + CANVAS.y, &[]);
@@ -1066,7 +1061,7 @@ mod tests {
         let a = stroke(&mut t, page, Tool::Pen, &[200.0, 200.0, 260.0, 220.0]);
         lasso(&mut t, 150.0, 150.0, 300.0, 300.0);
         let boxn = kid(&t, |k| k.boxn);
-        send(&mut t, L_BOX, ptr::DOWN, 330.0, 260.0, &[boxn]);
+        send(&mut t, input::L_DOWN, ptr::DOWN, 330.0, 260.0, &[boxn]);
         send(&mut t, L_DOC_MOVE, ptr::MOVE, 340.0, 270.0, &[]);
         frame(&mut t);
         assert_eq!(xy(&t, a), vec![200.0, 200.0, 260.0, 220.0], "the model waits for the lift");
@@ -1084,18 +1079,18 @@ mod tests {
         lasso(&mut t, 250.0, 450.0, 419.0, 594.0);
         let dup = kid(&t, |k| k.duplicate);
         let boxn = kid(&t, |k| k.boxn);
-        send(&mut t, L_BOX, ptr::DOWN, 0.0, 0.0, &[dup, boxn]);
+        send(&mut t, input::L_DOWN, ptr::DOWN, 0.0, 0.0, &[dup, boxn]);
         // Clamped to the A5 page (B-E1): x by 420 − 6 − 405 = 9, y by 595 − 6 − 580 = 9.
         let copy = selected(&t.app)[0];
         assert_ne!(copy, a);
         assert_eq!(xy(&t, copy), vec![309.0, 509.0, 414.0, 589.0]);
         let red = kid(&t, |k| k.swatches[2]);
         let btn = kid(&t, |k| k.color_btn);
-        send(&mut t, L_BOX, ptr::DOWN, 0.0, 0.0, &[red, btn, boxn]);
+        send(&mut t, input::L_DOWN, ptr::DOWN, 0.0, 0.0, &[red, btn, boxn]);
         assert!(matches!(body(&t, copy), Body::Stroke { color, .. } if color == Color::parse("#E81010")));
         assert_eq!(selected(&t.app), vec![copy], "a recolour keeps the selection");
         let trash = kid(&t, |k| k.trash);
-        send(&mut t, L_BOX, ptr::DOWN, 0.0, 0.0, &[trash, boxn]);
+        send(&mut t, input::L_DOWN, ptr::DOWN, 0.0, 0.0, &[trash, boxn]);
         assert!(session::get(&t.app).unwrap().doc.live(copy).is_none());
         assert_eq!(t.app.st.editor_selection.page, Id::NONE);
         assert_eq!(history::depth(&t.app).1, 3);

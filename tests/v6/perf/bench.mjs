@@ -415,17 +415,17 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     const steps = 15, ms = 1000 / hz;
     const times = [];
     const pen = await phase(s, 'pointermove', count * steps, drive);
-    const { rows, down, up, liftCalls } = await s.page.evaluate(() => {
+    const { rows, down, up, pressCalls, liftCalls } = await s.page.evaluate(() => {
       const times = type => __bench.events.filter(e => e.type === type).map(e => e.ms);
-      const liftCalls = __bench.events.filter(e => e.type === 'pointerup').reduce((n, e) => n + e.calls, 0);
-      return { rows: window.penContacts, down: times('pointerdown'), up: times('pointerup'), liftCalls };
+      const calls = type => __bench.events.filter(e => e.type === type).reduce((n, e) => n + e.calls, 0);
+      return { rows: window.penContacts, down: times('pointerdown'), up: times('pointerup'), pressCalls: calls('pointerdown'), liftCalls: calls('pointerup') };
     });
     const stats = ns => ({ p50: r2(pct(ns, 0.5)), p95: r2(pct(ns, 0.95)), max: r2(Math.max(...ns)) });
     if (rows.length !== count || rows.some(row => !row.complete || row.frame == null)) {
       throw Error('A timed pen contact was lost, cancelled or never reached an animation frame');
     }
     pen.cadence = { hz, contacts: rows.length, withoutFrameBeforeLift: rows.filter(row => !row.beforeLift).length,
-      pressListeners: stats(down), liftListeners: stats(up), liftCalls,
+      pressListeners: stats(down), liftListeners: stats(up), pressCalls, liftCalls,
       driverLateness: stats(times), dispatchDelay: stats(rows.map(row => row.dispatch)), firstFrame: stats(rows.map(row => row.frame)) };
     return pen;
 

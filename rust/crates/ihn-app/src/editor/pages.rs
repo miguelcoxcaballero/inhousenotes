@@ -10,7 +10,7 @@
 //! `unloadPageData` have no counterpart; previews still replace released canvases, as in 5.18.0.
 
 use super::{layout, view, viewport};
-use crate::abi::{self, ret};
+use crate::abi;
 use crate::doc::session;
 use crate::shell::{self, Status, StatusOpts};
 use crate::{tag, App, Event, Host, Mod, Node, Rect, Ui};
@@ -38,7 +38,6 @@ const STAGED_SLICE_MS: f64 = 4.0;
 const PREVIEW_SLICE_MS: f64 = 3.0;
 const PREVIEW_SLICE: usize = 40;
 
-const L_WRAPPER: u32 = tag(Mod::EditorPages, 1);
 const T_VISIBLE_RETRY: u32 = tag(Mod::EditorPages, 2);
 const T_ACTIVATE: u32 = tag(Mod::EditorPages, 3);
 const I_ACTIVATE: u32 = tag(Mod::EditorPages, 4);
@@ -289,10 +288,37 @@ pub fn any_active(app: &App) -> bool { app.st.editor_pages.rows.iter().any(|r| r
 pub fn active(app: &App, id: Id) -> Option<&Active> { row(app, id).and_then(|r| r.active.as_ref()) }
 /// Page ids in display order.
 pub fn order(app: &App) -> Vec<Id> { app.st.editor_pages.rows.iter().map(|r| r.id).collect() }
-/// The page under a wrapper or canvas node.
-pub fn page_of_node(app: &App, node: Node) -> Option<Id> {
-    app.st.editor_pages.rows.iter().find(|r| r.wrapper == node || r.active.as_ref().is_some_and(|a| a.canvas == node)).map(|r| r.id)
+fn row_of_node(app: &App, node: Node) -> Option<&Row> {
+    app.st.editor_pages.rows.iter().find(|r| r.wrapper == node || r.active.as_ref().is_some_and(|a| a.canvas == node))
 }
+
+/// The page under a wrapper or canvas node.
+pub fn page_of_node(app: &App, node: Node) -> Option<Id> { row_of_node(app, node).map(|r| r.id) }
+
+/// Resolve a contact once, nearest target first. The container owns the
+/// listener so every placeholder works, including rows reused after a reorder.
+/// A selection handle inside a wrapper must never be treated as ink.
+pub(super) fn contact_canvas(app: &mut App, host: &mut dyn Host, path: abi::Handles) -> Option<(Node, Id, f64, f64)> {
+    let (node, row) = path.iter().find_map(|n| row_of_node(app, n).map(|r| (n, r)))?;
+    let (id, w, h) = (row.id, row.w, row.h);
+    let wrapper = node == row.wrapper;
+    let unloaded = row.active.is_none();
+    if !view::read_only(app) {
+        app.st.editor_pages.active_page = id;
+        if unloaded {
+            attach(app, host, id);
+            schedule_visible(app, host, true);
+            // The browser hit the bare preview. The pointerdown won't be
+            // replayed after attachment. Use the new canvas for this same
+            // contact, including coordinate conversion and pointer capture.
+            if path.first() == node {
+                return active(app, id).map(|a| (a.canvas, id, w, h));
+            }
+        }
+    }
+    (!wrapper).then_some((node, id, w, h))
+}
+
 /// v5: `state.activePageIndex = i`.
 pub fn set_active_page(app: &mut App, i: usize) {
     if let Some(r) = app.st.editor_pages.rows.get(i) {
@@ -333,7 +359,6 @@ fn make_row(app: &mut App, host: &mut dyn Host, id: Id, i: usize, animate: bool)
     if animate {
         out.class(wrapper, "new-page", true);
     }
-    out.listen(wrapper, "pointerdown", L_WRAPPER, 0);
     Row { id, row, wrapper, w, h, active: None, needs_redraw: true, preview: None, preview_dirty: false, wrapper_bg: None, gen: 0, preview_failed_at: f64::NEG_INFINITY }
 }
 
@@ -1737,24 +1762,8 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
             0
         }
-        Event::Pointer(p) if p.listener == L_WRAPPER => {
-            // v5: the wrapper's pointerdown — the touched page gets activation priority.
-            if view::read_only(app) {
-                return 0;
-            }
-            let Some(id) = page_of_node(app, p.node) else { return 0 };
-            app.st.editor_pages.active_page = id;
-            if active(app, id).is_none() {
-                attach(app, host, id);
-                schedule_visible(app, host, true);
-            }
-            0
-        }
         Event::Io(ref i) => io(app, host, i),
-        _ => {
-            let _ = ret::PREVENT_DEFAULT;
-            0
-        }
+        _ => 0,
     }
 }
 
