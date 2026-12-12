@@ -34,6 +34,7 @@ pub mod op {
     pub const OAUTH_INVALIDATE: u8 = 0xa3;
     pub const NATIVE_CALL: u8 = 0xa4;
     pub const NATIVE_PDF_CHUNK: u8 = 0xa5;
+    pub const NATIVE_PDF_BEGIN: u8 = 0xa6;
     pub const UPDATER_CREATE: u8 = 0xa8;
     pub const UPDATER_SETTINGS: u8 = 0xa9;
     pub const BOOT_SIGNED_IN: u8 = 0xaa;
@@ -295,6 +296,15 @@ pub fn native_call(out: &mut OutBuf, req: u32, method: &str, args: &[&str]) {
     args.iter().for_each(|a| out.w.str(a));
     out.w.end(m);
 }
+/// Android binary stream (1 = published), legacy stream (0 = ready
+/// for chunks), or no Android writer (-1). Other failures are terminal.
+pub fn native_pdf_begin(out: &mut OutBuf, req: u32, blob: u32, name: &str, limit: u32) {
+    let m = rec(out, op::NATIVE_PDF_BEGIN, req);
+    out.w.u32(blob);
+    out.w.str(name);
+    out.w.u32(limit);
+    out.w.end(m);
+}
 /// Append one PDF slice on Android. Status 1 requests another slice,
 /// 0 acknowledges the final slice, negative aborts the pending file.
 pub fn native_pdf_chunk(out: &mut OutBuf, req: u32, blob: u32, start: f64, end: f64) {
@@ -533,6 +543,7 @@ pub fn dump(bytes: &[u8]) -> String {
         (op::OAUTH_INVALIDATE, "oauth_invalidate", ""),
         (op::NATIVE_CALL, "native_call", "usA"),
         (op::NATIVE_PDF_CHUNK, "native_pdf_chunk", "uuff"),
+        (op::NATIVE_PDF_BEGIN, "native_pdf_begin", "uusu"),
         (op::UPDATER_CREATE, "updater_create", "u"),
         (op::UPDATER_SETTINGS, "updater_settings", ""),
         (op::BOOT_SIGNED_IN, "boot_signed_in", "b"),

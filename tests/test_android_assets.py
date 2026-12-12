@@ -133,6 +133,9 @@ class AndroidAssetTests(unittest.TestCase):
         for _ in range(2):
             install(self.root, ROOT)
         self.assertEqual(activity.read_text().count('InhouseBack.attach(this, getOnBackPressedDispatcher(), webView)'), 1)
+        self.assertEqual(activity.read_text().count('InhousePdfChannel.attach(this, webView, newPdfExport()'), 1)
+        self.assertTrue((java / 'InhousePdfChannel.java').is_file())
+        self.assertTrue((java / 'InhousePdfStream.java').is_file())
         self.assertTrue((java / 'InhouseBack.java').is_file())
         self.assertTrue((java / 'InhouseLocalAssets.java').is_file())
 

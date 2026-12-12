@@ -1,5 +1,5 @@
 //! Export to the user: the export modal, the forced export, the download of that head revision, and the delivery
-//! through the Android export bridge v2 / `navigator.share` / `<a download>` (ARCHITECTURE §8.5). Owned by W5.4.
+//! through the Android export bridge / `navigator.share` / `<a download>` (ARCHITECTURE §8.5). Owned by W5.4.
 // v5: app-v5.js:sanitizeFilename / openExportModal / closeExportModal / confirmExportModal / exportPDF /
 // exportDrivePdf / deliverExportedPdf / waitForNativePdfExportResult
 
@@ -209,7 +209,7 @@ fn deliver(app: &mut App, host: &mut dyn Host, blob: u32) {
     let name = run.name.clone();
     if app.cfg.has(abi::mode::APP) {
         let req = app.req(Mod::ExportUser);
-        fx::native_call(host.out(), req, "beginPdfExport", &[&name]);
+        fx::native_pdf_begin(host.out(), req, blob, &name, CHUNK_BYTES as u32);
         return set(app, Stage::NativeBegin(req));
     }
     web_download(app, host);
@@ -260,11 +260,12 @@ fn io(app: &mut App, host: &mut dyn Host, io: &Io) {
             deliver(app, host, io.obj);
         }
         Stage::NativeBegin(req) if req == io.req => {
-            // The bridge lacks beginPdfExport: navigator.share, then <a download>.
-            if io.status < 0 {
-                return share(app, host);
+            match io.status {
+                1 => success(app, host, "native"),
+                0 => write_chunk(app, host, 0.0),
+                -1 => share(app, host),
+                _ => fail(app, host, "Android could not save the PDF"),
             }
-            write_chunk(app, host, 0.0);
         }
         Stage::NativeChunk(req, next) if req == io.req => {
             if io.status < 0 {

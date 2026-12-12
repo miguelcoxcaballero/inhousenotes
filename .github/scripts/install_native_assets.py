@@ -17,13 +17,15 @@ def install(project: Path, repo: Path) -> None:
         shutil.copyfile(source,target)
     shutil.copyfile(repo/'native-assets.json',destination/'native-assets.json')
     java=app/'java/com/local/inhousenotes'
-    for name in ('InhouseLocalAssets.java', 'InhouseBack.java'):
+    for name in ('InhouseLocalAssets.java', 'InhouseBack.java', 'InhousePdfChannel.java', 'InhousePdfStream.java'):
         shutil.copyfile(repo/'.github/android/performance'/name, java/name)
     activity=java/'MainActivity.java';text=activity.read_text()
     anchor='InhouseBackgroundSync.attach(this, webView);'
     if anchor not in text:raise ValueError('Cannot find Notes host installation point')
     if 'InhouseLocalAssets.attach' not in text:
         text=text.replace(anchor, anchor + '''
-        InhouseLocalAssets.attach(getBridge(),
-            InhouseBack.attach(this, getOnBackPressedDispatcher(), webView));''')
+        Runnable resetBack = InhouseBack.attach(this, getOnBackPressedDispatcher(), webView);
+        Runnable resetPdf = InhousePdfChannel.attach(this, webView, newPdfExport(),
+            new InhouseNativeBridge()::openPdfChooser);
+        InhouseLocalAssets.attach(getBridge(), () -> { resetBack.run(); resetPdf.run(); });''')
     activity.write_text(text)

@@ -710,3 +710,62 @@ test('Android receives exact PDF slices without copying payloads into main wasm'
   expect(problems).toEqual([]);
   await context.close();
 });
+
+test('Android binary export waits for every write, ignores stale replies and never retries a failed file as base64', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const { page, context, problems } = await device(browser, mock, { init: () => {
+    window.InhouseNative = {
+      getAppVersion: () => '1.0.29', getAppVersionCode: () => 30, getUpdateState: () => '{}', saveUpdateState() {},
+      beginPdfExport() { window.legacy = true; throw Error('Unexpected base64 export'); }
+    };
+    window.framesReceived = [];
+    window.InhousePdfChannel = {
+      postMessage(data) {
+        if (typeof data === 'string') { window.cancel = data; return; }
+        const view = new DataView(data);
+        const job = view.getUint32(0, true), i = view.getUint32(4, true);
+        const size = view.getFloat64(8, true), n = view.getUint32(16, true);
+        const filename = new TextDecoder().decode(new Uint8Array(data, 20, n));
+        const payload = new Uint8Array(data, 20 + n);
+        window.framesReceived.push({ job, i, size, filename, length: payload.length, valid: payload.every((v, k) => v === ((180000 * i + k) % 251)) });
+        const ack = job + ':' + i;
+        window.ack = ok => this.onmessage({ data: ok ? ack : '!' + ack });
+        this.onmessage({ data: job + ':' + (i - 1) });
+      }
+    };
+  } });
+  await openDoc(page, id, { app: true });
+  const body = Buffer.alloc(360003);
+  for (let i = 0; i < body.length; i++) body[i] = i % 251;
+  await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
+    route => route.fulfill({ contentType: 'application/pdf', body }));
+  const state = () => cmd(page, 'export.user.state');
+  const frame = async n => {
+    await page.waitForFunction(count => window.framesReceived.length >= count || window.legacy, n, { timeout: 15_000 });
+    expect(await page.evaluate(() => !!window.legacy)).toBe(false);
+    return page.evaluate(() => window.framesReceived.at(-1));
+  };
+  await cmd(page, 'export.user.export', { name: 'Física' });
+  const first = await frame(1);
+  expect(first).toMatchObject({ i: 0, size: body.length, length: 180000, filename: 'Física.pdf', valid: true });
+  await page.evaluate(() => window.ack(false));
+  await expect.poll(async () => (await state()).log).toContain('error:Android could not save the PDF');
+  expect(await page.evaluate(() => window.cancel)).toBe('cancel:' + first.job);
+  await cmd(page, 'export.user.export', { name: 'Física' });
+  const second = await frame(2);
+  expect(second.job).not.toBe(first.job);
+  await page.evaluate(job => window.InhousePdfChannel.onmessage({ data: job + ':0' }), first.job);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => window.framesReceived.length)).toBe(2);
+  for (const i of [1, 2]) {
+    await page.evaluate(() => window.ack(true));
+    expect(await frame(2 + i)).toEqual({ job: second.job, i, size: body.length, length: i === 1 ? 180000 : 3, filename: '', valid: true });
+  }
+  expect((await state()).log).not.toContain('native:Física.pdf');
+  await page.evaluate(() => window.ack(true));
+  await expect.poll(async () => (await state()).log).toContain('native:Física.pdf');
+  expect(await page.evaluate(() => !!window.legacy)).toBe(false);
+  expect(problems).toEqual([]);
+  await context.close();
+});

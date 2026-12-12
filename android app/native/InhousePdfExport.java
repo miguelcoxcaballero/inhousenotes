@@ -57,6 +57,19 @@ final class InhousePdfExport {
         }
     }
 
+    // The binary channel supplies a validated payload inside its packet.
+    // Write directly from that array without allocating a second copy.
+    synchronized void appendBytes(byte[] packet, int offset) throws IOException {
+        if (name == null) throw new IOException("No PDF export in progress");
+        try {
+            if (stream == null) stream = open();
+            stream.write(packet, offset, packet.length - offset);
+        } catch (IOException | RuntimeException error) {
+            cancel();
+            throw error;
+        }
+    }
+
     private OutputStream open() throws IOException {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver resolver = context.getContentResolver();

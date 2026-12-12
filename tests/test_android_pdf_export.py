@@ -1,10 +1,11 @@
 """Compile the Android writer against the SDK and exercise it with a constrained JVM heap."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
 
-from test_android_refresh_rate import PACKAGE, make_builder, java_tool, android_jar
+from test_android_refresh_rate import ROOT, PACKAGE, make_builder, java_tool, android_jar
 
 
 # A recording MediaStore and file-backed pre-Q cache. No Android emulator required.
@@ -35,6 +36,7 @@ FAKES = {
     import java.io.*;
     public class ContentResolver {
         public boolean closed, failWrite, failUpdate;
+        public Runnable beforeWrite;
         public int removed, published;
         public long size;
         public Uri insert(Uri uri, ContentValues v) {
@@ -47,6 +49,7 @@ FAKES = {
             return new OutputStream() {
                 public void write(int b) { throw new AssertionError(); }
                 public void write(byte[] b, int start, int count) throws IOException {
+                    if (beforeWrite != null) beforeWrite.run();
                     if (failWrite) throw new IOException("Storage full");
                     assert count <= 180000;
                     size += count;
@@ -151,6 +154,31 @@ class AndroidPdfTests(unittest.TestCase):
         if not javac or not jar:
             self.skipTest("JDK and Android SDK required")
         subprocess.run([javac, "-classpath", jar, "-d", str(self.root), str(self.writer)], check=True)
+
+    def test_binary_channel(self):
+        javac, java, sdk = java_tool("javac"), java_tool("java"), android_jar()
+        deps = os.environ.get("ANDROIDX_CLASSPATH")
+        if not (javac and java and sdk and deps):
+            self.skipTest("JDK, SDK and AndroidX required")
+        channel = ROOT / ".github/android/performance/InhousePdfChannel.java"
+        sources = [self.writer, channel, channel.with_name("InhousePdfStream.java")]
+        cp = os.pathsep.join([str(self.root), deps, sdk])
+        subprocess.run([javac, "-proc:none", "-d", self.root, "-classpath", cp, *sources], check=True)
+        for qualified, body in FAKES.items():
+            package, name = qualified.split(".")
+            (self.root / (name + ".java")).write_text(f"package android.{package};\n{body}")
+        (self.root / "Looper.java").write_text("package android.os; public class Looper { public static Looper getMainLooper() { return new Looper(); } }")
+        (self.root / "Handler.java").write_text("""package android.os;
+            public class Handler {
+                public static final java.util.concurrent.BlockingQueue<Runnable> tasks = new java.util.concurrent.LinkedBlockingQueue<>();
+                public Handler(Looper looper) {}
+                public boolean post(Runnable action) { return tasks.offer(action); }
+                public boolean postDelayed(Runnable action, long ms) { return true; }
+                public void removeCallbacks(Runnable action) {}
+            }""")
+        subprocess.run([javac, "-proc:none", "-d", self.root, "-classpath", cp, self.writer, *self.root.glob("*.java"),
+                        ROOT / "tests/android/InhousePdfChannelTest.java"], check=True)
+        subprocess.run([java, "-Xmx16m", "-ea", "-classpath", cp, PACKAGE + ".InhousePdfChannelTest"], check=True, timeout=30)
 
     def test_stream_lifecycle(self):
         javac, java = java_tool("javac"), java_tool("java")

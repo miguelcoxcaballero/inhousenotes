@@ -6,6 +6,8 @@
 // Results: host.io(req, status, obj, bytes) with status 0 done, -1 not available, -2 failed (bytes = message),
 // -3 cancelled by the user. `req` 0 means "no answer wanted".
 
+import { writeAndroidPdf } from './pdf-channel.js';
+
 const FX = 3 << 8;
 const CHAN = { OAUTH: 1, PDF_EXPORT: 2, POPSTATE: 0x10 };
 const MODE_APP = 1, BOOT_SIGNED_IN = 256;
@@ -118,6 +120,21 @@ export default function install(host) {
       const req = r.u32(), method = r.str(), args = strings(r), native = window.InhouseNative;
       if (typeof native?.[method] !== 'function') return done(req, -1);
       try { done(req, 0, native[method](...args)); } catch (error) { failed(req, error); }
+    },
+    // Status 1 means Android published the entire binary stream. Status 0
+    // starts the original chunk protocol for installed APKs. Once a transfer
+    // starts, never retry it via another channel on an ambiguous failure.
+    [FX | 0xa6]: r => {
+      const req = r.u32(), blob = host.obj(r.u32()), name = r.str(), limit = r.u32();
+      const channel = window.InhousePdfChannel;
+      if (typeof channel?.postMessage === 'function') {
+        writeAndroidPdf(channel, req, blob, name, limit).then(() => done(req, 1), error => failed(req, error));
+        return;
+      }
+      const native = window.InhouseNative;
+      if (typeof native?.beginPdfExport !== 'function') return done(req, -1);
+      try { native.beginPdfExport(name); } catch (error) { return failed(req, error); }
+      done(req);
     },
     // Encode just one slice in the browser. The legacy Android bridge
     // accepts base64 and writes synchronously. Acknowledge only after

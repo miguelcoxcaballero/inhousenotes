@@ -1590,8 +1590,11 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {{
     private InhouseDisplayPerformance displayPerformance;
-    private final InhousePdfExport pdfExport = new InhousePdfExport(this,
-        file -> FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file));
+    private final InhousePdfExport pdfExport = newPdfExport();
+    private InhousePdfExport newPdfExport() {{
+        return new InhousePdfExport(this,
+            file -> FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file));
+    }}
     @Override
     public void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);

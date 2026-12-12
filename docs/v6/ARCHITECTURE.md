@@ -764,10 +764,18 @@ Export modal (name prefill, `sanitizeFilename`, stores the name as a `DocName` o
 **forced export** (SYNC §14.1) and then download that head revision byte for byte, with 5.18.0's loading texts
 (`'Guardando últimos cambios en Drive...'`, `'Descargando PDF de Drive...'`, `'Generando PDF...'`); viewers download
 the current head; a document not yet created in Drive is built locally with the high-quality profile. Delivery
-through the Android bridge v2 uses `beginPdfExport`, one acknowledged slice per `appendPdfExportChunk`
-(≤ 240,000 base64 characters), then `finishPdfExport`. The browser encodes each slice directly from the
-Blob. Rust tracks offsets and waits up to 30 s for `handleInhousePdfExportResult`. Failed reads or writes
-cancel the pending download. Without a bridge, use `navigator.share` or `<a download>`.
+on the Android release host uses `InhousePdfChannel` when WebView supports binary WebMessageListener
+messages. Only the top-level Notes origin is registered. Each packet contains a little-endian u32 job,
+u32 sequence, f64 total length, u32 filename byte length, the UTF-8 name on the first packet only,
+and up to 180,000 PDF bytes. The browser waits up to 30 s per packet. A bounded Android worker writes
+the bytes and replies with `job:sequence` after each write. The last acknowledgement requires a complete
+published download. An error (`!job:sequence`), cancellation, page navigation or Activity destruction
+retires the transfer. No retry through a second transport follows an ambiguous failure.
+
+Installed APKs without that channel still use `beginPdfExport`, one acknowledged slice per
+`appendPdfExportChunk` (≤ 240,000 base64 characters), then `finishPdfExport`. The browser encodes each
+slice directly from the Blob. Rust tracks offsets and waits up to 30 s for `handleInhousePdfExportResult`.
+Failed reads or writes cancel the pending download. Without a bridge, use `navigator.share` or `<a download>`.
 
 ---
 
