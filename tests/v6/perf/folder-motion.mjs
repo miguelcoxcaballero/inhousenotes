@@ -1,9 +1,9 @@
 // Sample the real Home timeline without reading layout during the animation.
-// IHN_CHROMIUM=/usr/bin/chromium node tests/v6/perf/folder-motion.mjs [overlay-directory] [cpu-slowdown]
+// IHN_CHROMIUM=/usr/bin/chromium node tests/v6/perf/folder-motion.mjs [overlay-directory] [cpu-slowdown] [extra-documents]
 import { chromium } from '@playwright/test';
 import { startServer } from '../server.mjs';
 import { createMock } from '../mock/google.mjs';
-import { fixtures, addAccounts, seedSession } from '../mock/fixtures.mjs';
+import { fixtures, addAccounts, seedSession, ANA } from '../mock/fixtures.mjs';
 import { chromiumExecutable } from '../parity/matrix.mjs';
 
 const server = await startServer({ root: process.cwd(), overlay: process.argv[2] || null });
@@ -12,6 +12,12 @@ try {
   const mock = createMock({ drive: { now: () => Date.now() } });
   addAccounts(mock);
   fixtures.library(mock);
+  const documents = Number(process.argv[4] || 0);
+  for (let i = 0; i < documents; i++) {
+    mock.drive.addFile({ id: 'bulk-' + i, owner: ANA, parents: ['lib-folder-school'],
+      name: 'Notas de clase ' + (i*37 % (documents + 1)) + '.pdf', data: Buffer.from('%PDF-1.7'),
+      modifiedTime: '2026-10-19T08:00:00.000Z' });
+  }
   const context = await browser.newContext({ viewport: { width: 390, height: 824 }, hasTouch: true, serviceWorkers: 'block' });
   await mock.install(context);
   await seedSession(context, mock);
@@ -21,6 +27,13 @@ try {
   await page.waitForSelector('#drive-folders [data-drive-item-id="lib-folder-school"]');
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.argv[3] || 1) });
+  // Warm the directory so every sample opens the same number of locally available items.
+  if (documents) {
+    await page.tap('#drive-folders [data-drive-item-id="lib-folder-school"]');
+    await page.waitForFunction(count => document.querySelectorAll('#drive-view-files [data-drive-item-id]').length === count + 1, documents);
+    await page.tap('#btn-folder-view-back');
+    await page.waitForSelector('.drive-folder-transition', { state: 'detached' });
+  }
   const samples = [];
   for (let round = 0; round < 3; round++) {
     for (const [action, target] of [
@@ -50,10 +63,13 @@ try {
       });
       await page.tap(target);
       samples.push({ round, action, ...await page.evaluate(() => window.motionDone) });
+      if (documents && (action === 'open' || action === 'up')) {
+        await page.waitForFunction(count => document.querySelectorAll('#drive-view-files [data-drive-item-id]').length === count + 1, documents);
+      }
       await page.waitForTimeout(150);
     }
   }
-  console.log(JSON.stringify({ version: await page.locator('[data-app-version]').first().textContent(), samples }));
+  console.log(JSON.stringify({ documents, version: await page.locator('[data-app-version]').first().textContent(), samples }));
 } finally {
   await browser.close();
   await server.close();

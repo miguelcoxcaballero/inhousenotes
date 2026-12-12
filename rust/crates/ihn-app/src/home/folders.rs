@@ -232,7 +232,11 @@ fn prepare_view_content(app: &mut App, host: &mut dyn Host, entry: &Crumb, scrol
         app.st.home.slots[Slot::ViewFiles as usize].skeletons = true;
         host.out().class(Ui::DRIVE_VIEW_EMPTY, "hidden", true);
     }
-    host.out().prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(scroll_top));
+    // An opening reparents the view into the moving surface below. A scroll
+    // write here would force the old parent to lay out every new slot first.
+    if app.st.home.anim.as_ref().is_none_or(|a| a.backwards) {
+        host.out().prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(scroll_top));
+    }
     if app.st.home.anim.is_none() {
         hydrate_visible(app, host);
     }
@@ -441,7 +445,6 @@ pub(super) fn open_from_card(app: &mut App, host: &mut dyn Host, slot: Slot, ind
     }
     st.current = entry.id.clone();
     st.nav_id += 1;
-    position_view(app, host);
     play(app, host, art, entry.clone(), Swap::Open(entry), false);
 }
 
@@ -527,7 +530,6 @@ fn swap(app: &mut App, host: &mut dyn Host, what: Swap) {
             reveal_view(app, host, &entry);
             prepare_view_content(app, host, &entry, scroll_top);
             render_breadcrumbs(app, host);
-            host.out().prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(scroll_top));
             shell::home_status(host, "Loading folder...");
             lists::refresh_folder_contents(app, host, false, None);
         }
@@ -559,7 +561,8 @@ fn snapshot(app: &mut App, host: &mut dyn Host) -> Option<(String, f64)> {
     if !view_open(app) {
         return None;
     }
-    let plans = read_plans(app, host, 0.0);
+    let small = VIEW_SLOTS.iter().map(|slot| app.st.home.slots[*slot as usize].cards.len()).sum::<usize>() <= 8;
+    let plans = if small { Vec::new() } else { read_plans(app, host, 0.0) };
     let night = shell::dark(app);
     let st = &app.st.home;
     let grid = |slot: Slot| -> String {
@@ -632,6 +635,7 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
         swap(app, host, what);
     };
     if reduced(app) {
+        position_view(app, host);
         return instant(app, host, art, what);
     }
     // The outgoing viewport is read before new surfaces are attached.
@@ -639,7 +643,7 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     let home = host.rect(Ui::DRIVE_HOME);
     let top = home.y + position_view(app, host);
     let bounds = Box4 { left: home.x, top, width: home.w, height: (home.bottom() - top).max(1.0) };
-    let live = capture_origin(app, host, art);
+    let live = if backwards { capture_origin(app, host, art) } else { entry.origin.clone() };
     let from_origin = live.is_none();
     let source = live.or_else(|| entry.origin.clone());
     let viewport = (host.metric(Node::WINDOW, Metric::InnerWidth), host.metric(Node::WINDOW, Metric::InnerHeight));
@@ -816,15 +820,14 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
     out.class(Ui::DRIVE_FOLDER_VIEW, "is-leaving", true);
     if !backwards {
         // The live view keeps its final layout inside the ghost; only the outer surface shrinks.
-        let scroll_top = host.metric(Ui::DRIVE_FOLDER_VIEW_SCROLL, Metric::ScrollTop);
         let m = &anim.motion;
         let out = host.out();
         for (name, value) in [("top", px(-m.final_top())), ("left", px(-m.final_left())), ("right", "auto".into()), ("bottom", "auto".into()), ("width", px(anim.bounds.width)), ("height", px(anim.bounds.height)), ("transform-origin", "0 0".into()), ("transform", "none".into())] {
             out.style(Ui::DRIVE_FOLDER_VIEW, name, Some(&value));
         }
         out.insert(anim.surface, Node::NONE, Ui::DRIVE_FOLDER_VIEW);
-        if scroll_top != 0.0 {
-            out.prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(scroll_top));
+        if anim.entry.origin.as_ref().is_some_and(|o| o.scroll_top != 0.0) {
+            out.prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(0.0));
         }
         anim.live_moved = true;
         hydrate_visible(app, host);

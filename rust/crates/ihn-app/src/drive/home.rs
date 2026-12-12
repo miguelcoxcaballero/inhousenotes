@@ -34,7 +34,7 @@ fn search_clause(search: &str) -> Option<String> {
     (!search.is_empty()).then(|| format!("name contains '{}'", search.replace('\'', "\\'")))
 }
 
-/// The request URL of a list, exactly as 5.18.0 writes it (`q` and `fields` percent-encoded, `orderBy` raw).
+/// The request URL of a list (`q` and `fields` percent-encoded, `orderBy` raw).
 /// `folder` is the Drive id of the current folder (`root` for My Drive).
 pub fn list_url(list: List, search: &str, folder: &str) -> String {
     let search = search_clause(search);
@@ -61,12 +61,23 @@ pub fn list_url(list: List, search: &str, folder: &str) -> String {
             ("modifiedTime desc", 100, FILE_FIELDS)
         }
     };
-    format!("{FILES}?q={}&orderBy={order}&pageSize={size}&fields={}", fx::url_encode(&parts.join(" and ")), fx::url_encode(fields))
+    let mut fields = fx::url_encode(fields);
+    if matches!(list, List::Files | List::Folders) {
+        fields.push_str("%2CnextPageToken");
+    }
+    format!("{FILES}?q={}&orderBy={order}&pageSize={size}&fields={fields}", fx::url_encode(&parts.join(" and ")))
 }
 
 /// Starts a list request for `owner`; the completion is an `Event::Io` with the returned id.
 pub fn request(app: &mut App, host: &mut dyn Host, owner: Mod, list: List, search: &str, folder: &str) -> u32 {
     client::request(app, host, owner, Req::get(&list_url(list, search, folder)))
+}
+
+/// Keep the filter and ordering identical across a directory's pages. Tokens
+/// are opaque and may contain URL delimiters.
+pub fn next_page(app: &mut App, host: &mut dyn Host, list: List, search: &str, folder: &str, token: &str) -> u32 {
+    let url = format!("{}&pageToken={}", list_url(list, search, folder), fx::url_encode(token));
+    client::request(app, host, Mod::Home, Req::get(&url))
 }
 
 /// One Drive file resource as a catalogue entry.
@@ -95,10 +106,14 @@ pub fn entry(file: &Json) -> Entry {
 
 /// `(await response.json()).files || []` and `nextPageToken`.
 pub fn parse_files(body: &str) -> (Vec<Entry>, String) {
-    match Json::parse(body) {
-        Some(data) => (data.get("files").map_or(Vec::new(), |f| f.items().iter().map(entry).collect()), data.text("nextPageToken").into()),
-        None => (Vec::new(), String::new()),
-    }
+    directory_page(body).unwrap_or_default()
+}
+
+/// A malformed page must never replace a complete cached listing.
+pub fn directory_page(body: &str) -> Option<(Vec<Entry>, String)> {
+    let data = Json::parse(body)?;
+    let Json::Arr(files) = data.get("files")? else { return None };
+    Some((files.iter().map(entry).collect(), data.text("nextPageToken").into()))
 }
 
 // ---- catalogue entries ⇄ the `catalog` store --------------------------------------------------------------------
@@ -511,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn list_urls_are_the_5_18_requests_plus_app_properties() {
+    fn list_urls_limit_home_previews_and_paginate_directories() {
         assert_eq!(
             decoded(&list_url(List::Recents, "", "root")),
             "https://www.googleapis.com/drive/v3/files?q=mimeType='application/pdf' and trashed=false&orderBy=modifiedTime desc&pageSize=12&fields=files(id,name,mimeType,modifiedTime,createdTime,thumbnailLink,iconLink,parents,starred,ownedByMe,resourceKey,appProperties)"
@@ -523,7 +538,17 @@ mod tests {
         );
         assert!(decoded(&list_url(List::Shared, "it's", "root")).contains("q=(mimeType='application/pdf' or mimeType='application/vnd.google-apps.folder') and sharedWithMe=true and trashed=false and name contains 'it\\'s'&orderBy=modifiedTime desc&pageSize=24&"));
         assert!(decoded(&list_url(List::Folders, "a", "F1")).contains("q='F1' in parents and trashed=false and name contains 'a' and mimeType='application/vnd.google-apps.folder'&orderBy=name&pageSize=100&fields=files(id,name,mimeType,starred,ownedByMe,folderColorRgb,appProperties)"));
+        for list in [List::Files, List::Folders] {
+            assert!(decoded(&list_url(list, "", "root")).ends_with(",nextPageToken"));
+        }
         assert!(decoded(&list_url(List::Files, "", "root")).contains("q='root' in parents and trashed=false and mimeType='application/pdf'&orderBy=modifiedTime desc&pageSize=100&"));
+    }
+
+    #[test]
+    fn directory_pages_reject_invalid_json_and_preserve_opaque_tokens() {
+        assert!(directory_page("not JSON").is_none());
+        assert!(directory_page(r#"{"files":null}"#).is_none());
+        assert_eq!(directory_page(r#"{"files":[],"nextPageToken":"a&b"}"#), Some((Vec::new(), "a&b".to_string())));
     }
 
     #[test]

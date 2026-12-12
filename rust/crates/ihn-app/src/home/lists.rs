@@ -34,14 +34,22 @@ pub(super) struct Batch {
     pull: bool,
 }
 
-/// One `refreshDriveFolderContents`: two requests that render together.
+#[derive(Default)]
+struct DirectoryPages {
+    entries: Vec<Entry>,
+    tokens: std::collections::BTreeSet<String>,
+    complete: bool,
+}
+
+/// Both paginated listings render together after their final responses.
 pub(super) struct FolderJob {
     id: u32,
     nav: u32,
     folder: String,
     silent: bool,
-    folders: Option<Vec<Entry>>,
-    files: Option<Vec<Entry>>,
+    term: String,
+    folders: DirectoryPages,
+    files: DirectoryPages,
     batch: Option<u32>,
 }
 
@@ -225,8 +233,10 @@ pub fn refresh_folder_contents(app: &mut App, host: &mut dyn Host, silent: bool,
     let st = &mut app.st.home;
     st.next_batch += 1;
     let (id, folder, nav) = (st.next_batch, st.current.clone(), st.nav_id);
-    st.folder_jobs.push(FolderJob { id, nav, folder: folder.clone(), silent, folders: None, files: None, batch });
     let term = search(app);
+    app.st.home.folder_jobs.push(FolderJob {
+        id, nav, folder: folder.clone(), silent, term: term.clone(), folders: DirectoryPages::default(), files: DirectoryPages::default(), batch,
+    });
     for (list, files) in [(List::Folders, false), (List::Files, true)] {
         let req = drive::request(app, host, Mod::Home, list, &term, &folder);
         app.st.home.reqs.push((req, Pending::Folder { job: id, files }));
@@ -234,39 +244,48 @@ pub fn refresh_folder_contents(app: &mut App, host: &mut dyn Host, silent: bool,
     true
 }
 
-fn folder_answer(app: &mut App, host: &mut dyn Host, job: u32, files: bool, listed: Option<Vec<Entry>>) {
-    let Some(at) = app.st.home.folder_jobs.iter().position(|j| j.id == job) else { return };
-    let stale = |st: &State, j: &FolderJob| j.folder != st.current || j.nav != st.nav_id;
-    let Some(listed) = listed else {
-        // One of the two requests failed: the other answer is dropped.
-        let j = app.st.home.folder_jobs.remove(at);
-        if !stale(&app.st.home, &j) && !j.silent {
+fn folder_answer(app: &mut App, host: &mut dyn Host, job: u32, files: bool, page: Option<(Vec<Entry>, String)>) {
+    let st = &mut app.st.home;
+    let Some(at) = st.folder_jobs.iter().position(|j| j.id == job) else { return };
+    let j = &mut st.folder_jobs[at];
+    let stale = j.folder != st.current || j.nav != st.nav_id || j.term != st.search.trim();
+    let pages = if files { &mut j.files } else { &mut j.folders };
+    // A repeated token is not an end marker. Abort the refresh and keep the
+    // last complete directory, just as on network failure or navigation.
+    let Some((listed, next)) = page.filter(|(_, next)| !stale && (next.is_empty() || pages.tokens.insert(next.clone()))) else {
+        let j = st.folder_jobs.remove(at);
+        if !stale && !j.silent {
             shell::home_status(host, "Unable to load this folder.");
         }
         if let Some(batch) = j.batch {
-            member_done(app, host, batch, true); // v5: refreshDriveFolderContents never rejects
+            member_done(app, host, batch, true);
         }
         return;
     };
-    let j = &mut app.st.home.folder_jobs[at];
-    *(if files { &mut j.files } else { &mut j.folders }) = Some(listed);
-    if j.folders.is_none() || j.files.is_none() {
+    pages.entries.extend(listed);
+    if !next.is_empty() {
+        let (term, folder) = (j.term.clone(), j.folder.clone());
+        let list = if files { List::Files } else { List::Folders };
+        let req = drive::next_page(app, host, list, &term, &folder, &next);
+        app.st.home.reqs.push((req, Pending::Folder { job, files }));
         return;
     }
-    let j = app.st.home.folder_jobs.remove(at);
-    if !stale(&app.st.home, &j) {
-        let (mut folder_list, mut file_list) = (j.folders.unwrap_or_default(), j.files.unwrap_or_default());
-        let all: Vec<Entry> = folder_list.iter().chain(file_list.iter()).cloned().collect();
-        observed(app, host, &all, Some(&j.folder), None);
-        if library_ready(app) {
-            let combined = cached(app, host, &j.folder, Some(all));
-            (folder_list, file_list) = (folders_only(&combined), files_only(&combined));
-        }
-        app.st.home.folders = folder_list.clone();
-        app.st.home.files = file_list.clone();
-        render_folder_contents(app, host, folder_list, file_list);
-        update_status_counts(app, host);
+    pages.complete = true;
+    if !j.folders.complete || !j.files.complete {
+        return;
     }
+    let j = st.folder_jobs.remove(at);
+    let (mut folder_list, mut file_list) = (j.folders.entries, j.files.entries);
+    let all: Vec<Entry> = folder_list.iter().chain(file_list.iter()).cloned().collect();
+    observed(app, host, &all, Some(&j.folder), None);
+    if library_ready(app) {
+        let combined = cached(app, host, &j.folder, Some(all));
+        (folder_list, file_list) = (folders_only(&combined), files_only(&combined));
+    }
+    app.st.home.folders = folder_list.clone();
+    app.st.home.files = file_list.clone();
+    render_folder_contents(app, host, folder_list, file_list);
+    update_status_counts(app, host);
     if let Some(batch) = j.batch {
         member_done(app, host, batch, true);
     }
@@ -285,13 +304,15 @@ fn observed(app: &mut App, host: &mut dyn Host, items: &[Entry], parent: Option<
 }
 
 pub(super) fn list_answer(app: &mut App, host: &mut dyn Host, pending: Pending, io: &Io) {
-    let listed = (io.status >= 0).then(|| {
-        let (files, _) = drive::parse_files(Response::parse(io.data).text());
-        app.st.home.catalog.visible(files)
-    });
+    let listing = || {
+        if io.status < 0 { return None; }
+        let (files, token) = drive::directory_page(Response::parse(io.data).text())?;
+        Some((app.st.home.catalog.visible(files), token))
+    };
     match pending {
-        Pending::Folder { job, files } => folder_answer(app, host, job, files, listed),
+        Pending::Folder { job, files } => folder_answer(app, host, job, files, listing()),
         Pending::List { batch, list } => {
+            let listed = listing().map(|(files, _)| files);
             let ok = listed.is_some();
             if let Some(mut files) = listed {
                 match list {
@@ -406,8 +427,11 @@ pub(super) fn render_folder_contents(app: &mut App, host: &mut dyn Host, folder_
         folders::invalidate_plans(app);
     }
     let (folders_slot, files_slot, empty) = if nested { (Slot::ViewFolders, Slot::ViewFiles, Ui::DRIVE_VIEW_EMPTY) } else { (Slot::Folders, Slot::Files, Ui::DRIVE_FOLDER_EMPTY) };
-    diff_render(app, host, folders_slot, &folder_list, nested);
-    diff_render(app, host, files_slot, &file_list, nested);
+    // Tiny directories fit in the overscan window. Avoid laying them out twice
+    // just to replace every placeholder immediately after measuring the grid.
+    let defer = nested && folder_list.len() + file_list.len() > 8;
+    diff_render(app, host, folders_slot, &folder_list, defer);
+    diff_render(app, host, files_slot, &file_list, defer);
     host.out().class(empty, "hidden", !folder_list.is_empty() || !file_list.is_empty());
     if app.st.home.anim.is_none() {
         folders::hydrate_visible(app, host);
@@ -451,11 +475,13 @@ pub(super) fn cached_folder(app: &mut App, host: &mut dyn Host, id: &str) -> (Ve
     (folders_only(&items), files_only(&items))
 }
 
-fn new_card(app: &mut App, host: &mut dyn Host, slot: Slot, item: &Entry, today: &mut Today, deferred: bool, before: Node) -> Card {
+fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: &mut Today, deferred: bool) -> (Card, String) {
     let folder = item.is_folder();
     let deco = if folder { Deco::default() } else { badges::deco(app, &item.id) };
     let reduced = app.cfg.has(crate::abi::mode::REDUCED_MOTION);
-    let sub = if folder { String::new() } else { cards::describe(host, today, item) };
+    // Deferred cards have only an accessible name. Format dates when the
+    // card comes into view, using the local day at that point.
+    let sub = if folder || deferred { String::new() } else { cards::describe(host, today, item) };
     let night = shell::dark(app);
     let (html, arrive) = if deferred {
         // v5: createDeferredDriveFolderCard — the arrival fade is decided when the slot is made.
@@ -463,14 +489,50 @@ fn new_card(app: &mut App, host: &mut dyn Host, slot: Slot, item: &Entry, today:
         (cards::deferred_card(item, arrive, (!folder).then_some(&deco)), arrive)
     } else {
         // v5: diffRenderDriveList — cards built straight into the folder view fade in.
-        let arrive = slot.in_view() && !reduced;
+        let arrive = slot.in_view() && app.st.home.anim.is_none() && !reduced;
         (if folder { cards::folder_card(item, night, arrive) } else { cards::file_card(item, &sub, &Sheet::default(), &deco, arrive) }, arrive)
     };
+    let card = Card {
+        id: item.id.clone(), fp: item.fingerprint(), node: Node::NONE, menu: Node::NONE, badge: Node::NONE,
+        entry: item.clone(), deco, sub, folder, deferred, arriving: arrive, sheet: Sheet::default(),
+        rev: None, local: String::new(), ticket: 0,
+    };
+    (card, html)
+}
+
+fn bind_card(out: &mut crate::OutBuf, card: &mut Card, node: Node) {
+    card.node = node;
+    if !card.deferred {
+        card.menu = out.child(node, if card.folder { cards::FOLDER_MENU_PATH } else { cards::FILE_MENU_PATH });
+    }
+    if card.deco.badge.is_some() {
+        card.badge = out.query(node, ".document-sync-status");
+    }
+}
+
+/// Parse many placeholders in one fragment. Prepend the batches in reverse
+/// so every child index fits the DOM protocol's one-byte path component.
+fn mount_directory(app: &mut App, host: &mut dyn Host, slot: Slot, items: &[Entry]) {
+    const BATCH: usize = u8::MAX as usize + 1;
+    let mut today = Today::new(host);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cards = Vec::with_capacity(items.len());
+    for item in items {
+        if !item.id.is_empty() && seen.insert(item.id.as_str()) {
+            cards.push(card_markup(app, host, slot, item, &mut today, true));
+        }
+    }
     let out = host.out();
-    let node = out.insert_html(slot.node(), before, &html);
-    let menu = if deferred { Node::NONE } else { out.child(node, if folder { cards::FOLDER_MENU_PATH } else { cards::FILE_MENU_PATH }) };
-    let badge = if deco.badge.is_some() { out.query(node, ".document-sync-status") } else { Node::NONE };
-    Card { id: item.id.clone(), fp: item.fingerprint(), node, menu, badge, entry: item.clone(), deco, sub, folder, deferred, arriving: arrive, sheet: Sheet::default(), rev: None, local: String::new(), ticket: 0 }
+    let mut before = Node::NONE;
+    for batch in cards.rchunks_mut(BATCH) {
+        let html: String = batch.iter().map(|(_, text)| text.as_str()).collect();
+        before = out.insert_html(slot.node(), before, &html);
+        for (i, (card, _)) in batch.iter_mut().enumerate() {
+            let node = if i == 0 { before } else { out.child(slot.node(), &[i as u8]) };
+            bind_card(out, card, node);
+        }
+    }
+    app.st.home.slots[slot as usize].cards = cards.into_iter().map(|(card, _)| card).collect();
 }
 
 /// Keyed rendering: a card whose fingerprint did not change keeps its element (and its loaded image).
@@ -478,6 +540,9 @@ fn new_card(app: &mut App, host: &mut dyn Host, slot: Slot, item: &Entry, today:
 pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items: &[Entry], deferred: bool) {
     if app.st.home.slots[slot as usize].skeletons {
         clear_slot(app, host, slot);
+    }
+    if deferred && app.st.home.slots[slot as usize].cards.is_empty() {
+        return mount_directory(app, host, slot, items);
     }
     let mut old: Vec<Option<Card>> = std::mem::take(&mut app.st.home.slots[slot as usize].cards).into_iter().map(Some).collect();
     // The children of the grid, in DOM order.
@@ -532,7 +597,9 @@ pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items:
                     (Some(_), Some(c)) => c.node,
                     _ => before(&order, cursor),
                 };
-                let card = new_card(app, host, slot, item, &mut today, deferred, anchor);
+                let (mut card, html) = card_markup(app, host, slot, item, &mut today, deferred);
+                let node = host.out().insert_html(slot.node(), anchor, &html);
+                bind_card(host.out(), &mut card, node);
                 match (at, replaced) {
                     (Some(at), Some(gone)) => {
                         host.out().remove(gone.node);

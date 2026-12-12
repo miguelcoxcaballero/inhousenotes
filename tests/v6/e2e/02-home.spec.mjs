@@ -287,3 +287,59 @@ test('folder timeline keeps the parent, turns the lid and covers the viewport wi
   await expect(scene).toHaveCount(0);
   expect(problems).toEqual([]);
 });
+
+test('large directory formats visible dates only and preserves card targets across batches', async ({ page, context, mock, problems }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 824 });
+  // 260 documents cross the 256-child path boundary. All have a usable PDF.
+  const count = 259;
+  await open(page, context, mock, { seed: m => {
+    fixtures.library(m);
+    const data = m.drive.content('lib-doc-syllabus');
+    for (let i = 0; i < count; i++) {
+      m.drive.addFile({ id: 'bulk-' + String(i).padStart(3, '0'), name: 'Lesson ' + i + '.pdf', owner: ANA,
+        data, parents: ['lib-folder-school'], modifiedTime: '2026-10-19T08:00:00.000Z' });
+    }
+  } });
+  await page.click('#home-nav [data-home-tab="files"]');
+  const folder = page.locator('#drive-folders [data-drive-item-id="lib-folder-school"]');
+  const cards = page.locator('#drive-view-files [data-drive-item-id]');
+  await folder.click();
+  await expect(cards).toHaveCount(count + 1);
+  await expect.poll(async () => (await state(page)).animating).toBe(false);
+  const pages = () => lists(mock).map(call => new URL(call.url).searchParams)
+    .filter(params => params.get('q').includes('lib-folder-school') && params.has('pageToken'))
+    .map(params => params.get('pageToken'));
+  await expect.poll(pages).toEqual(['page-100', 'page-200']);
+  await expect.poll(async () => (await state(page)).requests).toBe(0);
+  await page.click('#btn-folder-view-back');
+  await expect.poll(async () => (await state(page)).animating).toBe(false);
+  // A repeated page token must not spin or replace the full cached listing with 100 items.
+  const broken = mock.inject({ query: /[&?]pageToken=page-100/, status: 200, body: { files: [], nextPageToken: 'page-100' } });
+  await page.evaluate(() => {
+    window.dateCalls = 0;
+    const fn = Date.prototype.toLocaleDateString;
+    Date.prototype.toLocaleDateString = function (...args) { window.dateCalls++; return fn.apply(this, args); };
+  });
+  await folder.click();
+  await expect.poll(async () => (await state(page)).animating).toBe(false);
+  await expect(cards).toHaveCount(count + 1);
+  await expect.poll(() => broken.hits).toBe(1);
+  await expect.poll(async () => (await state(page)).requests).toBe(0);
+  expect(pages()).toEqual(['page-100', 'page-200', 'page-100']);
+  expect(await page.evaluate(() => window.dateCalls)).toBeLessThan(count);
+  const expected = ['lib-doc-syllabus', ...Array.from({ length: count }, (_, i) => 'bulk-' + String(i).padStart(3, '0'))];
+  expect(await ids(page, '#drive-view-files [data-drive-item-id]')).toEqual(expected);
+  for (const index of [3, 4, count]) {
+    const card = cards.nth(index);
+    await card.scrollIntoViewIfNeeded();
+    await expect(card.locator('.drive-card-sub')).toHaveText(/Edited/);
+    await expect(card.locator('.drive-card-title')).toHaveAttribute('title', 'Lesson ' + (index - 1) + '.pdf');
+  }
+  await cards.last().locator('.drive-card-more').click();
+  await page.locator('body > .drive-card-dropdown:not(.hidden) [data-action="star"]').click();
+  await expect.poll(() => mock.drive.accounts.get(ANA).starred.has(expected.at(-1))).toBe(true);
+  await cards.last().click();
+  await expect.poll(async () => (await cmd(page, 'doc.session.state')).docId, { timeout: 15_000 }).toBe(expected.at(-1));
+  expect(problems).toEqual([]);
+});
