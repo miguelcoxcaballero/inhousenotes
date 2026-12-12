@@ -63,6 +63,9 @@ pub struct State {
     /// This tab's seq the last capture (or check) covered: a commit above it is an edit not captured yet.
     covered: u32,
     timer: bool,
+    /// Recheck the latest entry and its delta chain once input settles.
+    check_history: bool,
+    scans: u32,
     /// Captures made (test counter).
     captures: u32,
 }
@@ -93,8 +96,10 @@ fn chain(app: &App, h: Hash) -> Vec<Hash> {
 /// Starts blob reads for `hashes` that are neither cached nor in flight. True when nothing is being read.
 fn want(app: &mut App, host: &mut dyn Host, hashes: Vec<Hash>) -> bool {
     for h in hashes {
-        let known = bytes(app, &h).is_some() || st(app).reads.iter().any(|r| r.1 == h);
-        let Some(blob) = session::get(app).and_then(|s| s.asset_blob(&h)).filter(|_| !known) else { continue };
+        if bytes(app, &h).is_some() || st(app).reads.iter().any(|r| r.1 == h) {
+            continue;
+        }
+        let Some(blob) = session::get(app).and_then(|s| s.asset_blob(&h)) else { continue };
         let req = app.req(Mod::DocVersions);
         st(app).reads.push((req, h));
         fx::blob_read(host.out(), req, blob, 0.0, -1.0);
@@ -109,16 +114,23 @@ pub fn load(app: &mut App, host: &mut dyn Host) -> bool {
 }
 
 /// The chains the next capture of this tab reads: the newest entry's and this actor's tail.
-fn preload(app: &mut App, host: &mut dyn Host) {
-    let Some(s) = session::get(app) else { return };
+/// Return the timestamp of a coalescible entry from this actor, if any.
+/// The same pass supplies both the throttle and the assets for capture.
+fn preload(app: &mut App, host: &mut dyn Host) -> Option<f64> {
+    if cfg!(feature = "testapi") { st(app).scans += 1; }
+    let s = session::get(app)?;
     let actor = s.author.as_ref().map(|a| a.actor.0);
     let list = history::entries(&s.doc);
+    let recent = list.last().filter(|(id, r)| !r.milestone && Some((id.0 >> 64) as u64) == actor).map(|(_, r)| r.ts);
     let mine = s.doc.versions.iter().rev().filter(|(id, _)| Some((id.0 >> 64) as u64) == actor).find_map(|(_, v)| Record::decode(&v.data.v));
     let mut need = Vec::new();
     for h in list.last().map(|e| e.1.snapshot).into_iter().chain(mine.map(|r| r.snapshot)) {
-        need.extend(chain(app, h));
+        if !need.contains(&h) {
+            need.extend(chain(app, h));
+        }
     }
     want(app, host, need);
+    recent
 }
 
 fn who(app: &App) -> (String, String, String) {
@@ -176,7 +188,7 @@ fn commit(app: &mut App, host: &mut dyn Host, mut planned: history::Planned, obj
         id = Some(planned.commit(hash, d, tx));
     });
     e.as_ref()?;
-    cover(app);
+    cover(app, host);
     st(app).captures += 1;
     timeline::versions_changed(app, host);
     id
@@ -185,10 +197,13 @@ fn commit(app: &mut App, host: &mut dyn Host, mut planned: history::Planned, obj
 /// This tab's newest batch in the document.
 fn own_seq(app: &App) -> u32 { session::get(app).and_then(|s| Some(s.doc.vv.get(s.author.as_ref()?.actor))).unwrap_or(0) }
 
-fn cover(app: &mut App) {
+fn cover(app: &mut App, host: &mut dyn Host) {
     // A forced capture can overtake its quiet timer. A later stroke
     // must use its own coalescing deadline, not the superseded job.
     app.sched.cancel(W_CAPTURE);
+    if std::mem::take(&mut st(app).timer) {
+        app.sched.clear(host.out(), T_CAPTURE);
+    }
     let seq = own_seq(app);
     let vs = st(app);
     vs.covered = vs.covered.max(seq);
@@ -212,7 +227,7 @@ fn auto(app: &mut App, host: &mut dyn Host, background: bool) {
         host.out().obj_release(p.obj);
     }
     let Some(plan) = plan(app, host.time(), None, true) else {
-        cover(app);
+        cover(app, host);
         return;
     };
     if background && plan.asset.len() >= ASYNC_HASH_BYTES {
@@ -238,27 +253,25 @@ pub fn flush(app: &mut App, host: &mut dyn Host) {
     }
 }
 
-/// When the next capture may run: after the quiet window, or (for one that would coalesce into this tab's newest
-/// entry) once the throttle interval since that entry passed.
-fn schedule(app: &mut App, host: &mut dyn Host) {
-    if st(app).timer {
-        return;
+/// A slow IndexedDB acknowledgement can arrive during the next stroke.
+/// Only scan the timeline here, after the scheduler observes a quiet window.
+/// Retry outstanding reads without starting failed blob reads in a loop.
+fn capture_when_ready(app: &mut App, host: &mut dyn Host) {
+    if std::mem::take(&mut st(app).check_history) {
+        if let Some(ts) = preload(app, host) {
+            let elapsed = host.time() - ts;
+            if elapsed < THROTTLE_MS {
+                st(app).timer = true;
+                app.sched.timer(host.out(), T_CAPTURE, THROTTLE_MS - elapsed);
+                return;
+            }
+        }
     }
-    let now = host.time();
-    let wait = session::get(app).and_then(|s| {
-        let actor = s.author.as_ref()?.actor.0;
-        let (id, last) = history::entries(&s.doc).pop()?;
-        let mine = (id.0 >> 64) as u64 == actor && !last.milestone && now - last.ts < history::COALESCE_MS;
-        mine.then(|| (last.ts + THROTTLE_MS - now).max(0.0))
-    });
-    match wait {
-        Some(ms) if ms > 0.0 => {
-            st(app).timer = true;
-            app.sched.timer(host.out(), T_CAPTURE, ms);
-        }
-        _ => {
-            app.sched.defer(W_CAPTURE, QUIET_MS, true);
-        }
+    if st(app).reads.is_empty() {
+        auto(app, host, true);
+    } else {
+        st(app).timer = true;
+        app.sched.timer(host.out(), T_CAPTURE, 100.0);
     }
 }
 
@@ -425,17 +438,20 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             session::sig::OPENED => {
                 discard_pending(app, host);
                 *st(app) = State::default();
-                cover(app);
+                cover(app, host);
                 if !crate::editor::view::read_only(app) {
                     preload(app, host);
                 }
             }
-            crate::editor::view::sig::MODE if m.data == b"edit" => preload(app, host),
+            crate::editor::view::sig::MODE if m.data == b"edit" => { preload(app, host); }
             session::sig::COMMITTED => {
                 if own_seq(app) > st(app).covered {
-                    st(app).dirty = true;
-                    preload(app, host);
-                    schedule(app, host);
+                    let vs = st(app);
+                    vs.dirty = true;
+                    vs.check_history = true;
+                    if !vs.timer {
+                        app.sched.defer(W_CAPTURE, QUIET_MS, true);
+                    }
                 }
             }
             // DocVersions handles this before Collab starts the forced
@@ -447,6 +463,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
             session::sig::CHANGED => timeline::versions_changed(app, host),
             session::sig::CLOSED => {
+                cover(app, host);
                 discard_pending(app, host);
                 *st(app) = State::default();
             }
@@ -459,13 +476,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             app.sched.defer(W_CAPTURE, QUIET_MS, true);
         }
         Event::Work { id: W_CAPTURE, stale: false } if app.st.doc_versions.dirty => {
-            // Wait for the snapshot reads the capture uses (its delta base, the summary's previous entry).
-            if st(app).reads.is_empty() {
-                auto(app, host, true);
-            } else {
-                st(app).timer = true;
-                app.sched.timer(host.out(), T_CAPTURE, 100.0);
-            }
+            capture_when_ready(app, host);
         }
         Event::Io(io) => {
             if let Some(p) = st(app).pending.take_if(|p| p.req == io.req) {
@@ -524,7 +535,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
                 })
                 .collect();
             let st = &app.st.doc_versions;
-            Some(format!("{{\"entries\":[{}],\"captures\":{},\"dirty\":{},\"reads\":{}}}", entries.join(","), st.captures, st.dirty, st.reads.len()))
+            Some(format!("{{\"entries\":[{}],\"captures\":{},\"scans\":{},\"dirty\":{},\"reads\":{}}}", entries.join(","), st.captures, st.scans, st.dirty, st.reads.len()))
         }
         "capture" => {
             let j = crate::shell::json::Json::parse(args).unwrap_or(crate::shell::json::Json::Null);

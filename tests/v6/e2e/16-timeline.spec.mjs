@@ -226,6 +226,26 @@ test('history waits through short handwriting pauses while each stroke commits l
   expect(problems).toEqual([]);
 });
 
+test('a burst of ink on a long timeline scans history only once after the last lift', async ({ page, context, mock, problems }) => {
+  await openScene(page, context, mock, 'versions-30');
+  await edit(page);
+  const before = await versions(page);
+  expect(before.entries.length).toBeGreaterThanOrEqual(30);
+  const initial = await cmd(page, 'doc.session.state');
+  for (let i = 1; i <= 4; i++) {
+    await draw(page, 25 * i);
+    await expect.poll(async () => cmd(page, 'doc.session.state')).toMatchObject({
+      live: initial.live + i, uncommitted: 0, persistent: true, failed: false,
+    });
+    expect(await versions(page)).toMatchObject({ dirty: true, captures: 0, scans: before.scans });
+  }
+  await expect.poll(async () => (await versions(page)).captures).toBe(1);
+  const saved = await versions(page);
+  expect(saved.scans).toBe(before.scans + 1);
+  expect(saved.entries.at(-1)).toMatchObject({ kind: 'autosave', summary: '+4 strokes', stored: true });
+  expect(problems).toEqual([]);
+});
+
 for (const flush of [false, true]) {
   test(`dense history ignores a late digest after ${flush ? 'pagehide' : 'a new edit'}`, async ({ page, context, mock, problems }) => {
     await openScene(page, context, mock, 'dense-page');
@@ -259,3 +279,20 @@ for (const flush of [false, true]) {
     expect(problems).toEqual([]);
   });
 }
+
+test('a manual milestone clears the older autosave throttle for the next stroke', async ({ page, context, mock, problems }) => {
+  await openScene(page, context, mock, 'template');
+  await edit(page);
+  await draw(page);
+  await expect.poll(async () => (await versions(page)).captures).toBe(1);
+  await draw(page, 40);
+  // Let the 1.55 s quiet window elapse so the five-minute throttle is armed.
+  await page.waitForTimeout(2100);
+  expect(await versions(page)).toMatchObject({ captures: 1, dirty: true });
+  await cmd(page, 'doc.versions.capture', { kind: 'manual', milestone: true, summary: 'Checkpoint' });
+  expect((await versions(page)).entries.at(-1)).toMatchObject({ milestone: true, summary: 'Checkpoint' });
+  await draw(page, 80);
+  await expect.poll(async () => (await versions(page)).captures).toBe(3);
+  expect((await versions(page)).entries.at(-1)).toMatchObject({ kind: 'autosave', summary: '+1 stroke', stored: true });
+  expect(problems).toEqual([]);
+});

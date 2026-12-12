@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.79
+## Measurements through 6.2.80
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -90,5 +90,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First point and continuity | First point median 45.5 → 40.5 ms, P95 200 → 148 ms, maximum 236 → 168 ms. No disappearing pixels after initial appearance or lines first seen after lift in 390 / 370 sampled frames. | Same runs. The first point still has a slow tail. These are browser samples and do not establish device input latency or 120 Hz delivery. |
 | Live ink geometry, 6.2.78 → 6.2.79 | All 288 provisional paths match the lift at that position, including pressure and rollover. The old path diverged at the third point. Median native time for 8,192 samples 21.62 → 19.56 ms. With prediction enabled the 10,287,875 comparison bytes were identical. | Rust render tests and 13 alternating pairs of the pen-contact example with PEN_NO_PREDICTION=1. Native timing excludes display and I/O. |
 | 36 pen strokes on a page with 2,400 existing strokes, Chromium at 4× CPU slowdown | Live tile fill and stroke calls 2,160 → 1,116. Intervals above 25 ms during contact 19/1,105 → 12/1,106. Worst intervals by run 150 / 66.7 / 83.4 → 133.4 / 116.7 / 50.1 ms. Median CPU per step 8.67 → 8.13 ms, script time 2.10 → 2.15 ms. | Three alternating pairs in bench.mjs, production builds, BENCH_PRESSURE=1 BENCH_PEN_GAP_MS=120 BENCH_CALLS=1 BENCH_STALLS=1. Instrumented canvas methods add overhead. Slow frames remain. |
+| Handwriting on an imported timeline, 6.2.79 → 6.2.80 | Synchronous processing after the journal write, median 2.3 → 1.5 ms, P95 5.8 → 4.2 ms, worst 11.7 → 4.6 ms. The four-stroke test confirms four persisted edits, no preload during the burst and one after it. A manual milestone followed by fresh ink previously remained at two captures through timeout, now progresses to three. | Three alternating pairs in bench.mjs on versions-30, production builds at 4× slowdown with BENCH_JOURNAL=1 BENCH_PEN_GAP_MS=90 BENCH_PRESSURE=1 BENCH_STALLS=1. 36 completed ops write callbacks per build, excluding database time. Separate 16-timeline regression tests. |
+| Contact on the same timeline | Intervals above 25 ms 14/1,095 → 12/1,090. Worst by run 266.6 / 83.4 / 50.1 → 133.3 / 116.6 / 116.6 ms. Median CPU per step 8.31 → 8.59 ms. P95 press round trip 88.53 → 28.55 ms. | Driver scheduling affects the round trip. The improvement in the journal callback is more consistent than frame delivery. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

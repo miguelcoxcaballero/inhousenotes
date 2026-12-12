@@ -18,6 +18,7 @@
 //             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
+//             BENCH_JOURNAL=1 times the IndexedDB commit callbacks with 30 imported history entries.
 //   erase / lasso  the same for the eraser and a lasso loop + release on the dense page
 //   scroll / zoom / pinch  wheel, ctrl+wheel and two-finger pinch: frame interval p95/max, CPU ms per step
 //   export    Export PDF of dense-20 → download event
@@ -139,6 +140,26 @@ function tracePdfPlans() {
 }
 
 // Time the browser callbacks that can block the start of the next stroke.
+// This covers synchronous work on acknowledgement, after the write has
+// committed. It excludes the database transaction itself and driver latency.
+function timeJournal() {
+  const descriptor = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+  const times = self.__journalTimes = [];
+  Object.defineProperty(IDBTransaction.prototype, 'oncomplete', {
+    ...descriptor,
+    set(fn) {
+      if (typeof fn !== 'function' || this.mode !== 'readwrite' || !this.objectStoreNames.contains('ops')) {
+        return descriptor.set.call(this, fn);
+      }
+      descriptor.set.call(this, function (...args) {
+        const start = performance.now();
+        try { return fn.apply(this, args); }
+        finally { times.push(performance.now() - start); }
+      });
+    }
+  });
+}
+
 // Keep this opt-in so the standard benchmark has no timer instrumentation.
 function timePenGaps({ trackPreviews, trackChunks }) {
   let chunks = 0;
@@ -269,6 +290,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     await context.addInitScript(entries => { if (!localStorage.getItem('ihn-test-seeded')) { localStorage.setItem('ihn-test-seeded', '1'); for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); } }, mock.session(ANA));
     if (!process.env.NO_INSTR) await context.addInitScript(instrument);
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
+    if (process.env.BENCH_JOURNAL) await context.addInitScript(timeJournal);
     if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps, {
       trackPreviews: !!process.env.BENCH_PREVIEW_WORK, trackChunks: !!process.env.BENCH_CHECKPOINT_WORK
     });
@@ -411,7 +433,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       await s.context.close();
     }
     if (['pen', 'erase', 'lasso', 'scroll', 'zoom'].some(want)) {
-      const s = await session({ scene: 'dense-page' });
+      const s = await session({ scene: process.env.BENCH_JOURNAL ? 'versions-30' : 'dense-page' });
       await openEditor(s);
       await settle(s);
       const r = await canvasRect(s, 0);
@@ -426,6 +448,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           await s.context.setOffline(true);
           await sleep(500);
         }
+        if (process.env.BENCH_JOURNAL) await s.page.evaluate(() => { self.__journalTimes.length = 0; });
         if (process.env.BENCH_CALLS) await s.page.evaluate(() => { __cc.by.clear(); __cc.on = true; });
         const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
         if (process.env.BENCH_STALLS) await s.page.evaluate(() => { if (self.__stalls) self.__stalls.length = 0; });
@@ -437,6 +460,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         const pressTimes = process.env.BENCH_PEN_GAP_MS ? [] : null;
         out.pen = await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
         if (trace) out.pen.trace = await trace();
+        if (process.env.BENCH_JOURNAL) out.pen.journal = (await s.page.evaluate(() => self.__journalTimes)).map(r2);
         if (process.env.BENCH_INK_MESSAGES) out.pen.inkBroadcasts = await s.page.evaluate(() => window.inkFrames.length);
         if (process.env.BENCH_PRESSURE) {
           const times = await s.page.evaluate(() => __bench.contactIntervals);
