@@ -56,6 +56,7 @@ pub struct Anim {
     layer: Node,
     ghost: Node,
     surface: Node,
+    shade: Node,
     zoom: Node,
     zoom_listener: u32,
     anims: Vec<Node>,
@@ -758,7 +759,9 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     let mut anims = vec![out.animate(cover, &m.hinge_frames(&closed), &timing(&m, &m.hinge_easing()))];
     let print = out.child(cover, &[0, 0]);
     anims.push(out.animate(print, &m.label_frames(), &timing(&m, "linear")));
-    let mut nodes = vec![cover, print, sheets];
+    let shade = out.insert_html(surface, Node::NONE, r#"<span class="drive-folder-shade"></span>"#);
+    anims.push(out.animate(shade, &m.shade_frames(), &timing(&m, &m.hinge_easing())));
+    let mut nodes = vec![cover, print, sheets, shade];
     if source.is_some() {
         let menu = out.child(cover, &[0, 1]);
         anims.push(out.animate(menu, &m.label_frames(), &timing(&m, "linear")));
@@ -773,7 +776,7 @@ fn play(app: &mut App, host: &mut dyn Host, art: Node, entry: Crumb, what: Swap,
     let zoom_listener = crate::tag(Mod::Home, super::L_DYNAMIC + st.next_dyn);
     out.listen(zoom, "finish", zoom_listener, 0);
     st.anim = Some(Box::new(Anim {
-        backwards, swap: Some(what), entry, layer, ghost, surface, zoom, zoom_listener, anims, nodes, rect, bounds, motion: m, art, dest_art: Node::NONE,
+        backwards, swap: Some(what), entry, layer, ghost, surface, shade, zoom, zoom_listener, anims, nodes, rect, bounds, motion: m, art, dest_art: Node::NONE,
         previous, prepared: false, preparing: false, live_moved: false,
         focus_before, focus_target: Node::NONE, refresh: None, pending_contents: None, tail: None,
     }));
@@ -869,7 +872,7 @@ pub(super) fn prepare_scene(app: &mut App, host: &mut dyn Host) {
         for (name, value) in [("top", px(-m.final_top())), ("left", px(-m.final_left())), ("right", "auto".into()), ("bottom", "auto".into()), ("width", px(anim.bounds.width)), ("height", px(anim.bounds.height)), ("transform-origin", "0 0".into()), ("transform", "none".into())] {
             out.style(Ui::DRIVE_FOLDER_VIEW, name, Some(&value));
         }
-        out.insert(anim.surface, Node::NONE, Ui::DRIVE_FOLDER_VIEW);
+        out.insert(anim.surface, anim.shade, Ui::DRIVE_FOLDER_VIEW);
         if anim.entry.origin.as_ref().is_some_and(|o| o.scroll_top != 0.0) {
             out.prop(Ui::DRIVE_FOLDER_VIEW_SCROLL, "scrollTop", Prop::Num(0.0));
         }

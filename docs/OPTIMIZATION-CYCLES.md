@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.47
+## Measurements through 6.2.50
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -37,5 +37,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Dense two-finger pinch, Chromium 156 at 4× CPU slowdown, 1× pixel density | Peak frame interval 1,733 → 483 ms and 1,600 → 417 ms. CPU per step 53.05 → 35.19 ms and 50.17 → 30.82 ms. P95 frame interval remained 16.8 ms. | Two alternating pairs of `tests/v6/perf/bench.mjs --app v6 --overlay <build> --only pinch --throttle 4`, 6.2.46 → 6.2.47. The canvas keeps its old backing until the complete redraw. Full-page resize stalls remain above budget. |
 | Dense pinch including the final canvas replacement, same Chromium setup | Peak interval 933 → 467 ms and 983 → 500 ms. Release to sharp page 1,288 → 1,310 ms and 1,397 → 1,014 ms. P95 regressed from 16.8 to 33.4 ms in both pairs. At 2,382 × 3,369 the direct bullet template avoids a 30.6 MiB RGBA copy. | 6.2.47 → 6.2.48, two alternating pairs with `BENCH_ZOOM_SETTLE=1`. The previous short window missed the last repaint. Pixel comparison at 300% matched 6.2.47 exactly. Browser tests also check ink continuity and a pen stroke on the replacement canvas. |
 | Android background sync entry | Uncompressed HTML 380,287 → 24,295 bytes. No requests for stylesheets, fonts, welcome art or the updater. | 6.2.49, `10-exit-upload.spec.mjs`. With a simulated native channel and Drive, a fresh device read both strokes from the uploaded PDF. The installed worker URL used the new shell under service worker control and offline Home still loaded. The direct entry in Java needs a future APK. |
+| Folder lid, 241 PDFs, 24 transitions per release at 4× CPU slowdown | Median peak interval from tap to 200 ms after landing 92.9 → 86.55 ms. Opening 150.5 → 92.1 ms, nested opening 80.25 → 83.1 ms, return 121.6 → 82.65 ms, close to root 74.8 → 77 ms. Worst individual interval 261.1 → 328.1 ms. Intermediate intervals above 25 ms went from 46 to 37. | 6.2.49 → 6.2.50. Two alternating runs of `tests/v6/perf/folder-motion.mjs <overlay> 4 240`. Small samples and outliers preclude a frame rate claim. At 390 × 824 and 1060 × 670 the lid now clears the first column by halfway and the final interior aligns to within one CSS pixel. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

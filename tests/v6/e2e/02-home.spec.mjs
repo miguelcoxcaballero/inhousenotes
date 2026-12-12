@@ -215,8 +215,13 @@ test('offline: cached lists, the offline line and badges from the docs flags', a
   expect(problems).toEqual([]);
 });
 
-test('folder timeline keeps the parent, turns the lid and covers the viewport without overshoot', async ({ page, context, mock, problems }) => {
-  await page.setViewportSize({ width: 390, height: 824 });
+for (const viewport of [{ width: 390, height: 824 }, { width: 1060, height: 670 }]) {
+  test(`folder timeline keeps the parent, turns the lid and covers the viewport without overshoot at ${viewport.width}px`,
+    async ({ page, context, mock, problems }) => checkFolderTimeline(page, context, mock, problems, viewport));
+}
+
+async function checkFolderTimeline(page, context, mock, problems, viewport) {
+  await page.setViewportSize(viewport);
   await open(page, context, mock);
   await page.click('#home-nav [data-home-tab="files"]');
   await expect(page.locator('#drive-recents .drive-card-preview.is-loaded img')).toHaveCount(5);
@@ -244,29 +249,47 @@ test('folder timeline keeps the parent, turns the lid and covers the viewport wi
       const cover = ghost.querySelector(':scope > .drive-folder-cover');
       const paper = ghost.querySelector(':scope > .drive-folder-sheets');
       const content = surface.firstElementChild;
-      const effects = [ghost, cover, paper, surface].map(el => el.getAnimations()[0]);
+      const shade = surface.querySelector(':scope > .drive-folder-shade');
+      const effects = [ghost, cover, paper, surface, shade].map(el => el.getAnimations()[0]);
       const duration = effects[0].effect.getTiming().duration;
       const all = layer.getAnimations({subtree:true});
       const seek = t => { for (const a of all) a.currentTime = a.effect.getTiming().duration * t; };
-      const widths = [];
+      const widths = [], corners = [];
+      const seekOpen = t => seek(back ? 1 - t : t);
       for (let i = 0; i <= 20; i++) {
         seek((back ? 20-i : i) / 20);
-        widths.push(ghost.getBoundingClientRect().width);
+        const {left, top, width} = ghost.getBoundingClientRect();
+        widths.push(width);
+        corners.push({left, top});
       }
       const box = layer.getBoundingClientRect(), end = content.getBoundingClientRect();
       const alignment = ['left', 'top', 'right', 'bottom'].map(k => Math.abs(box[k] - end[k]));
       const tint = getComputedStyle(surface).getPropertyValue('--contents-bg').trim();
       const inside = getComputedStyle(content).getPropertyValue('--folder-color').trim();
+      // Neither axis may reverse. At half-time the lid must have cleared the
+      // first column with the live cards already readable underneath it.
+      const straight = ['left','top'].every(k => corners.every((p,i) => !i ||
+        (p[k] - corners[i-1][k]) * Math.sign(corners.at(-1)[k] - corners[0][k]) >= -0.02));
+      const shadow = t => {
+        seekOpen(t);
+        const board = ghost.getBoundingClientRect();
+        return [(shade.getBoundingClientRect().left - board.left) / board.width, +getComputedStyle(shade).opacity];
+      };
+      const [edge1, cast] = shadow(.26), [edge2] = shadow(.37), [, gone] = shadow(.65);
+      seekOpen(.5);
+      const clear = cover.getBoundingClientRect().right <= content.getBoundingClientRect().left + 1 &&
+        +getComputedStyle(surface).opacity === 1;
       seek(back ? 0.63 : 0.32);
       const hinge = new DOMMatrix(getComputedStyle(cover).transform);
       const revealed = +getComputedStyle(surface).opacity;
       const paperOpacity = +getComputedStyle(paper).opacity;
-      return { aligned: Math.max(...alignment), sameTint: !!inside && tint === inside,
+      return { aligned: Math.max(...alignment), straight, clear, shadowMoves: edge2 < edge1 && cast > 0 && gone === 0,
+        sameTint: !!inside && tint === inside,
         balanced: effects.every(a => a.effect.getTiming().duration === duration),
         monotonic: widths.every((w, i) => !i || w >= widths[i-1]),
         turning: Math.abs(hinge.m13), revealed, paperOpacity };
     }, backwards);
-    expect(result).toMatchObject({ sameTint: true, balanced: true, monotonic: true, paperOpacity: 0 });
+    expect(result).toMatchObject({ straight: true, clear: true, shadowMoves: true, sameTint: true, balanced: true, monotonic: true, paperOpacity: 0 });
     expect(result.aligned).toBeLessThan(1);
     expect(result.turning).toBeGreaterThan(0.35);
     expect(result.revealed).toBeGreaterThan(0);
@@ -286,7 +309,7 @@ test('folder timeline keeps the parent, turns the lid and covers the viewport wi
   await expect(page.locator('#drive-folder-view')).toBeVisible();
   await expect(scene).toHaveCount(0);
   expect(problems).toEqual([]);
-});
+}
 
 test('large directory formats visible dates only and preserves card targets across batches', async ({ page, context, mock, problems }) => {
   test.setTimeout(60_000);

@@ -968,7 +968,8 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
 Shared/Folders lists (Drive `files.list` queries and `fields` exactly as 5.18.0, built by `drive/home.rs`), A4 sheet
 cards with Drive thumbnails (cached blobs offline), manila folder cards with the palette algorithm and the
 `--folder-grain` art, opened folder view with breadcrumbs and deferred card hydration (`rows.rs`), folder zoom
-(WAAPI plan from `motion.rs`), pull-to-refresh, 30 s auto-refresh (Recents + current folder), search (250 ms
+(WAAPI plan from `motion.rs`, with reversible zoom and hinge curves, a narrow projected shadow and the
+live directory visible halfway through the opening), pull-to-refresh, 30 s auto-refresh (Recents + current folder), search (250 ms
 debounce), fast-scroll thumb, offline decoration and sync badges (§6.6), create menu, upload, folder picker, new
 folder, card ⋮ menu (rename, star, colour, copy, move, bin), move-to-bin slider, Bin (restore / delete forever),
 Download-app modal (web), Offline documents dialog, shared/public link handling (`?drive=…&role=…&mode=edit&

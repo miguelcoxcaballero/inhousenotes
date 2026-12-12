@@ -50,6 +50,23 @@ impl Motion {
         };
         format!("[{},{}]", frame(self.hinge_from()), frame(self.hinge_to()))
     }
+    /// The lid casts a narrow shadow on the interior. Sample its projected
+    /// edge at fractions of the hinge angle, using the same easing as the
+    /// lid. For perspective 5w the edge is at w cos(a)/(1 - sin(a)/5).
+    /// The strip is a quarter of w. No layout reads, animated blur or JS loop.
+    pub fn shade_frames(&self) -> String {
+        const EDGE: [(f64, i32, f64); 9] = [
+            (0.0, 400, 0.0), (0.25, 389, 0.9), (0.375, 343, 0.85),
+            (0.5, 268, 0.7), (0.625, 168, 0.55), (0.75, 52, 0.38),
+            (0.8, 3, 0.28), (0.875, -69, 0.0), (1.0, -100, 0.0),
+        ];
+        let frames: Vec<_> = (0..EDGE.len()).map(|i| {
+            let (t, x, alpha) = EDGE[if self.backwards { EDGE.len() - 1 - i } else { i }];
+            let offset = if self.backwards { 1.0 - t } else { t };
+            format!(r#"{{"offset":{},"transform":"translateX({x}%)","opacity":{}}}"#, num(offset), num(alpha))
+        }).collect();
+        format!("[{}]", frames.join(","))
+    }
     /// Keyframes of the printed name and the ⋮ on the lid.
     pub fn label_frames(&self) -> String {
         let v = &self.values;
@@ -72,11 +89,11 @@ pub fn folder_motion(bounds: Box4, rect: Box4, backwards: bool) -> Option<Motion
     let values = [
         scale, final_left, final_top, dx, dy, width, height, width * 5.0,
         pick(CLOSE_MS, OPEN_MS), pick(-112.0, 0.0), pick(0.0, -112.0),
-        // Start the hinge before the zoom gathers speed. Closing keeps the lid open
-        // through the first part of the retreat. Neither curve overshoots its target.
-        pick(0.38, 0.42), pick(0.04, 0.06), pick(0.34, 0.32), 1.0,
-        pick(0.52, 0.24), 0.0, pick(0.52, 0.24), 1.0,
-        pick(0.0, 1.0), 0.0, pick(0.64, 0.41), pick(1.0, 0.0),
+        // Lead the zoom with the hinge so the first column is visible by
+        // mid-flight. Closing retraces the same path on a shorter clock.
+        pick(0.54, 0.42), pick(0.0, 0.10), pick(0.58, 0.46), pick(0.90, 1.0),
+        pick(0.83, 0.24), pick(0.0, 0.16), pick(0.76, 0.17), pick(0.84, 1.0),
+        pick(0.0, 1.0), 0.0, pick(0.60, 0.40), pick(1.0, 0.0),
         pick(1.0, 1.0 / scale), pick(1.0 / scale, 1.0),
         pick(dx, 0.0), pick(dy, 0.0), pick(0.0, dx), pick(0.0, dy),
     ];
@@ -87,15 +104,15 @@ pub fn folder_motion(bounds: Box4, rect: Box4, backwards: bool) -> Option<Motion
 /// The thin paper lip disappears before it can scale into a white strip.
 pub fn interior(backwards: bool) -> &'static [(f64, f64)] {
     if backwards {
-        &[(0.0, 1.0), (0.32, 1.0), (0.68, 0.0), (1.0, 0.0)]
+        &[(0.0, 1.0), (0.64, 1.0), (0.90, 0.0), (1.0, 0.0)]
     } else {
-        &[(0.0, 0.0), (0.10, 0.0), (0.46, 1.0), (1.0, 1.0)]
+        &[(0.0, 0.0), (0.10, 0.0), (0.36, 1.0), (1.0, 1.0)]
     }
 }
 
 pub fn paper(backwards: bool) -> &'static [(f64, f64)] {
-    if backwards { &[(0.0, 0.0), (0.80, 0.0), (1.0, 1.0)] }
-    else { &[(0.0, 1.0), (0.20, 0.0), (1.0, 0.0)] }
+    if backwards { &[(0.0, 0.0), (0.91, 0.0), (1.0, 1.0)] }
+    else { &[(0.0, 1.0), (0.09, 0.0), (1.0, 0.0)] }
 }
 
 pub fn fade_frames(frames: &[(f64, f64)]) -> String {
@@ -134,9 +151,9 @@ mod tests {
         let ft = (b.height - r.height * 0.94 * scale) / 2.0 - r.height * 0.06 * scale;
         let (dx, dy) = (fl - (r.left - b.left), ft - (r.top - b.top));
         if back {
-            [scale, fl, ft, dx, dy, w, h, w * 5.0, 420.0, -112.0, 0.0, 0.38, 0.04, 0.34, 1.0, 0.52, 0.0, 0.52, 1.0, 0.0, 0.0, 0.64, 1.0, 1.0, 1.0 / scale, dx, dy, 0.0, 0.0]
+            [scale, fl, ft, dx, dy, w, h, w * 5.0, 420.0, -112.0, 0.0, 0.54, 0.0, 0.58, 0.90, 0.83, 0.0, 0.76, 0.84, 0.0, 0.0, 0.60, 1.0, 1.0, 1.0 / scale, dx, dy, 0.0, 0.0]
         } else {
-            [scale, fl, ft, dx, dy, w, h, w * 5.0, 500.0, 0.0, -112.0, 0.42, 0.06, 0.32, 1.0, 0.24, 0.0, 0.24, 1.0, 1.0, 0.0, 0.41, 0.0, 1.0 / scale, 1.0, 0.0, 0.0, dx, dy]
+            [scale, fl, ft, dx, dy, w, h, w * 5.0, 500.0, 0.0, -112.0, 0.42, 0.10, 0.46, 1.0, 0.24, 0.16, 0.17, 1.0, 1.0, 0.0, 0.40, 0.0, 1.0 / scale, 1.0, 0.0, 0.0, dx, dy]
         }
     }
 
@@ -157,14 +174,23 @@ mod tests {
     #[test]
     fn timelines_open_and_close_at_the_same_endpoints() {
         let m = folder_motion(Box4 { left: 0.0, top: 64.0, width: 1280.0, height: 736.0 }, Box4 { left: 20.0, top: 100.0, width: 138.0, height: 195.0 }, false).unwrap();
-        assert_eq!(m.easing(), "cubic-bezier(0.42, 0.06, 0.32, 1)");
-        assert_eq!(m.hinge_easing(), "cubic-bezier(0.24, 0, 0.24, 1)");
-        assert_eq!(m.label_frames(), "[{\"opacity\":1},{\"opacity\":0,\"offset\":0.41},{\"opacity\":0}]");
+        assert_eq!(m.easing(), "cubic-bezier(0.42, 0.1, 0.46, 1)");
+        assert_eq!(m.hinge_easing(), "cubic-bezier(0.24, 0.16, 0.17, 1)");
+        assert_eq!(m.label_frames(), "[{\"opacity\":1},{\"opacity\":0,\"offset\":0.4},{\"opacity\":0}]");
         assert_eq!(m.hinge_frames("rotateY(0deg)"), "[{\"transform\":\"rotateY(0deg)\"},{\"transform\":\"rotateY(-112deg)\"}]");
         assert!(m.zoom_frames().starts_with("[{\"transform\":\"translate(0px, 0px) scale(0.1074"));
         let c = folder_motion(Box4 { left: 0.0, top: 64.0, width: 1280.0, height: 736.0 }, Box4 { left: 20.0, top: 100.0, width: 138.0, height: 195.0 }, true).unwrap();
-        assert_eq!(c.hinge_easing(), "cubic-bezier(0.52, 0, 0.52, 1)");
+        assert_eq!(c.hinge_easing(), "cubic-bezier(0.83, 0, 0.76, 0.84)");
         assert_eq!(c.duration(), 420.0);
+        for i in [11, 15] {
+            for j in 0..4 {
+                assert!((m.values[i + j] + c.values[i + (j + 2) % 4] - 1.0).abs() < 1e-12);
+            }
+        }
+        for (opening, closing) in interior(false).iter().zip(interior(true).iter().rev()) {
+            assert_eq!(opening.1, closing.1);
+            assert!((opening.0 + closing.0 - 1.0).abs() < 1e-12);
+        }
         assert!(c.zoom_frames().ends_with("scale(0.10748299319727891)\"}]") || c.zoom_frames().contains("translate(0px, 0px) scale("));
     }
 
@@ -184,7 +210,7 @@ mod tests {
                 assert_eq!(frames.last().unwrap().0, 1.0);
             }
         }
-        assert!(paper(false)[1].0 < interior(false)[2].0);
+        assert!(paper(false)[1].0 < interior(false)[1].0);
         assert!(paper(true)[1].0 > interior(true)[2].0);
     }
 }
