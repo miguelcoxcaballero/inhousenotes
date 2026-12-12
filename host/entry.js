@@ -491,7 +491,7 @@ async function boot() {
   for (const install of EXECUTORS) Object.assign(host.ops, install(host));
   // App mode is decided by host/platform.js (ARCHITECTURE §3.7), which sets `config.flags` bits during install.
   config.flags |= (config.e2e ? MODE.E2E : 0)
-    | (config.params.has('offline-worker') ? MODE.HEADLESS : 0)
+    | (config.params.has('offline-worker') || location.pathname === '/sync.html' ? MODE.HEADLESS : 0)
     | (navigator.onLine === false ? 0 : MODE.ONLINE)
     | (matchMedia('(prefers-color-scheme: dark)').matches ? MODE.DARK : 0)
     | (matchMedia('(prefers-reduced-motion: reduce)').matches ? MODE.REDUCED_MOTION : 0)
@@ -511,9 +511,11 @@ async function boot() {
     host.ex.ihn_init(w.base, w.length);
   });
   performance.mark('ihn-ready');
-  initLiquidPills();
-  initZoomAndA4Lock();
-  serviceWorker(host);
+  if (!(config.flags & MODE.HEADLESS)) {
+    initLiquidPills();
+    initZoomAndA4Lock();
+    serviceWorker(host);
+  }
   // The rest of the app, now that the first screen is up (the profiling build is not split).
   if (profiling) window.__IHN_SPLIT_MARKS__ = () => [...(host.marks || [])];
   else host.split.prefetch();

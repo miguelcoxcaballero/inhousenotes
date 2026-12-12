@@ -53,7 +53,7 @@ public final class InhouseSyncWorker extends Worker {
                     done.countDown();
                 });
                 if (!attached) { done.countDown(); return; }
-                webView.loadUrl("https://inhousenotes.com/?inhouse_app=1&offline-worker=1");
+                webView.loadUrl("https://inhousenotes.com/sync.html?inhouse_app=1&offline-worker=1");
             } catch (Exception error) { done.countDown(); }
         });
         try { done.await(8, TimeUnit.MINUTES); }

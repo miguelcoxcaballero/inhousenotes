@@ -1,7 +1,7 @@
 'use strict';
 // Inhouse Notes 6 service worker (ARCHITECTURE §12): shell cache only. It stays a classic script at the URL every
 // 5.x page registered, and keeps the VERSION line that boot.js reads to detect a published release.
-const VERSION='6.2.48';
+const VERSION='6.2.49';
 const CACHE=`inhouse-shell-${VERSION}`;
 // One entry per window that announced itself as v6; survives worker restarts.
 const CLIENTS='ihn6-clients';
@@ -29,6 +29,13 @@ self.addEventListener('fetch',event=>{
     const path=url.pathname==='/'?'/index.html':url.pathname;
     if(url.searchParams.has('_')||url.searchParams.has('_v'))return;
     const requestedVersion=url.searchParams.get('v');
+    // Installed Android workers still navigate to the original root URL.
+    // Use a separate cache key so a worker can never replace the foreground shell.
+    if(path==='/index.html'&&event.request.mode==='navigate'&&url.searchParams.has('offline-worker')&&url.searchParams.get('inhouse_app')==='1'){
+        url.pathname='/sync.html';
+        event.respondWith(freshPage(new Request(url),url.pathname,event));
+        return;
+    }
     if(!self.INHOUSE_OFFLINE_ASSETS.includes(path))return;
     if(requestedVersion&&/^\d+\.\d+\.\d+$/.test(requestedVersion)&&requestedVersion!==VERSION)return;
     event.respondWith(path.endsWith('.html')?freshPage(event.request,path,event):(async()=>{

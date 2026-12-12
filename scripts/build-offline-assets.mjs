@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { hostAssets } from './host-assets.mjs';
 const out=process.argv.includes('--out')?process.argv[process.argv.indexOf('--out')+1]:'build';
 const roots=['vendor/pdfjs','vendor/pdf-lib','vendor/fonts'];
-const files=[...hostAssets,'index.html','boot.js','wasm/ihn.wasm','wasm/ihn-2.wasm','offline-v5.css','shared/inhouse-services-updater/updater.css',
+const files=[...hostAssets,'index.html','sync.html','boot.js','wasm/ihn.wasm','wasm/ihn-2.wasm','offline-v5.css','shared/inhouse-services-updater/updater.css',
     'shared/inhouse-services-updater/updater.js','icons/welcome-pages.svg',
     'vendor/inhouse-services-updater/auth/google-oauth.js',
     'icons/agenda.svg','icons/diary.svg','icons/bullet-page.svg'];

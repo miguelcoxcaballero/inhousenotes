@@ -187,6 +187,7 @@
         const send = (type, result) => root.InhouseBackgroundChannel.postMessage(JSON.stringify({type,result}));
         root.InhouseBackground = Object.freeze({schedule:()=>send('schedule'),cancel:()=>send('cancel'),complete:value=>send('complete',JSON.parse(value))});
     }
+    if (root.location.pathname === '/sync.html' || new URLSearchParams(root.location.search).has('offline-worker')) return;
     applySavedTheme();
     selectBootDestination();
     watchPublishedVersion();

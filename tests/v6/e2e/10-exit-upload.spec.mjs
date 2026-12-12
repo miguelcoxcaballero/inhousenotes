@@ -73,11 +73,15 @@ test('close right after writing; the headless page exports; a fresh device opens
   // The Android WorkManager page: same origin and storage, no UI; it finishes the export and reports.
   const worker = await context.newPage();
   await installAndroid(worker);
-  await worker.goto('/?inhouse_app=1&offline-worker=1&e2e=1');
+  const requests = [];
+  worker.on('request', request => requests.push(new URL(request.url()).pathname));
+  await worker.goto('/sync.html?inhouse_app=1&offline-worker=1&e2e=1');
   await expect.poll(() => worker.evaluate(() => window.__bg.filter(m => m.type === 'complete').map(m => m.result)), { timeout: 90_000 }).toEqual([{ busy: false, pending: 0, errors: [] }]);
   expect(await worker.evaluate(() => window.__bg.map(m => m.type))).toEqual(['complete']);
   expect(mock.drive.file(id).revisions.length).toBeGreaterThan(head);
-  expect(await worker.evaluate(() => !!document.querySelector('#editor-view:not(.hidden)'))).toBe(false);
+  await expect(worker.locator('#editor-view, #drive-home, #welcome-view')).toHaveCount(0);
+  expect(requests.filter(path => /\.(?:css|ttf)$|\/updater\.js$|welcome-pages/.test(path))).toEqual([]);
+  expect(requests).toContain('/vendor/inhouse-services-updater/auth/google-oauth.js');
 
   // A fresh device opens the exported document with both strokes.
   const other = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
@@ -126,4 +130,29 @@ test('Android only schedules on background with pending work, including offline 
   await visibility(false);
   await visibility(true);
   await expect.poll(scheduled).toBe(2);
+});
+
+
+test.describe('installed Android sync entry', () => {
+  test.use({ serviceWorkers: 'allow' });
+  test('the original worker URL gets the lean shell and leaves Home intact offline', async ({ context, page, mock, problems }) => {
+    await seedSession(context, mock);
+    await installAndroid(page);
+    await page.goto('/?inhouse_app=1&e2e=1');
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const worker = await context.newPage();
+    await installAndroid(worker);
+    const response = await worker.goto('/?inhouse_app=1&offline-worker=1&e2e=1');
+    expect(response.fromServiceWorker()).toBe(true);
+    await expect.poll(() => worker.evaluate(() => window.__bg.filter(m => m.type === 'complete').map(m => m.result)), {timeout:30000})
+      .toEqual([{busy:false, pending:0, errors:[]}]);
+    await expect(worker.locator('#drive-home, #editor-view, #welcome-view')).toHaveCount(0);
+    await worker.close();
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator('#drive-home')).toBeVisible();
+    await expect(page.locator('#editor-view')).toHaveCount(1);
+    expect(problems).toEqual([]);
+  });
 });

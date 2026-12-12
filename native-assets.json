@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "assets": {
     "/boot.js": {
-      "sha256": "c57ff3804156dcae4d403db2956b08ea1ee40a8757e8a5a2d8ea5c1bcaff47e9",
-      "size": 10104,
+      "sha256": "6b9d8472e606a7ce526fcc4fde3f9f19f7a7c951f4f30b5b6a0e555a772a0b8d",
+      "size": 10228,
       "mime": "application/javascript"
     },
     "/host/export-worker.js": {
@@ -12,8 +12,8 @@
       "mime": "application/javascript"
     },
     "/host/main.js": {
-      "sha256": "4c15e6f8f22d3c672eefcc8bbf6b0e487b2f5c1015edf807211fe2aeb509f259",
-      "size": 59456,
+      "sha256": "0fbcc5a191eb8f2ccd890073e6cc76ba58d0e19c76c3717302b3ba097314b7dc",
+      "size": 59512,
       "mime": "application/javascript"
     },
     "/host/test-api.js": {

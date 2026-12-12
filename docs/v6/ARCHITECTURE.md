@@ -947,7 +947,11 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   outbox run is dropped (a service worker cannot start the export worker, and the relay keepalive flush on
   `pagehide` already makes edits durable); pending exports complete in the Android headless page or the next session
   (BEHAVIOUR-CHANGES N-5).
-- **Headless mode** (`?inhouse_app=1&offline-worker=1`, Android WorkManager only): same page, no visible UI; for each
+- **Headless mode** (`/sync.html?inhouse_app=1&offline-worker=1`, Android WorkManager only) loads a minimal
+  page generated from the same version, native map, CSP, shared OAuth, boot and host scripts. Older Android
+  builds still request the root worker URL. The service worker maps those navigations to a separate HTML
+  cache entry so a hidden run cannot overwrite the offline Home. Without a controller, the root URL still
+  supports the original headless mode. For each
   document with `relay_pending`, `export_pending` or not created, take `ihn6-net`, flush the relay, create/export
   (forced export, SYNC §14.1); report `{busy, pending, errors}` to `InhouseBackground.complete`.
 - **Lifecycle** (`export/lifecycle.rs`): Home button waits only for local durability (`'Saving on this device…'`

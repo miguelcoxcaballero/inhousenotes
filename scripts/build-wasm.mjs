@@ -176,7 +176,7 @@ node('build-native-assets.mjs', '--out', 'build');
 
 console.log(`ihn.wasm: ${wasm.length} bytes (${gzip} gzip -9) + ihn-2.wasm: ${prod.second.length} bytes (${gzip2} gzip -9), first-party JS: ${jsBytes} bytes in ${scripts.length} files`);
 console.log(`ihn-test.wasm (e2e only, not budgeted): ${test.first.length} bytes (${gzipSync(test.first, { level: 9 }).length} gzip -9)${PROFILE ? ' — instrumented for the split profile' : ''}`);
-for (const file of [entry, 'wasm/ihn.wasm', 'wasm/ihn-2.wasm', 'wasm/ihn-test.wasm', ...(test.second ? ['wasm/ihn-test-2.wasm'] : []), 'offline-assets.js', 'native-assets.json', 'index.html']) {
+for (const file of [entry, 'wasm/ihn.wasm', 'wasm/ihn-2.wasm', 'wasm/ihn-test.wasm', ...(test.second ? ['wasm/ihn-test-2.wasm'] : []), 'offline-assets.js', 'native-assets.json', 'index.html', 'sync.html']) {
   if (!existsSync(join(out, file))) throw new Error(`build/${file} was not written`);
   console.log(`${sha256(await readFile(join(out, file)))}  build/${file}`);
 }

@@ -41,3 +41,16 @@ html=html.replace(map,(_,open,close)=>`${open}${JSON.stringify(hashes)}${close}`
 if(html.includes('__NATIVE__'))throw new Error('index.html: unresolved native=__NATIVE__ placeholder');
 await writeFile(join(out,'index.html'),html);
 console.log(`Android bundle: ${Object.keys(assets).length} verified resources`);
+
+// A hidden Android sync job needs the same code, auth and CSP as this exact
+// release, but has no reason to parse the editor markup, icons, fonts or CSS.
+const bootTags = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g)
+  .filter(tag => /id="inhouse-(?:app-version|native-assets)"|src="(?:boot\.js|host\/main\.js|vendor\/inhouse-services-updater\/auth\/google-oauth\.js)\?/.test(tag));
+const meta = html.match(/<meta\b[^>]*>/g);
+if (bootTags.length !== 5 || !meta.some(tag => tag.includes('Content-Security-Policy'))) {
+  throw new Error('Cannot build the background sync page from this shell');
+}
+await writeFile(join(out, 'sync.html'), [
+  '<!doctype html>', '<html lang="en"><head>', ...meta, '<title>Inhouse Notes</title>',
+  ...bootTags, '</head><body></body></html>', ''
+].join('\n'));

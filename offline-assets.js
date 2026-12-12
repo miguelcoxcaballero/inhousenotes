@@ -12,6 +12,7 @@ self.INHOUSE_OFFLINE_ASSETS=[
   "/offline-v5.css",
   "/shared/inhouse-services-updater/updater.css",
   "/shared/inhouse-services-updater/updater.js",
+  "/sync.html",
   "/vendor/fonts/ui-0.ttf",
   "/vendor/fonts/ui-1.ttf",
   "/vendor/fonts/ui-2.ttf",
