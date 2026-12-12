@@ -743,3 +743,37 @@ fn page_items_follow_the_document_draw_order() {
     assert_eq!((items.images[0].img, items.strokes[0].bounds, items.covers[0].xy[0]), (Some(Img(3)), [10.0, 1.0, 15.0, 9.0], 30.0));
     assert!(items.strokes[0].key.is_some() && items.strokes[0].key != items.covers[0].key);
 }
+
+#[test]
+fn preview_accepts_only_an_unbroken_sequence_of_tail_insertions() {
+    use crate::doc::{Author, Doc, Tx};
+    use crate::id::{ActorId, IdGen};
+    use crate::op::{Background, Body};
+    let mut doc = Doc::default();
+    let mut author = Author::new(IdGen::new(ActorId(0x700), 0), 0);
+    let mut tx = Tx::new(&doc, &mut author, 1000);
+    let page = tx.page_new(None, Template::Default, (794, 1123), Background::Template);
+    doc.apply(&tx.commit());
+    let mut c = Cmds::new();
+    let mut paths = PathCache::default();
+    let mut sp = ScrollPreview::begin(&mut c, 794.0, 1123.0);
+    assert!(sp.document_strokes(&mut c, &mut paths, &doc, page, 1));
+    let add = |doc: &mut Doc, author: &mut Author, tool, time| {
+        let mut tx = Tx::new(doc, author, time);
+        let id = tx.add_stroke(page, Body::Stroke { tool, color: Color::Hex(0x111111), width: 2.0, xy: vec![5.0, 1.0, 12.0, 9.0], p: None });
+        doc.apply(&tx.commit());
+        id
+    };
+    let a = add(&mut doc, &mut author, Tool::Pen, 1001);
+    assert!(sp.accept_append(&doc, page, a));
+    let b = add(&mut doc, &mut author, Tool::Highlighter, 1002);
+    assert!(!sp.accept_append(&doc, page, a));
+    assert!(sp.accept_append(&doc, page, b));
+    assert!(!sp.document_strokes(&mut c, &mut paths, &doc, page, 1));
+    assert!(sp.document_strokes(&mut c, &mut paths, &doc, page, 1));
+    let cover = add(&mut doc, &mut author, Tool::LegacyCover, 1003);
+    assert!(!sp.accept_append(&doc, page, cover));
+    // The stroke count alone would appear valid after a cover insert.
+    let next = add(&mut doc, &mut author, Tool::Pen, 1004);
+    assert!(!sp.accept_append(&doc, page, next));
+}

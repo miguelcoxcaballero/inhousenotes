@@ -30,9 +30,10 @@ use ihn_core::v5::pages::{dimension, A4};
 use ihn_core::v5::sha256::sha256;
 use ihn_core::v5::timeline::V5Version;
 
-/// Keep full-document history out of the pauses between letters. Local
-/// journal writes and live peer updates are independent of this timer.
-pub const QUIET_MS: f64 = 850.0;
+/// Keep full-document history out of ordinary pauses between words.
+/// Allow the 1.2 s local checkpoint to run first and leave room before
+/// the 2.5 s PDF export. Local strokes and peer updates do not wait here.
+pub const QUIET_MS: f64 = 1550.0;
 const ASYNC_HASH_BYTES: usize = 64 * 1024;
 
 struct Pending {
@@ -185,6 +186,9 @@ fn commit(app: &mut App, host: &mut dyn Host, mut planned: history::Planned, obj
 fn own_seq(app: &App) -> u32 { session::get(app).and_then(|s| Some(s.doc.vv.get(s.author.as_ref()?.actor))).unwrap_or(0) }
 
 fn cover(app: &mut App) {
+    // A forced capture can overtake its quiet timer. A later stroke
+    // must use its own coalescing deadline, not the superseded job.
+    app.sched.cancel(W_CAPTURE);
     let seq = own_seq(app);
     let vs = st(app);
     vs.covered = vs.covered.max(seq);
@@ -432,6 +436,13 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                     st(app).dirty = true;
                     preload(app, host);
                     schedule(app, host);
+                }
+            }
+            // DocVersions handles this before Collab starts the forced
+            // PDF. Include even the stroke still awaiting its journal ack.
+            crate::doc::save_state::SIG_SAVE_NOW if !app.sched.is_busy() => {
+                if st(app).dirty || own_seq(app) > st(app).covered {
+                    auto(app, host, false);
                 }
             }
             session::sig::CHANGED => timeline::versions_changed(app, host),

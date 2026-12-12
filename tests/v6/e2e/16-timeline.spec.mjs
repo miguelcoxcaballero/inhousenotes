@@ -214,7 +214,7 @@ test('history waits through short handwriting pauses while each stroke commits l
   const initial = await cmd(page, 'doc.session.state');
   for (let i = 1; i <= 3; i++) {
     await draw(page, 25 * i);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(i === 2 ? 1000 : 300);
     expect(await cmd(page, 'doc.session.state')).toMatchObject({
       live: initial.live + i, uncommitted: 0, persistent: true, failed: false,
     });

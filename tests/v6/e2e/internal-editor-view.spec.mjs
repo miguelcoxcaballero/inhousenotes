@@ -335,3 +335,44 @@ test('scroll previews retain ink from both ends of a dense draw list', async ({ 
   expect(hits).toBeGreaterThanOrEqual(2);
   expect(problems).toEqual([]);
 });
+
+test('handwriting extends one scroll thumbnail, undo rebuilds the exact ink', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock, { fixture: 'dense-fixture' });
+  await page.addInitScript(() => {
+    window.previews = [];
+    const encode = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
+      const url = encode.apply(this, arguments);
+      if (type === 'image/jpeg' && quality === 0.65 && this.width === 199 && this.height === 281) {
+        window.previews.push({ canvas: this, url });
+      }
+      return url;
+    };
+  });
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await expect.poll(async () => (await state(page)).rows.slice(0, 2).filter(r => r.preview).length).toBe(2);
+  await page.click('#mode-toggle-btn');
+  const box = await page.locator('canvas.page-canvas[data-page="0"]').boundingBox();
+  const cdp = await context.newCDPSession(page);
+  const mark = async (y) => {
+    const n = await page.evaluate(() => window.previews.length);
+    for (const [type, dx, buttons] of [['mousePressed',0,1],['mouseMoved',60,1],['mouseMoved',120,1],['mouseReleased',120,0]]) {
+      await cdp.send('Input.dispatchMouseEvent', {type, x:box.x+420+dx, y:box.y+y, button:'left', buttons, clickCount:1, pointerType:'pen', force:0.8});
+    }
+    await expect.poll(() => page.evaluate(() => window.previews.length)).toBe(n + 1);
+    return n;
+  };
+  const first = await mark(300);
+  const second = await mark(380);
+  await cdp.detach();
+  await page.click('#btn-undo');
+  await expect.poll(() => page.evaluate(() => window.previews.length)).toBe(second + 2);
+  expect(await page.evaluate(([i, j]) => {
+    const { canvas, url } = window.previews[i], added = window.previews[j], undo = window.previews[j + 1];
+    return { reused: added.canvas === canvas, changed: added.url !== url, restored: undo.url === url,
+      rebuilt: undo.canvas !== canvas, released: !canvas.width && !canvas.height };
+  }, [first, second])).toEqual({ reused: true, changed: true, restored: true, rebuilt: true, released: true });
+  expect(problems).toEqual([]);
+});

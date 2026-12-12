@@ -362,6 +362,16 @@ impl Session {
         new
     }
 
+    pub(crate) fn batches_pending(&self) -> bool { self.partial.is_some() || !self.queue.is_empty() }
+
+    /// Avoid even one decode/apply slice on a pen frame for a paste,
+    /// scan or catch-up burst. Ordinary individual edits still flow.
+    fn bulk(&self) -> bool {
+        const LARGE: usize = 32 * 1024;
+        self.queue.len() >= 32 || self.partial.as_ref().is_some_and(|p| p.bytes.len() >= LARGE)
+            || self.queue.iter().any(|b| b.len() >= LARGE)
+    }
+
     /// Decodes and applies queued remote batches until `budget_ms` of `now()` time is used. Returns true when the
     /// queue is empty.
     fn drain(&mut self, host: &mut dyn Host, budget_ms: f64) -> bool {
@@ -494,11 +504,15 @@ pub struct Rep<'a> {
 
 impl Rep<'_> {
     /// The tail of `receive` once `n` batches were offered and `duplicate` of them were not queued.
-    fn drained(&mut self, n: u32, duplicate: u32) -> ReceiveResult {
+    fn drained(&mut self, n: u32, duplicate: u32, network: bool) -> ReceiveResult {
         let s = &mut *self.s;
         let mut r = ReceiveResult { duplicate, ..ReceiveResult::default() };
         let mark = (s.changes.pages.len(), n - duplicate);
-        s.drain(self.host, if self.contact { CONTACT_BUDGET_MS } else { f64::INFINITY });
+        let bulk = network && s.bulk();
+        if !(self.contact && bulk) {
+            let budget = if self.contact { CONTACT_BUDGET_MS } else if bulk { IDLE_BUDGET_MS } else { f64::INFINITY };
+            s.drain(self.host, budget);
+        }
         r.queued = s.queue.len() as u32 + s.partial.is_some() as u32;
         r.applied = mark.1.saturating_sub(r.queued);
         s.refresh_wire();
@@ -534,7 +548,7 @@ impl Replica for Rep<'_> {
         Ok(out)
     }
 
-    fn receive(&mut self, b: &[EncodedBatch], _from: PeerRef) -> ReceiveResult {
+    fn receive(&mut self, b: &[EncodedBatch], from: PeerRef) -> ReceiveResult {
         let mut duplicate = 0;
         for eb in b {
             match self.s.wanted(eb) {
@@ -542,11 +556,11 @@ impl Replica for Rep<'_> {
                 None => duplicate += 1,
             }
         }
-        self.drained(b.len() as u32, duplicate)
+        self.drained(b.len() as u32, duplicate, matches!(from, PeerRef::Tab | PeerRef::Peer(_) | PeerRef::Relay(_)))
     }
 
     fn snapshot(&self) -> Option<EncodedSnapshot> {
-        (self.s.unstored.is_empty() && self.s.partial.is_none() && self.s.incoming.is_empty()).then(|| snapshot::encode(&self.s.doc))
+        (self.s.unstored.is_empty() && !self.s.batches_pending() && self.s.incoming.is_empty()).then(|| snapshot::encode(&self.s.doc))
     }
 
     fn load_snapshot(&mut self, snap: &EncodedSnapshot, from: PeerRef) -> ReceiveResult {
@@ -588,11 +602,15 @@ pub fn with_replica<R>(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut d
     let contact = app.sched.is_busy() || app.st.editor_viewport.pen_writing;
     s.refresh_wire();
     let empty = s.incoming.is_empty();
+    let pending = s.batches_pending();
     let r = f(&mut Rep { s: &mut s, host, contact });
     let queued = empty && !s.incoming.is_empty();
+    let changed = pending != s.batches_pending();
     app.st.doc_session.s = Some(s);
     if queued {
         app.sched.defer(W_MERGE, MERGE_QUIET_MS, true);
+    }
+    if queued || changed {
         shell::signal(app, host, sig::STATE, "");
     }
     after(app, host);
@@ -632,7 +650,7 @@ pub fn receive_owned(app: &mut App, host: &mut dyn Host, batches: Vec<EncodedBat
     if s.persistent {
         s.pending.buf.reserve(journalled);
     }
-    let r = Rep { s: &mut s, host, contact }.drained(n, duplicate);
+    let r = Rep { s: &mut s, host, contact }.drained(n, duplicate, false);
     app.st.doc_session.s = Some(s);
     after(app, host);
     Some(r)
@@ -680,7 +698,7 @@ pub fn sync_status(app: &App) -> SyncStatus {
     if s.sync.is_some() {
         st.unsealed_local += s.unstored.len() as u32;
     }
-    st.export_pending |= s.record.flags.export_pending || !s.incoming.is_empty();
+    st.export_pending |= s.record.flags.export_pending || !s.incoming.is_empty() || s.batches_pending();
     if s.sync.is_none() { st.export_pending |= s.record.upload_pending(); }
     st
 }
@@ -696,13 +714,14 @@ fn after(app: &mut App, host: &mut dyn Host) {
     }
     // One signal per batch of changes: the next one follows `take_changes`.
     let changed = s.changes != Changes::default() && !std::mem::replace(&mut s.announced, true);
-    let queued = !s.queue.is_empty() || s.partial.is_some();
+    let queued = s.batches_pending();
+    let bulk = queued && s.bulk();
     if !tx.is_empty() {
         let req = app.req(Mod::DocSession);
         store::tx(app, host, req, tx);
     }
     if queued {
-        if app.sched.is_busy() {
+        if app.sched.is_busy() && !bulk {
             app.sched.frame(host.out(), Mod::DocSession);
         } else {
             app.sched.defer(W_DRAIN, 0.0, true);
@@ -875,6 +894,13 @@ fn merge_pending(app: &mut App, host: &mut dyn Host, all: bool) {
 /// Folds dirty pages into chunks and trims the journal. Only the `ihn6-net` holder compacts; `force` is for the
 /// tab that just downloaded the document (nothing is stored yet, so there is nothing to race with).
 pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
+    // Home, visibility loss and pagehide cannot rely on another idle
+    // callback. Finish and journal a partially received document first.
+    if let Some(s) = get_mut(app).filter(|s| s.batches_pending()) {
+        s.drain(host, f64::INFINITY);
+        app.sched.cancel(W_DRAIN);
+        after(app, host);
+    }
     checkpoint(app, host, force, false);
 }
 
@@ -882,7 +908,7 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
     merge_pending(app, host, true);
     let (wall, degraded, busy) = (host.time() as u64, store::degraded(app), app.st.doc_session.compact_req != 0);
     let Some(s) = get_mut(app) else { return };
-    if !s.persistent || degraded || busy || s.partial.is_some() || !s.queue.is_empty() || !(s.net_holder || force) {
+    if !s.persistent || degraded || busy || s.batches_pending() || !(s.net_holder || force) {
         return;
     }
     // Keep the append journal and dirty markers intact
@@ -1180,10 +1206,15 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Work { id: W_MERGE, stale: false } => merge_pending(app, host, false),
         Event::Work { id: W_DRAIN, stale: false } | Event::Frame(_) => {
             let budget = if app.sched.is_busy() { CONTACT_BUDGET_MS } else { IDLE_BUDGET_MS };
-            if let Some(s) = get_mut(app) {
-                s.drain(host, budget);
-            }
+            // A frame armed for a small message may already be queued
+            // when a large burst arrives. Do not start it during contact.
+            let contact = matches!(event, Event::Frame(_)) && app.sched.is_busy();
+            let done = get_mut(app).is_some_and(|s| !(contact && s.bulk()) && s.drain(host, budget));
             after(app, host);
+            if done {
+                crate::collab::kick(app, host);
+                shell::signal(app, host, sig::STATE, "");
+            }
         }
         Event::Io(io) => route_io(app, host, &io),
         Event::Msg(m) if m.chan == shell::sig::SIGNED_OUT => close(app, host),
@@ -1239,6 +1270,7 @@ fn route_io(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
 pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> Option<String> {
     match name {
         "state" => Some(state_json(app)),
+        "dense-batch" => Some(json_str(&ihn_core::codec::b64_encode(&snapshot::encode_batch(&fixture_batch(800)).0, false))),
         "fixture" | "dense-fixture" => {
             let doc = fixture_with_lines(if name == "dense-fixture" { 800 } else { 0 });
             Some(json_str(&ihn_core::codec::b64_encode(&snapshot::encode(&doc).0, false)))
@@ -1265,8 +1297,14 @@ pub const FIXTURE_ASSET: Hash = [0x6a; 32];
 pub fn fixture() -> Doc { fixture_with_lines(0) }
 
 fn fixture_with_lines(lines: usize) -> Doc {
-    use ihn_core::op::{ImageRect, Template};
     let mut doc = Doc::default();
+    doc.apply(&fixture_batch(lines));
+    doc
+}
+
+fn fixture_batch(lines: usize) -> Batch {
+    use ihn_core::op::{ImageRect, Template};
+    let doc = Doc::default();
     let mut author = Author::new(IdGen::new(ActorId::tab(0x0f1e_2d3c_4b5a_6900, 0), 0), 0);
     let mut tx = Tx::new(&doc, &mut author, 1_793_354_400_000);
     let first = tx.page_new(None, Template::Default, (794, 1123), Background::Template);
@@ -1282,9 +1320,7 @@ fn fixture_with_lines(lines: usize) -> Doc {
     tx.add_stroke(second, Body::Stroke { tool: ihn_core::op::Tool::Highlighter, color: ihn_core::op::Color::Hex(0xffe600), width: 16.0, xy: vec![80.0, 300.0, 400.0, 300.0], p: None });
     tx.add_image(first, FIXTURE_ASSET, ImageRect { cx: 400.0, cy: 600.0, w: 200.0, h: 120.0, rotation: 0.0 });
     tx.set_name("Fixture");
-    let b = tx.commit();
-    doc.apply(&b);
-    doc
+    tx.commit()
 }
 
 fn state_json(app: &App) -> String {
@@ -1700,6 +1736,68 @@ mod tests {
         stroke(&mut app, &mut host, 2.0);
         assert_eq!((drain_local(&mut app).len(), db.transactions), (1, transactions));
         assert_eq!(get(&app).unwrap().journal.e.len(), 3);
+    }
+
+    #[test]
+    fn large_remote_ink_waits_for_lift_and_is_applied_once() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        let batch = snapshot::encode_batch(&fixture_batch(800));
+        assert!(batch.0.len() > 32768);
+        app.sched.set_busy(Mod::EditorInput, true);
+        let receive = |a: &mut App, h: &mut FakeHost| with_replica(a, h, |r| r.receive(std::slice::from_ref(&batch), PeerRef::Tab)).unwrap();
+        assert_eq!(receive(&mut app, &mut host).queued, 1);
+        assert_eq!(receive(&mut app, &mut host).duplicate, 1);
+        for i in 1..=16 { app.frame(&mut host, i as f64 * 8.33); }
+        assert!(get(&app).unwrap().doc.items.is_empty());
+        assert!(sync_status(&app).export_pending);
+        assert!(with_replica(&mut app, &mut host, |r| r.snapshot()).unwrap().is_none());
+        app.sched.set_busy(Mod::EditorInput, false);
+        work(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        assert_eq!(get(&app).unwrap().doc.items.len(), 1603);
+        assert_eq!(get(&app).unwrap().journal.e.len(), 1);
+    }
+
+    #[test]
+    fn a_small_message_cannot_force_a_large_one_into_a_pen_frame() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        let edits = remote(3);
+        app.sched.set_busy(Mod::EditorInput, true);
+        let first = with_replica(&mut app, &mut host, |r| r.receive(&edits[..1], PeerRef::Peer(9))).unwrap();
+        assert_eq!(first.applied, 1, "ordinary delivery is still immediate");
+        let group = [edits[1].clone(), snapshot::encode_batch(&fixture_batch(800))];
+        let pending = with_replica(&mut app, &mut host, |r| r.receive(&group, PeerRef::Peer(9))).unwrap();
+        assert_eq!(pending.queued, 2);
+        // Another direct edit and a pre-existing animation callback cannot
+        // pull the delayed import into the current frame.
+        with_replica(&mut app, &mut host, |r| r.receive(&edits[2..], PeerRef::Peer(9)));
+        event(&mut app, &mut host, &Event::Frame(16.0));
+        assert!(get(&app).unwrap().doc.items.is_empty());
+        app.sched.set_busy(Mod::EditorInput, false);
+        work(&mut app, &mut host);
+        assert_eq!(get(&app).unwrap().doc.items.len(), 1683);
+    }
+
+    #[test]
+    fn exit_during_contact_journals_queued_device_edits() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        app.sched.set_busy(Mod::EditorInput, true);
+        let batches = remote(35);
+        let r = with_replica(&mut app, &mut host, |r| r.receive(&batches, PeerRef::Relay(7))).unwrap();
+        assert_eq!(r.queued, 35);
+        stroke(&mut app, &mut host, 33.0);
+        compact(&mut app, &mut host, false);
+        db.pump(&mut app, &mut host);
+        let expected = snap(&app);
+        assert_eq!(get(&app).unwrap().doc.items.len(), 1361);
+        close(&mut app, &mut host);
+        app.sched.set_busy(Mod::EditorInput, false);
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(snap(&app), expected);
     }
 
     #[test]

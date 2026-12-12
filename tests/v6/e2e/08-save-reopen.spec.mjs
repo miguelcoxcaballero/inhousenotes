@@ -272,6 +272,9 @@ test('green waits for both the sealed strokes and the PDF containing the last ed
   const save = page.locator('.save-debug-action');
   await expect(save).toHaveText('Save now');
   await save.click();
+  // Save now can beat the history quiet timer. The manual PDF must
+  // include that entry before another stroke lands during its upload.
+  expect((await cmd(page, 'doc.versions.state')).captures).toBe(1);
   await page.locator('.save-debug-close').click();
   await expect.poll(() => hold.hits, { timeout: 30000 }).toBe(1);
   await expect.poll(async () => (await collab(page)).unsealed, { timeout: 30000 }).toBe(0);

@@ -19,6 +19,9 @@ export const OP = {
 
 export default function install(host) {
   const surfs = new Map(), ctxs = new Map(), paths = new Map(), images = new Map(), urls = new Map();
+  // A restored 2D context is blank. Never publish an incremental
+  // thumbnail after a loss, even if the context has since recovered.
+  const encoded = new WeakMap();
   const decoder = new TextDecoder(), encoder = new TextEncoder();
   // Commands for a surface that is gone (its page left the document) are swallowed.
   const VOID = new Proxy(function () {}, { get: () => VOID, set: () => true, apply: () => VOID });
@@ -153,7 +156,11 @@ export default function install(host) {
         case OP.TO_DATA_URL: {
           const canvas = surfs.get(u32()), req = u32(), type = str(), quality = f();
           let url = null;
-          try { url = canvas && canvas.toDataURL ? canvas.toDataURL(type, quality) : null; } catch (_) { /* tainted or lost */ }
+          if (canvas?.toDataURL && !encoded.has(canvas)) {
+            encoded.set(canvas, true);
+            canvas.addEventListener('contextlost', () => encoded.set(canvas, false), { once: true });
+          }
+          try { if (encoded.get(canvas)) url = canvas.toDataURL(type, quality); } catch (_) { /* tainted or lost */ }
           host.io(req, url ? 0 : 1, 0, url ? encoder.encode(url) : null);
           break;
         }

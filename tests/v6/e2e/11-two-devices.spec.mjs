@@ -513,11 +513,12 @@ test('finishing a local stroke keeps ink that arrived during contact visible on 
   }
 });
 
-test('receiving a full copy while writing waits for a pause and keeps the local stroke', async ({ browser, mock, problems }) => {
+for (const [kind, fixture, label] of [[8, 'dense-fixture', 'full copy'], [3, 'dense-batch', 'large batch']]) {
+test(`receiving a ${label} while writing waits for a pause and keeps the local stroke`, async ({ browser, mock, problems }) => {
   const a = await device(browser, mock);
   const { page } = a;
   try {
-    await page.addInitScript(() => {
+    await page.addInitScript(kind => {
       const Native = window.BroadcastChannel;
       window.BroadcastChannel = class extends Native {
         set onmessage(fn) {
@@ -527,21 +528,21 @@ test('receiving a full copy while writing waits for a pause and keeps the local 
           super.onmessage = event => {
             const start = performance.now();
             fn.call(this, event);
-            if (new Uint8Array(event.data)[0] === 8) window.mergeTimes.push(performance.now() - start);
+            if (new Uint8Array(event.data)[0] === kind) window.mergeTimes.push(performance.now() - start);
           };
         }
       };
-    });
+    }, kind);
     await boot(page, '/?e2e=1');
     expect(await cmd(page, 'doc.create.new', { folder: '', name: 'Local' })).toBe(true);
     await expect.poll(async () => (await collab(page)).active).toBe(true);
     const send = await penInput(a);
-    const snapshot = await cmd(page, 'doc.session.dense-fixture');
+    const payload = await cmd(page, 'doc.session.' + fixture);
     await send('mousePressed', 100);
     await send('mouseMoved', 130);
-    await page.evaluate(base64 => {
+    await page.evaluate(([kind, base64]) => {
       const body = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-      const header = [8];
+      const header = kind === 3 ? [kind, 1] : [kind];
       for (let n = body.length; ; n >>>= 7) {
         header.push(n < 128 ? n : (n & 127) | 128);
         if (n < 128) break;
@@ -550,9 +551,14 @@ test('receiving a full copy while writing waits for a pause and keeps the local 
       frame.set(header);
       frame.set(body, header.length);
       for (let i = 0; i < 3; i++) window.incomingTab.postMessage(frame.buffer);
-    }, snapshot);
+    }, [kind, payload]);
     await page.waitForFunction(() => window.mergeTimes?.length === 3);
-    if (process.env.BENCH_RECEIVE) console.log('snapshot ms', JSON.stringify(await page.evaluate(() => window.mergeTimes)));
+    if (process.env.BENCH_RECEIVE) console.log(label, 'ms', JSON.stringify(await page.evaluate(() => window.mergeTimes)));
+    // Give the old per-frame queue enough opportunities to decode and
+    // partially apply a large batch while the pen is still on the page.
+    await page.evaluate(async () => {
+      for (let i = 0; i < 16; i++) await new Promise(requestAnimationFrame);
+    });
     await send('mouseMoved', 180);
     expect((await session(page)).pages).toBe(1);
     await send('mouseReleased', 180);
@@ -563,3 +569,4 @@ test('receiving a full copy while writing waits for a pause and keeps the local 
     await a.context.close();
   }
 });
+}

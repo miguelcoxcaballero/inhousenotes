@@ -256,7 +256,10 @@ pub fn desk(app: &mut App, host: &mut dyn Host) {
     if app.st.export_upload.recovery.is_some() {
         return; // the build and any merge wait for the copy
     }
-    if let Some(job) = build.filter(|j| app.st.export_upload.built_job != (g, *j)) {
+    // A sliced peer batch can already have painted part of a page.
+    // The session kicks the desk again when it has journalled the rest.
+    if let Some(job) = build.filter(|j| app.st.export_upload.built_job != (g, *j)
+        && !session::get(app).is_some_and(|s| s.batches_pending())) {
         app.st.export_upload.built_job = (g, job);
         pdf::start(app, host, Purpose::Desk(job));
     }

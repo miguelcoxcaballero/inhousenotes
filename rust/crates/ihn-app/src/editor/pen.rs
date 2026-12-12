@@ -327,7 +327,7 @@ impl ToolHandler for Pen {
         let mut item = Id(0);
         if let Some(e) = session::edit(app, host, |tx| item = tx.add_stroke(page, body)) {
             app.st.editor_pen.strokes += 1;
-            pages::ink_committed(app, page);
+            pages::ink_committed(app, page, item);
             history::record(app, host, page, e.inverse, points);
         }
         if app.st.editor_pen.sink {

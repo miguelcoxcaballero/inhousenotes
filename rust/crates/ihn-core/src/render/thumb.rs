@@ -46,6 +46,9 @@ pub struct ScrollPreview {
     /// Backing size: the pdf.js viewport is fitted into it.
     pub px: (u32, u32),
     index: usize,
+    // Prefix validated against the document, including pending local appends.
+    confirmed: usize,
+    revision: u64,
 }
 
 impl ScrollPreview {
@@ -58,7 +61,7 @@ impl ScrollPreview {
         c.ctx(surf, true);
         c.fill_style("#fff");
         c.fill_rect(0.0, 0.0, px.0 as f64, px.1 as f64);
-        ScrollPreview { surf, scale, px, index: 0 }
+        ScrollPreview { surf, scale, px, index: 0, confirmed: 0, revision: 0 }
     }
     /// Background, legacy covers and images, once every image of the page is decoded.
     pub fn background(&mut self, c: &mut Cmds, tpl: &mut Templates, paths: &mut PathCache, view: &PageView) {
@@ -84,7 +87,20 @@ impl ScrollPreview {
             }
         }
         self.index = end;
+        self.confirmed = end;
+        self.revision = doc.chunk_revision;
         end == run.len()
+    }
+    /// Only for a known single-stroke insertion. Skipped revisions (even
+    /// on another page), inserted layers and reordering force a fresh render.
+    pub fn accept_append(&mut self, doc: &Doc, page: Id, item: Id) -> bool {
+        let run = doc.draw_list(page).strokes;
+        if doc.chunk_revision != self.revision + 1 || run.len() != self.confirmed + 1 || run[self.confirmed].id != item {
+            return false;
+        }
+        self.revision = doc.chunk_revision;
+        self.confirmed += 1;
+        true
     }
     /// Up to `limit` more strokes. True when all are drawn.
     pub fn strokes(&mut self, c: &mut Cmds, paths: &mut PathCache, view: &PageView, limit: usize) -> bool {
@@ -95,9 +111,12 @@ impl ScrollPreview {
         self.index = end;
         end == run.len()
     }
-    /// `Io(req)` carries the JPEG 0.65 data URL; the canvas is released.
-    pub fn finish(self, c: &mut Cmds, req: u32) {
+    /// Encode from the original pixels. Never decode a JPEG to add ink.
+    pub fn encode(&self, c: &mut Cmds, req: u32) {
         c.to_data_url(self.surf, req, "image/jpeg", 0.65);
+    }
+    pub fn finish(self, c: &mut Cmds, req: u32) {
+        self.encode(c, req);
         self.cancel(c);
     }
     /// v5: the `finally` of the task — `canvas.width = 0; canvas.height = 0`.

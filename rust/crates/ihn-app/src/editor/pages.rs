@@ -164,6 +164,8 @@ pub struct State {
     staged: Option<StagedJob>,
     previews: Vec<(Id, usize)>,
     preview_job: Option<PreviewJob>,
+    /// One completed surface, at most 320 × 440 RGBA pixels per editor.
+    ink_preview: Option<PreviewJob>,
     preview_armed: bool,
     /// Requests of preview data URLs: req → page.
     preview_reqs: Vec<(u32, Id, u32)>,
@@ -387,6 +389,7 @@ fn cancel_jobs(app: &mut App, host: &mut dyn Host) {
     if let Some(job) = app.st.editor_pages.preview_job.take() {
         with_gfx(app, |_, g| job.sp.cancel(&mut g.cmds));
     }
+    drop_ink_preview(app);
     app.st.editor_pages.preview_reqs.clear();
     flush(app, host);
 }
@@ -551,7 +554,18 @@ pub fn touch(app: &mut App, id: Id) { invalidate(app, id, false) }
 
 /// Local ink is already on the bitmap. It can skip its own repaint but
 /// cannot discharge one owed to a remote edit or a resolution change.
-pub(super) fn ink_committed(app: &mut App, id: Id) { invalidate(app, id, true) }
+pub(super) fn ink_committed(app: &mut App, id: Id, item: Id) {
+    // Only the pen/highlighter path can certify an append. A changed
+    // generation (undo, remote edit, decoded background) breaks the chain.
+    if let Some(mut job) = app.st.editor_pages.ink_preview.take() {
+        if job.page == id && row(app, id).is_some_and(|r| r.gen == job.gen)
+            && doc(app).is_some_and(|d| job.sp.accept_append(d, id, item)) {
+            job.gen = job.gen.wrapping_add(1);
+        }
+        app.st.editor_pages.ink_preview = Some(job);
+    }
+    invalidate(app, id, true);
+}
 
 fn invalidate(app: &mut App, id: Id, already_painted: bool) {
     if let Some(r) = row_mut(app, id) {
@@ -1371,6 +1385,12 @@ fn process_activation(app: &mut App, host: &mut dyn Host) {
 
 // ---- scroll previews --------------------------------------------------------------------------------------------
 
+fn drop_ink_preview(app: &mut App) {
+    if let Some(job) = app.st.editor_pages.ink_preview.take() {
+        with_gfx(app, |_, g| job.sp.cancel(&mut g.cmds));
+    }
+}
+
 /// v5: `queueScrollPagePreviews(all)`: pages in the visible range ±1 without a fresh preview.
 pub fn queue_scroll_previews(app: &mut App, host: &mut dyn Host, all: bool) {
     let n = app.st.editor_pages.rows.len();
@@ -1440,8 +1460,11 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
             return schedule_previews(app, host, 16.0);
         }
         let (w, h, gen) = (r.w, r.h, r.gen);
-        let sp = with_gfx(app, |_, g| ScrollPreview::begin(&mut g.cmds, w, h));
-        app.st.editor_pages.preview_job = Some(PreviewJob { page: id, gen, sp, background_done: false });
+        let cached = app.st.editor_pages.ink_preview.take_if(|job| job.page == id && job.gen == gen);
+        app.st.editor_pages.preview_job = Some(cached.unwrap_or_else(|| {
+            let sp = with_gfx(app, |_, g| ScrollPreview::begin(&mut g.cmds, w, h));
+            PreviewJob { page: id, gen, sp, background_done: false }
+        }));
     }
     let Some(mut job) = app.st.editor_pages.preview_job.take() else { return };
     let id = job.page;
@@ -1488,7 +1511,13 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
     if done {
         let req = app.req(Mod::EditorPages);
         app.st.editor_pages.preview_reqs.push((req, id, job.gen));
-        with_gfx(app, |_, g| job.sp.finish(&mut g.cmds, req));
+        if app.st.editor_pages.active_page == id {
+            drop_ink_preview(app);
+            with_gfx(app, |_, g| job.sp.encode(&mut g.cmds, req));
+            app.st.editor_pages.ink_preview = Some(job);
+        } else {
+            with_gfx(app, |_, g| job.sp.finish(&mut g.cmds, req));
+        }
     } else {
         app.st.editor_pages.preview_job = Some(job);
     }
@@ -1545,6 +1574,10 @@ fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
         let Some(r) = row_mut(app, id) else { return 0 };
         if !ok || text.is_empty() {
             r.preview_failed_at = now;
+            if app.st.editor_pages.ink_preview.as_ref().is_some_and(|j| j.page == id) {
+                drop_ink_preview(app);
+                flush(app, host);
+            }
             return 0;
         }
         r.preview = Some(text.into());
@@ -1821,7 +1854,7 @@ mod tests {
         };
         for _ in 0..5 {
             app.sched.activity(host.now);
-            ink_committed(&mut app, Id(7));
+            ink_committed(&mut app, Id(7), Id(8));
             host.advance(180.0);
             resume_after_ink(&mut app, &mut host);
             host.advance(240.0);
@@ -1844,7 +1877,7 @@ mod tests {
         app.st.editor_pages.rows.push(row);
         sync_layout(&mut app);
         app.sched.activity(host.now);
-        ink_committed(&mut app, Id(7));
+        ink_committed(&mut app, Id(7), Id(8));
         host.advance(180.0);
         resume_after_ink(&mut app, &mut host);
         assert!(app.st.editor_pages.previews.is_empty());
