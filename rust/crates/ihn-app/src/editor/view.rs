@@ -179,7 +179,6 @@ fn begin(app: &mut App, host: &mut dyn Host) {
     let name = open::opening_name(app).map(str::to_string).or_else(|| create::pending_name(app).map(|n| format!("{n}.pdf")));
     app.st.editor_view.new_doc = create::pending_name(app).is_some();
     pages::clear(app, host);
-    pages::reset_template_urls(app);
     viewport::reset(app, host);
     set_read_only(app, host, true, true);
     if let Some(name) = name {

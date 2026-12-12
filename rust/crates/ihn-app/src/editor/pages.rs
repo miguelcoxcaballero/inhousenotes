@@ -22,7 +22,7 @@ use ihn_core::jsfmt::num;
 use ihn_core::op::{Background, Body, Template, Tool};
 use ihn_core::render::cmd::{Cmds, Img, Surf, REC_BATCH};
 use ihn_core::render::page::{self as rpage, Bg, PageView, Staged};
-use ihn_core::render::template::{self, BgUrls, Templates};
+use ihn_core::render::template::{self, Templates};
 use ihn_core::render::thumb::{self, ScrollPreview};
 use ihn_core::render::{PageItems, PathCache};
 
@@ -115,10 +115,6 @@ pub struct Gfx {
     pub cmds: Cmds,
     pub tpl: Templates,
     pub paths: PathCache,
-    pub urls: BgUrls,
-    /// Template CSS JPEG data URLs by kind (v5 `_templateBgUrlCache`) and their pending requests.
-    tpl_urls: [Option<Rc<str>>; 3],
-    tpl_url_req: [u32; 3],
     pictures: Vec<Picture>,
     /// PDF page rasters (`doc::backgrounds`): page → (blob URL, image, decoded).
     rasters: Vec<(Id, String, Img, u32, bool)>,
@@ -180,9 +176,6 @@ fn new_gfx(app: &mut App) -> Box<Gfx> {
         cmds: Cmds::new(),
         tpl: Templates::new(a, d),
         paths: PathCache::default(),
-        urls: BgUrls::default(),
-        tpl_urls: [None, None, None],
-        tpl_url_req: [0; 3],
         pictures: Vec::new(),
         rasters: Vec::new(),
     })
@@ -258,8 +251,6 @@ pub fn overlay_scale(zoom: f64, lasso: bool) -> f64 {
 fn overlay_px(w: f64, h: f64, s: f64) -> (u32, u32) {
     (js_max(1.0, ihn_core::jsmath::round(w * s)) as u32, js_max(1.0, ihn_core::jsmath::round(h * s)) as u32)
 }
-
-fn kind_index(k: Template) -> usize { k as usize }
 
 // ---- rows -------------------------------------------------------------------------------------------------------
 
@@ -366,14 +357,6 @@ pub fn clear(app: &mut App, host: &mut dyn Host) {
         crate::shell::fx::url_revoke(host.out(), &url);
     }
     sync_layout(app);
-}
-
-/// v5: `clearTemplateBackgroundUrlCache()` + `_tplCache.clear()` at the start of an open.
-pub fn reset_template_urls(app: &mut App) {
-    with_gfx(app, |_, g| {
-        g.urls.clear();
-        g.tpl_urls = [None, None, None];
-    });
 }
 
 fn cancel_jobs(app: &mut App, host: &mut dyn Host) {
@@ -556,35 +539,14 @@ pub fn touch(app: &mut App, id: Id) {
 
 // ---- previews and backgrounds -----------------------------------------------------------------------------------
 
-/// The template URL of a kind at the current zoom, requesting a sharper one when needed
-/// (v5 `ensureTemplateBackgroundUrl`).
-fn template_url(app: &mut App, kind: Template) -> Option<Rc<str>> {
-    let (zoom, pc) = (app.st.editor_viewport.zoom, is_pc(app));
-    let req = app.req(Mod::EditorPages);
-    with_gfx(app, |_, g| {
-        if let Some(scale) = g.urls.need(kind, zoom, pc) {
-            g.tpl_url_req[kind_index(kind)] = req;
-            g.tpl.bg_url(&mut g.cmds, kind, scale, req);
-        }
-        g.tpl_urls[kind_index(kind)].clone()
+/// Only the placeholder under the ink canvas needs CSS. Keep it independent of the
+/// backing resolution so a zoom never rasterizes or JPEG-encodes another background.
+fn template_url(kind: Template) -> Rc<str> {
+    Rc::from(match kind {
+        Template::Default => "icons/bullet-page.svg",
+        Template::Agenda => template::AGENDA_SVG,
+        Template::Diary => template::DIARY_SVG,
     })
-}
-
-/// v5: `warmTemplateBackgroundUrlsForDoc()`.
-pub fn warm_template_urls(app: &mut App, host: &mut dyn Host) {
-    let mut kinds = vec![Template::Default];
-    for r in &app.st.editor_pages.rows {
-        if page_bg(app, r.id) == Background::Template {
-            let k = page_template(app, r.id);
-            if !kinds.contains(&k) {
-                kinds.push(k);
-            }
-        }
-    }
-    for k in kinds {
-        template_url(app, k);
-    }
-    flush(app, host);
 }
 
 /// `url("<u>")`, allocated once (`format!` doubles its buffer through a 350 KB data URL).
@@ -615,8 +577,7 @@ fn set_wrapper_bg(host: &mut dyn Host, r: &mut Row, url: Option<Rc<str>>, size: 
 fn apply_preview(app: &mut App, host: &mut dyn Host, id: Id) {
     let bg = page_bg(app, id);
     let tpl = (!matches!(bg, Background::Pdf { .. }) && row(app, id).is_some_and(|r| r.preview.is_none())).then(|| page_template(app, id));
-    let url = tpl.and_then(|k| template_url(app, k));
-    flush(app, host);
+    let url = tpl.map(template_url);
     let Some(r) = row_mut(app, id) else { return };
     if let Some(p) = r.preview.clone() {
         set_wrapper_bg(host, r, Some(p), "cover");
@@ -687,7 +648,7 @@ fn picture_url(app: &App, hash: &Hash) -> Option<String> { app.st.editor_pages.g
 /// v5: `applyPageBackground(i, canvas)`: the canvas' CSS background.
 fn apply_background(app: &mut App, host: &mut dyn Host, id: Id, canvas: Node) {
     let (url, size) = match page_bg(app, id) {
-        Background::Template => (template_url(app, page_template(app, id)), "100% 100%"),
+        Background::Template => (Some(template_url(page_template(app, id))), "100% 100%"),
         Background::Custom { asset } => {
             picture(app, asset);
             (picture_url(app, &asset).map(Rc::from), "cover")
@@ -1431,7 +1392,7 @@ fn images_pending(app: &mut App, id: Id) -> bool {
 fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
     let ok = io.status >= 0;
     let text = std::str::from_utf8(io.data).unwrap_or("");
-    // Template SVG loads (v5 `_getSvgImage` onload): caches flushed, URLs warmed again, pages repainted.
+    // Template SVG loads (v5 `_getSvgImage` onload): canvas caches flushed, pages repainted.
     let svg = with_gfx(app, |_, g| {
         if g.tpl.svg_req.contains(&io.req) {
             Some(g.tpl.svg_loaded(&mut g.cmds, io.req, ok))
@@ -1441,11 +1402,6 @@ fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
     });
     if let Some(loaded) = svg {
         if loaded {
-            with_gfx(app, |_, g| {
-                g.urls.clear();
-                g.tpl_urls = [None, None, None];
-            });
-            warm_template_urls(app, host);
             let ids: Vec<Id> = app.st.editor_pages.rows.iter().map(|r| r.id).collect();
             for id in ids {
                 touch(app, id);
@@ -1453,31 +1409,6 @@ fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
             }
         }
         flush(app, host);
-        return 0;
-    }
-    // Template CSS URLs.
-    let kind = app.st.editor_pages.gfx.as_ref().and_then(|g| g.tpl_url_req.iter().position(|r| *r == io.req));
-    if let Some(k) = kind {
-        if ok {
-            with_gfx(app, |_, g| g.tpl_urls[k] = Some(text.into()));
-            let ids: Vec<Id> = app.st.editor_pages.rows.iter().map(|r| r.id).collect();
-            for id in ids {
-                if page_bg(app, id) == Background::Template && kind_index(page_template(app, id)) == k {
-                    let r = row(app, id);
-                    let (has_preview, act) = (r.is_some_and(|r| r.preview.is_some()), active(app, id).map(|a| (a.canvas, a.drawn)));
-                    match act {
-                        Some((canvas, drawn)) => {
-                            apply_background(app, host, id, canvas);
-                            if !drawn && !has_preview {
-                                apply_preview(app, host, id);
-                            }
-                        }
-                        None if !has_preview => apply_preview(app, host, id),
-                        None => {}
-                    }
-                }
-            }
-        }
         return 0;
     }
     // Page previews (release) and scroll previews.

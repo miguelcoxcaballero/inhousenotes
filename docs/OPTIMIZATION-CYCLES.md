@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.36
+## Measurements through 6.2.37
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -24,5 +24,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Six positions delivered in one pen update | Curve absent on 6.2.33, present on 6.2.34 | Chromium synthetic input and bitmap check in `04d-pen-pressure.spec.mjs` |
 | Two isolated edits with an idle pause between saves, solo Rust simulator, seed 54 | First seal 5,510 → 2,010 ms, first PDF 10,900 → 3,370 ms. Second seal 5,550 → 590 ms, second PDF 60,620 → 6,810 ms | `lone_short_edits_reach_both_drive_copies_promptly`, 6.2.34 → 6.2.35. Includes simulated Drive latency. |
 | Dense document, native release build, Xeon Platinum 8573C | 21,000-stroke snapshot encode 58.39 → 47.91 ms, single page 68.00 → 24.17 ms, snapshot decode and index 27.92 → 29.23 ms. 20,000-operation batch encode and decode 49.53 → 34.02 ms | Nine alternating runs per revision of `cargo test --manifest-path rust/Cargo.toml --release -p ihn-core perf_probe -- --ignored --nocapture`, 6.2.35 → 6.2.36, medians. |
+| Dense page with 2,400 strokes, headless Chromium 156 at 4× CPU slowdown | Repaint CPU 3,114 → 64 ms. Pinch worst frame 7,166 → 5,266 ms. Pen worst frame 67 → 150 ms, scroll 333 → 183 ms, wheel zoom 17 → 83 ms. | One paired run of `tests/v6/perf/bench.mjs --app v6 --overlay build --only pen,scroll,zoom,pinch --throttle 4`, 6.2.36 → 6.2.37. The JPEG removal is tested independently. The 60 Hz simulation still stalls and frame extremes vary. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

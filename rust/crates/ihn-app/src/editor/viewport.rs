@@ -262,7 +262,6 @@ pub fn schedule_resync(app: &mut App, host: &mut dyn Host, immediate: bool, forc
 }
 
 fn resync_now(app: &mut App, host: &mut dyn Host, force: bool) {
-    pages::warm_template_urls(app, host);
     pages::schedule_visible(app, host, true);
     pages::sync_resolution(app, host, force);
     // v5: no active canvas yet (`activePageIndices.size === 0`) → `scheduleCanvasResolutionRetry({force: true})`:

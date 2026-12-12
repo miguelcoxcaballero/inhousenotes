@@ -26,6 +26,11 @@
       "size": 65641,
       "mime": "image/svg+xml"
     },
+    "/icons/bullet-page.svg": {
+      "sha256": "c6e7f538924663f67169688c339b0d78485bbf66445f0b1738d0a9b2d002d33f",
+      "size": 1368,
+      "mime": "image/svg+xml"
+    },
     "/icons/diary.svg": {
       "sha256": "a3696fa4b98adbc4de6f9cad68825c7277acb3976e4f277dff6ce49aeaafa1df",
       "size": 10015,
@@ -1022,13 +1027,13 @@
       "mime": "font/ttf"
     },
     "/wasm/ihn-2.wasm": {
-      "sha256": "75db9cc08ea5ed4a0cc0a8612c623d7e95c0a7a141dbaec5a17bf3ef13fa3133",
-      "size": 821066,
+      "sha256": "5b8e798cd460e9e9ace397035ebf7b697a5efea8ae8fc054f318b09f9a580f9b",
+      "size": 820013,
       "mime": "application/wasm"
     },
     "/wasm/ihn.wasm": {
-      "sha256": "fe98cd3524a6e5c8331510a0d17a0f0a9798dab1d34128a6ae388e1ba79a434a",
-      "size": 572039,
+      "sha256": "4d373c31353b33649fa7c7be3ff4e6bfc7315a3a25fcd8dc83fd315b5bafde47",
+      "size": 571142,
       "mime": "application/wasm"
     }
   }

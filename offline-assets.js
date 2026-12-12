@@ -5,6 +5,7 @@ self.INHOUSE_OFFLINE_ASSETS=[
   "/host/main.js",
   "/host/test-api.js",
   "/icons/agenda.svg",
+  "/icons/bullet-page.svg",
   "/icons/diary.svg",
   "/icons/welcome-pages.svg",
   "/index.html",

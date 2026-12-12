@@ -1,6 +1,5 @@
 // Writes <out>/offline-assets.js: the shell the v6 service worker precaches (ARCHITECTURE §7.3, §12).
 // Usage: node scripts/build-offline-assets.mjs [--out build]   (run from the repository root; the build does)
-import { existsSync } from 'node:fs';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { hostAssets } from './host-assets.mjs';
@@ -9,8 +8,7 @@ const roots=['vendor/pdfjs','vendor/pdf-lib','vendor/fonts'];
 const files=[...hostAssets,'index.html','boot.js','wasm/ihn.wasm','wasm/ihn-2.wasm','offline-v5.css','shared/inhouse-services-updater/updater.css',
     'shared/inhouse-services-updater/updater.js','icons/welcome-pages.svg',
     'vendor/inhouse-services-updater/auth/google-oauth.js',
-    // Template SVGs join the shell when W2.3 adds them.
-    ...['icons/agenda.svg','icons/diary.svg'].filter(path=>existsSync(path))];
+    'icons/agenda.svg','icons/diary.svg','icons/bullet-page.svg'];
 async function walk(path){for(const entry of (await readdir(path,{withFileTypes:true})).sort((a,b)=>a.name<b.name?-1:1)){
     const name=join(path,entry.name).replaceAll('\\','/');if(entry.isDirectory())await walk(name);else if(!/\.(md|map|py|zip|pdf)$/i.test(name)&&!name.includes('LICENSE'))files.push(name);
 }}

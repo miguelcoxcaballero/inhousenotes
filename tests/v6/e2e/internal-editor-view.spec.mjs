@@ -84,12 +84,47 @@ test('rows, active canvases, zoom resync, read/edit and pull-to-add', async ({ p
   await expect(page.locator('#canvas-container')).toHaveAttribute('style', /translate\(213px, 20px\) scale\(1\)/);
   await page.screenshot({ path: test.info().outputPath('opened.png') });
 
+  // The fallback behind the ink must survive zoom without a second full-page JPEG.
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveCSS('background-image', /icons\/bullet-page\.svg/);
+  const samples = await canvas.evaluate(async el => {
+    const img = new Image();
+    img.src = el.style.backgroundImage.slice(5, -2);
+    await img.decode();
+    const ctx = new OffscreenCanvas(2100, 2970).getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, 2100, 2970);
+    const rgb = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3));
+    return {
+      dots: [rgb(200, 193), rgb(1900, 2693)], paper: rgb(225, 193),
+      frame: rgb(150, 500), tick: rgb(250, 2768),
+      palette: [1012, 1037, 1062, 1087].map(x => rgb(x, 2768)),
+    };
+  });
+  for (const [r, g, b] of samples.dots) {
+    expect(r).toBeLessThan(220);
+    expect([g, b]).toEqual([r, r]);
+  }
+  expect(samples.paper).toEqual([255, 255, 255]);
+  expect(samples.frame).toEqual([240, 219, 76]);
+  expect(samples.tick).toEqual(samples.frame);
+  expect(samples.palette).toEqual([[255, 0, 0], [0, 0, 0], [0, 0, 255], [110, 255, 18]]);
+  await page.evaluate(() => {
+    window.fullSizeJpegs = 0;
+    const original = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function (...args) {
+      if (args[0] === 'image/jpeg' && this.width > 2000) window.fullSizeJpegs++;
+      return original.apply(this, args);
+    };
+  });
+
   // Ctrl+wheel zooms about the mouse; after the gesture the active canvases are re-rastered at the new scale.
   await page.mouse.move(640, 400);
   for (let i = 0; i < 12; i++) { await page.keyboard.down('Control'); await page.mouse.wheel(0, -100); await page.keyboard.up('Control'); }
   await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(1.9);
   await expect.poll(async () => (await state(page)).rows.find(r => r.active).scale, { timeout: 5000 }).toBeGreaterThan(3.9);
   await page.screenshot({ path: test.info().outputPath('zoomed.png') });
+  await expect(canvas).toHaveCSS('background-image', /icons\/bullet-page\.svg/);
+  expect(await page.evaluate(() => window.fullSizeJpegs)).toBe(0);
   // Back to 0.5: clamped.
   for (let i = 0; i < 40; i++) { await page.keyboard.down('Control'); await page.mouse.wheel(0, 100); await page.keyboard.up('Control'); }
   await expect.poll(async () => (await view(page)).zoom).toBe(0.5);
