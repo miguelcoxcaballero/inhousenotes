@@ -939,8 +939,12 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
 - No other workers. Thumbnails, compaction and small v5 imports run on the main thread in idle slices (≤ 4 ms),
   gated by the input-priority scheduler (port of `document_work.rs`).
 - **Service worker** (`/service-worker.js`, the URL every 5.x page registered; **classic** script, because an update
-  keeps the registration's type). Each release preloads the complete shell and checks both HTML version markers
-  before activation. Normal controlled launches use the installed HTML immediately. A reload revalidates it online
+  keeps the registration's type). Before activation, both HTML pages must match the new version and agree
+  on the SHA-256 manifest. The installer reads up to eight assets at once. It hashes cached responses from a
+  previous v6 shell and copies a response only if its path, origin and bytes match. Missing or changed assets
+  are downloaded with Fetch integrity checks. The two localhost test modules are outside the production manifest.
+  A failed installation leaves the active shell in place and discards its newly created partial cache.
+  Normal controlled launches use the installed HTML immediately. A reload revalidates it online
   with the installed copy as fallback. Home checks the release after startup and checks again that no editor opened
   while the registration updated. Only activation removes other v6 caches. A late window announcing itself may
   clean up 5.x caches but must leave a concurrent installation intact. Mismatched `?v=` and `/oauth-callback*`

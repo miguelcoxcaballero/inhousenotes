@@ -1,27 +1,89 @@
 'use strict';
 // Inhouse Notes 6 service worker (ARCHITECTURE §12): shell cache only. It stays a classic script at the URL every
 // 5.x page registered, and keeps the VERSION line that boot.js reads to detect a published release.
-const VERSION='6.2.100';
+const VERSION='6.2.101';
 const CACHE=`inhouse-shell-${VERSION}`;
 // One entry per window that announced itself as v6; survives worker restarts.
 const CLIENTS='ihn6-clients';
 importScripts('offline-assets.js');
-// On localhost `?e2e=1` boots the test build (host/main.js): keep it in the shell there so offline tests match production.
-if(['127.0.0.1','localhost','[::1]'].includes(self.location.hostname))self.INHOUSE_OFFLINE_ASSETS.push('/wasm/ihn-test.wasm','/wasm/ihn-test-2.wasm');
-self.addEventListener('install',event=>event.waitUntil((async()=>{
-    const cache=await caches.open(CACHE);
-    // Installation is atomic: an incomplete shell never displaces a working one.
-    // Bypass the browser's HTTP disk cache so a new shell never inherits stale JS/CSS from an earlier release.
-    await Promise.all(self.INHOUSE_OFFLINE_ASSETS.map(async path=>{
-        const response=await fetch(new Request(path,{cache:'reload'}));
-        if(!response.ok)throw new Error(path);
-        if((path==='/index.html'||path==='/sync.html')&&!await matchesRelease(response))throw new Error('Mixed release: '+path);
-        await cache.put(path,response);
-    }));
-    // Take over right away instead of waiting for every tab to close, so a
-    // reload shows the release that was just published.
+// The local test build has two extra modules outside the release manifest.
+const testModules = ['127.0.0.1', 'localhost', '[::1]'].includes(self.location.hostname)
+    ? ['/wasm/ihn-test.wasm', '/wasm/ihn-test-2.wasm'] : [];
+self.INHOUSE_OFFLINE_ASSETS.push(...testModules);
+const shellPaths = new Set(self.INHOUSE_OFFLINE_ASSETS);
+
+// index.html and sync.html carry the release's generated SHA-256 manifest.
+async function releasePage(path) {
+    const response = await fetch(new Request(path, {cache: 'reload'}));
+    if (!response.ok) throw new Error(path);
+    const html = await response.clone().text();
+    const map = html.match(/<script type="application\/json" id="inhouse-native-assets">([^<]+)<\/script>/)?.[1];
+    if (!html.includes(`const APP_VERSION = '${VERSION}'`) || !map) throw new Error('Mixed release: ' + path);
+    return {path, response, map};
+}
+
+async function reuseStatic(cache, path, digest) {
+    if (!cache || !digest) return null;
+    try {
+        const response = await cache.match(path);
+        if (!response || response.status !== 200 || response.redirected || response.type !== 'basic') return null;
+        const url = new URL(response.url);
+        if (url.origin !== self.location.origin || url.pathname !== path) return null;
+        const bytes = await response.clone().arrayBuffer();
+        const actual = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        if (actual.every((byte, i) => byte === parseInt(digest.slice(2*i, 2*i+2), 16))) return response;
+    } catch (_) { /* A missing or unreadable cache entry can be downloaded again. */ }
+    return null;
+}
+
+async function storeStatic(cache, previous, path, digest) {
+    if (!testModules.includes(path) && !/^[a-f0-9]{64}$/.test(digest)) throw new Error('Missing asset hash: ' + path);
+    let response = await reuseStatic(previous, path, digest);
+    if (!response) {
+        const options = {cache: 'reload'};
+        // Fetch checks SRI against the decoded bytes. The native map stores hex.
+        if (digest) options.integrity = 'sha256-' + btoa(digest.replace(/../g, hex => String.fromCharCode(parseInt(hex, 16))));
+        response = await fetch(new Request(path, options));
+        if (!response.ok) throw new Error(path);
+    }
+    await cache.put(path, response);
+}
+
+async function installShell() {
+    const [main, sync, keys] = await Promise.all([
+        releasePage('/index.html'), releasePage('/sync.html'), caches.keys()
+    ]);
+    const hashes = JSON.parse(main.map);
+    if (main.map !== sync.map || Object.keys(hashes).some(path => !shellPaths.has(path))) {
+        throw new Error('Shell resources disagree');
+    }
+    const previousKey = keys.reverse().find(name => name !== CACHE && /^inhouse-shell-6\.\d+\.\d+$/.test(name));
+    const previous = previousKey ? await caches.open(previousKey) : null;
+    const cache = await caches.open(CACHE);
+    const paths = [...shellPaths].filter(path => path !== main.path && path !== sync.path);
+    // Bound response memory. Stop taking new work on failure and finish
+    // outstanding writes before deleting the partial cache.
+    let next = 0, failure;
+    async function copy() {
+        while (next < paths.length && !failure) {
+            const path = paths[next++];
+            try { await storeStatic(cache, previous, path, hashes[path]); }
+            catch (error) { failure = error; }
+        }
+    }
+    try {
+        await Promise.all(Array.from({length: 8}, copy));
+        if (failure) throw failure;
+        await cache.put(main.path, main.response);
+        await cache.put(sync.path, sync.response);
+    } catch (error) {
+        if (!keys.includes(CACHE)) await caches.delete(CACHE);
+        throw error;
+    }
     await self.skipWaiting();
-})()));
+}
+
+self.addEventListener('install', event => event.waitUntil(installShell()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{
     await dropOldShells();
     await self.clients.claim();
@@ -41,7 +103,7 @@ self.addEventListener('fetch',event=>{
         event.respondWith(shellPage(new Request(url),url.pathname,event));
         return;
     }
-    if(!self.INHOUSE_OFFLINE_ASSETS.includes(path))return;
+    if(!shellPaths.has(path))return;
     if(requestedVersion&&/^\d+\.\d+\.\d+$/.test(requestedVersion)&&requestedVersion!==VERSION)return;
     event.respondWith(path.endsWith('.html')?shellPage(event.request,path,event):(async()=>{
         const cache=await caches.open(CACHE);
