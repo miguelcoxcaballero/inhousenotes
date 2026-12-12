@@ -322,3 +322,41 @@ test('two solo editors discover concurrent work on the first save without P2P', 
     await Promise.all([A.context.close(), B.context.close()]);
   }
 });
+
+test('both editors confirm the second shared PDF and a fresh reader gets every stroke from that PDF alone', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock, ANA, { block: true });
+  const b = await device(browser, mock, ANA, { block: true });
+  const clients = [a, b];
+  try {
+    await Promise.all(clients.map(d => openDoc(d.page)));
+    const pens = await Promise.all(clients.map(d => d.context.newCDPSession(d.page)));
+    const base = (await session(a.page)).live;
+    for (let round = 0; round < 2; round++) {
+      const revisions = mock.drive.file('v6-doc').revisions.length;
+      for (const i of [round, 1 - round]) {
+        const p = clients[i].page;
+        await expect(p.locator('canvas.page-canvas[data-page="0"]')).toHaveAttribute('data-has-page-draw', '1');
+        await stroke(p, pens[i], line(100 + i * 240, 200 + round * 140));
+        await expect(p.locator('#save-indicator')).not.toHaveClass(/\bsaved\b/);
+      }
+      const start = Date.now();
+      await expect.poll(async () => {
+        const [x, y] = await Promise.all(clients.map(d => session(d.page)));
+        return x.live === base + 2 * (round + 1) && y.live === x.live && x.snapshot === y.snapshot;
+      }, { timeout: 12000 }).toBe(true);
+      await Promise.all(clients.map(d => expect(d.page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 16000 })));
+      expect(mock.drive.file('v6-doc').revisions.length).toBeGreaterThan(revisions);
+      test.info().annotations.push({type: 'shared-pdf-ms', description: String(Date.now() - start)});
+    }
+    const reader = await device(browser, mock, ANA, { block: true });
+    clients.push(reader);
+    await reader.context.route(/\/files\/[^/?]+\?.*alt=media/, route =>
+      route.request().url().includes('/files/v6-doc?') ? route.fallback() : route.abort());
+    await openDoc(reader.page, { edit: false });
+    expect((await session(reader.page)).snapshot).toBe((await session(a.page)).snapshot);
+    expect([...problems, ...clients.flatMap(d => d.problems)]).toEqual([]);
+  } finally {
+    await Promise.all(clients.map(d => d.context.close()));
+  }
+});

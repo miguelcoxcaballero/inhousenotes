@@ -710,9 +710,11 @@ retry loop.
 - **Scribe** = the smallest `inst` among present editor installations (self, present records, open peers), excluding
   records with `l`. Alone ⇒ you are the scribe. While others are present only the scribe exports automatically.
 - The scribe exports when the last known export VV does not cover its VV. A new pen contact cancels preparation.
-  A lone editor waits 2.5 seconds after input. In the same session, repeated automatic exports are spaced by the
-  previous PDF size at 64 KiB/s, bounded between 6 and 60 seconds. With other editors present the scribe waits
-  10 seconds after local input and spaces exports by 60 seconds, or 5 minutes during continuous remote activity.
+  The scribe waits 2.5 seconds after local input. In the same session, repeated automatic exports are spaced by the
+  previous PDF size at 64 KiB/s, bounded between 6 and 60 seconds. With other editors present, also wait
+  for a 4-second pause in incoming edits. After 5 minutes of continuous pending work the remote pause is waived
+  for a checkpoint. The local pause and spacing still apply. Before every automatic PUT, including a retry after
+  a 412, check the scribe election again. Drop a stale build if another editor is now responsible.
 - **Leaving** (Home, close, hidden 60 s): a device that is **alone** exports if needed; a device leaving company sends
   `Bye` and leaves the export to the new scribe (its batches are already sealed in its relay file).
 - **Forced export**: any editor, ignoring the scribe rule and automatic spacing, when (a) the user runs Export to the
@@ -1007,7 +1009,7 @@ Done before W2.7 starts, by the Wave-1 spike W1.5 (BUILD-PLAN), not as a pre-rel
 | Part reassembly | ≤ 4 per peer, ≤ 64 MiB, TTL 60 s |
 | Hidden → suspend | 60 s |
 | Solo export idle / spacing | 2.5 s / 6–60 s |
-| Collaborative export: idle / min interval / max interval under remote activity | 10 s / 60 s / 5 min |
+| Collaborative export, local idle / remote idle / spacing / remote checkpoint | 2.5 s / 4 s / 6–60 s / 5 min |
 | Export loops / same-head fast retries | 3 / 10 |
 | HLC observation clamp | wall + 24 h |
 | Record GC threshold / age | > 24 records / 30 days |

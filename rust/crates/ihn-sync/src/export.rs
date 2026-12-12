@@ -8,11 +8,12 @@ use crate::*;
 use ihn_core::doc::ExportPhase;
 use ihn_core::id::fnv1a64;
 
-const SOLO_IDLE_MS: f64 = 2_500.0;
-const SOLO_MIN_INTERVAL_MS: f64 = 6_000.0;
-pub const IDLE_MS: f64 = 10_000.0;
-pub const MIN_INTERVAL_MS: f64 = 60_000.0;
-pub const BUSY_INTERVAL_MS: f64 = 300_000.0;
+const IDLE_MS: f64 = 2_500.0;
+// A remote burst can arrive in batches two seconds apart, plus polling and network jitter.
+const REMOTE_IDLE_MS: f64 = 4_000.0;
+const MIN_INTERVAL_MS: f64 = 6_000.0;
+const MAX_INTERVAL_MS: f64 = 60_000.0;
+const BUSY_INTERVAL_MS: f64 = 300_000.0;
 pub const LOOPS: u32 = 3;
 pub const FAST_RETRIES: u32 = 10;
 pub const LOOP_PAUSE_MS: f64 = 30_000.0;
@@ -131,6 +132,8 @@ pub struct Export {
     leaving: bool,
     /// Local time of the latest remote batch (export interval under remote activity).
     remote_at: f64,
+    /// Start of the current run of edits without a confirmed PDF.
+    pending_since: Option<f64>,
     /// Monotonic timestamp, valid only for the current engine.
     last_put_at: f64,
     last_pdf_bytes: usize,
@@ -155,6 +158,7 @@ impl Default for Export {
             retry_at: f64::NEG_INFINITY,
             leaving: false,
             remote_at: f64::NEG_INFINITY,
+            pending_since: None,
             last_put_at: f64::NEG_INFINITY,
             last_pdf_bytes: 0,
             seen: 0,
@@ -255,17 +259,18 @@ impl Export {
     }
 
     fn auto_at(&self, cx: &Core) -> f64 {
-        // A full PDF costs much more than a stroke batch. After a successful solo upload,
-        // space the next one by its size at 64 KiB/s, up to the usual one-minute interval.
-        let (idle, interval) = if cx.mode == Mode::Alone {
-            let spacing = self.last_pdf_bytes as f64 * 1000.0 / 65_536.0;
-            (SOLO_IDLE_MS, spacing.clamp(SOLO_MIN_INTERVAL_MS, MIN_INTERVAL_MS))
-        } else if cx.now - self.remote_at < IDLE_MS {
-            (IDLE_MS, BUSY_INTERVAL_MS)
-        } else {
-            (IDLE_MS, MIN_INTERVAL_MS)
-        };
-        (self.last_put_at + interval).max(cx.last_input_at + idle)
+        // A single elected editor pays the cost of the PDF in company.
+        // Space uploads by actual bytes (64 KiB/s) just as when working solo.
+        let spacing = (self.last_pdf_bytes as f64 * 1000.0 / 65_536.0).clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+        let local = (self.last_put_at + spacing).max(cx.last_input_at + IDLE_MS);
+        if cx.mode == Mode::Alone {
+            return local;
+        }
+        // Wait for the incoming burst to settle without delaying the next
+        // small edit for a whole minute. Keep a checkpoint for a remote
+        // editor who writes continuously. Never cut the local pause short.
+        let checkpoint = self.pending_since.unwrap_or(cx.now) + BUSY_INTERVAL_MS;
+        local.max((self.remote_at + REMOTE_IDLE_MS).min(checkpoint))
     }
 
     /// §14.1: start an export or a download when one is due.
@@ -348,6 +353,14 @@ impl Part for Export {
                     return if matches!(status, 403 | 404) { self.idle(cx) } else { self.fail(cx, &status.to_string()) };
                 };
                 cx.notice_peer(&meta);
+                // The build may have started before the two editors found
+                // each other. Recheck ownership before every automatic PUT,
+                // including retries. The elected writer will merge the edits.
+                if !cx.export.force && !cx.is_scribe() {
+                    self.bytes = Vec::new();
+                    self.fast = 0;
+                    return self.idle(cx);
+                }
                 if matches!(self.st, St::Recheck(_)) && meta.head == self.checked {
                     // Metadata churn (another device's record write moved the etag): the same bytes at once.
                     self.fast += 1;
@@ -412,6 +425,11 @@ impl Part for Export {
 
     fn tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {
         let pending = Self::needed(cx, r);
+        if pending {
+            self.pending_since.get_or_insert(cx.now);
+        } else {
+            self.pending_since = None;
+        }
         if cx.leader && cx.polled && cx.can_edit && pending != cx.stored.export_pending {
             cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(pending), created: None });
         }

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.51
+## Measurements through 6.2.52
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -40,5 +40,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Folder lid, 241 PDFs, 24 transitions per release at 4× CPU slowdown | Median peak interval from tap to 200 ms after landing 92.9 → 86.55 ms. Opening 150.5 → 92.1 ms, nested opening 80.25 → 83.1 ms, return 121.6 → 82.65 ms, close to root 74.8 → 77 ms. Worst individual interval 261.1 → 328.1 ms. Intermediate intervals above 25 ms went from 46 to 37. | 6.2.49 → 6.2.50. Two alternating runs of `tests/v6/perf/folder-motion.mjs <overlay> 4 240`. Small samples and outliers preclude a frame rate claim. At 390 × 824 and 1060 × 670 the lid now clears the first column by halfway and the final interior aligns to within one CSS pixel. |
 | Cold Home after one offline stroke, Chromium 156 and simulated Drive | Elapsed from fresh Home navigation to the first newer PDF revision, sampled every 20 ms, was 5,300 / 5,316 / 5,283 ms on 6.2.49 and 1,224 / 1,198 / 1,326 ms on 6.2.51. | Three alternating pairs of the `09-offline.spec.mjs` restart scenario. The wait before starting the queue dropped from 3,000 to 200 ms. The same-document regression failed on 6.2.50 when Drive writes were held. On 6.2.51 the editor takes over, keeps the offline stroke and saves another. |
 | Android APK subresource access | 32 concurrent requests returned independent copies of the correct JavaScript with one manifest read. Wrong origin, stale digest, navigation, mutation and unlisted HTML all fell through. | `tests/test_android_assets.py`, Android API compilation and JDK 21 with `JSON_JAR` pointing to org.json. The worker and foreground share the same bundled asset index in the next requested APK. Power and physical startup cost remain unmeasured. |
+| Repeated PDF confirmations on two active editors without WebRTC, simulated Drive | Median time from the second edit to confirmation on both clients across 16 paired rounds fell from 59,925 ms on 6.2.51 to 7,185 ms on 6.2.52. Across 320 rounds the new median was 6,920 ms, P95 7,940 ms and maximum 9,330 ms. | `shared_pdf_after_short_edits` alternates who writes first, decodes the uploaded snapshot and checks both edits, the export vector and the elected writer. The Chromium regression timed out on 6.2.51. On 6.2.52 two editors confirm both rounds and a third browser restores the same snapshot with all media except the PDF blocked. Timings are simulated for small files. Larger files retain up to 60 seconds of spacing. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

@@ -734,3 +734,47 @@ fn discovery_hints_never_replace_a_poll_or_bypass_backoff() {
     assert!(cx.can_edit);
     assert_eq!(cx.mode, Mode::Alone);
 }
+
+#[test]
+fn shared_pdf_after_short_edits() {
+    // The first export can be quick even if every subsequent one stalls.
+    // Wait for the baseline PDF to land, then edit from both screens twice.
+    let mut samples = Vec::new();
+    for seed in 81..97 {
+        let (mut sim, doc, d) = world(seed, &[ANN, BOB], false);
+        let (a, b) = (d[0], d[1]);
+        meet(&mut sim, &doc, &d);
+        let confirmed = |s: &mut Sim| {
+            d.iter().all(|&id| {
+                let dev = &s.devs[id];
+                dev.stored.export_vv().is_some_and(|vv| vv.covers(&dev.replica.doc.vv))
+                    && !dev.stored.export_pending && s.sync(id).status().unsealed_local == 0
+            }) && s.converged(&d)
+        };
+        assert!(until(&mut sim, 90_000.0, confirmed));
+        let since = sim.now - T0;
+        for (writer, other) in [(a, b), (b, a)] {
+            let first = sim.edit(writer);
+            go(&mut sim, 700.0);
+            let second = sim.edit(other);
+            let start = sim.now;
+            assert!(until(&mut sim, 90_000.0, confirmed), "seed {seed}");
+            samples.push(sim.now - start);
+            assert!(has(&sim, other, &first) && has(&sim, writer, &second));
+            // Decode the revision that actually reached Drive independently
+            // of either device's status flags or local export history.
+            let bytes = sim.drive.files[&doc].bytes.strip_prefix(b"IHN6:").unwrap();
+            let saved = EncodedSnapshot(bytes.to_vec()).decode().unwrap();
+            for batch in [&first, &second] {
+                let (actor, seq, _) = batch.header().unwrap();
+                assert!(saved.vv.contains(actor, seq));
+            }
+            assert!(saved.vv.covers(&sim.devs[a].replica.doc.vv));
+        }
+        // Some seeds produce a late 412 for a build begun before discovery.
+        // The non-scribe must not retry once the two writers agree.
+        assert_eq!(sim.drive.count(b, "put", since, f64::MAX), 0, "seed {seed}");
+    }
+    eprintln!("Both clients confirm the latest PDF in ms: {samples:?}");
+    assert!(p95(samples) < 12_000.0);
+}

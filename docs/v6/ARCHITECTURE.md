@@ -705,7 +705,7 @@ deleted with the 5.x databases, §10.2).
 
 ### 8.1 When
 
-Who writes the export and when is defined **only** in SYNC §14 (scribe after 10 s idle, ≤ 1/60 s; a device leaving
+Who writes the export and when is defined **only** in SYNC §14 (scribe after a pause with size-based spacing; a device leaving
 alone; forced export on user Export and in the Android headless page; never during pen contact; `pagehide` never
 exports). Exports are optional for correctness: ops are durable through the relay.
 
