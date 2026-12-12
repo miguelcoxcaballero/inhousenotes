@@ -489,10 +489,12 @@ impl Relay {
             return None;
         }
         let mut cadence = cx.cadence();
-        // Make the first edit discoverable before the other editor's next
-        // read. Keep normal write spacing, retry and keepalive rules.
+        // The leader arms pending_since on takeover, including a clean
+        // open. Bound the initial wait from there, not the last letter:
+        // repeated strokes otherwise outlive the reader's discovery polls.
+        // write_tick still yields until the pen lifts.
         if cx.mode == Mode::Alone && cx.discovery_left > 0 && !self.wrote_at.is_finite() {
-            cadence.flush = mode::FIRST_FLUSH_MS;
+            cadence.flush_max = mode::FIRST_FLUSH_MS;
         }
         let mut due = f64::INFINITY;
         if Self::unsealed(cx, r) {

@@ -462,6 +462,14 @@ The popup (`Actividad del documento`) transport line uses 5.18.0's texts: `This 
 All writes obey the 2 s cap (§8.5). Entering Company from Alone writes the own record at once (flag `c`) so the
 newcomer sees us, then the P2P handshake starts. A newcomer polls immediately on open.
 
+**Opening a shared document (6.2.105).** When the first metadata response lists multiple permissions
+or a record from another installation, an apparently solo client can make three extra discovery reads
+2.8 seconds apart. A new contact can postpone a discovery read until lift. Hiding, losing connectivity
+or finding a peer ends this window. During discovery, the first pending relay write becomes eligible
+350 ms after the tab takes leadership. Further letters cannot restart that wait. There must be
+unsealed data and the pen must have lifted to begin normal automatic sealing. The ordinary two-second
+write cap, retries, explicit saves and exit handling still apply.
+
 **Discovery on save (6.2.45).** A visible solo writer asks Drive for `version` and `properties` alongside the id
 in its normal record PATCH. A newer response, or the PDF preflight, can reveal a changed record for another
 installation. If the record is valid and active, bring the next poll forward once. An outstanding poll or retry

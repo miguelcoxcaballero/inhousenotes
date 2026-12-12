@@ -892,3 +892,79 @@ fn discovery_waits_for_the_pen_then_polls_once() {
     go(&mut sim, 9000.0);
     assert_eq!(sim.drive.count(a, "meta", 0.0, f64::MAX), 4);
 }
+
+#[test]
+fn first_shared_stroke_is_visible_while_the_writer_keeps_writing() {
+    // The writer pauses briefly between letters, never for a full debounce.
+    // The reader does not publish an edit to announce its presence.
+    let mut samples = Vec::new();
+    for seed in 120..240 {
+        let (mut sim, doc, d) = world(seed, &[ANN, BOB], false);
+        let (writer, reader) = (d[0], d[1]);
+        sim.open(writer, &doc);
+        sim.open(reader, &doc);
+        go(&mut sim, 500.0 + ((seed - 120) % 12) as f64 * 500.0);
+        let mut first = None;
+        let mut seen = None;
+        let mut start = 0.0;
+        for _ in 0..40 {
+            sim.io(writer, SyncIo::Lifecycle(Lifecycle::Contact(true)));
+            go(&mut sim, 160.0);
+            let edit = sim.edit(writer);
+            if first.is_none() {
+                first = Some(edit);
+                start = sim.now;
+            }
+            sim.io(writer, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+            go(&mut sim, 80.0);
+            if seen.is_none() && has(&sim, reader, first.as_ref().unwrap()) {
+                seen = Some(sim.now - start);
+            }
+        }
+        let first = first.unwrap();
+        assert!(until(&mut sim, 40_000.0, |s| has(s, reader, &first)));
+        samples.push(seen.unwrap_or(sim.now - start));
+        assert!(until(&mut sim, 45_000.0, |s| s.converged(&d)));
+    }
+    eprintln!("First continuous stroke ms {samples:?}");
+    assert!(p95(samples) < 5500.0);
+}
+
+#[test]
+fn shared_discovery_waits_for_lift_even_after_the_startup_deadline() {
+    let (mut sim, doc, d) = world(252, &[ANN, BOB], false);
+    let writer = d[0];
+    sim.open(writer, &doc);
+    go(&mut sim, 1000.0);
+    sim.io(writer, SyncIo::Lifecycle(Lifecycle::Contact(true)));
+    sim.edit(writer);
+    go(&mut sim, 1500.0);
+    assert_eq!(sim.drive.count(writer, "props", 0.0, f64::MAX), 0);
+    assert_ne!(sim.sync(writer).status().unsealed_local, 0);
+    sim.io(writer, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+    assert!(until(&mut sim, 2000.0, |s| s.sync(writer).status().unsealed_local == 0));
+    assert_eq!(sim.drive.count(writer, "props", 0.0, f64::MAX), 1);
+}
+
+#[test]
+fn shared_startup_has_a_fixed_idle_budget() {
+    let (mut sim, doc, d) = world(256, &[ANN, BOB], false);
+    let reader = d[0];
+    sim.open(reader, &doc);
+    go(&mut sim, 10_000.0);
+    // Initial metadata and three discovery polls. No writes or heartbeats
+    // just because somebody else has permission to edit this file.
+    // Count requests issued by the device. A poll already in flight
+    // when the tab hides can still reach Drive after that transition.
+    let polls = |sim: &Sim| sim.devs[reader].effects.iter()
+        .filter(|e| matches!(e, SyncEffect::Http { req: HttpReq::Meta { .. }, .. })).count();
+    assert_eq!(polls(&sim), 4);
+    go(&mut sim, 120_000.0);
+    assert!(polls(&sim) <= 10);
+    assert_eq!(sim.drive.count(reader, "props", 0.0, f64::MAX), 0);
+    assert_eq!(sim.drive.count(reader, "put", 0.0, f64::MAX), 0);
+    let at = sim.devs[reader].effects.len();
+    sim.io(reader, SyncIo::Lifecycle(Lifecycle::Hidden));
+    go(&mut sim, 120_000.0);
+    assert!(!sim.devs[reader].effects[at..].iter().any(|e| matches!(e, SyncEffect::Http { .. })));
+}
