@@ -12,6 +12,7 @@
 //             move, rAF ms per frame p95, frame interval p95
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
+//             BENCH_PREVIEW_WORK=1 with BENCH_PEN_GAP_MS=420 times callbacks drawing A4 scroll previews.
 //             BENCH_INK_MESSAGES=1 counts transient stroke messages sent over BroadcastChannel.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs the pen scene on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
@@ -104,7 +105,28 @@ function traceStalls() {
 
 // Time the browser callbacks that can block the start of the next stroke.
 // Keep this opt-in so the standard benchmark has no timer instrumentation.
-function timePenGaps() {
+function timePenGaps(trackPreviews) {
+  // Attribute a timer to a preview only if it actually draws ink on
+  // a detached 1:4 A4 canvas. Do not wrap live or full-page drawing.
+  let previewDraws = 0;
+  if (trackPreviews) {
+    const get = HTMLCanvasElement.prototype.getContext;
+    const wrapped = new WeakSet();
+    HTMLCanvasElement.prototype.getContext = function (...args) {
+      const ctx = get.apply(this, args);
+      if (ctx && !wrapped.has(ctx) && !this.isConnected && this.width === 199 && this.height === 281) {
+        wrapped.add(ctx);
+        for (const name of ['fill', 'stroke']) {
+          const draw = ctx[name];
+          ctx[name] = function (...values) {
+            previewDraws++;
+            return draw.apply(this, values);
+          };
+        }
+      }
+      return ctx;
+    };
+  }
   const timers = self.__gapTimers = [];
   const active = self.__contactTimers = {};
   let up = 0, index = 0, down = false;
@@ -121,9 +143,10 @@ function timePenGaps() {
         active[delay] = (active[delay] || 0) + 1;
       }
       if (!up) return fn.apply(this, values);
+      const before = previewDraws;
       const start = performance.now();
       try { return fn.apply(this, values); }
-      finally { timers.push({ index, at: start - up, ms: performance.now() - start }); }
+      finally { timers.push({ index, at: start - up, ms: performance.now() - start, draws: previewDraws - before }); }
     }, ms, ...args);
   };
 }
@@ -202,7 +225,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     await context.addInitScript(entries => { if (!localStorage.getItem('ihn-test-seeded')) { localStorage.setItem('ihn-test-seeded', '1'); for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); } }, mock.session(ANA));
     if (!process.env.NO_INSTR) await context.addInitScript(instrument);
     if (process.env.BENCH_CALLS) await context.addInitScript(countCanvasCalls);
-    if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps);
+    if (process.env.BENCH_PEN_GAP_MS) await context.addInitScript(timePenGaps, !!process.env.BENCH_PREVIEW_WORK);
     if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
     if (process.env.BENCH_INK_MESSAGES) await context.addInitScript(trackInkBroadcasts);
     const page = await context.newPage();
@@ -371,6 +394,11 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
           out.pen.timersDuringContact = await s.page.evaluate(() => __contactTimers);
           const timers = await s.page.evaluate(() => __gapTimers);
           const max = rows => r2(Math.max(0, ...rows.map(t => t.ms)));
+          if (process.env.BENCH_PREVIEW_WORK) {
+            const work = timers.filter(t => t.draws > 0);
+            out.pen.previewWork = { callbacks: work.length, peak: max(work),
+              draws: work.reduce((n, t) => n + t.draws, 0), total: r2(work.reduce((n, t) => n + t.ms, 0)) };
+          }
           out.pen.gaps = { pause, between: max(timers.filter(t => t.index < 12)),
             after: max(timers.filter(t => t.index === 12 && t.at <= 1100)) };
         }

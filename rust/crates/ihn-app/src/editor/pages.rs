@@ -99,9 +99,6 @@ pub struct Row {
     /// Bumped whenever the page's items or background change (v5 `pageDirtyGeneration`).
     gen: u32,
     preview_failed_at: f64,
-    /// 5.18.0 holds this page unloaded (`page.unloaded`): every page but the first after the open's import
-    /// (`initialPages: 1`), until its first activation loads it.
-    unloaded: bool,
 }
 
 /// A decoded asset image (and its blob URL for CSS backgrounds).
@@ -333,7 +330,7 @@ fn make_row(app: &mut App, host: &mut dyn Host, id: Id, i: usize, animate: bool)
         out.class(wrapper, "new-page", true);
     }
     out.listen(wrapper, "pointerdown", L_WRAPPER, 0);
-    Row { id, row, wrapper, w, h, active: None, needs_redraw: true, preview: None, preview_dirty: false, wrapper_bg: None, gen: 0, preview_failed_at: f64::NEG_INFINITY, unloaded: false }
+    Row { id, row, wrapper, w, h, active: None, needs_redraw: true, preview: None, preview_dirty: false, wrapper_bg: None, gen: 0, preview_failed_at: f64::NEG_INFINITY }
 }
 
 fn drop_row(app: &mut App, host: &mut dyn Host, mut r: Row) {
@@ -405,9 +402,6 @@ pub fn rebuild_opened(app: &mut App, host: &mut dyn Host) {
 /// shown (`doc::open::finish_foreign`).
 pub fn render_opened(app: &mut App, host: &mut dyn Host) {
     render_all(app, host, true);
-    for r in app.st.editor_pages.rows.iter_mut().skip(1) {
-        r.unloaded = true;
-    }
     app.st.editor_pages.open_rendered = true;
 }
 
@@ -739,13 +733,23 @@ pub fn panel_thumb(app: &mut App, host: &mut dyn Host, id: Id, thumb: Surf, tw: 
 
 /// Paints page `id` with `f(gfx, view)`; `None` when the page or the document is gone.
 pub fn with_view<R>(app: &mut App, id: Id, f: impl FnOnce(&mut Gfx, &PageView) -> R) -> Option<R> {
+    with_layers(app, id, true, f)
+}
+
+fn with_layers<R>(app: &mut App, id: Id, include_ink: bool, f: impl FnOnce(&mut Gfx, &PageView) -> R) -> Option<R> {
     let bg = bg_of(app, id);
     let images = decoded_images(app, id);
     let (w, h) = row(app, id).map(|r| (r.w, r.h))?;
     let mut gfx = app.st.editor_pages.gfx.take().unwrap_or_else(|| new_gfx(app));
     let r = doc(app).map(|d| {
-        let mut items = PageItems::collect(d, id, &|hash| images.iter().find(|e| e.0 == hash).map(|e| e.1));
-        crate::collab::erase_view(app, id, &mut items.strokes);
+        let decoded = |hash| images.iter().find(|e| e.0 == hash).map(|e| e.1);
+        let items = if include_ink {
+            let mut items = PageItems::collect(d, id, &decoded);
+            crate::collab::erase_view(app, id, &mut items.strokes);
+            items
+        } else {
+            PageItems::backdrop(d, id, &decoded)
+        };
         f(&mut gfx, &PageView { w, h, bg, items: &items })
     });
     app.st.editor_pages.gfx = Some(gfx);
@@ -812,7 +816,6 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
     if app.st.editor_pages.rows[i].active.is_some() {
         return;
     }
-    app.st.editor_pages.rows[i].unloaded = false;
     let (w, h, wrapper) = {
         let r = &app.st.editor_pages.rows[i];
         (r.w, r.h, r.wrapper)
@@ -1414,15 +1417,9 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
         if r.preview.is_some() && !r.preview_dirty {
             return schedule_previews(app, host, 16.0);
         }
-        // 5.18.0 first loads an unloaded page from IndexedDB; the activation already queued for it loads it
-        // meanwhile and replaces the page object, which discards the preview (`state.pages[i] !== page`).
-        if r.unloaded && app.st.editor_pages.pending.iter().any(|p| p.0 == id) {
-            return schedule_previews(app, host, 16.0);
-        }
-        // 5.18.0 queues PDF pages too and renders one without its raster through pdf.js; that render is discarded
-        // when the page loads meanwhile (`state.pages[i] !== page`: the first activation of every page but the
-        // first after an import). v6 draws a preview from the raster only: without one, the page is dropped until
-        // the next queue (a visible pass), as that discarded render is.
+        // A pending activation does not replace the page model in v6.
+        // Keep its preview, including on the first open. PDF pages still
+        // need a decoded raster before we can render their background.
         if matches!(page_bg(app, id), Background::Pdf { .. }) && !raster(app, id).is_some_and(|r| r.2) {
             return schedule_previews(app, host, 16.0);
         }
@@ -1435,6 +1432,12 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
     if row(app, id).is_none_or(|r| r.gen != job.gen) {
         with_gfx(app, |_, g| job.sp.cancel(&mut g.cmds));
         flush(app, host);
+        // A remote edit can invalidate a running preview without a
+        // viewport change. Replace it even if no scroll follows.
+        let st = &mut app.st.editor_pages;
+        if st.rows.iter().any(|r| r.id == id) && !st.previews.iter().any(|p| p.0 == id) {
+            st.previews.push((id, 0));
+        }
         schedule_previews(app, host, 16.0);
         return;
     }
@@ -1446,21 +1449,26 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
             schedule_previews(app, host, 50.0);
             return;
         }
-        with_view(app, id, |g, view| job.sp.background(&mut g.cmds, &mut g.tpl, &mut g.paths, view));
+        with_layers(app, id, false, |g, view| job.sp.background(&mut g.cmds, &mut g.tpl, &mut g.paths, view));
         job.background_done = true;
     }
     let started = host.now();
-    let done = loop {
-        let done = with_view(app, id, |g, view| job.sp.strokes(&mut g.cmds, &mut g.paths, view, PREVIEW_SLICE)).unwrap_or(true);
-        if done {
-            break true;
+    // Cache committed ink. A collaborator's provisional erase belongs
+    // on the live canvas and can still be cancelled. The generation check
+    // above discards this preview if the document changes between slices.
+    let done = with_gfx(app, |app, g| {
+        let Some(d) = doc(app) else { return true };
+        loop {
+            if job.sp.document_strokes(&mut g.cmds, &mut g.paths, d, id, PREVIEW_SLICE) {
+                return true;
+            }
+            flush_gfx(g, host);
+            host.flush();
+            if host.now() - started > PREVIEW_SLICE_MS {
+                return false;
+            }
         }
-        flush(app, host);
-        host.flush(); // drawn now, so the clock sees its cost (5.18.0 checks after every stroke)
-        if host.now() - started > PREVIEW_SLICE_MS {
-            break false;
-        }
-    };
+    });
     if done {
         let req = app.req(Mod::EditorPages);
         app.st.editor_pages.preview_reqs.push((req, id, job.gen));

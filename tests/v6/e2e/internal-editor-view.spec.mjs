@@ -296,3 +296,42 @@ test('adjacent dense pages both finish painting and keep their ink after a zoom'
   await checkInk();
   expect(problems).toEqual([]);
 });
+
+test('scroll previews retain ink from both ends of a dense draw list', async ({ page, context, mock, problems }) => {
+  await page.setViewportSize({ width: 1280, height: 1600 });
+  await seedSession(context, mock);
+  await seedContainer(page, mock, { fixture: 'dense-fixture' });
+  await page.addInitScript(() => {
+    window.scrollJpegs = [];
+    const encode = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
+      const url = encode.apply(this, arguments);
+      if (type === 'image/jpeg' && quality === 0.65 && this.width === 199 && this.height === 281) {
+        window.scrollJpegs.push(url);
+      }
+      return url;
+    };
+  });
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await expect.poll(async () => (await state(page)).rows.slice(0, 2).filter(r => r.preview).length, { timeout: 10000 }).toBe(2);
+  const hits = await page.evaluate(async () => {
+    let count = 0;
+    for (const url of window.scrollJpegs) {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      // The fixture has 800 closely spaced horizontal lines beginning at y=30.
+      const dark = y => Math.max(...ctx.getImageData(14, y, 1, 1).data.slice(0, 3)) < 110;
+      if (dark(10) && dark(204)) count++;
+    }
+    return count;
+  });
+  expect(hits).toBeGreaterThanOrEqual(2);
+  expect(problems).toEqual([]);
+});

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.67
+## Measurements through 6.2.68
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -64,5 +64,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Handwriting on a page with 2,400 strokes, 6.2.65 → 6.2.66 | Median timer callbacks during contact fell from 201 to 8 per 12 strokes. Intervals above 25 ms fell from 37 of 1,088 to 9 of 1,092. Worst interval 199.9 → 50 ms. Median script time per move 2.25 → 1.85 ms. | Three alternating pairs in production Chromium at 4× CPU slowdown, 30 moves per stroke, varying pressure, 60 ms gaps. The baseline had 28, 7 and 2 slow intervals, the candidate had 5, 2 and 2. Long frames remain. |
 | A second tab adds a stroke on the same page while the local pen is down | Before the fix both document hashes converged but the remote stroke was missing from the first canvas after lift. Both strokes are now visible. | Real BroadcastChannel and bitmap checks, repeated three times. Rust tests check that local ink alone still skips a full repaint and that zoom and page work resume after writing. |
 | Receiving a full document during a local stroke on 6.2.66 and 6.2.67 | Median first BroadcastChannel callback 12.1 → 1.3 ms. Across three deliveries per run, median total callback time 21.5 → 2.2 ms. All three original runs changed the page count before lift. All three updated runs merged the 1,603 incoming items with the local stroke after lift. | Chromium test build, three runs each, real tab channel with the same snapshot delivered three times. Measures synchronous reception, excludes the later merge and drawing. Rust tests check close and reopen, withholding unmerged versions and local appends, identical retries, and distinct copies under pressure. Beyond four copies or the 8 MiB buffer for multiple copies, a distinct arrival merges synchronously. |
+| Scroll preview drawing commands in Rust | Median time over seven native release runs went from 5.89 to 0.73 ms for 2,400 strokes and 105.49 to 2.72 ms for 9,600. Every command byte matched the previous loop at 41, 800, 2,400 and 9,600 strokes. | `ihn-core/examples/scroll-preview.rs` times command generation only. Cached previews now use committed ink so a temporary remote erase stays on the live canvas. Previously one of two dense pages could lose its preview during activation. Both JPEGs passed pixel checks near the first and last lines in three repeat runs. |
+| 12 pressure strokes separated by 420 ms, 6.2.67 → 6.2.68 | Median total callback time drawing previews fell from 866.1 to 490.8 ms, median peak from 56.4 to 17.5 ms. Contact intervals over 25 ms went from 42/1,112 to 21/1,084, with a regression in one pair. Worst interval 200 → 150 ms. | Three alternating pairs in production Chromium with 4× slowdown, dense page, `BENCH_PREVIEW_WORK=1 BENCH_PEN_GAP_MS=420`. Counts entire callbacks drawing on 199 × 281 preview canvases. New version completed more preview draws per run. It still regenerated the thumbnail between words. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

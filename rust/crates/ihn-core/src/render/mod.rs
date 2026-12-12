@@ -86,10 +86,20 @@ pub struct PageItems<'a> {
 impl<'a> PageItems<'a> {
     /// `decoded` maps an asset to its image once it may be drawn.
     pub fn collect(doc: &'a Doc, page: Id, decoded: &dyn Fn(Hash) -> Option<Img>) -> PageItems<'a> {
+        let mut items = Self::backdrop(doc, page, decoded);
+        items.strokes = doc.draw_list(page).strokes.iter().filter_map(|r| Self::resolve(doc, r)).collect();
+        items
+    }
+
+    fn resolve(doc: &'a Doc, r: &crate::doc::DrawRef) -> Option<StrokeRef<'a>> {
+        StrokeRef::of(r.id, doc.live(r.id)?, r.bounds)
+    }
+
+    /// The layers before ink. Scroll previews stream the ink separately.
+    pub fn backdrop(doc: &'a Doc, page: Id, decoded: &dyn Fn(Hash) -> Option<Img>) -> PageItems<'a> {
         let list = doc.draw_list(page);
-        let stroke = |r: &crate::doc::DrawRef| doc.live(r.id).and_then(|item| StrokeRef::of(r.id, item, r.bounds));
         PageItems {
-            covers: list.covers.iter().filter_map(stroke).collect(),
+            covers: list.covers.iter().filter_map(|r| Self::resolve(doc, r)).collect(),
             images: list
                 .images
                 .iter()
@@ -98,7 +108,7 @@ impl<'a> PageItems<'a> {
                     _ => None,
                 })
                 .collect(),
-            strokes: list.strokes.iter().filter_map(stroke).collect(),
+            strokes: Vec::new(),
         }
     }
 }
