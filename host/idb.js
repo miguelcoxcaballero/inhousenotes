@@ -76,6 +76,17 @@ const getPath = (record, path) => {
   return o;
 };
 
+// Project disjoint paths before encoding the reply. Never modify the stored row.
+const project = (value, fields) => {
+  if (!fields) return value;
+  const row = {};
+  for (const path of fields) {
+    const field = getPath(value, path);
+    if (field !== undefined) setPath(row, path, field);
+  }
+  return row;
+};
+
 export default function install(host) {
   // Bytes of an out-buffer record → structured value. Everything is copied: the callbacks run after wasm returned.
   const val = r => {
@@ -110,7 +121,10 @@ export default function install(host) {
       case 1: op.k = val(r); break;
       case 2: op.m = r.u8(); op.k = val(r); op.v = val(r); break;
       case 3: case 5: op.r = range(r); break;
-      case 4: op.r = range(r); op.n = r.u32(); op.f = r.u8(); break;
+      case 4:
+        op.r = range(r); op.n = r.u32(); op.f = r.u8();
+        if (op.f & 2) op.fields = Array.from({ length: r.u32() }, () => path(r));
+        break;
       case 6: { op.k = val(r); op.f = r.u8(); op.p = []; for (let n = r.u32(); n > 0; n--) { const names = path(r); op.p.push([names, val(r)]); } break; }
       case 7: op.k = val(r); op.p = path(r); op.d = r.f64(); op.f = r.u8(); break;
       default: throw new Error('ihn: unknown store operation');
@@ -155,7 +169,7 @@ export default function install(host) {
             const pairs = new Array(records.length * 2);
             for (let i = 0; i < records.length; i++) {
               pairs[2 * i] = records[i].key;
-              pairs[2 * i + 1] = records[i].value;
+              pairs[2 * i + 1] = project(records[i].value, op.fields);
             }
             done(pairs);
           });
@@ -167,7 +181,7 @@ export default function install(host) {
             const ids = keys.result, pairs = new Array(ids.length * 2);
             for (let i = 0; i < ids.length; i++) {
               pairs[2 * i] = ids[i];
-              pairs[2 * i + 1] = values[i];
+              pairs[2 * i + 1] = project(values[i], op.fields);
             }
             done(pairs);
           });

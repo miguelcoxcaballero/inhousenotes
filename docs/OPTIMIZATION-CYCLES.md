@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.124
+## Measurements through 6.2.125
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -183,5 +183,11 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Local undo and persisted ink | The document takes ownership of the original coordinate and pressure arrays. The outgoing batch remains unavailable until storage commits. A second replica applying the batch and the reopened session both match the original snapshot. | Rust session test with the in-memory store. Covers new ink, with prior tests for replacing, deleting and restoring items. |
 | Android background transition before pen-up | Both hidden visibility and pagehide previously left the contact active, with 18 items and zero handoffs. Both now finish the 19th item, request one upload and reopen the same snapshot. A later blur and pen-up do not duplicate the item. | 10-exit-upload.spec.mjs with offline Chromium, mocked Android channel and Drive, plus a Rust test that checks all pending points and one-step undo. |
 | Two-window pressure writing, 6.2.123 → 6.2.124 | Both readers started drawing 48/48 strokes before lift. Median lift listener time 2.45 → 2.80 ms. Intervals above 25 ms during local contact 7 → 5. Worst interval 133.4 → 66.7 ms. | Three alternating runs of 16 contacts per build with BENCH_LIVE_READER and BENCH_PEN_DETAIL on 2,400 strokes and 4× CPU slowdown. Local BroadcastChannel, simulated 120 Hz pen. Lower allocation count did not consistently reduce lift latency. |
+| Home and outbox status, 2,000 synthetic rows with archive metadata, Chromium 156 | Reply to wasm 3,992,909 → 509,593 bytes. Median executor time 148.9 → 120.3 ms, older two-request path 127.5 ms. At 10 rows, 2.2 → 2.5 ms. | BENCH_DOC_STATUS=1 library-read.mjs against 88f41e3, 13 timed reads per variant. Both projections match the independent status store byte for byte. IndexedDB still reads the source records. |
+| Background scheduling before and after the worker starts reading | 360 handoffs → 2 WorkManager submissions instead of 360, two scans still reach revision 360. Includes separate cases for failed submissions, sign-out and process restart. | InhouseSyncHandoffTest, Java 21 simulated queue. Energy on hardware remains unmeasured. |
+| Retention after relay confirmation | Missing, truncated, lagging and rolled-back PDF vectors keep the local copy. The current PDF permits cleanup only after every local actor is sealed. | Rust store tests, including non-destructive reads of projected rows. |
+| Raw pen arc replayed by two successive display moves | 18/18 stray chords in 6.2.124 → 0/18. All 18 arcs remain. The other 36 replay paths and 12 quick lifts remain clean. | Chromium, production wasm and synthetic stylus at 4× CPU slowdown. BENCH_REPLAY=split ink-frames.mjs. 04d-pen-pressure checks the active bitmap, stored stroke and reopened page, with genuine reversals as controls. |
+| Saving offline settings with two expired, sealed documents | 6.2.124 deleted both documents. The new build preserves the document, journal and chunks for the lagging PDF and prunes the one fully represented on Drive. | 03b-home-actions, real IndexedDB with synthetic records, browser offline. |
+| Signed-in Home startup with editor download held | Both startup cases caught a synchronous editor request after the status query changed. Including the two scan helpers at startup restores the first paint while the editor request is still in flight. | 02-home, both a fresh library and a local copy with Drive unavailable. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

@@ -10,7 +10,7 @@
 //! | 1 `get` | key | the value or `undefined` |
 //! | 2 `put` | u8 mode (0 put, 1 add: abort when the key exists, 2 only when absent, 3 fill), key, value | modes 2 and 3: the value already there, else `undefined` |
 //! | 3 `del` | range | `undefined` |
-//! | 4 `scan` | range, u32 limit (0 = none), u8 flags (1 = keys only) | array `[key, value, key, value…]` or `[key…]`, in key order |
+//! | 4 `scan` | range, u32 limit (0 = none), u8 flags (1 = keys only, 2 = select fields followed by u32 count and paths) | array `[key, value, key, value…]` or `[key…]`, in key order |
 //! | 5 `count` | range | number |
 //! | 6 `patch` | key, u8 flags (1 = only when the record exists, 2 = max), u32 n, n × (path, value) | whether the record existed |
 //! | 7 `add` | key, path, f64 delta, u8 flags (1 = delete the record when the sum is ≤ 0) | the sum |
@@ -232,10 +232,14 @@ impl Tx {
     pub fn del(&mut self, store: Store, range: Range) { range.write(&mut self.op(3, store, true)); }
     /// Keys and values (or only keys) of a range in key order; `limit` 0 = all.
     pub fn scan(&mut self, store: Store, range: Range, limit: u32, keys_only: bool) {
+        self.scan_header(store, range, limit, keys_only as u8);
+    }
+    fn scan_header(&mut self, store: Store, range: Range, limit: u32, flags: u8) -> W<'_> {
         let mut w = self.op(4, store, false);
         range.write(&mut w);
         w.0.extend_from_slice(&limit.to_le_bytes());
-        w.0.push(keys_only as u8);
+        w.0.push(flags);
+        w
     }
     pub fn count(&mut self, store: Store, range: Range) { range.write(&mut self.op(5, store, false)); }
     /// Sets fields of an object record, creating the record (unless `only_existing`) and missing parents. A field
@@ -316,6 +320,16 @@ impl Tx {
     }
     /// Every document record (all accounts; filter by `DocRecord::account`).
     pub fn docs_scan(&mut self) { self.scan(Store::Docs, Range::All, 0, false); }
+    /// Only fields used by Home, upload_pending and prunable. Keep the entire revision
+    /// list so malformed entries are skipped exactly as on a full read. Never write these rows back.
+    pub fn docs_status_scan(&mut self) {
+        const FIELDS: &[&[&str]] = &[
+            &["account"], &["flags"], &["seq"], &["relay", "sealed"], &["exports"], &["pinned"], &["lastOpenedAt"],
+        ];
+        let mut w = self.scan_header(Store::Docs, Range::All, 0, 2);
+        w.0.extend_from_slice(&(FIELDS.len() as u32).to_le_bytes());
+        for path in FIELDS { w.path(path); }
+    }
     /// Removes a document with its chunks and journal (retention, delete forever). Asset references are the
     /// caller's ([`Tx::asset_ref`]).
     pub fn doc_delete(&mut self, doc: &str) {

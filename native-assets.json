@@ -17,8 +17,8 @@
       "mime": "application/javascript"
     },
     "/host/main.js": {
-      "sha256": "8f87b91abf2b740a6125ad45941c0f2266d104b0b3c689a78e1291802d8809f3",
-      "size": 65552,
+      "sha256": "08a0af4a1997fce56ebc266e9e276761ced0f91136ec8ac956eed574d1a09f57",
+      "size": 65909,
       "mime": "application/javascript"
     },
     "/host/test-api.js": {
@@ -1032,13 +1032,13 @@
       "mime": "font/ttf"
     },
     "/wasm/ihn-2.wasm": {
-      "sha256": "f87de70edeb358a371ad6fd8228b27f4c8208925744d971e53ca56053ee0a4af",
-      "size": 846608,
+      "sha256": "329096e82a11d00805c8d6f53629835e7e49fb37a072ca88ab083787935b7634",
+      "size": 846633,
       "mime": "application/wasm"
     },
     "/wasm/ihn.wasm": {
-      "sha256": "32ab7d76f859d48c6e4b81ec9eba51a8de670bb75a3d1e92519c518ff74e77da",
-      "size": 585599,
+      "sha256": "86220125ef8fe3d57ef53bf7cd802987c133abef9144877c0389df7947e71545",
+      "size": 585760,
       "mime": "application/wasm"
     }
   }

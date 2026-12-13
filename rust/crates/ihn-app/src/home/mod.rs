@@ -271,7 +271,7 @@ fn load(app: &mut App, host: &mut dyn Host) {
     tx.kv_get(&account, schema::kv::HOME_VIEWS);
     tx.kv_get(&account, schema::kv::RELAY_FOLDER);
     tx.kv_get(&account, schema::kv::DRIVE_ROOT);
-    tx.docs_scan();
+    tx.docs_status_scan();
     tx.scan(Store::Chunks, store::Range::All, 0, true);
     store::tx(app, host, req, tx);
 }

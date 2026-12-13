@@ -971,9 +971,15 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   page generated from the same version, native map, CSP, shared OAuth, boot and host scripts. Older Android
   builds still request the root worker URL. The service worker maps those navigations to a separate HTML
   cache entry so a hidden run cannot overwrite the offline Home. Without a controller, the root URL still
-  supports the original headless mode. For each
-  document with `relay_pending`, `export_pending` or not created, take `ihn6-net`, flush the relay, create/export
-  (forced export, SYNC §14.1); report `{busy, pending, errors}` to `InhouseBackground.complete`.
+  supports the original headless mode. A pending WorkManager request covers new edits until the worker
+  starts reading the outbox. The first later handoff appends a successor. A failed enqueue releases its
+  reservation and gets one retry. Sign-out invalidates callbacks from earlier submissions.
+  Home, headless uploads and retention share the read-only `docs_status_scan` projection. These scans
+  omit archive and asset metadata from the reply to wasm and keep all PDF revision vectors. A document
+  needs work if it has no Drive file, has a pending flag or has a local sequence beyond either the
+  sealed relay or the latest PDF. Retention protects those documents. For each pending document,
+  take `ihn6-net`, flush the relay, create/export (forced export, SYNC §14.1) and report
+  `{busy, pending, errors}` to `InhouseBackground.complete`.
 - **Android static resources** share an application-scoped `InhouseAssetStore`. Foreground and background
   WebViews read the signed APK manifest lazily on the request thread. The loader only handles static GET
   subresources matching both the production origin and the manifest digest. Each response owns its stream.

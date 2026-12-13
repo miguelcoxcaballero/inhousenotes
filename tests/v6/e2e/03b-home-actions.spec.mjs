@@ -131,3 +131,45 @@ test('offline documents and upload error dialogs', async ({ page, context, mock,
 
   expect(problems).toEqual([]);
 });
+
+test('retention keeps sealed strokes and their journal until the latest Drive PDF covers them', async ({ page, context, mock, problems }) => {
+  await open(page, context, mock);
+  await context.setOffline(true);
+  // Both copies are old and have clean flags. Only one PDF contains the second stroke.
+  const remaining = seed => page.evaluate(async ({ account, seed }) => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('inhouse-notes-v6');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      const stores = ['docs', 'ops', 'chunks'];
+      const tx = db.transaction(stores, seed ? 'readwrite' : 'readonly');
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+      const seq = { '0000000000000001': 2 };
+      if (seed) {
+        for (const [id, exported] of [['behind', 1], ['current', 2]]) {
+          const vector = new Uint8Array([1, 1, 0, 0, 0, 0, 0, 0, 0, exported]);
+          tx.objectStore('docs').put({ account, lastOpenedAt: 1, flags: { created: true },
+            seq, relay: { sealed: seq }, exports: [['revision', vector]] }, id);
+          tx.objectStore('ops').put(new Uint8Array([2]), [id, '0000000000000001', 2]);
+          tx.objectStore('chunks').put(new Uint8Array([1]), [id, 0]);
+        }
+      }
+      const keys = stores.map(s => tx.objectStore(s).getAllKeys());
+      await done;
+      return keys.map(k => k.result.map(key => Array.isArray(key) ? key[0] : key).filter(id => ['behind', 'current'].includes(id)));
+    } finally { db.close(); }
+  }, { account: ANA, seed });
+  expect(await remaining(true)).toEqual(Array(3).fill(['behind', 'current']));
+  await page.click('#btn-drive-profile');
+  await page.click('#drive-profile-menu [data-offline-settings]');
+  const settings = page.locator('dialog#offline-settings');
+  await settings.locator('button[value="save"]').click();
+  await expect(settings).toHaveCount(0);
+  expect(await remaining(false)).toEqual([['behind'], ['behind'], ['behind']]);
+  expect(problems).toEqual([]);
+});

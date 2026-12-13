@@ -6,6 +6,8 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import androidx.work.*;
 import java.util.Collections;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
@@ -38,17 +40,29 @@ public final class InhouseBackgroundSync {
         return true;
     }
     public static void schedule(Context context) {
-        Constraints online = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
-        WorkManager work = WorkManager.getInstance(context);
-        OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(InhouseSyncWorker.class)
-                .setConstraints(online)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build();
-        handoff.schedule(followUp -> work.enqueueUniqueWork(ONCE,
-                followUp ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.KEEP, request));
-        work.cancelUniqueWork(PERIODIC);
+        Context app = context.getApplicationContext();
+        handoff.schedule((followUp, failed) -> {
+            WorkManager work = WorkManager.getInstance(app);
+            Constraints online = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
+            OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(InhouseSyncWorker.class)
+                    .setConstraints(online)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build();
+            Operation submission = work.enqueueUniqueWork(ONCE,
+                    followUp ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.KEEP, request);
+            // The listener runs only after completion, never wait on the UI thread.
+            submission.getResult().addListener(() -> {
+                try { submission.getResult().get(); }
+                catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    failed.run();
+                } catch (ExecutionException | CancellationException error) { failed.run(); }
+            }, Runnable::run);
+            work.cancelUniqueWork(PERIODIC);
+        });
     }
     public static void cancel(Context context) {
         WorkManager work = WorkManager.getInstance(context);
+        handoff.cancelled();
         work.cancelUniqueWork(ONCE); work.cancelUniqueWork(PERIODIC);
     }
     static void retirePolling(Context context) {

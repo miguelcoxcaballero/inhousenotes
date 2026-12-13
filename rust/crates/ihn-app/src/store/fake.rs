@@ -190,12 +190,24 @@ fn exec(stores: &mut [Rows], r: &mut R, ops: u32) -> Result<Vec<u8>, i32> {
             }
             4 => {
                 let (range, limit, flags) = (Bounds::read(r).ok_or(bad)?, r.0.u32().ok_or(bad)?, r.0.u8().ok_or(bad)?);
+                let mut fields = Vec::new();
+                if flags & 2 != 0 {
+                    for _ in 0..r.0.u32().ok_or(bad)? { fields.push(path(r).ok_or(bad)?); }
+                }
                 let hits: Vec<&(Value, Value)> =
                     rows.iter().filter(|row| range.has(&row.0)).take(if limit == 0 { usize::MAX } else { limit as usize }).collect();
                 w.arr(hits.len() * if flags & 1 != 0 { 1 } else { 2 });
                 for (key, value) in hits {
                     w.value(key);
-                    if flags & 1 == 0 {
+                    if flags & 2 != 0 {
+                        let mut selected = Value::Obj(Vec::new());
+                        for field in &fields {
+                            let (last, parents) = field.split_last().ok_or(bad)?;
+                            let v = field.iter().fold(value, |v, name| v.get(name));
+                            if !matches!(v, Value::Undef) { descend(&mut selected, parents).set(last, v.clone()); }
+                        }
+                        w.value(&selected);
+                    } else if flags & 1 == 0 {
                         w.value(value);
                     }
                 }

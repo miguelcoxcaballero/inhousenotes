@@ -1,7 +1,7 @@
 // 04d-pen-pressure (W7): the S Pen side button erases while held without changing the toolbar tool, and (6.2.1) pen
 // ink follows the stylus pressure only slightly — on the v6 fixture container of 04-ink.
 import zlib from 'node:zlib';
-import { holdLongPen, liftLongPen, replayModes, replayPenArcs } from '../fixtures/pen.mjs';
+import { holdLongPen, liftLongPen, replayModes, splitReplayModes, replayPenArcs } from '../fixtures/pen.mjs';
 import { test, expect, seedSession, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
@@ -657,10 +657,17 @@ test('replaying the same pen path with different pressure, tilt, target or summa
   const modes = replayModes;
   const samples = await canvas.evaluate(replayPenArcs, { modes, rows: 1, y: 400 });
   expect.soft(samples).toEqual(modes.map(() => ({ points: 7, arc: true, chord: false })));
+  const split = await canvas.evaluate(replayPenArcs, { modes: splitReplayModes, rows: 1, y: 610 });
+  expect.soft(split).toEqual(splitReplayModes.map(() => ({ points: 7, arc: true, chord: false })));
   const real = await canvas.evaluate(replayPenArcs, { modes: ['single original', 'newer move'], rows: 1, y: 510 });
   expect(real).toEqual([0, 1].map(() => ({ points: 8, arc: true, chord: true })));
   const checkArcs = async () => {
     for (const x of [150, 260]) expect(await inkHeight(page, x, 499, 530)).toBeGreaterThan(0);
+    for (const [i, mode] of splitReplayModes.entries()) {
+      const x = 150 + i * 110;
+      expect(await inkHeight(page, x, 570, 585), mode).toBeGreaterThan(0);
+      expect.soft(await inkHeight(page, x, 599, 630), mode).toBe(0);
+    }
     for (const [i, mode] of modes.entries()) {
       const x = 150 + i * 110;
       expect(await inkHeight(page, x, 360, 375), mode).toBeGreaterThan(0);

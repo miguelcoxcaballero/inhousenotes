@@ -537,6 +537,30 @@ mod tests {
     }
 
     #[test]
+    fn status_reads_omit_archives_without_changing_the_stored_document() {
+        let record = sample_record();
+        let mut t = Tx::new();
+        t.doc_put(DOC, &record);
+        t.docs_status_scan();
+        t.doc_get(DOC);
+        let (status, r) = run(t);
+        assert_eq!(status, status::OK);
+        let row = &r[1].items()[1];
+        assert_eq!(r[1].items()[0].text(), DOC);
+        assert_eq!(row.get("relay").get("archives"), &Value::Undef);
+        assert_eq!(row.get("driveMeta"), &Value::Undef);
+        let slim = DocRecord::from_value(row);
+        assert_eq!(slim.account, record.account);
+        assert_eq!(slim.flags, record.flags);
+        assert_eq!(slim.seq, record.seq);
+        assert_eq!(slim.relay.sealed, record.relay.sealed);
+        assert_eq!(slim.exports, record.exports);
+        assert_eq!(slim.pinned, record.pinned);
+        assert_eq!(slim.last_opened_at, record.last_opened_at);
+        assert_eq!(DocRecord::from_value(&r[2]), record);
+    }
+
+    #[test]
     fn a_large_transaction_leaves_in_pieces_and_commits_as_one() {
         let (mut app, mut host, mut db) = boot();
         let chunk = vec![7u8; 100 << 10];

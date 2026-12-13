@@ -1,6 +1,6 @@
 {
   "name": "inhouse-notes-production",
-  "version": "6.2.124",
+  "version": "6.2.125",
   "private": true,
   "scripts": {
     "build": "node scripts/build-wasm.mjs",

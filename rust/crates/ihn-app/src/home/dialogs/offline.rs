@@ -172,7 +172,7 @@ fn save_settings(app: &mut App, host: &mut dyn Host, days: f64) {
     let account = app.st.home.account.clone();
     let mut t = Tx::new();
     t.kv_put(&account, schema::kv::PREFERENCES, &Value::obj([("retentionDays", Value::Num(days))]));
-    t.docs_scan();
+    t.docs_status_scan();
     tx(app, host, t, Job::Save);
 }
 

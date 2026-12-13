@@ -84,7 +84,7 @@ fn start(app: &mut App, host: &mut dyn Host) {
     (st.running, st.account, st.errors, st.pending) = (true, account, Vec::new(), 0);
     st.runs += 1;
     let mut t = StoreTx::new();
-    t.docs_scan();
+    t.docs_status_scan();
     let req = app.req(Mod::ExportHeadless);
     app.st.export_headless.scan_req = req;
     store::tx(app, host, req, t);
@@ -111,6 +111,8 @@ fn scanned(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
             queue.push(key.text());
         }
     }
+    // Pop in original key order without shifting every remaining entry.
+    queue.reverse();
     app.st.export_headless.queue = queue;
     next(app, host);
 }
@@ -123,7 +125,7 @@ fn next(app: &mut App, host: &mut dyn Host) {
         return stop(app, host);
     }
     let st = &mut app.st.export_headless;
-    let Some(doc) = (!st.queue.is_empty()).then(|| st.queue.remove(0)) else { return stop(app, host) };
+    let Some(doc) = st.queue.pop() else { return stop(app, host) };
     let account = st.account.clone();
     let now = host.now();
     let req = app.req(Mod::ExportHeadless);

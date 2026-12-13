@@ -2,6 +2,7 @@
 // BENCH_INK_LATENCY=1 measures press and lift through Chromium's EventLatency
 // without PNG recording. Run again without it to check the actual pixels.
 // BENCH_REPLAY=1 checks the production tip bitmap for chords after repeated input.
+// BENCH_REPLAY=split replays a single raw batch across two display moves.
 // BENCH_QUICK_LIFT=1 starts the next stroke immediately and checks for old pixels at the new location.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
 // Compare timings separately without tracing, which adds renderer overhead.
@@ -14,7 +15,7 @@ import { chromium } from '@playwright/test';
 import { startServer } from '../server.mjs';
 import { createMock } from '../mock/google.mjs';
 import { addScene, addAccounts, ANA } from '../mock/fixtures.mjs';
-import { replayModes, replayPenArcs } from '../fixtures/pen.mjs';
+import { replayModes, splitReplayModes, replayPenArcs } from '../fixtures/pen.mjs';
 import { chromiumExecutable } from '../parity/matrix.mjs';
 
 const server = await startServer({ root: process.cwd(), overlay: resolve(process.argv[2] || 'build') });
@@ -46,7 +47,8 @@ async function run() {
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.argv[3] || 4) });
   if (process.env.BENCH_REPLAY) {
-    const rows = await canvas.evaluate(replayPenArcs, { modes: replayModes, rows: 6, y: 245 });
+    const modes = process.env.BENCH_REPLAY === 'split' ? splitReplayModes : replayModes;
+    const rows = await canvas.evaluate(replayPenArcs, { modes, rows: 6, y: 245 });
     const arcs = rows.filter(r => r.arc).length, ghosts = rows.filter(r => r.chord).length;
     console.log(JSON.stringify({ samples: rows.length, arcs, ghosts }));
     if (arcs !== rows.length || ghosts) process.exitCode = 1;

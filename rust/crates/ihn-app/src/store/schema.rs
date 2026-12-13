@@ -452,7 +452,7 @@ impl DocRecord {
         if !self.flags.created || self.flags.relay_pending || self.flags.export_pending { return true; }
         if self.seq.is_empty() { return false; }
         let vv = self.exports.last().and_then(|(_, bytes)| ihn_core::stamp::VersionVector::decode(&mut ihn_core::codec::Reader::new(bytes)));
-        self.seq.iter().any(|(actor, &seq)| self.relay.sealed.get(actor).copied().unwrap_or(0) < seq
+        self.seq.iter().any(|(actor, &seq)| self.relay.sealed.get(actor).is_none_or(|&sealed| sealed < seq)
             || vv.as_ref().is_none_or(|v| v.get(ihn_core::id::ActorId(actor)) < seq))
     }
 
@@ -468,11 +468,8 @@ impl DocRecord {
     pub fn prunable(&self, open: bool, now_ms: f64, retention_days: f64) -> bool {
         !self.pinned
             && !open
-            && self.flags.created
-            && !self.flags.relay_pending
-            && !self.flags.export_pending
-            && self.seq.0.iter().all(|&(actor, seq)| self.relay.sealed.get(actor).is_some_and(|&sealed| seq <= sealed))
             && self.last_opened_at < now_ms - retention_days * 86_400_000.0
+            && !self.upload_pending()
     }
 }
 
@@ -672,6 +669,28 @@ mod tests {
     }
 
     #[test]
+    fn retention_needs_the_current_pdf_even_after_all_batches_are_sealed() {
+        let mut r = DocRecord::default();
+        r.flags.created = true;
+        r.seq = [(1, 2), (2, 1)].into();
+        r.relay.sealed = r.seq.clone();
+        let expired = |record: &DocRecord| record.prunable(false, 20.0 * 86_400_000.0, 14.0);
+        assert!(!expired(&r), "no PDF");
+        r.exports.push(("broken".into(), vec![1]));
+        assert!(!expired(&r), "incomplete vector");
+        let mut pdf = ihn_core::stamp::VersionVector::default();
+        for (actor, seq, covered) in [(1, 1, false), (2, 1, false), (1, 2, true)] {
+            pdf.add(ihn_core::id::ActorId(actor), seq);
+            let mut w = ihn_core::codec::Writer::default();
+            pdf.encode(&mut w);
+            r.exports.push((format!("revision-{}", r.exports.len()), w.buf));
+            assert_eq!(expired(&r), covered);
+        }
+        r.exports.push(("rolled-back".into(), r.exports[2].1.clone()));
+        assert!(!expired(&r), "only the latest PDF counts");
+    }
+
+    #[test]
     fn retention_keeps_5_18_0_rules() {
         let day = 86_400_000.0;
         let now = 100.0 * day;
@@ -694,6 +713,13 @@ mod tests {
         for (seq, sealed, prunable) in [(5, Some(3), false), (5, None, false), (5, Some(5), true), (5, Some(6), true)] {
             let mut other = DocRecord { seq: [(actor, seq), (actor + 1, 2)].into(), ..record.clone() };
             other.relay.sealed = [(actor + 1, 2)].into_iter().chain(sealed.map(|n| (actor, n))).collect();
+            let mut pdf = ihn_core::stamp::VersionVector::default();
+            for (id, count) in [(actor, seq), (actor + 1, 2)] {
+                for n in 1..=count { pdf.add(ihn_core::id::ActorId(id), n); }
+            }
+            let mut writer = ihn_core::codec::Writer::default();
+            pdf.encode(&mut writer);
+            other.exports.push(("head".into(), writer.buf));
             assert_eq!(other.prunable(false, now, 14.0), prunable, "seq {seq}, sealed {sealed:?}");
         }
         record.last_opened_at = now - 14.0 * day;
