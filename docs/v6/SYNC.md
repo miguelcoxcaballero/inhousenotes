@@ -607,8 +607,11 @@ drop the assembly. A frame that fails to decode closes the channel.
   since the previous frame: `InkBegin` on the first call, one `InkPts` per frame. ≤ 24,000 points per stroke (5.x).
 - Pen up: `InkEnd{live, item}` then the `Batches` frame with the stroke's `ItemPut`. Cancel: `InkCancel`.
 - Erasers: `Erase` (complete current hidden set and fragments) at most every 50 ms; `EraseEnd` before the batch.
-- Receivers draw previews in the remote-ink overlay with 5.18.0's `applyRemoteLiveStrokePreview` rendering and drop
-  a preview when its item's batch is applied, on cancel, or after 15 s. Previews go to direct peers and tabs only.
+- Receivers draw previews in the remote-ink overlay. After `InkEnd`, each sync tick checks `Replica::has_item`
+  for the finished stroke. As soon as its item or tombstone is present, the receiver drops the preview.
+  This works when another transport delivered the item before `InkEnd` and when a large incoming batch
+  is still waiting for a pause in handwriting. Cancel, disconnect and the 15 s timeout also remove previews.
+  Previews go to direct peers and tabs only.
 - Viewers never receive live ink (they are never peers, as in 5.x).
 
 ### 10.7 Anti-entropy, acknowledgement, retransmission, forwarding

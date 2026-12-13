@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.109
+## Measurements through 6.2.110
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -145,5 +145,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Android refresh preference, 120 contacts of 70 ms spaced 100 ms apart | 120 idle posts → 9. No pending message scans on down or up. The last boost expires 1,500 ms after the final lift. | Generated Java policy on JVM with synthetic uptime, SDK compilation. The previous implementation scheduled a new timer per lift. Fewer main-thread queue operations do not establish energy savings. Requires a future APK. |
 | Pen held still for 300 ms during arrival of a full copy or large remote batch | The probe scheduled 70 ms after lift saw all 1,604 items on 6.2.107, including a large incoming merge during the gap between letters. On 6.2.108 only the local stroke was present then. Both cases ended with 1,604 items, four pages and zero uncommitted changes. | Chromium `11-two-devices`, three deliveries per case. Quiet time starts at release. The 180 ms grace applies to bulk merges. Small edits keep flowing and closing the document still flushes deferred work. |
 | Two writers share the same millisecond for their first pen press | A third tab previously retained only the second preview. It now shows both independent lines, removes the correct one on release, continues the remaining preview and ends with both strokes saved. | Chromium, three tabs using the same account. Clock fixed only for the two presses. Reproduced before the fix and passed twice with the new per-editor counter. No new network messages. |
+| Live overlay receives the end marker after the saved item | Previously the temporary ink remained over the saved stroke through the two-second observation window. It now retires on receipt, regardless of arrival order. Both tabs retain identical document data. | Chromium `11-two-devices`, withheld InkEnd. Rust peer simulation also checks the normal order, cancellation and timeout. |
+| Removing a finished remote preview while 1,600 unrelated edits arrive | Eliminated 1,600 redundant batch decodes and the item sort. A lookup against the applied document replaces the scan. | Isolated native release benchmark with 1,600 journal records and one waiting preview, 18 paired rounds. Median of the middle two samples was about 242 µs before and 0.007 µs after. This only measures preview retirement. The initial decode and application of edits still take time. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

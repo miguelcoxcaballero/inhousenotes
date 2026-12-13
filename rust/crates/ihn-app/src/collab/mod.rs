@@ -64,6 +64,7 @@ struct Detached {
 
 impl Replica for Detached {
     fn doc_id(&self) -> &DocId { &self.doc_id }
+    fn has_item(&self, _item: Id) -> bool { false }
     fn version_vector(&self) -> &VersionVector { &self.vv }
     fn batches_since(&self, have: &VersionVector, _max: usize) -> Result<Vec<EncodedBatch>, Compacted> {
         Ok(self.batches.iter().filter(|b| b.header().is_some_and(|(a, s, _)| !have.contains(a, s))).cloned().collect())

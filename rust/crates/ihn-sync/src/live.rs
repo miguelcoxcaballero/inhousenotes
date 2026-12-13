@@ -4,7 +4,7 @@
 //! Sender: one frame per `SyncEngine::live` call (the editor calls it once per animation frame), to the tabs and
 //! the direct peers; erase previews at most every 50 ms. Receiver: [`Previews`] in `Core::live`, read by the
 //! remote-ink overlay (`ihn-app::collab`, W4.5), which repaints when [`Previews::version`] moves. A preview goes
-//! when its item's batch arrives, on cancel / erase end, when its peer is gone, or 15 s after its last frame.
+//! when its item reaches the document, on cancel / erase end, when its peer is gone, or 15 s after its last frame.
 //! Live ink is not durable and not forwarded, except from a peer to the tabs of the network-leader tab.
 
 use crate::mode::Link;
@@ -12,7 +12,7 @@ use crate::wire::{Frame, MAX_LIVE_POINTS};
 use crate::{Change, Core, Dest, Part};
 use ihn_core::doc::{LivePreview, PeerRef, PresenceState, Replica};
 use ihn_core::id::Id;
-use ihn_core::op::{Body, Color, Op, Tool};
+use ihn_core::op::{Body, Color, Tool};
 use ihn_core::vecmap::VecMap;
 
 pub const PREVIEW_TTL_MS: f64 = 15_000.0;
@@ -54,9 +54,13 @@ pub struct Previews {
 }
 
 impl Previews {
-    fn expire(&mut self, now: f64, gone: impl Fn(PeerRef) -> bool) {
+    fn expire(&mut self, now: f64, replica: &dyn Replica, gone: impl Fn(PeerRef) -> bool) {
         let n = self.strokes.len() + self.erases.len();
-        self.strokes.retain(|_, s| now - s.at < PREVIEW_TTL_MS && !gone(s.from));
+        // The item may arrive before InkEnd, via a different transport,
+        // or in a batch still waiting for the pen to lift. Inspect the
+        // applied document instead of decoding every incoming batch twice.
+        self.strokes.retain(|_, s| now - s.at < PREVIEW_TTL_MS && !gone(s.from)
+            && !s.item.is_some_and(|id| replica.has_item(id)));
         self.erases.retain(|_, e| now - e.at < PREVIEW_TTL_MS && !gone(e.from));
         self.version += (n != self.strokes.len() + self.erases.len()) as u64;
     }
@@ -96,23 +100,6 @@ impl Previews {
         }
         self.version += 1;
         true
-    }
-
-    /// Drops the finished strokes whose item one of `batches` puts.
-    pub fn applied(&mut self, batches: &[ihn_core::snapshot::EncodedBatch]) {
-        if !self.strokes.values().any(|s| s.item.is_some()) {
-            return;
-        }
-        let mut items: Vec<Id> = batches
-            .iter()
-            .filter_map(|b| b.decode().ok())
-            .flat_map(|b| b.ops)
-            .filter_map(|op| if let Op::ItemPut { item, .. } = op { Some(item) } else { None })
-            .collect();
-        items.sort_unstable();
-        let n = self.strokes.len();
-        self.strokes.retain(|_, s| !s.item.is_some_and(|i| items.binary_search(&i).is_ok()));
-        self.version += (n != self.strokes.len()) as u64;
     }
 }
 
@@ -183,9 +170,6 @@ impl Part for Live {
         if !open {
             return;
         }
-        if let Frame::Batches(b) = f {
-            return cx.live.applied(b);
-        }
         if cx.live.receive(from, f, cx.now) && matches!(from, PeerRef::Peer(_)) && cx.leader {
             cx.send(Dest::Tabs, f); // the other tabs of this browser draw it too
         }
@@ -197,7 +181,7 @@ impl Part for Live {
         }
     }
 
-    fn tick(&mut self, cx: &mut Core, _r: &mut dyn Replica) {
+    fn tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {
         let now = cx.now;
         if self.pending_erase.is_some() {
             if now - self.erased_at >= ERASE_EVERY_MS {
@@ -208,7 +192,7 @@ impl Part for Live {
             }
         }
         let presence = &cx.presence;
-        cx.live.expire(now, |from| matches!(from, PeerRef::Peer(i) if presence.link(i) != Link::Open));
+        cx.live.expire(now, r, |from| matches!(from, PeerRef::Peer(i) if presence.link(i) != Link::Open));
         if let Some(at) = cx.live.next_expiry() {
             cx.wake(at);
         }

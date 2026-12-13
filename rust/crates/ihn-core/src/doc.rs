@@ -988,6 +988,8 @@ pub struct ReceiveResult {
 pub trait Replica {
     /// Always the Drive file id.
     fn doc_id(&self) -> &DocId;
+    /// An applied item (including a tombstone) supersedes its live preview.
+    fn has_item(&self, item: Id) -> bool;
     /// Contiguous + extras.
     fn version_vector(&self) -> &VersionVector;
     /// `Err` only when the range left the journal.

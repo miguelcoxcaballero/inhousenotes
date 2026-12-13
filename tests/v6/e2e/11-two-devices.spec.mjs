@@ -692,3 +692,38 @@ test('two writers starting in the same millisecond keep independent live lines',
     await a.context.close();
   }
 });
+
+test('a late InkEnd removes the live overlay when the committed stroke arrived first', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(() => {
+      const send = BroadcastChannel.prototype.postMessage;
+      BroadcastChannel.prototype.postMessage = function (bytes) {
+        if (this.name.startsWith('ihn6:') && bytes instanceof ArrayBuffer && new Uint8Array(bytes)[0] === 0x12) {
+          window.deliverEnd = () => send.call(this, bytes);
+          return;
+        }
+        return send.apply(this, arguments);
+      };
+    });
+    await openDoc(a.page);
+    const reader = await a.context.newPage();
+    await openDoc(reader, { edit: false });
+    const base = (await session(reader)).live;
+    const send = await penInput(a);
+    await send('mousePressed', 90);
+    await send('mouseMoved', 105);
+    const live = () => cmd(reader, 'collab.live');
+    await expect.poll(live).toMatchObject([{ ended: false, points: 2 }]);
+    await send('mouseReleased', 105);
+    await expect.poll(async () => (await session(reader)).live).toBe(base + 1);
+    expect(await live()).toMatchObject([{ ended: false }]);
+    await a.page.evaluate(() => window.deliverEnd());
+    await expect.poll(live, { timeout: 2000 }).toEqual([]);
+    await same(a.page, reader);
+    expect([...problems, ...a.problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

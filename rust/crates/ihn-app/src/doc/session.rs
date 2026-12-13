@@ -534,6 +534,7 @@ impl Rep<'_> {
 
 impl Replica for Rep<'_> {
     fn doc_id(&self) -> &DocId { &self.s.doc_id }
+    fn has_item(&self, item: Id) -> bool { self.s.doc.items.contains_key(&item) }
     fn version_vector(&self) -> &VersionVector { if self.s.unstored.is_empty() { &self.s.doc.vv } else { &self.s.wire_vv } }
 
     fn batches_since(&self, have: &VersionVector, max_bytes: usize) -> Result<Vec<EncodedBatch>, Compacted> {

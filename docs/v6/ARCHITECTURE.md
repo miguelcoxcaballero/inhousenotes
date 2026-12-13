@@ -429,6 +429,7 @@ previews) are lazy (§6.3). `ihn-sync` sees the document only through:
 /// Implemented by ihn-app::doc::session; called by ihn-sync.
 pub trait Replica {
     fn doc_id(&self) -> &DocId;                                    // always the Drive file id (§7.1)
+    fn has_item(&self, item: Id) -> bool;                          // also true for tombstones (§10.6 of SYNC)
     fn version_vector(&self) -> &VersionVector;                    // contiguous + extras
     fn batches_since(&self, have: &VersionVector, max_bytes: usize)
         -> Result<Vec<EncodedBatch>, Compacted>;                   // Err only when the range left the journal (§7.1)

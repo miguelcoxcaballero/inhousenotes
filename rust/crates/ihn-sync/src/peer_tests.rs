@@ -245,6 +245,15 @@ fn live_preview_is_dropped_by_its_batch_cancel_or_ttl() {
     sim.run(5.0);
     // InkEnd went out before the batch (live() is dispatched first), so the preview is gone with the batch.
     assert!(sim.run_until(200.0, |s| !s.core(b).live.strokes.contains_key(&1) && s.converged(&[a, b])));
+    // A catch-up delivery already put this item before its delayed
+    // InkEnd reached us. No further edit should be needed to retire it.
+    sim.sync(a).live(begin(8));
+    sim.tick(a);
+    sim.run(30.0);
+    assert!(sim.core(b).live.strokes.contains_key(&8));
+    sim.sync(a).live(LivePreview::End { live: 8, item });
+    sim.tick(a);
+    assert!(sim.run_until(200.0, |s| !s.core(b).live.strokes.contains_key(&8)));
     // Cancel.
     sim.sync(a).live(begin(2));
     sim.tick(a);

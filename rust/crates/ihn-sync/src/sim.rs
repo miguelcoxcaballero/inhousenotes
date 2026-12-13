@@ -165,6 +165,7 @@ impl SimReplica {
 
 impl Replica for SimReplica {
     fn doc_id(&self) -> &DocId { &self.doc_id }
+    fn has_item(&self, item: ihn_core::id::Id) -> bool { self.doc.items.contains_key(&item) }
     fn version_vector(&self) -> &VersionVector { &self.doc.vv }
     fn batches_since(&self, have: &VersionVector, max_bytes: usize) -> Result<Vec<EncodedBatch>, Compacted> {
         let (mut out, mut size) = (Vec::new(), 0);
