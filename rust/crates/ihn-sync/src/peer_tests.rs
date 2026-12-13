@@ -855,20 +855,53 @@ fn only_a_matching_tab_join_while_editing_requests_the_active_prefix() {
 
 #[test]
 fn long_prefix_uses_ordered_packets_and_preserves_every_pressure() {
-    use crate::wire::{INK_CHUNK, MAX_LIVE_POINTS, PART_DATA, put_ink_points};
+    use crate::wire::{MAX_LIVE_POINTS, PART_DATA, ink_packets};
     let mut s = Solo::new(SMALL, vec![live::part().unwrap()]);
     s.io(SyncIo::Tab(Frame::InkBegin { live: 33, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true }.encode()));
     let n = MAX_LIVE_POINTS as usize;
     let xy: Vec<f64> = (0..n * 2).map(|i| i as f64 / 80.0).collect();
     let p: Vec<f32> = (0..n).map(|i| (i % 1024) as f32 / 1024.0).collect();
-    for from in (0..n).step_by(INK_CHUNK) {
-        let end = n.min(from + INK_CHUNK);
-        let mut w = ihn_core::codec::Writer::default();
-        put_ink_points(&mut w, 33, from as u32, &xy[from * 2..end * 2], Some(&p[from..end]));
-        assert!(w.buf.len() <= PART_DATA);
-        s.io(SyncIo::Tab(w.buf));
-    }
+    ink_packets(33, 0, &xy, Some(&p), &mut |bytes| {
+        assert!(bytes.len() <= PART_DATA);
+        s.io(SyncIo::Tab(bytes));
+    });
     let stroke = &s.sync.core.live.strokes[&33];
     assert_eq!(stroke.xy, xy);
     assert_eq!(stroke.p.as_deref(), Some(p.as_slice()));
+}
+
+#[test]
+fn live_packets_reach_only_open_peers_and_tabs_with_the_same_ordered_bytes() {
+    let mut s = Solo::new(SMALL, vec![live::part().unwrap()]);
+    s.sync.core.contact = true;
+    for peer in [1, 2, 3] {
+        s.sync.core.presence.remotes.entry(peer).or_default().link = if peer == 2 { Link::Handshake } else { Link::Open };
+    }
+    for n in [1, 8, 4097, 24_001] {
+        for pressure in [false, true] {
+            let xy: Vec<f64> = (0..n * 2).map(|i| i as f64 / 80.0).collect();
+            let p = pressure.then(|| vec![0.4f32; n]);
+            let points = LivePreview::Points { live: 77, from: 127, xy: xy.clone(), p: p.clone() };
+            let effects = s.sync.preview_points(s.now, &[points]).unwrap();
+            let data = |dest| effects.iter().filter_map(|e| match e {
+                SyncEffect::Send { to, ch: Channel::Ctl, bytes } if *to == dest => Some(bytes.as_slice()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            let tabs = data(Dest::Tabs);
+            assert_eq!(tabs, data(Dest::Peer(1)));
+            assert_eq!(tabs, data(Dest::Peer(3)));
+            assert_eq!(effects.len(), tabs.len() * 3);
+            let mut count = 0;
+            for bytes in tabs {
+                assert!(bytes.len() <= wire::PART_DATA);
+                let Some(Frame::InkPts { live: 77, from, xy: points, p: values }) = Frame::decode(bytes) else { panic!() };
+                assert_eq!(from as usize, 127 + count);
+                let end = count + points.len() / 2;
+                assert_eq!(&xy[count * 2..end * 2], points.as_slice());
+                assert_eq!(values.as_deref(), p.as_deref().map(|p| &p[count..end]));
+                count = end;
+            }
+            assert_eq!(count, n.min(24_000 - 127));
+        }
+    }
 }

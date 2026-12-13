@@ -32,7 +32,7 @@ use ihn_core::op::{Body, Color};
 use ihn_core::render::{overlay, StrokeRef};
 use ihn_core::snapshot::{EncodedBatch, EncodedSnapshot};
 use ihn_core::stamp::{Stamp, VersionVector};
-use ihn_sync::wire::{self, Frame, Profile, INK_CHUNK};
+use ihn_sync::wire::{ink_packets, Frame, Profile};
 use ihn_sync::{ArchiveRef, AssetRef, Channel, Config, Dest, Lifecycle, LockEvent, Phase, Range, RtcEvent, RtcReq, SdpKind, Stored, Sync, SyncEffect, SyncIo, SyncRecord};
 
 const T_TICK: u32 = tag(Mod::Collab, 1);
@@ -565,14 +565,7 @@ fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>)
                 let Some((live, page, s)) = pen::sent_prefix(app) else { continue };
                 let header = Frame::InkBegin { live, page, tool: s.tool, color: s.color.clone(), width: s.width, has_p: true };
                 send_frame(app, host, to, Channel::Ctl, &header.encode());
-                let mut w = Writer::default();
-                for (i, xy) in s.xy.chunks(2 * INK_CHUNK).enumerate() {
-                    let from = i * INK_CHUNK;
-                    let p = s.p.map(|p| &p[from..from + xy.len() / 2]);
-                    w.buf.clear();
-                    wire::put_ink_points(&mut w, live, from as u32, xy, p);
-                    send_frame(app, host, to, Channel::Ctl, &w.buf);
-                }
+                ink_packets(live, 0, s.xy, s.p, &mut |bytes| send_frame(app, host, to, Channel::Ctl, &bytes));
             }
             SyncEffect::Digest { id, bytes } => {
                 let req = app.req(Mod::Collab);

@@ -105,7 +105,6 @@ pub(crate) fn sent_prefix(app: &App) -> Option<(u64, Id, StrokeRef<'_>)> {
     Some((st.live_id, st.page, stroke(st.tool, &st.color, st.width, &st.xy[..2 * st.sent], &st.p[..st.sent])))
 }
 
-
 /// The pen stroke being drawn, if any: its page, the bounds of its real samples, and its width.
 pub fn live_ink(app: &App) -> Option<(Id, [f64; 4], f64)> {
     let st = &app.st.editor_pen;
@@ -173,15 +172,12 @@ fn paint(app: &mut App, host: &mut dyn Host) {
     crate::collab::wake(app, host);
 }
 
-// Keep even a long first prefix on the ordered control channel with
-// InkBegin and InkEnd. Bulk messages could be overtaken by later points.
 fn queue_points(st: &mut State) {
     if !st.sink { return; }
     let n = st.p.len().min(ihn_sync::wire::MAX_LIVE_POINTS as usize);
-    while st.sent < n {
-        let end = n.min(st.sent + ihn_sync::wire::INK_CHUNK);
-        st.out.push(LivePreview::Points { live: st.live_id, from: st.sent as u32, xy: st.xy[2 * st.sent..2 * end].to_vec(), p: Some(st.p[st.sent..end].to_vec()) });
-        st.sent = end;
+    if st.sent < n {
+        st.out.push(LivePreview::Points { live: st.live_id, from: st.sent as u32, xy: st.xy[2 * st.sent..2 * n].to_vec(), p: Some(st.p[st.sent..n].to_vec()) });
+        st.sent = n;
     }
 }
 

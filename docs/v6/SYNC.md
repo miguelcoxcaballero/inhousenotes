@@ -608,7 +608,9 @@ drop the assembly. A frame that fails to decode closes the channel.
 - A validated peer opening its link or another tab opening the same document gets the current header
   and already published points, including pressure. Only the joining channel receives the prefix.
   Other tabs sharing that channel ignore the overlap. Packets stay within 60 KiB so a long prefix
-  stays on the ordered control channel alongside subsequent points. There is no second stroke buffer.
+  stays on the ordered control channel alongside subsequent points. Both paths use the same encoder.
+  For each group of new points, the writer encodes coordinates and pressure once, then copies the
+  resulting bytes for open peer channels and gives the original buffer to the tab channel.
 - A repeated start or a fully overlapping point packet leaves the active preview and its expiry intact.
   Incoming points still update peer health and reach sibling tabs. They reuse the existing timer
   unless protocol work is due or queued.

@@ -18,6 +18,7 @@
 //             BENCH_INK_MESSAGES=1 counts live points, presence and committed batches over BroadcastChannel.
 //             BENCH_SAVE_PAINT=1 counts editor save-trigger mutations and colour transitions during timed strokes.
 //             BENCH_PEN_DPR=2 also exercises high-density backing stores and reports preview size.
+//             BENCH_LIVE_READER=1 opens a second window and checks live delivery and overlay drawing.
 //             BENCH_SHARED_PEN=1 enables collaboration on the dense pen workload and records Drive writes.
 //             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
@@ -382,6 +383,67 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
   async function canvasRect(s, n = 0) {
     return s.page.evaluate(n => { const c = document.querySelector(`canvas.page-canvas[data-page="${n}"]`); c.scrollIntoView({ block: 'center' }); const r = c.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }, n);
   }
+  // Observe the reader separately. This times message arrival to the
+  // first remote canvas paint call. Network and presentation are excluded.
+  async function liveReader(s) {
+    // Separate top-level windows so the reader has its own frame clock.
+    const { targetInfo } = await s.cdp.send('Target.getTargetInfo');
+    const control = await browser.newBrowserCDPSession();
+    const [page] = await Promise.all([
+      s.context.waitForEvent('page'),
+      control.send('Target.createTarget', { url: 'about:blank', newWindow: true, browserContextId: targetInfo.browserContextId })
+    ]);
+    await control.detach();
+    page.on('pageerror', e => s.errors.push(e.message));
+    await page.addInitScript(() => {
+      const starts = window.inkStarts = [];
+      const Native = window.BroadcastChannel;
+      window.BroadcastChannel = class extends Native {
+        constructor(name) {
+          super(name);
+          if (!name.startsWith('ihn6:')) return;
+          this.addEventListener('message', ({ data }) => {
+            if (!(data instanceof ArrayBuffer)) return;
+            const kind = new Uint8Array(data)[0];
+            if (kind === 0x10) starts.push({ at: performance.now() });
+            if (kind === 0x11 && starts.length) {
+              const row = starts.at(-1);
+              if (row.first == null) {
+                row.first = performance.now();
+                requestAnimationFrame(() => { row.frame = performance.now(); });
+              }
+            }
+            if (kind === 0x12 && starts.length) starts.at(-1).ended = performance.now();
+          });
+        }
+      };
+    });
+    await openEditor({ page, file: s.file }, { edit: false });
+    const overlay = page.locator('canvas.remote-live-overlay[data-page="0"]');
+    await overlay.evaluate(el => {
+      // Consecutive strokes can share a visible overlay. Observe ink,
+      // not a visibility change, and avoid expensive bitmap readbacks.
+      const ctx = el.getContext('2d');
+      for (const op of ['fill', 'stroke']) {
+        const original = ctx[op];
+        ctx[op] = function (...args) {
+          const result = original.apply(this, args);
+          const current = window.inkStarts.at(-1);
+          if (current?.first != null && !current.ended) current.drawn ??= performance.now() - current.at;
+          return result;
+        };
+      }
+    });
+    await s.page.bringToFront();
+    return async count => {
+      const rows = await page.evaluate(() => window.inkStarts);
+      if (rows.length !== count || rows.some(row => !row.ended || row.first == null)) throw Error('A reader missed a live stroke boundary');
+      const delays = rows.flatMap(row => row.drawn == null ? [] : [row.drawn]);
+      await page.close();
+      return { starts: rows.length, frameBeforeEnd: rows.filter(r => r.frame < r.ended).length,
+        drawnBeforeEnd: delays.length, overlayP95: delays.length ? r2(pct(delays, 0.95)) : null };
+    };
+  }
   // Runs `drive` and reports listener time per event of `type`, CPU per step, rAF work and frame intervals.
   async function phase(s, type, steps, drive) {
     await s.page.evaluate(() => __bench.reset());
@@ -570,6 +632,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       out.phases = [];
       if (want('pen')) {
         mark('pen');
+        const reader = process.env.BENCH_LIVE_READER ? await liveReader(s) : null;
         await s.page.locator('[data-tool="pen"]').first().click();
         await sleep(300);
         if (process.env.BENCH_PEN_OFFLINE) {
@@ -590,6 +653,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         out.pen = process.env.BENCH_PEN_HZ
           ? await timedPen(s, r, count, pause, Number(process.env.BENCH_PEN_HZ), pressTimes)
           : await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
+        if (reader) out.pen.reader = await reader(count);
         if (process.env.BENCH_SHARED_PEN) {
           out.pen.sealRequestsMs = s.mock.calls.filter(c => c.at >= burstStart && c.method === 'PATCH'
             && c.path.endsWith('/files/' + s.file.id) && new URL(c.url).searchParams.get('fields') === 'id,version,properties')

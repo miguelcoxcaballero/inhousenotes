@@ -1,15 +1,15 @@
 //! Live ink / live erase sender and the receiver's preview table with its TTL (SYNC §10.6); own presence frames.
 //! Owner: W2.8.
 //!
-//! Sender: one frame per `SyncEngine::live` call (the editor calls it once per animation frame), to the tabs and
+//! Sender: ordered point packets batched by animation frame, sent to the tabs and
 //! the direct peers; erase previews at most every 50 ms. Receiver: [`Previews`] in `Core::live`, read by the
 //! remote-ink overlay (`ihn-app::collab`, W4.5), which repaints when [`Previews::version`] moves. A preview goes
 //! when its item reaches the document, on cancel / erase end, when its peer is gone, or 15 s after its last frame.
 //! Live ink is not durable and not forwarded, except from a peer to the tabs of the network-leader tab.
 
 use crate::mode::Link;
-use crate::wire::{Frame, MAX_LIVE_POINTS};
-use crate::{Change, Core, Dest, Part};
+use crate::wire::{ink_packets, Frame};
+use crate::{Change, Channel, Core, Dest, Part, SyncEffect};
 use ihn_core::doc::{LivePreview, PeerRef, PresenceState, Replica};
 use ihn_core::id::Id;
 use ihn_core::op::{Body, Color, Tool};
@@ -128,24 +128,24 @@ impl Part for Live {
         if !cx.can_edit {
             return; // viewers never draw
         }
-        let f = match p.clone() {
-            LivePreview::Begin { live, page, tool, color, width, has_p } => Frame::InkBegin { live, page, tool, color, width, has_p },
-            LivePreview::Points { live, from, mut xy, mut p } => {
-                // ≤ 24,000 points per stroke (5.x).
-                let room = MAX_LIVE_POINTS.saturating_sub(from as u64) as usize;
-                if room == 0 || xy.len() < 2 {
-                    return;
-                }
-                xy.truncate(room.min(xy.len() / 2) * 2);
-                if let Some(p) = p.as_mut() {
-                    p.truncate(xy.len() / 2);
-                }
-                Frame::InkPts { live, from, xy, p }
+        let f = match *p {
+            LivePreview::Begin { live, page, tool, ref color, width, has_p } => Frame::InkBegin { live, page, tool, color: color.clone(), width, has_p },
+            LivePreview::Points { live, from, ref xy, ref p } => {
+                // Encode each group once, regardless of the number of readers.
+                ink_packets(live, from, xy, p.as_deref(), &mut |bytes| {
+                    for (&peer, remote) in cx.presence.remotes.iter() {
+                        if remote.link == Link::Open {
+                            cx.effects.push(SyncEffect::Send { to: Dest::Peer(peer), ch: Channel::Ctl, bytes: bytes.clone() });
+                        }
+                    }
+                    cx.send_raw(Dest::Tabs, Channel::Ctl, bytes);
+                });
+                return;
             }
             LivePreview::End { live, item } => Frame::InkEnd { live, item },
             LivePreview::Cancel { live } => Frame::InkCancel { live },
-            LivePreview::Erase { gesture, page, hidden, fragments } => {
-                let f = Frame::Erase { gesture, page, hidden, fragments };
+            LivePreview::Erase { gesture, page, ref hidden, ref fragments } => {
+                let f = Frame::Erase { gesture, page, hidden: hidden.clone(), fragments: fragments.clone() };
                 if cx.now - self.erased_at >= ERASE_EVERY_MS {
                     self.pending_erase = None;
                     self.erase(cx, f);

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.113
+## Measurements through 6.2.114
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -153,5 +153,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Same replay across 24 arcs, production build with 4× Chromium CPU slowdown | 24 → 0 chords before lift. All 24 arcs visible on both builds. | `BENCH_REPLAY=1` in `tests/v6/perf/ink-frames.mjs`, 6.2.111 → 6.2.112. Canvas pixels, no display latency measurement. |
 | Join while a writer holds the pen still, then draw one more point | Third tab went from a missing line to 22/22 points before motion and 23/23 after. A separate 4,097-point stroke reached two readers in two packets per join. The second join added zero writer paints. | Chromium `11-two-devices`. The two readers and writer retained identical documents. Rust simulates a peer joining and rejects a mismatched document. |
 | Lift before the next animation frame | Last 3 points missing from preview → all 5 points sent in order before `InkEnd`. Final document still converges. | Chromium two tabs, simulated lift. Rust test checks coordinates and pressure over 24,000 points within the 60 KiB control limit. |
+| Prepare live pressure data for a tab plus three direct readers | Median per group of 8 points 1,367 → 393 ns. For 3,071 points 180 → 96 µs. A tab alone at 3,071 points was effectively flat at 37.6 → 38.0 µs. | Five alternating pairs, median of seven runs per pair member, Rust release `ihn-sync --example ink-packets`, 6.2.113 → 6.2.114. Excludes transport, painting and storage. |
+| Fan out a pen stroke with and without pressure, including the 24,000-point limit | Receivers get identical ordered bytes. No packets to a handshaking peer. With 8 points for a tab and three peers, measured allocation calls 28 → 5 per group. | `live_packets_reach_only_open_peers_and_tabs_with_the_same_ordered_bytes` plus an isolated native allocator counter. Each recipient still needs its own send buffer. |
+| Reader in a separate window, dense page, 3 × 24 contacts per build | All 72 strokes reached the reader in each build. Overlay drawn before end 72 → 71. Writer rAF before lift 72 → 70. Intervals above 25 ms 19/543 → 14/531. Worst writer interval 150 → 283 ms. | `BENCH_LIVE_READER=1 BENCH_PEN_HZ=120 BENCH_PRESSURE=1 BENCH_INK_MESSAGES=1 BENCH_PEN_COUNT=24 BENCH_PRODUCTION=1`, 4× Chromium slowdown on writer. First pair overlapped other tests. No consistent display latency gain established. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

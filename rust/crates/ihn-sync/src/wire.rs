@@ -26,7 +26,7 @@ pub const ASSEMBLY_TTL_MS: f64 = 60_000.0;
 /// Live ink: points per stroke (5.x value).
 pub const MAX_LIVE_POINTS: u64 = 24_000;
 /// A pressure point takes 20 bytes (two f64 and one f32). Reserve space for the frame header.
-pub const INK_CHUNK: usize = (PART_DATA - 20) / 20;
+const INK_CHUNK: usize = (PART_DATA - 20) / 20;
 
 /// SYNC §8.3 `Profile` (relay header and `Hello`).
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
@@ -145,9 +145,23 @@ fn get_presence(r: &mut Reader) -> Option<PresenceState> {
     Some(PresenceState { mode, page: get_id(r)?, tool_colour: get_color(r)?, save_phase: r.u8()? })
 }
 
-/// Shared by ordinary frames and a late reader's prefix, which borrows the
-/// active stroke instead of cloning its coordinates and pressure values.
-pub fn put_ink_points(w: &mut Writer, live: u64, from: u32, xy: &[f64], p: Option<&[f32]>) {
+/// Keep the entire stroke on the ordered control channel, including a long
+/// prefix sent when a reader joins. Borrow samples directly from either sender.
+pub fn ink_packets(live: u64, from: u32, xy: &[f64], p: Option<&[f32]>, send: &mut dyn FnMut(Vec<u8>)) {
+    let n = (xy.len() / 2).min(MAX_LIVE_POINTS.saturating_sub(from as u64) as usize);
+    let p = p.filter(|p| p.len() >= n);
+    let mut at = 0;
+    while at < n {
+        let end = n.min(at + INK_CHUNK);
+        let mut w = Writer::default();
+        put_ink_points(&mut w, live, from + at as u32, &xy[at * 2..end * 2], p.map(|p| &p[at..end]));
+        send(w.buf);
+        at = end;
+    }
+}
+
+fn put_ink_points(w: &mut Writer, live: u64, from: u32, xy: &[f64], p: Option<&[f32]>) {
+    w.buf.reserve(20 + xy.len() * 8 + p.map_or(0, |v| v.len() * 4));
     w.u8(0x11);
     w.u64(live);
     w.leb(from as u64);
