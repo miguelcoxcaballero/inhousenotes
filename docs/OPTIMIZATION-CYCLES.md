@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.108
+## Measurements through 6.2.109
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -144,5 +144,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Writing on a dense shared document with Drive enabled | 6.2.104 / .106 / .107 median time to first Drive record PATCH 932 / 294 / 298 ms. Median CPU per input step 7.11 / 5.43 / 6.46 ms. Contact intervals over 25 ms 18/503, 7/541, 13/523. Contacts reaching rAF before lift 70/72, 71/72, 71/72. | `BENCH_SHARED_PEN=1`, 3 alternating rounds of 24 contacts per version. Local Drive mock, Chromium, 4× slowdown, synthetic 120 Hz input. PATCH arrival measures neither confirmation nor reader latency. Timing varies, no consistent frame-time gain from the replay fix. |
 | Android refresh preference, 120 contacts of 70 ms spaced 100 ms apart | 120 idle posts → 9. No pending message scans on down or up. The last boost expires 1,500 ms after the final lift. | Generated Java policy on JVM with synthetic uptime, SDK compilation. The previous implementation scheduled a new timer per lift. Fewer main-thread queue operations do not establish energy savings. Requires a future APK. |
 | Pen held still for 300 ms during arrival of a full copy or large remote batch | The probe scheduled 70 ms after lift saw all 1,604 items on 6.2.107, including a large incoming merge during the gap between letters. On 6.2.108 only the local stroke was present then. Both cases ended with 1,604 items, four pages and zero uncommitted changes. | Chromium `11-two-devices`, three deliveries per case. Quiet time starts at release. The 180 ms grace applies to bulk merges. Small edits keep flowing and closing the document still flushes deferred work. |
+| Two writers share the same millisecond for their first pen press | A third tab previously retained only the second preview. It now shows both independent lines, removes the correct one on release, continues the remaining preview and ends with both strokes saved. | Chromium, three tabs using the same account. Clock fixed only for the two presses. Reproduced before the fix and passed twice with the new per-editor counter. No new network messages. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

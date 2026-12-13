@@ -144,6 +144,7 @@ pub struct State {
     /// v5 `lastPenEventTime` (event clock).
     last_pen_t: f64,
     contact: Option<Contact>,
+    preview_id: u64,
     last_tap: Option<(f64, f64, f64)>,
     /// The last pen contact started with the side button or the eraser end: its `contextmenu` is cancelled.
     side_eraser: bool,
@@ -164,6 +165,7 @@ impl Default for State {
             touch_draw: false,
             last_pen_t: f64::NEG_INFINITY,
             contact: None,
+            preview_id: 0,
             last_tap: None,
             side_eraser: false,
             buttons: Vec::new(),
@@ -173,6 +175,20 @@ impl Default for State {
 }
 
 // ---- public API -------------------------------------------------------------------------------------------------
+
+/// Live frames from multiple writers share one u64 namespace, including
+/// those forwarded to other tabs. Start at an independent random offset
+/// per editor, then issue one id per gesture without reading the clock.
+pub(super) fn next_preview(app: &mut App, host: &mut dyn Host) -> u64 {
+    let id = &mut app.st.editor_input.preview_id;
+    if *id == 0 {
+        let mut bytes = [0; 8];
+        host.random(&mut bytes);
+        *id = u64::from_le_bytes(bytes);
+    }
+    *id = id.wrapping_add(1);
+    *id
+}
 
 /// The contact being drawn, if any.
 pub fn contact(app: &App) -> Option<&Contact> { app.st.editor_input.contact.as_ref() }

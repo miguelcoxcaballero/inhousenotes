@@ -651,3 +651,44 @@ for (const reader of [BEN, ANA]) {
     }
   });
 }
+
+test('two writers starting in the same millisecond keep independent live lines', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await openDoc(a.page);
+    const b = await a.context.newPage();
+    await openDoc(b);
+    const reader = await a.context.newPage();
+    await openDoc(reader, { edit: false });
+    const first = await penInput(a);
+    const second = await penInput({ context: a.context, page: b });
+    const base = (await session(reader)).live;
+    const time = Date.now();
+    for (const writer of [a.page, b]) await writer.evaluate(t => {
+      const now = Date.now;
+      Date.now = () => t;
+      window.restoreClock = () => { Date.now = now; };
+    }, time);
+    await first('mousePressed', 90);
+    await first('mouseMoved', 105);
+    const lengths = async () => (await cmd(reader, 'collab.live')).map(s => s.points).sort();
+    await expect.poll(lengths).toEqual([2]);
+    await second('mousePressed', 510);
+    for (const writer of [a.page, b]) await writer.evaluate(() => window.restoreClock());
+    await second('mouseMoved', 520);
+    await second('mouseMoved', 530);
+    await expect.poll(lengths, { timeout: 3000 }).toEqual([2, 3]);
+    await second('mouseReleased', 530);
+    await expect.poll(lengths).toEqual([2]);
+    await first('mouseMoved', 120);
+    await expect.poll(lengths).toEqual([3]);
+    await first('mouseReleased', 120);
+    await expect.poll(lengths).toEqual([]);
+    await expect.poll(async () => (await session(reader)).live).toBe(base + 2);
+    await same(a.page, b);
+    expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

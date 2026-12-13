@@ -600,6 +600,9 @@ drop the assembly. A frame that fails to decode closes the channel.
 
 ### 10.6 Live ink
 
+- Each editor picks a random 64-bit starting value for its first gesture and increments it for each
+  pen or eraser contact. This keeps preview IDs independent of clock resolution across writers and
+  tabs. IDs stay local to the live protocol and never replace document item IDs.
 - The editor calls `SyncEngine::live(LivePreview)` once per animation frame during a stroke with the samples added
   since the previous frame: `InkBegin` on the first call, one `InkPts` per frame. ≤ 24,000 points per stroke (5.x).
 - Pen up: `InkEnd{live, item}` then the `Batches` frame with the stroke's `ItemPut`. Cancel: `InkCancel`.

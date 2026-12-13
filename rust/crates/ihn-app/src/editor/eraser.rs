@@ -62,7 +62,6 @@ pub struct State {
     sink: bool,
     out: Vec<LivePreview>,
     gesture: u64,
-    seq: u64,
     unsent: bool,
     sent_at: f64,
     /// Frames painted, damage repaints and gestures committed (test counters).
@@ -89,7 +88,6 @@ impl Default for State {
             sink: false,
             out: Vec::new(),
             gesture: 0,
-            seq: 0,
             unsent: false,
             sent_at: f64::NEG_INFINITY,
             frames: 0,
@@ -332,7 +330,7 @@ impl ToolHandler for Eraser {
     fn down(&self, app: &mut App, host: &mut dyn Host, x: f64, y: f64, _pressure: f64) {
         let Some(c) = input::contact(app).copied() else { return };
         let width = app.st.editor_input.eraser_width;
-        let time = host.time();
+        let preview = input::next_preview(app, host);
         let st = &mut app.st.editor_eraser;
         st.active = true;
         st.area = c.tool == InputTool::EraserArea;
@@ -345,8 +343,7 @@ impl ToolHandler for Eraser {
         st.swept = (x, y);
         st.unsent = false;
         st.sent_at = f64::NEG_INFINITY;
-        st.seq += 1;
-        st.gesture = (time as u64) << 16 | (st.seq & 0xffff);
+        st.gesture = preview;
         st.pending.extend_from_slice(&[x, y]);
         paint(app, host);
     }

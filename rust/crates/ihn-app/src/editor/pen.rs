@@ -41,7 +41,6 @@ pub struct State {
     sink: bool,
     out: Vec<LivePreview>,
     live_id: u64,
-    live_seq: u64,
     sent: usize,
     /// Frames painted and strokes committed (test counters).
     pub frames: u32,
@@ -67,7 +66,6 @@ impl Default for State {
             sink: false,
             out: Vec::new(),
             live_id: 0,
-            live_seq: 0,
             sent: 0,
             frames: 0,
             strokes: 0,
@@ -194,7 +192,7 @@ impl ToolHandler for Pen {
             (if i.tool == InputTool::Highlighter { Tool::Highlighter } else { Tool::Pen }, i.color, i.width)
         };
         let Some(page) = input::contact(app).map(|c| c.page) else { return };
-        let time = host.time();
+        let preview = input::next_preview(app, host);
         let st = &mut app.st.editor_pen;
         st.active = true;
         st.frame_armed = false;
@@ -214,8 +212,7 @@ impl ToolHandler for Pen {
         st.tile = None;
         st.bounds = None;
         st.sent = 0;
-        st.live_seq += 1;
-        st.live_id = (time as u64) << 16 | (st.live_seq & 0xffff);
+        st.live_id = preview;
         if st.sink {
             begin_preview(st);
         }
