@@ -770,13 +770,15 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
     }
     let batch = tx.commit();
     let inverse = s.doc.inverse(&batch);
-    let changes = s.doc.apply(&batch);
+    // Encode the intact operations once. The journal and the upload
+    // use these bytes, so the document can take the stroke buffers.
+    let encoded = snapshot::encode_batch(&batch);
+    let (actor, seq, clock) = (batch.actor.0, batch.seq, batch.clock);
+    let changes = s.doc.apply_owned(batch);
     if let Some(checkpoint) = &mut s.checkpoint {
         checkpoint.record(&s.doc, &changes);
     }
-    let encoded = snapshot::encode_batch(&batch);
-    let (actor, seq) = (batch.actor.0, batch.seq);
-    s.journal_put(actor, seq, batch.clock, encoded.0.clone());
+    s.journal_put(actor, seq, clock, encoded.0.clone());
     s.record.seq.insert(actor, seq);
     let mark = s.author.as_mut().and_then(|a| a.ids.persist_mark());
     if s.persistent && !degraded {
@@ -1508,6 +1510,39 @@ mod tests {
         stroke(&mut app, &mut host, 2.0);
         db.pump(&mut app, &mut host);
         assert_eq!(drain_local(&mut app).iter().map(|b| b.header().unwrap().1).collect::<Vec<_>>(), [2, 3]);
+    }
+
+    #[test]
+    fn local_stroke_moves_into_the_document_and_survives_upload_and_reload() {
+        use ihn_core::op::{Color, Tool};
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        let mut replica = get(&app).unwrap().doc.clone();
+        let _ = drain_local(&mut app);
+        let page = replica.order()[0];
+        let xy = vec![120.0, 330.0, 125.0, 335.0, 130.0, 330.0];
+        let pressure = vec![0.25, 0.875, 0.5];
+        let buffers = (xy.as_ptr(), pressure.as_ptr());
+        let body = Body::Stroke { tool: Tool::Pen, color: Color::Hex(0x235678), width: 2.6, xy, p: Some(pressure) };
+        let mut id = Id::NONE;
+        let change = edit(&mut app, &mut host, |tx| id = tx.add_stroke(page, body)).unwrap();
+        assert_eq!(change.inverse, [Op::ItemDel { item: id, deleted: true }]);
+        let item = get(&app).unwrap().doc.live(id).unwrap();
+        let Body::Stroke { xy, p: Some(p), .. } = &item.body.v else { panic!("missing stroke") };
+        assert_eq!((xy.as_ptr(), p.as_ptr()), buffers);
+        let expected = snap(&app);
+        assert!(drain_local(&mut app).is_empty());
+        db.pump(&mut app, &mut host);
+        let out = drain_local(&mut app);
+        assert_eq!(out.len(), 1);
+        assert!(replica.apply(&out[0].decode().unwrap()).applied);
+        assert_eq!(snapshot::encode(&replica).0, expected);
+        close(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(snap(&app), expected);
     }
 
     #[test]

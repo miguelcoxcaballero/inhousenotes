@@ -574,7 +574,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
             0
         }
-        Event::Life(l) if l.code == life::BLUR => {
+        // A WebView may freeze before blur or pointerup. Finish with the
+        // samples already received, before collab and the outbox handle
+        // this same event. Later blur, capture loss and up see no contact.
+        Event::Life(l) if matches!(l.code, life::BLUR | life::PAGEHIDE) || l.code == life::VISIBILITY && l.a != 0.0 => {
             cancel_contact(app, host);
             0
         }
@@ -730,6 +733,36 @@ mod tests {
                 Body::Stroke { xy, .. } => Some(xy.clone()),
                 _ => None,
             }).collect()
+        }
+    }
+
+    #[test]
+    fn hiding_commits_the_pending_curve_once_without_a_release_position() {
+        let signal = |t: &mut T, code, a| {
+            let mut w = Writer::default();
+            w.u8(code);
+            w.f64(a);
+            w.f64(0.0);
+            w.f64(0.0);
+            w.str("");
+            t.app.event(&mut t.host, kind::LIFECYCLE, &w.buf);
+        };
+        for code in [life::VISIBILITY, life::PAGEHIDE] {
+            let mut t = boot();
+            t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
+            signal(&mut t, life::VISIBILITY, 0.0);
+            assert!(contact(&t.app).is_some());
+            t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(120.0, 70.0, 2.0), (130.0, 60.0, 3.0)], 1);
+            t.send(L_RAW, ptr::RAW_UPDATE, ptr::PEN, &[(140.0, 65.0, 4.0)], 1);
+            signal(&mut t, code, 1.0);
+            assert!(contact(&t.app).is_none());
+            assert_eq!(t.live_strokes(), vec![vec![10.0, 10.0, 20.0, 20.0, 30.0, 10.0, 40.0, 15.0]]);
+            signal(&mut t, life::BLUR, 0.0);
+            t.send(L_UP, ptr::UP, ptr::PEN, &[(600.0, 500.0, 5.0)], 0);
+            t.frame();
+            assert_eq!(history::depth(&t.app), (1, 1));
+            history::undo(&mut t.app, &mut t.host);
+            assert!(t.live_strokes().is_empty());
         }
     }
 

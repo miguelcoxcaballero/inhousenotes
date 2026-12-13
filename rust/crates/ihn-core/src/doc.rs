@@ -603,6 +603,18 @@ impl Doc {
     /// Inverse ops of `b` against the pre-state (call before `apply`), per SYNC §5. Undo applies them as a new
     /// batch (new stamps); the redo ops are the inverse of that undo batch, computed the same way.
     pub fn inverse(&self, b: &Batch) -> Vec<Op> {
+        // A new stroke has one inverse and no duplicate registers to track.
+        // Overwriting an existing item must still restore its previous body.
+        if let [Op::ItemPut { item, .. }] = b.ops.as_slice() {
+            if !self.items.contains_key(item) {
+                return vec![Op::ItemDel { item: *item, deleted: true }];
+            }
+        }
+        self.inverse_groups(b)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn inverse_groups(&self, b: &Batch) -> Vec<Op> {
         let mut groups: Vec<Vec<Op>> = Vec::new();
         // One id set per kind of register (W6.2y: instead of a set of `(kind, id)` pairs, same answers).
         let mut seen: [IdSet; 6] = Default::default();

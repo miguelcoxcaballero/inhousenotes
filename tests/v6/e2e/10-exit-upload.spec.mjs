@@ -146,6 +146,59 @@ test('Android only schedules on background with pending work, including offline 
 });
 
 
+for (const hide of ['visibilitychange', 'pagehide']) {
+  test(`Android preserves a stroke on ${hide} before blur or pen-up`, async ({ page, context, mock }) => {
+    await seedSession(context, mock);
+    await installAndroid(page);
+    addScene(mock, 'template');
+    const id = sceneId('template');
+    await open(page, id);
+    await page.click('#mode-toggle-btn');
+    const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+    await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+    const live = (await session(page)).live;
+    await context.setOffline(true);
+    mock.offline = true;
+    const state = await canvas.evaluate((el, hide) => {
+      const rect = el.getBoundingClientRect();
+      const send = (type, x) => el.dispatchEvent(new PointerEvent(type, {
+        pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
+        buttons: 1, pressure: 0.6, clientX: rect.left + x, clientY: rect.top + 180
+      }));
+      const snapshot = () => ({
+        contact: window.__IHN_TEST_API__.cmd('editor.input.state').contact,
+        live: window.__IHN_TEST_API__.cmd('doc.session.state').live,
+        requests: window.__bg.filter(m => m.type === 'schedule').length
+      });
+      send('pointerdown', 130);
+      send('pointerrawupdate', 150);
+      send('pointerrawupdate', 170);
+      const before = snapshot();
+      if (hide === 'visibilitychange') {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      } else {
+        window.dispatchEvent(new PageTransitionEvent('pagehide'));
+      }
+      return { before, after: snapshot() };
+    }, hide);
+    expect(state.before).toEqual({ contact: true, live, requests: 0 });
+    expect(state.after).toEqual({ contact: false, live: live + 1, requests: 1 });
+    await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
+    const saved = (await session(page)).snapshot;
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+    });
+    expect((await session(page)).live).toBe(live + 1);
+    expect(await page.evaluate(() => window.__bg.filter(m => m.type === 'schedule').length)).toBe(1);
+    await context.setOffline(false);
+    mock.offline = false;
+    await open(page, id);
+    expect((await session(page)).snapshot).toBe(saved);
+  });
+}
+
 test.describe('installed Android sync entry', () => {
   test.use({ serviceWorkers: 'allow' });
   test('the original worker URL gets the lean shell and leaves Home intact offline', async ({ context, page, mock, problems }) => {

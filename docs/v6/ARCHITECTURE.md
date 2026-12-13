@@ -991,6 +991,10 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   leaves the scan requested until Home is active and authenticated. Entering the editor interrupts the foreground
   queue before loading the new session, even when both document IDs match. A superseded scan releases its blob
   handles. A new scan on return to Home reads durable flags again. Signing out clears the request.
+- **Interrupted handwriting**. On hidden visibility or `pagehide`, `editor/input.rs` ends the active
+  contact using only the samples already delivered. This runs before collaboration, local compaction
+  and Android handoff in the lifecycle broadcast. A later blur, release or capture loss sees no active
+  contact. Keep this order when changing the module table. The WebView may freeze before sending pen-up.
 - **Lifecycle** (`export/lifecycle.rs`): Home button waits only for local durability (`'Saving on this device…'`
   overlay while a batch is uncommitted; in degraded mode, until sealed), then shows Home and lets sync/export
   continue; `pagehide`/hidden → flush journal + view state + keepalive relay flush; `beforeunload` prompts

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.123
+## Measurements through 6.2.124
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -179,5 +179,9 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | First pen contact in Chromium with synchronous compilation tracing | Median lazy compile time during the first down 9.45 → 2.91 ms, down through lift 16.52 → 12.33 ms. The down event including dispatch took 19.49 → 13.84 ms. | Four runs per build on 2,400 strokes with 4× CPU slowdown, simulated 120 Hz pressure input and BENCH_TRACE_COMPILE. The full window includes other work on the same thread. |
 | Pressure at contact and after lifting | 7,792,293 command bytes match 6.2.122, including the stamp on the first frame. 36/36 arcs and 12/12 quick lifts without ghost marks. | pen-contact and ink-frames.mjs. Tests compare a pressure change on sample two and a later change at three zoom scales. |
 | First press without tracing, 4 runs of 12 contacts per build | Median first down listeners 16.35 → 11.00 ms and first frame callback 33.75 → 25.90 ms. Both reached a frame before all 48 lifts. Slowest first callback 45.7 → 109.8 ms and contact intervals above 25 ms 5 → 6. | BENCH_PEN_DETAIL with the same simulated input, Chromium and 4× slowdown. Lower median did not prevent occasional stalls. No physical display timing. |
+| Single-item local edit on 2,400 existing strokes | 19 → 14 allocations per lift in undo generation, apply and journal encoding. Four resulting snapshots total 27,123,710 bytes, identical between versions. | Native Rust allocator probe, 2,048 strokes of 12 and 64 samples, 1,024 of 512, and 64 of 8,192. Excludes render, IndexedDB and transport. |
+| Local undo and persisted ink | The document takes ownership of the original coordinate and pressure arrays. The outgoing batch remains unavailable until storage commits. A second replica applying the batch and the reopened session both match the original snapshot. | Rust session test with the in-memory store. Covers new ink, with prior tests for replacing, deleting and restoring items. |
+| Android background transition before pen-up | Both hidden visibility and pagehide previously left the contact active, with 18 items and zero handoffs. Both now finish the 19th item, request one upload and reopen the same snapshot. A later blur and pen-up do not duplicate the item. | 10-exit-upload.spec.mjs with offline Chromium, mocked Android channel and Drive, plus a Rust test that checks all pending points and one-step undo. |
+| Two-window pressure writing, 6.2.123 → 6.2.124 | Both readers started drawing 48/48 strokes before lift. Median lift listener time 2.45 → 2.80 ms. Intervals above 25 ms during local contact 7 → 5. Worst interval 133.4 → 66.7 ms. | Three alternating runs of 16 contacts per build with BENCH_LIVE_READER and BENCH_PEN_DETAIL on 2,400 strokes and 4× CPU slowdown. Local BroadcastChannel, simulated 120 Hz pen. Lower allocation count did not consistently reduce lift latency. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
