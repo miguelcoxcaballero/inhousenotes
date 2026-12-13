@@ -261,11 +261,19 @@ export default function install(host) {
     tx.onerror = event => { failure = failure || event.target.error; };
     tx.onabort = () => fail(req, failure || tx.error);
     // Independent reads share a snapshot. Queue them in one turn and
-    // preserve Rust's result positions. Writes may issue more requests
-    // from a callback, so each must finish before the next operation.
+    // preserve Rust's result positions. A read-modify-write must finish
+    // its follow-up requests before the next operation can run.
     const serial = tx.mode === 'readwrite';
     const issue = i => {
       try {
+        // A journal add has an undefined reply and no follow-up request.
+        // Queue the following patch's get immediately in transaction order.
+        // A duplicate add still aborts the transaction before any success reply.
+        const op = ops[i];
+        if (serial && op.t === 2 && op.m === 1 && ops[i + 1]?.t === 6) {
+          tx.objectStore(db.stores[op.s]).add(op.v, op.k);
+          results[i++] = undefined;
+        }
         step(tx.objectStore(db.stores[ops[i].s]), db.stores, ops[i], result => {
           results[i] = result;
           if (serial && i + 1 < ops.length) issue(i + 1);

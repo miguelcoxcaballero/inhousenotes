@@ -3,6 +3,7 @@
 // without PNG recording. Run again without it to check the actual pixels.
 // BENCH_REPLAY=1 checks the production tip bitmap for chords after repeated input.
 // BENCH_REPLAY=split replays a single raw batch across two display moves.
+// BENCH_JOURNAL=1 measures local journal requests and lift to IndexedDB completion.
 // BENCH_LONG_MOVE=1 counts page repaints after one movement too wide for the tip.
 // BENCH_QUICK_LIFT=1 starts the next stroke immediately and checks for old pixels at the new location.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
@@ -47,6 +48,65 @@ async function run() {
   const rect = await canvas.boundingBox();
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.argv[3] || 4) });
+  if (process.env.BENCH_JOURNAL) {
+    // Exercise the real editor, with one short stroke per frame. Observe
+    // only transactions that add a local batch, excluding metadata sync.
+    const result = await canvas.evaluate(async node => {
+      const proto = IDBObjectStore.prototype;
+      const methods = { add: proto.add, get: proto.get, put: proto.put };
+      const rows = new Map(), commits = [];
+      const count = 48;
+      const rect = node.getBoundingClientRect();
+      const starts = [];
+      try {
+        for (const [name, method] of Object.entries(methods)) {
+          proto[name] = function (...args) {
+            const tx = this.transaction;
+            if (name === 'add' && this.name === 'ops') {
+              const row = { start: starts[rows.size], get: 0, put: 0 };
+              rows.set(tx, row);
+              commits.push(new Promise((resolve, reject) => {
+                tx.addEventListener('complete', () => { row.ms = performance.now() - row.start; resolve(); });
+                tx.addEventListener('abort', () => reject(new Error('Journal transaction aborted')));
+              }));
+            }
+            if (this.name === 'docs' && rows.has(tx)) rows.get(tx)[name]++;
+            return method.apply(this, args);
+          };
+        }
+        const intervals = [];
+        let last = await new Promise(requestAnimationFrame);
+        for (let i = 0; i < count; i++) {
+          const x = 130 + (i % 8) * 55, y = 250 + Math.floor(i / 8) * 50;
+          for (const [j, type] of ['pointerdown', 'pointermove', 'pointerup'].entries()) {
+            const event = new PointerEvent(type, {
+              pointerType: 'pen', pointerId: 7, isPrimary: true, bubbles: true,
+              buttons: j === 2 ? 0 : 1, pressure: j === 2 ? 0 : 0.6,
+              clientX: rect.x + (x + j * 14) * rect.width / 794, clientY: rect.y + y * rect.height / 1123
+            });
+            if (j === 2) starts.push(performance.now());
+            node.dispatchEvent(event);
+          }
+          const now = await new Promise(requestAnimationFrame);
+          intervals.push(now - last);
+          last = now;
+        }
+        const queued = count - rows.size;
+        const deadline = performance.now() + 10000;
+        while (rows.size < count && performance.now() < deadline) await new Promise(requestAnimationFrame);
+        await Promise.all(commits);
+        if (rows.size !== count) throw Error('Expected ' + count + ' appends, got ' + rows.size);
+        const times = Array.from(rows.values(), r => r.ms).sort((a,b) => a - b);
+        const sum = name => Array.from(rows.values()).reduce((s,r) => s + r[name], 0);
+        return { count, queued, reads: sum('get'), writes: sum('put'), liftToCommitMedian: +times[23].toFixed(1),
+          p95: +times[45].toFixed(1), framesOver25: intervals.filter(t => t > 25).length };
+      } finally {
+        Object.assign(proto, methods);
+      }
+    });
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (process.env.BENCH_LONG_MOVE) {
     // A wide movement followed by ordinary handwriting, all in one contact.
     // Count submissions to each surface without reading pixels mid-frame.

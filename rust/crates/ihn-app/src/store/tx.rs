@@ -314,9 +314,19 @@ impl Tx {
     /// Raises `docs.seq[actor]` to `seq`; it never goes back (a transaction that commits after a later one of the
     /// same actor leaves the greater value). The result is whether the document record existed.
     pub fn doc_seq(&mut self, doc: &str, actor: u64, seq: u32) {
-        self.patch_max_with(Store::Docs, Key::Str(doc), true, 1, |w| {
+        self.patch_seq(doc, actor, seq, false);
+    }
+
+    fn patch_seq(&mut self, doc: &str, actor: u64, seq: u32, own_edit: bool) {
+        // Max applies only to numbers. Even a late append needs the PDF
+        // flag, while unrelated metadata from another tab must survive.
+        self.patch_max_with(Store::Docs, Key::Str(doc), true, 1 + u32::from(own_edit), |w| {
             w.path(&["seq", &sv::hex16(actor)]);
             w.num(seq as f64);
+            if own_edit {
+                w.path(&["flags", "export_pending"]);
+                w.bool(true);
+            }
         });
     }
     /// Every document record (all accounts; filter by `DocRecord::account`).
@@ -370,12 +380,12 @@ impl Tx {
 
     // ---- ops (journal): [docId, actor, seq] ----
 
-    /// Appends an own batch and raises `docs.seq[actor]` to its seq ([`Tx::doc_seq`]) — one transaction
+    /// Appends an own batch, raises `docs.seq[actor]` and marks the PDF due in one transaction
     /// (SYNC §7.2). A `seq` that is already in the journal aborts everything with [`status::CONSTRAINT`]. Two
     /// results: `undefined`, then whether the document record existed.
     pub fn ops_append(&mut self, doc: &str, actor: u64, seq: u32, batch: &[u8]) {
         self.put_with(Store::Ops, Put::Add, Key::Op(doc, actor, seq), |w| w.bytes(batch));
-        self.doc_seq(doc, actor, seq);
+        self.patch_seq(doc, actor, seq, true);
     }
     /// Stores a received batch (idempotent: a duplicate replaces identical bytes).
     pub fn ops_put(&mut self, doc: &str, actor: u64, seq: u32, batch: &[u8]) {

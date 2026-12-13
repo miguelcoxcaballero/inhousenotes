@@ -652,8 +652,26 @@ mod tests {
         let mut reply = Reply::new(&Io { req, status, obj: 0, data: &data });
         let record = reply.doc().unwrap();
         assert_eq!(record.seq.get(ACTOR), Some(&1));
-        assert_eq!(record, DocRecord { seq: [(0xab00, 4), (0xab01, 9), (ACTOR, 1)].into(), ..sample_record() });
+        let mut expected = sample_record();
+        expected.seq.insert(ACTOR, 1);
+        expected.flags.export_pending = true;
+        assert_eq!(record, expected);
         assert_eq!(reply.ops(), [(ACTOR, 1, &b"one"[..])]);
+    }
+
+    #[test]
+    fn own_append_marks_pdf_due_even_if_a_newer_sequence_is_stored() {
+        let mut t = Tx::new();
+        let mut expected = sample_record();
+        expected.seq.insert(ACTOR, 10);
+        t.doc_put(DOC, &expected);
+        t.ops_append(DOC, ACTOR, 7, b"late");
+        t.doc_get(DOC);
+        let (status, r) = run(t);
+        assert_eq!(status, status::OK);
+        assert_eq!(r[..3], [Value::Undef, Value::Undef, true.into()]);
+        expected.flags.export_pending = true;
+        assert_eq!(DocRecord::from_value(&r[3]), expected);
     }
 
     #[test]

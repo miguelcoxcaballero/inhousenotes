@@ -483,6 +483,26 @@ test('rapid strokes keep the pending indicator stable while the journal still up
     const desc = Object.getOwnPropertyDescriptor(proto, 'oncomplete');
     const deferred = [];
     let hold = true;
+    const stores = IDBObjectStore.prototype;
+    const original = { add: stores.add, get: stores.get, put: stores.put };
+    const seen = new Map();
+    for (const [name, method] of Object.entries(original)) {
+      stores[name] = function (...args) {
+        const tx = this.transaction;
+        const request = method.apply(this, args);
+        if (this.name === 'ops' && name === 'add') seen.set(tx, { request, reads: [], pending: [] });
+        const row = seen.get(tx);
+        if (row && this.name === 'docs') {
+          if (name === 'get') row.reads.push(row.request.readyState);
+          if (name === 'put') row.pending.push(args[0].flags.export_pending);
+        }
+        return request;
+      };
+    }
+    window.journalWrites = () => {
+      Object.assign(stores, original);
+      return Array.from(seen.values(), ({ reads, pending }) => ({ reads, pending }));
+    };
     Object.defineProperty(proto, 'oncomplete', {
       ...desc,
       set(fn) {
@@ -524,6 +544,8 @@ test('rapid strokes keep the pending indicator stable while the journal still up
   await page.evaluate(() => window.releaseJournal());
   await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
   expect((await session(page)).live).toBe(before.live + 6);
+  expect(await page.evaluate(() => window.journalWrites())).toEqual(
+    Array.from({ length: 6 }, () => ({ reads: ['pending'], pending: [true] })));
   await expect(indicator).toHaveClass(/\bsaved\b/, { timeout: 15_000 });
   expect((await collab(page)).unsealed).toBe(0);
   expect(uploads(mock, id).length).toBeGreaterThan(0);

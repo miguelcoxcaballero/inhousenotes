@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.127
+## Measurements through 6.2.128
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -197,5 +197,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | One 300 px pen jump and 96 short pressure movements | Page draw calls 96 → 3, large cursor 96 → 0, small tile 0 → 96. Median main thread task time per move 10.82 → 8.11 ms. Intervals over 25 ms fell from 13 to 6 across three runs. Worst frames 200 → 183.3 ms. | BENCH_LONG_MOVE in ink-frames.mjs, Chromium 156 at 4× CPU slowdown, three alternating runs per build. Includes setup and release time. Frame-paced synthetic events, 60 Hz. |
 | Short pen contacts and raw sample replay | 36/36 lines visible before lift on each build. First dot median 31.5 → 27 ms. Line median 20 ms on both, worst line 179 → 56 ms. No drops or ghosts. All 54 additional replay arcs clear on the new build. | BENCH_INK_TIMING and BENCH_QUICK_LIFT, three 12-contact runs per build, Chromium at 4× slowdown. These contacts stay on a small surface throughout. No causal claim for timing changes here. |
 | Android background startup while a stylus approaches | A worker defers startup for 400 ms once per approach without a recurring timer. 7,500 hover reports over 30 s do not prolong the delay. Touch release preserves 600 ms from dispatch. | JVM tests for input priority and proximity. Physical energy and latency unmeasured. |
+| Local journal commits for 240 short strokes per build | Document metadata reads 480 → 240 and writes 480 → 240. Median lift to commit 14 → 11 ms, median run p95 74.1 → 54.9 ms. Frames over 25 ms 11 → 12. | BENCH_JOURNAL in ink-frames.mjs. Five alternating runs per build of 48 synthetic strokes, one per animation frame in Chromium at 4× slowdown. Medians of run medians. No frame rate gain established. |
+| Transaction abort and retry during a journal append | Aborting after the metadata write undid the original add and document patch. A retry could store both keys. A separate duplicate key aborted the entire transaction. | internal-store, Chromium. The first fault injection caused a successful automatic reopen. Registering after the host handler allowed inspection of the rollback. Six rapid appends in 08-save-reopen each issued a single read before the add callback. |
+| Quick lifts at 4× slowdown | 35/36 lines visible before lift, one at 209 ms. During another build, 24/24 visible before lift on both versions, worst line 58 → 168 ms. No ghost pixels or drops. All 54 replay arcs also clean. | BENCH_QUICK_LIFT, first set with timing listeners, paired runs without. PNG recording includes browser and scheduling delays. Physical latency remains unmeasured. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

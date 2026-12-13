@@ -241,6 +241,7 @@ impl SelfTest {
             }
             3 => {
                 self.record.seq.insert(ACTOR, 1);
+                self.record.flags.export_pending = true;
                 // One record per kind of write (nested patch, whole field, kv); the full mapping is a cargo test.
                 let records = [
                     Record::RelaySealed {
@@ -502,6 +503,7 @@ mod tests {
         // After the aborted transaction: seq 1 and one batch; chunks in numeric order.
         let stored = DocRecord::from_value(&steps[2].1[0]);
         assert_eq!(stored.seq, [(ACTOR, 1)].into());
+        assert!(stored.flags.export_pending);
         assert_eq!(steps[2].1[1], Value::Arr(vec![Value::Arr(vec![DOC.into(), "5e1f7e5700000100".into(), 1.0.into()]), (&b"one"[..]).into()]));
         assert_eq!(steps[2].1[2].items().iter().step_by(2).cloned().collect::<Vec<_>>(), [key(0.0.into()), key(2.0.into()), key(10.0.into())]);
         // The stored record equals the one `persist` kept in memory.

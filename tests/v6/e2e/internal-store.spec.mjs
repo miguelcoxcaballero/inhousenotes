@@ -119,6 +119,36 @@ test('read-only document scans enqueue one batch and preserve result order on ol
   expect(problems).toEqual([]);
 });
 
+test('aborting after the journal metadata write rolls back ink, sequence and PDF flag', async ({ page }) => {
+  const problems = await open(page);
+  await page.evaluate(() => {
+    const proto = IDBObjectStore.prototype, put = proto.put;
+    window.abortedAppends = 0;
+    proto.put = function (value, key) {
+      const request = put.call(this, value, key);
+      if (this.name === 'docs' && value.flags?.export_pending && this.transaction.objectStoreNames.contains('ops')) {
+        // Abort after the document write succeeds, with the add already executed.
+        // Register after the host's onsuccess. Aborting before its callback
+        // turns the next request into InvalidStateError, triggering a reopen.
+        queueMicrotask(() => request.addEventListener('success', () => {
+          window.abortedAppends++;
+          this.transaction.abort();
+          proto.put = put;
+        }));
+      }
+      return request;
+    };
+  });
+  const { steps } = await selftest(page, { run: 'basic', db: 'ihn6-selftest-abort' });
+  expect(await page.evaluate(() => window.abortedAppends)).toBe(1);
+  expect(steps[0].status).toBeLessThan(0);
+  // Both batches fit on the next attempt because the first add rolled back.
+  // Patches on a missing document must leave it absent.
+  expect(steps[1].results).toEqual([UNDEF, false, UNDEF, false]);
+  expect(steps[2].results).toEqual([UNDEF, [[DOC, ACTOR, 1], text('dup'), [DOC, ACTOR, 2], text('two')], []]);
+  expect(problems).toEqual([]);
+});
+
 test('transactions, the frozen schema, locks and the actor slot against the real host', async ({ page }) => {
   const problems = await open(page);
   // The database is opened by the first use, not at boot.
@@ -135,7 +165,7 @@ test('transactions, the frozen schema, locks and the actor slot against the real
   const record = {
     account: ACCOUNT, name: 'Self-test', driveMeta: {}, vv: u8(1, 2, 3), seq: { [ACTOR]: 1 },
     relay: { file_id: '', epoch_day: 0, gen: 0, archives: [], assets: [], sealed: {}, perm: u8(), applied: {} },
-    exports: [], flags: { created: true, relay_pending: false, export_pending: false, migrated: false }, lastOpenedAt: 1, pinned: false
+    exports: [], flags: { created: true, relay_pending: false, export_pending: true, migrated: false }, lastOpenedAt: 1, pinned: false
   };
   expect(steps[2].results).toEqual([
     record,

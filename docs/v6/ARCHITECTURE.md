@@ -472,8 +472,11 @@ pub struct SyncStatus {
 `SyncEffect`/`SyncIo` are listed in SYNC §18.2.
 
 Persistence hooks (session → store, §7):
-- **Write path.** A local batch is appended to `ops` (with `docs.seq[actor]`) in one transaction; only after commit is
-  `SyncEngine::local_batch` called. Received batches are applied and appended in one transaction.
+- **Write path.** One local transaction adds the batch to `ops` and patches the existing document once.
+  The patch takes the maximum of `docs.seq[actor]` and the incoming sequence and sets `flags.export_pending`
+  to true, preserving other tabs' fields. The host queues the add and the patch read together in IndexedDB
+  request order. A duplicate add aborts both. Only after commit is `SyncEngine::local_batch` called.
+  Received batches are applied and appended in one transaction.
 - **Compaction and journal retention.** When the pen is idle (180 ms window, 1200 ms within a burst — 5.18.0's
   gating), journal entries are folded into page chunks, but entries stay in `ops` until `retain()` reports them
   covered by the relay seal (own batches), by every known peer/tab VV and by the latest known export, or until they

@@ -788,7 +788,7 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
             t.doc_put(&s.doc_id, &s.record);
         }
         t.ops_append(&s.doc_id, actor, seq, &encoded.0);
-        t.persist(&s.account, &s.doc_id, &mut s.record, Record::Flags { relay_pending: None, export_pending: Some(true), created: None });
+        s.record.flags.export_pending = true;
         if let Some(mark) = mark {
             t.kv_put(&s.account, &kv::ctr(actor), &Value::from(mark as f64));
         }
@@ -1495,6 +1495,7 @@ mod tests {
         let record = DocRecord::from_value(&stores[0][0].1);
         let actor = get(&app).unwrap().author.as_ref().unwrap().actor.0;
         assert_eq!((record.account.as_str(), record.seq.get(actor)), (ACCOUNT, Some(&1)));
+        assert!(record.flags.export_pending && get(&app).unwrap().record.flags.export_pending);
         let out = drain_local(&mut app);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].header().map(|h| (h.0 .0, h.1)), Some((actor, 1)));
