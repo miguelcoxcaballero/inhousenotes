@@ -506,9 +506,11 @@ test('coalesced pen moves never retrace raw points with a shared timestamp', asy
   const samples = await canvas.evaluate(el => {
     const rect = el.getBoundingClientRect();
     const t = performance.now();
+    let arc = false;
     const point = (type, x) => {
       const e = new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'pen', isPrimary: true,
-        clientX: rect.x + x, clientY: rect.y + 250 + (x % 3) * 4,
+        clientX: rect.x + x * rect.width / 794,
+        clientY: rect.y + (arc ? 420 - 80 * Math.sin((x - 101) * Math.PI / 380) : 250 + (x % 3) * 4) * rect.height / 1123,
         buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6 });
       Object.defineProperty(e, 'timeStamp', { value: t });
       return e;
@@ -543,9 +545,31 @@ test('coalesced pen moves never retrace raw points with a shared timestamp', asy
     }
     const burst = { points: state(), events: events() - start };
     send('pointerup', 580);
-    return { raw, replay, extra, reversal, burst };
+    // A long frame can group multiple reports from a high-rate stylus.
+    // Replaying the same samples adds a chord back to the start.
+    arc = true;
+    send('pointerdown', 100);
+    const group = Array.from({ length: 96 }, (_, i) => 101 + i * 4);
+    for (let i = 0; i < group.length; i += 16) send('pointerrawupdate', ...group.slice(i, i + 16));
+    const buffered = state();
+    send('pointermove', ...group, 490);
+    const drained = state();
+    send('pointerup', 490);
+    arc = false;
+    // A long raw-only contact can still end in a short replay. Match
+    // across the ring boundary without discarding the new final point.
+    send('pointerdown', 100);
+    const long = Array.from({ length: 270 }, (_, i) => 101 + i);
+    for (let i = 0; i < long.length; i += 10) send('pointerrawupdate', ...long.slice(i, i + 10));
+    send('pointermove', ...long.slice(-30), 390);
+    const wrapped = state();
+    send('pointerup', 390);
+    return { raw, replay, extra, reversal, burst, buffered, drained, wrapped };
   });
-  expect(samples).toEqual({ raw: 4, replay: 4, extra: 7, reversal: 10, burst: { points: 481, events: 240 } });
+  expect.soft(samples).toEqual({ raw: 4, replay: 4, extra: 7, reversal: 10,
+    burst: { points: 481, events: 240 }, buffered: 97, drained: 98, wrapped: 272 });
+  await expect.poll(() => inkHeight(page, 291, 335, 345)).toBeGreaterThan(0);
+  expect(await inkHeight(page, 291, 415, 425)).toBe(0);
   expect(problems).toEqual([]);
 });
 

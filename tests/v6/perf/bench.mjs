@@ -18,6 +18,7 @@
 //             BENCH_INK_MESSAGES=1 counts live points, presence and committed batches over BroadcastChannel.
 //             BENCH_SAVE_PAINT=1 counts editor save-trigger mutations and colour transitions during timed strokes.
 //             BENCH_PEN_DPR=2 also exercises high-density backing stores and reports preview size.
+//             BENCH_SHARED_PEN=1 enables collaboration on the dense pen workload and records Drive writes.
 //             BENCH_PEN_HZ=120 drives short contacts without waiting for renderer acknowledgements.
 //             BENCH_PRESSURE=1 varies force and samples intervals during pen contact.
 //             BENCH_PRODUCTION=1 runs boot and editor scenes on the shipping wasm. BENCH_PEN_OFFLINE=1 disconnects after open.
@@ -34,7 +35,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 import { startServer } from '../server.mjs';
 import { createMock } from '../mock/google.mjs';
-import { addScene, addAccounts, fixtures, ANA } from '../mock/fixtures.mjs';
+import { addScene, addAccounts, fixtures, ANA, BEN } from '../mock/fixtures.mjs';
 import { chromiumExecutable } from '../parity/matrix.mjs';
 import { ensureV5Ref, REPO } from '../parity/run.mjs';
 
@@ -337,7 +338,9 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     const mock = createMock({ drive: { now: () => Date.now() } });
     addAccounts(mock);
     if (library) fixtures.library(mock);
-    const file = scene ? addScene(mock, scene, { title: `${scene}.pdf` }) : null;
+    const permissions = process.env.BENCH_SHARED_PEN && scene === 'dense-page'
+      ? [{ type: 'user', role: 'writer', emailAddress: BEN }] : [];
+    const file = scene ? addScene(mock, scene, { title: `${scene}.pdf`, permissions }) : null;
     await mock.install(context);
     await context.addInitScript(entries => { if (!localStorage.getItem('ihn-test-seeded')) { localStorage.setItem('ihn-test-seeded', '1'); for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); } }, mock.session(ANA));
     if (!process.env.NO_INSTR) await context.addInitScript(instrument);
@@ -583,9 +586,15 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         // CDP round trip includes browser scheduling and IPC. It does not measure screen latency.
         const count = Number(process.env.BENCH_PEN_COUNT || 12);
         const pressTimes = process.env.BENCH_PEN_GAP_MS ? [] : null;
+        const burstStart = Date.now();
         out.pen = process.env.BENCH_PEN_HZ
           ? await timedPen(s, r, count, pause, Number(process.env.BENCH_PEN_HZ), pressTimes)
           : await phase(s, 'pointermove', count * 30, () => strokes(s, r, count, 30, { pause, pressTimes }));
+        if (process.env.BENCH_SHARED_PEN) {
+          out.pen.sealRequestsMs = s.mock.calls.filter(c => c.at >= burstStart && c.method === 'PATCH'
+            && c.path.endsWith('/files/' + s.file.id) && new URL(c.url).searchParams.get('fields') === 'id,version,properties')
+            .map(c => c.at - burstStart);
+        }
         if (trace) out.pen.trace = await trace();
         if (process.env.BENCH_PEN_DPR) out.pen.surface = await s.page.evaluate(() => {
           const tip = document.querySelector('canvas.pen-tile');

@@ -63,33 +63,27 @@ export default function install(host) {
 
   // The next pointermove can replay several accepted raw updates. Different
   // positions may share a timestamp, so compare every sample in order.
+  // Keep the latest second at 240 Hz. Even a raw-only contact with
+  // thousands of points can finish with a short coalesced replay.
+  const RAW_LIMIT = 256;
   const rawSamples = [];
-  const RAW_LIMIT = 64;
-  let raw = null, rawNode = 0, rawResult = 0, overflow = false;
+  let raw = null, rawNode = 0, rawResult = 0, rawCount = 0;
   const sameSample = (a, b) => a.timeStamp === b.timeStamp && a.clientX === b.clientX && a.clientY === b.clientY
     && a.pressure === b.pressure && a.buttons === b.buttons && a.tiltX === b.tiltX && a.tiltY === b.tiltY;
 
   function resetRaw() {
     raw = null;
-    rawSamples.length = 0;
-    overflow = false;
+    rawCount = rawSamples.length = 0;
   }
 
   function rememberRaw(h, event, batch, result) {
     if (raw && (raw.pointerId !== event.pointerId || rawNode !== h || raw.target !== event.target)) resetRaw();
-    // In the usual one-to-one case just retain the event. Never infer a
-    // partial replay after a very long burst, or hold unbounded DOM nodes.
-    if (!overflow && (raw || batch?.length)) {
-      if (!rawSamples.length && raw) rawSamples.push(raw);
+    // In the usual one-to-one case just retain the event.
+    if (raw || batch?.length) {
+      if (!rawCount && raw) rawSamples[rawCount++] = raw;
       const n = batch?.length || 0;
-      const append = !n || !sameSample(event, batch[n - 1]);
-      if (rawSamples.length + n + Number(append) > RAW_LIMIT) {
-        overflow = true;
-        rawSamples.length = 0;
-      } else {
-        for (let i = 0; i < n; i++) rawSamples.push(batch[i]);
-        if (append) rawSamples.push(event);
-      }
+      for (let i = 0; i < n; i++) rawSamples[rawCount++ % RAW_LIMIT] = batch[i];
+      if (!n || !sameSample(event, batch[n - 1])) rawSamples[rawCount++ % RAW_LIMIT] = event;
     }
     raw = event;
     rawNode = h;
@@ -97,16 +91,19 @@ export default function install(host) {
   }
 
   function replayLength(batch) {
-    if (overflow) return 0;
-    const n = rawSamples.length;
-    if (!n) return sameSample(raw, batch[0]) ? 1 : 0;
-    // The display batch can start part-way through our raw history.
-    // Only skip a contiguous overlap ending at the last accepted sample.
-    for (let len = Math.min(n, batch.length); len > 0; len--) {
-      if (!sameSample(raw, batch[len - 1])) continue;
+    if (!rawCount) return sameSample(raw, batch[0]) ? 1 : 0;
+    // The Rust pen rejects samples older than the last point anyway.
+    // After wraparound, match only the remaining, possibly same-time,
+    // prefix. Never skip a new point on timestamp alone.
+    let start = 0;
+    if (rawCount > RAW_LIMIT) {
+      while (start < batch.length && batch[start].timeStamp < raw.timeStamp) start++;
+    }
+    for (let len = Math.min(rawSamples.length, batch.length - start); len > 0; len--) {
+      if (!sameSample(raw, batch[start + len - 1])) continue;
       let i = 0;
-      while (i < len - 1 && sameSample(rawSamples[n - len + i], batch[i])) i++;
-      if (i === len - 1) return len;
+      while (i < len - 1 && sameSample(rawSamples[(rawCount - len + i) % RAW_LIMIT], batch[start + i])) i++;
+      if (i === len - 1) return start + len;
     }
     return 0;
   }

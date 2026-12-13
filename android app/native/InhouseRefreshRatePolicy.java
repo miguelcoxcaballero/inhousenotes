@@ -23,6 +23,39 @@ final class InhouseRefreshRatePolicy {
         void exited() { nearby = false; }
     }
 
+    /** One outstanding idle check per Activity. Deadlines use Handler uptime. */
+    static final class Idle {
+        private long deadline;
+        private boolean queued;
+
+        void down() { deadline = 0; }
+
+        boolean schedule(long at) {
+            deadline = at;
+            if (queued) return false;
+            queued = true;
+            return true;
+        }
+
+        // A callback that lands in the middle of a letter must not lower
+        // the refresh rate or post a new check until the next lift.
+        long check(long now) {
+            queued = false;
+            if (deadline == 0) return -1;
+            if (deadline > now) {
+                queued = true;
+                return deadline;
+            }
+            deadline = 0;
+            return 0;
+        }
+
+        void clear() {
+            deadline = 0;
+            queued = false;
+        }
+    }
+
     /** Cached candidates for one display configuration. Zero releases both hints to Android. */
     static final class Modes {
         private int width, height, current;

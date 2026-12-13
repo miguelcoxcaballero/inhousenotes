@@ -125,6 +125,35 @@ public class RefreshRatePolicyTest {
         if (pen.entered(35000, false)) throw new AssertionError("Hover outlived the touch deadline");
         pen.exited();
         if (!pen.entered(36000, false)) throw new AssertionError("Proximity did not rearm");
+        InhouseRefreshRatePolicy.Idle idle = new InhouseRefreshRatePolicy.Idle();
+        if (!idle.schedule(400)) throw new AssertionError("Hover did not arm");
+        idle.down();
+        if (idle.check(400) != -1) throw new AssertionError("Boost ended during contact");
+        if (!idle.schedule(2000)) throw new AssertionError("Lift did not rearm");
+        idle.clear();
+        // 120 short strokes, 100 ms apart. Run the callback when due,
+        // including a deadline in the middle of a letter.
+        int posts = 0;
+        long due = 0;
+        for (long down = 0; down < 12000; down += 100) {
+            idle.down();
+            if (due != 0 && due <= down + 70) {
+                if (idle.check(due) != -1) throw new AssertionError("Lost rate during a stroke");
+                due = 0;
+            }
+            if (idle.schedule(down + 70 + 1500)) {
+                if (due != 0) throw new AssertionError("Two outstanding callbacks");
+                due = down + 70 + 1500;
+                posts++;
+            }
+        }
+        if (posts != 8) throw new AssertionError("Idle checks: " + posts);
+        long last = idle.check(due);
+        if (last != 13470 || idle.check(last) != 0) throw new AssertionError("Idle deadline shifted");
+        if (!idle.schedule(15000)) throw new AssertionError("Next contact did not arm");
+        idle.clear();
+        if (idle.check(15000) != -1) throw new AssertionError("Leaked a callback after pause");
+        System.out.println("120 strokes: " + (posts + 1) + " idle posts");
         System.out.println("Native mode selection and stylus proximity cases passed");
     }
 }

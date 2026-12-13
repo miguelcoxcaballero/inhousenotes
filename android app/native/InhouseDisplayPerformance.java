@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
@@ -29,10 +30,8 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     private final InhouseRefreshRatePolicy.Proximity proximity = new InhouseRefreshRatePolicy.Proximity();
     // Leave enough time for a fling or a folder transition after the finger lifts.
     private static final long SETTLE_MS = 1500;
-    private final Runnable idleTask = () -> {
-        interactive = false;
-        setPreference(0, 0f);
-    };
+    private final InhouseRefreshRatePolicy.Idle idle = new InhouseRefreshRatePolicy.Idle();
+    private final Runnable idleTask = this::checkIdle;
     private int displayId = -1;
     private float requestedRate = Float.NaN;
     private final InhouseRefreshRatePolicy.Modes modes = new InhouseRefreshRatePolicy.Modes();
@@ -82,7 +81,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
             // Let the display switch before tip-down. A real touch takes
             // over the idle deadline and keeps unbuffered dispatch.
             beginInteraction();
-            main.postDelayed(idleTask, InhouseRefreshRatePolicy.Proximity.WARM_MS);
+            idleAfter(InhouseRefreshRatePolicy.Proximity.WARM_MS);
         }
     }
 
@@ -105,14 +104,29 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         // A pending refresh must still see an interaction that started before it ran.
         if (!interactive && !modes.canBoost()) return;
         if (action == MotionEvent.ACTION_DOWN) {
-            main.removeCallbacks(idleTask);
+            idle.down();
             if (!interactive) {
                 beginInteraction();
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            main.removeCallbacks(idleTask);
-            main.postDelayed(idleTask, SETTLE_MS);
+            idleAfter(SETTLE_MS);
         }
+    }
+
+    private void idleAfter(long delay) {
+        long at = SystemClock.uptimeMillis() + delay;
+        if (idle.schedule(at)) main.postAtTime(idleTask, at);
+    }
+
+    private void checkIdle() {
+        long next = idle.check(SystemClock.uptimeMillis());
+        if (next > 0) main.postAtTime(idleTask, next);
+        else if (next == 0) releasePreference();
+    }
+
+    private void releasePreference() {
+        interactive = false;
+        setPreference(0, 0f);
     }
 
     private void beginInteraction() {
@@ -126,6 +140,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         resumed = false;
         proximity.exited();
         interactive = false;
+        idle.clear();
         main.removeCallbacks(idleTask);
         main.removeCallbacks(refreshTask);
         main.removeCallbacks(boostTask);
@@ -202,11 +217,12 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     }
     @Override public void onViewDetachedFromWindow(View view) {
         proximity.exited();
+        idle.clear();
         main.removeCallbacks(idleTask);
         main.removeCallbacks(refreshTask);
         main.removeCallbacks(boostTask);
         modes.clear();
-        idleTask.run();
+        releasePreference();
         requestedRate = Float.NaN;
     }
 }
