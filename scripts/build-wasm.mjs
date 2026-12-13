@@ -95,11 +95,13 @@ async function build(features) {
   const strip = async (bytes, name) => {
     const path = `${linked}.${name}`;
     await writeFile(path, bytes);
-    // The editor can shrink further once the shell functions are imports.
-    // Keep the existing module boundary, table slots and boot code unchanged.
-    // A final size pass removes instructions left by the first round
-    // (111 bytes raw / 97 gzip on the 6.2.94 editor).
-    const finalPass = name === 'second' ? ['-ocimfs', '20', '-aimfs', '4', '--low-memory-unused', '-Oz', '-Oz'] : [];
+    // After the module boundary is fixed, the shell has many near-identical
+    // forwarding stubs. Share their bodies and optimize the resulting calls.
+    // Keep the profiling binary intact so its marks still identify each path.
+    const finalPass = name === 'profile' ? [] : [
+      '-ocimfs', '20', '-aimfs', '4', '--low-memory-unused',
+      ...(name === 'first' ? ['--merge-similar-functions', '-Os'] : ['-Oz', '-Oz'])
+    ];
     run(process.execPath, [wasmOpt, ...finalPass, ...STRIP, ...WASM_FEATURES.map(f => `--enable-${f}`), path, '-o', `${path}.out`]);
     return readFile(`${path}.out`);
   };

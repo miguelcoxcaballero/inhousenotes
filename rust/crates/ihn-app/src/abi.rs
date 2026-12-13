@@ -640,12 +640,18 @@ impl<'a> PointerBatch<'a> {
     }
     /// A pen pointermove can be resampled for display. If the device supplied
     /// original samples, the parent event is not an extra point on that path.
-    /// Keep the dispatched endpoint on raw updates and other inputs.
+    /// Raw updates can also carry a summary position at the last sample's
+    /// timestamp. Only a newer raw endpoint extends a bundled pen path.
     pub fn samples(&self) -> impl Iterator<Item = Sample> + 'a {
         let tail = self.coalesced.rchunks_exact(40).next().and_then(|c| sample(&mut Reader::new(c)));
         let raw = self.raw;
-        let pen_move = self.ptype == ptr::PEN && self.kind == ptr::MOVE && raw.buttons == 1;
-        let include = tail.is_none_or(|l| !pen_move && (l.x != raw.x || l.y != raw.y || l.t < raw.t));
+        let include = tail.is_none_or(|last| {
+            if self.ptype == ptr::PEN && raw.buttons == 1 {
+                if self.kind == ptr::MOVE { return false; }
+                if self.kind == ptr::RAW_UPDATE && last.buttons == raw.buttons { return last.t < raw.t; }
+            }
+            last.x != raw.x || last.y != raw.y || last.t < raw.t
+        });
         self.coalesced().chain(include.then_some(raw))
     }
 }
@@ -953,6 +959,11 @@ mod tests {
         assert_eq!(xs(&batch(&[(3.0, 0.0, 9.0)], (3.0, 0.0, 10.0))), [3.0]);
         let bytes = batch(&[(1.0, 0.0, 8.0), (2.0, 0.0, 9.0)], (3.0, 0.0, 10.0));
         assert_eq!(xs(&bytes), [1.0, 2.0]);
+        let summary = batch(&[(1.0, 0.0, 9.0), (2.0, 0.0, 9.0)], (1.5, 0.0, 9.0));
+        let mut grouped = PointerBatch::decode(&summary).unwrap();
+        grouped.kind = ptr::RAW_UPDATE;
+        assert_eq!(grouped.samples().map(|s| s.x).collect::<Vec<_>>(), [1.0, 2.0]);
+        // Keep a genuinely newer raw endpoint, even if the device also bundled earlier samples.
         let mut p = PointerBatch::decode(&bytes).unwrap();
         for (ptype, kind) in [(ptr::PEN, ptr::RAW_UPDATE), (ptr::TOUCH, ptr::MOVE), (ptr::MOUSE, ptr::MOVE)] {
             p.ptype = ptype;

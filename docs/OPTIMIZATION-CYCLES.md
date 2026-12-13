@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.118
+## Measurements through 6.2.119
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -164,5 +164,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Replay coalesced pen events and lift in quick succession | 24/24 arcs, no chord. 12/12 visible before lift, no stale tip pixels or dropped lines detected. | Production build, ink-frames replay and quick-lift checks, Chromium 4× CPU slowdown. |
 | Library read transaction with three lookups, two full scans and a key scan | At 10, 500 and 2,000 documents the median went from 4.4, 23.3 and 65.0 ms to 1.8, 16.2 and 50.8 ms. With getAllRecords disabled the medians were 2.0, 17.1 and 55.2 ms. All replies identical. | tests/v6/perf/library-read.mjs against 89178e4 in Chromium, synthetic stores with 13 measured runs per variant after warmup. Includes IDB and reply encoding. Writes retain serial ordering. |
 | Android outbox handoffs while offline, waiting for the pen and already processing | 360 handoffs in the queue model produced two scans with the final edit included. The previous append policy would queue a request per handoff. | JVM InhouseSyncHandoffTest exercises the native scheduling decision with modelled KEEP and APPEND semantics. SDK and WorkManager compilation separately. Requires a future APK. No on-device energy measurement. |
+| Pen replay with five input variants, including a same-time raw summary inside an arc | 6/30 spurious chords → 0/30, all 30 arcs present. Affected paths went from 13 samples to the original 7. A separate 12/12 quick lifts retained visible ink before lift with no detected stale tips or dropped lines. | Chromium, production build with 4× CPU slowdown, ink-frames replay and quick-lift checks. Sample count and reopen checked in the instrumented editor. Synthetic input. |
+| Returning Home while the editor and Drive are slow | Blocking editor requests on cached startup 4/4 → 0/4. Median time to the first recent card in the DOM 499 → 299 ms. The initial wasm fell from 271,991 to 271,622 bytes gzip -9 despite including the local library paths. | Four interleaved pairs in touch Chromium, 360×800, 700 ms mock Drive delay and 800 ms editor fetch delay, other tests running. A separate browser test holds both responses through first visible cached cards. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

@@ -645,7 +645,7 @@ test('resampled move positions stay out of pen previews and saved ink', async ({
   expect(problems).toEqual([]);
 });
 
-test('replaying the same pen path with different tilt, pressure or capture target adds no chord', async ({ page, context, mock, problems }) => {
+test('replaying the same pen path with different pressure, tilt, target or summary position adds no chord', async ({ page, context, mock, problems }) => {
   await seedSession(context, mock);
   await seedContainer(page, mock);
   await open(page, '/?drive=v6-doc&e2e=1');

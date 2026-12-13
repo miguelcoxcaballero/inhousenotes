@@ -69,6 +69,15 @@ test.describe('touch startup', () => {
     await seedSession(context, mock);
     await page.goto('/');
     await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
+    // Profile the opposite order too. On reload IndexedDB can render a
+    // populated catalogue before any of the list requests return.
+    await page.waitForTimeout(500);
+    await collectProd(page);
+    mock.latency = 650;
+    await page.reload();
+    await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
+    await page.waitForTimeout(900);
+    mock.latency = 0;
     const cdp = await context.newCDPSession(page);
     const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: 180, y }] });
     for (const end of [350, 420]) {

@@ -86,24 +86,33 @@ export default function install(host) {
       if (!rawCount && raw) rawSamples[rawCount++] = raw;
       const n = batch?.length || 0;
       for (let i = 0; i < n; i++) rawSamples[rawCount++ % RAW_LIMIT] = batch[i];
-      if (!n || !samePosition(event, batch[n - 1])) rawSamples[rawCount++ % RAW_LIMIT] = event;
+      // Mirror PointerBatch::samples. A same-time aggregate is not an
+      // additional raw position and must not break the next replay match.
+      if (!n || event.timeStamp > batch[n - 1].timeStamp || event.buttons !== batch[n - 1].buttons) {
+        rawSamples[rawCount++ % RAW_LIMIT] = event;
+      }
     }
     raw = event;
     rawNode = h;
     rawResult = result;
   }
 
+  function rawEndpoint() {
+    return rawCount ? rawSamples[(rawCount - 1) % RAW_LIMIT] : raw;
+  }
+
   function replayLength(batch) {
     if (!rawCount) return samePosition(raw, batch[0]) ? 1 : 0;
+    const endpoint = rawEndpoint();
     // The Rust pen rejects samples older than the last point anyway.
     // After wraparound, match only the remaining, possibly same-time,
     // prefix. Never skip a new point on timestamp alone.
     let start = 0;
     if (rawCount > RAW_LIMIT) {
-      while (start < batch.length && batch[start].timeStamp < raw.timeStamp) start++;
+      while (start < batch.length && batch[start].timeStamp < endpoint.timeStamp) start++;
     }
     for (let len = Math.min(rawSamples.length, batch.length - start); len > 0; len--) {
-      if (!samePosition(raw, batch[start + len - 1])) continue;
+      if (!samePosition(endpoint, batch[start + len - 1])) continue;
       let i = 0;
       while (i < len - 1 && samePosition(rawSamples[(rawCount - len + i) % RAW_LIMIT], batch[start + i])) i++;
       if (i === len - 1) return start + len;
@@ -164,7 +173,7 @@ export default function install(host) {
       const skip = match && count ? replayLength(coalesced) : 0;
       // Like PointerBatch::samples, use either the original samples or
       // the display event. The latter can contain a resampled position.
-      const handled = match && (count ? skip === count : sameSample(raw, event));
+      const handled = match && (count ? skip === count : sameSample(rawEndpoint(), event));
       resetRaw();
       if (handled) return rawResult;
       // Preserve every additional hardware sample, even at the same timestamp.

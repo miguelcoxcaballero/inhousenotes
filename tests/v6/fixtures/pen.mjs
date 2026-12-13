@@ -44,7 +44,7 @@ export function trackInkBroadcasts() {
   };
 }
 
-export const replayModes = ['pressure', 'tilt', 'target', 'raw parent'];
+export const replayModes = ['pressure', 'tilt', 'target', 'raw parent', 'raw centroid'];
 
 // Each arc has seven positions including contact and the new point after the replay.
 // Sample the active canvas before lifting. The production build has no point counter.
@@ -72,15 +72,22 @@ export async function replayPenArcs(el, { modes, rows, y }) {
     };
     const path = [[4, 0], [12, -24], [20, -32], [28, -24], [36, 0]];
     el.dispatchEvent(point('pointerdown', 0));
-    const raw = point('pointerrawupdate', 36, 0, mode === 'raw parent' ? { tiltX: 1 } : {});
+    // The aggregate event can land inside the curve even though every
+    // original sample lies on the arc. Check before the next move as well.
+    const raw = point('pointerrawupdate', mode === 'raw centroid' ? 20 : 36, 0, mode === 'raw parent' ? { tiltX: 1 } : {});
     Object.defineProperty(raw, 'getCoalescedEvents', { value: () => path.map(([x, y]) => point('pointerrawupdate', x, y)) });
     (mode === 'target' ? el.parentElement : el).dispatchEvent(raw);
+    let rawChord = false;
+    if (mode === 'raw centroid') {
+      await new Promise(requestAnimationFrame);
+      rawChord = ink(i, top);
+    }
     const move = point('pointermove', 40);
     const extra = mode === 'pressure' ? { pressure: 0.601 } : mode === 'tilt' ? { tiltX: 1 } : {};
     Object.defineProperty(move, 'getCoalescedEvents', { value: () => [...path, [40, 0]].map(([x, y]) => point('pointermove', x, y, extra)) });
     el.dispatchEvent(move);
     await new Promise(requestAnimationFrame);
-    counts.push({ points: window.__IHN_TEST_API__?.cmd('editor.pen.state').points, arc: ink(i, top - 32), chord: ink(i, top) });
+    counts.push({ points: window.__IHN_TEST_API__?.cmd('editor.pen.state').points, arc: ink(i, top - 32), chord: rawChord || ink(i, top) });
     el.dispatchEvent(point('pointerup', 40));
   }
   return counts;
