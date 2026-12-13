@@ -605,6 +605,9 @@ drop the assembly. A frame that fails to decode closes the channel.
   tabs. IDs stay local to the live protocol and never replace document item IDs.
 - The editor calls `SyncEngine::live(LivePreview)` once per animation frame during a stroke with the samples added
   since the previous frame: `InkBegin` on the first call, one `InkPts` per frame. ≤ 24,000 points per stroke (5.x).
+- A repeated start or a fully overlapping point packet leaves the active preview and its expiry intact.
+  Incoming points still update peer health and reach sibling tabs. They reuse the existing timer
+  unless protocol work is due or queued.
 - Pen up: `InkEnd{live, item}` then the `Batches` frame with the stroke's `ItemPut`. Cancel: `InkCancel`.
 - Erasers: `Erase` (complete current hidden set and fragments) at most every 50 ms; `EraseEnd` before the batch.
 - Receivers draw previews in the remote-ink overlay. After `InkEnd`, each sync tick checks `Replica::has_item`

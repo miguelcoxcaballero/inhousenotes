@@ -727,3 +727,38 @@ test('a late InkEnd removes the live overlay when the committed stroke arrived f
     await a.context.close();
   }
 });
+
+test('repeating a live header mid-stroke does not erase the line or lose the next point', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(() => {
+      const send = BroadcastChannel.prototype.postMessage;
+      BroadcastChannel.prototype.postMessage = function (bytes) {
+        if (this.name.startsWith('ihn6:') && bytes instanceof ArrayBuffer && new Uint8Array(bytes)[0] === 0x10) {
+          window.replayHeader = () => send.call(this, bytes);
+        }
+        return send.apply(this, arguments);
+      };
+    });
+    await openDoc(a.page);
+    const reader = await a.context.newPage();
+    await openDoc(reader, { edit: false });
+    const base = (await session(reader)).live;
+    const send = await penInput(a);
+    const live = () => cmd(reader, 'collab.live');
+    await send('mousePressed', 90);
+    await send('mouseMoved', 105);
+    await expect.poll(live).toMatchObject([{ ended: false, points: 2 }]);
+    await a.page.evaluate(() => window.replayHeader());
+    await send('mouseMoved', 120);
+    await expect.poll(live, { timeout: 2500 }).toMatchObject([{ ended: false, points: 3 }]);
+    await send('mouseReleased', 120);
+    await expect.poll(async () => (await session(reader)).live).toBe(base + 1);
+    await expect.poll(live).toEqual([]);
+    await same(a.page, reader);
+    expect([...problems, ...a.problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});

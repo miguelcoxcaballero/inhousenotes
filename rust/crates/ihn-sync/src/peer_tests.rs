@@ -645,6 +645,12 @@ fn forwarding_over_a_partial_mesh_and_tabs() {
     sim.tick(b);
     sim.run(100.0);
     assert!(sim.core(a2).live.strokes.contains_key(&7));
+    sim.sync(b).live(LivePreview::Points { live: 7, from: 0, xy: vec![1.0, 3.0], p: None });
+    sim.tick(b);
+    sim.run(100.0);
+    for reader in [a, a2, c] {
+        assert_eq!(sim.core(reader).live.strokes[&7].xy, [1.0, 3.0]);
+    }
     // A new tab gets the history from the open tabs (Hello → Have + batches).
     let a3 = sim.add_sibling(a);
     sim.open(a3, &doc);
@@ -764,4 +770,59 @@ fn contact_releases_compacted_gap_to_peers_on_backgrounding() {
     assert!(s.frames_to(LARGE).is_empty());
     s.io(SyncIo::Lifecycle(Lifecycle::Hidden));
     assert!(matches!(&s.frames_to(LARGE)[..], [Frame::Snapshot(_)]));
+}
+
+#[test]
+fn receiving_live_points_preserves_deadlines_and_local_edits() {
+    use std::{cell::Cell, rc::Rc};
+    struct Counter(Rc<Cell<u32>>);
+    impl Part for Counter {
+        fn tick(&mut self, _: &mut Core, _: &mut dyn Replica) { self.0.set(self.0.get() + 1); }
+    }
+    let count = Rc::new(Cell::new(0));
+    let mut parts = crate::parts();
+    parts.push(Box::new(Counter(count.clone())));
+    let mut s = Solo::new(SMALL, parts);
+    let begin = Frame::InkBegin { live: 19, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true };
+    let point = |i| Frame::InkPts { live: 19, from: i, xy: vec![i as f64, 21.0], p: Some(vec![0.4]) }.encode();
+    s.io(SyncIo::Tab(begin.encode()));
+    s.take();
+    let deadline = s.sync.timer;
+    assert!(deadline > s.now && deadline.is_finite());
+    count.set(0);
+    for i in 0..120 {
+        s.now += 1.0;
+        s.io(SyncIo::Tab(point(i)));
+    }
+    assert_eq!(s.sync.core.live.strokes[&19].xy.len(), 240);
+    assert!(!s.fx.iter().any(|e| matches!(e, SyncEffect::Timer { .. })));
+    assert_eq!(s.sync.timer, deadline);
+    assert_eq!(count.get(), 0, "ordinary points should not run the Drive and PDF tick");
+    // A real local edit queued before a point cannot be overtaken.
+    let batch = s.rep.edit(1100, &mut ihn_core::testutil::Rng::new(12));
+    s.sync.local_batch(&batch);
+    s.io(SyncIo::Tab(point(120)));
+    assert_eq!(count.get(), 1);
+    assert!(s.sync.queued.is_empty());
+    assert!(s.take().iter().any(|e| matches!(e, SyncEffect::Send { to: Dest::Tabs, bytes, .. } if matches!(Frame::decode(bytes), Some(Frame::Batches(_))))));
+    s.now = s.sync.timer;
+    s.io(SyncIo::Tab(point(121)));
+    assert_eq!(count.get(), 2, "a due timer runs even during continuous ink");
+}
+
+#[test]
+fn replayed_live_headers_and_points_do_not_reset_the_line_or_renew_its_lease() {
+    let mut s = Solo::new(SMALL, vec![live::part().unwrap()]);
+    let begin = Frame::InkBegin { live: 12, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true };
+    let two = Frame::InkPts { live: 12, from: 0, xy: vec![1.0, 3.0, 4.0, 2.0], p: Some(vec![0.4, 0.6]) };
+    s.io(SyncIo::Tab(begin.encode()));
+    s.io(SyncIo::Tab(two.encode()));
+    let before = s.sync.core.live.version;
+    s.now += 7000.0;
+    s.io(SyncIo::Tab(begin.encode()));
+    assert_eq!(s.sync.core.live.strokes[&12].xy, [1.0, 3.0, 4.0, 2.0]);
+    s.io(SyncIo::Tab(two.encode()));
+    assert_eq!(s.sync.core.live.version, before);
+    s.tick(16001.0);
+    assert!(s.sync.core.live.strokes.is_empty());
 }

@@ -673,7 +673,7 @@ pub trait Part {
     /// A decoded frame from a peer or a tab (`Part`s already reassembled).
     fn frame(&mut self, cx: &mut Core, from: PeerRef, f: &Frame, r: &mut dyn Replica) {}
     fn change(&mut self, cx: &mut Core, c: Change, r: &mut dyn Replica) {}
-    /// Runs on every call into the session, after the inputs were dispatched: do what is due, `cx.wake` the rest.
+    /// Runs after dispatch when the session pumps. Live points alone can keep the existing wakeup.
     fn tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {}
 }
 
@@ -944,6 +944,23 @@ impl Sync {
         Some(std::mem::take(&mut self.core.effects))
     }
 
+    /// Incoming points only extend a preview's lifetime. Keep the existing
+    /// earlier wakeup and still dispatch through every part for peer health,
+    /// channel checks and forwarding to sibling tabs. A pending local edit
+    /// or an elapsed timer always takes the ordinary path.
+    fn incoming(&mut self, from: PeerRef, frame: &Frame, r: &mut dyn Replica) -> Vec<SyncEffect> {
+        let c = &self.core;
+        let points = matches!(frame, Frame::InkPts { .. }) && self.timer.is_finite() && self.timer > c.now
+            && self.queued.is_empty() && c.effects.is_empty() && c.visible && c.leaving_since.is_none()
+            && c.flush == Flush::None && !c.export.force;
+        self.each(|p, cx| p.frame(cx, from, frame, r));
+        if points && self.core.wake >= self.timer {
+            std::mem::take(&mut self.core.effects)
+        } else {
+            self.pump(r)
+        }
+    }
+
     /// Everything that is due after the inputs of this call were dispatched.
     fn pump(&mut self, r: &mut dyn Replica) -> Vec<SyncEffect> {
         if self.core.closed {
@@ -1069,7 +1086,7 @@ impl SyncEngine for Sync {
             }
             SyncIo::Tab(bytes) => {
                 if let Some(f) = Frame::decode(&bytes).filter(|f| !matches!(f, Frame::Part { .. })) {
-                    self.each(|p, cx| p.frame(cx, PeerRef::Tab, &f, r));
+                    return self.incoming(PeerRef::Tab, &f, r);
                 }
             }
             SyncIo::Rtc(RtcEvent::Message { peer, bytes, .. }) => {
@@ -1083,7 +1100,7 @@ impl SyncEngine for Sync {
                     other => other,
                 };
                 match frame {
-                    Some(f) => self.each(|p, cx| p.frame(cx, PeerRef::Peer(peer), &f, r)),
+                    Some(f) => return self.incoming(PeerRef::Peer(peer), &f, r),
                     // §10.5: a frame that fails to decode closes the channel.
                     None => {
                         self.core.rtc(RtcReq::Close { peer });

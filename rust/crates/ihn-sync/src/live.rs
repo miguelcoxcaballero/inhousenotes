@@ -70,6 +70,9 @@ impl Previews {
     pub fn receive(&mut self, from: PeerRef, f: &Frame, now: f64) -> bool {
         match f {
             Frame::InkBegin { live, page, tool, color, width, has_p } => {
+                // A sender can reannounce its current line when a link
+                // resumes. Keep the points already received for this id.
+                if self.strokes.contains_key(live) { return true; }
                 let p = has_p.then(Vec::new);
                 self.strokes.insert(*live, Stroke { from, page: *page, tool: *tool, color: color.clone(), width: *width, xy: Vec::new(), p, item: None, at: now });
             }
@@ -80,7 +83,8 @@ impl Previews {
                 if first > have {
                     return true;
                 }
-                let skip = (have - first).min(xy.len() / 2);
+                let skip = have - first;
+                if skip >= xy.len() / 2 { return true; }
                 s.xy.extend_from_slice(&xy[skip * 2..]);
                 if let (Some(dst), Some(src)) = (s.p.as_mut(), p) {
                     dst.extend_from_slice(src.get(skip..).unwrap_or(&[]));
@@ -89,6 +93,7 @@ impl Previews {
             }
             Frame::InkEnd { live, item } => {
                 let Some(s) = self.strokes.get_mut(live) else { return true };
+                if s.item.is_some() { return true; }
                 (s.item, s.at) = (Some(*item), now);
             }
             Frame::InkCancel { live } => drop(self.strokes.remove(live)),
