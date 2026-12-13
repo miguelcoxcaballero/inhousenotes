@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.130
+## Measurements through 6.2.131
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -209,5 +209,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Sync work during 48 short contacts | Skipped 41 of 48 release pumps. The remaining seven ran normally. All sequences were sealed and the final PDF covered the current version. | Rust Drive simulation, seed 247, one device. Each contact lasted 25 ms followed by a 15 ms gap. A tick, deadline or queued batch still forces processing. |
 | Local journal during 240 short strokes per version | One metadata read and write per stroke. No unissued writes after the final frame. Median of run medians from lift to IndexedDB completion 10.0 → 9.9 ms, median run p95 49.5 → 46.6 ms. Intervals above 25 ms increased from 7 to 10. Median CPU time per contact 12.11 → 11.96 ms, synchronous lift dispatch 1.58 → 1.60 ms. | Five paired BENCH_JOURNAL runs on 6.2.129 and 6.2.130. Chromium at 4× slowdown. No clear improvement in frame delivery. |
 | Quick lifts at 4× CPU slowdown | 36/36 lines visible before lift, no drops or ghost pixels. Median line time 19 ms, maximum 50 ms. First point median 31 ms, maximum 156 ms. | BENCH_QUICK_LIFT with timing listeners, three runs on the production build. PNG sampling includes compositor and recording overhead. |
+| Receiving a batch while the pen writes to the same database, 6.2.130 → 6.2.131 | Median 64 journal entries 43.8 → 13.3 ms, 1,024 entries 655.6 → 122.8 ms, success handlers 1,027 → 66. A local append on another connection queued behind 1,024 entries completed in 549.9 → 111.8 ms. Final stored bytes match. | tests/v6/perf/journal-write.mjs, Chromium at 4× CPU slowdown. Nine paired runs per size, five for contention. Synthetic 512-byte entries, commit and readback. Local storage times only. Duplicate key injections midway and at a 64 KiB yield rolled back every insert. |
+| 240 quick strokes per build | Median lift to commit 10.0 → 9.9 ms, median run p95 59.1 → 65.0 ms, intervals over 25 ms 13 → 11. One metadata read and write per stroke with no unissued requests. | Five paired BENCH_JOURNAL runs on 6.2.130 and 6.2.131 at 4× slowdown. Variability includes a 122 ms initial press on one baseline run. No clear win for individual strokes. |
+| Pen preview during the write changes | All 36 quick lines visible before lift, median line time 20 ms, maximum 63 ms. No drops or ghost pixels. All 72 replay arcs clean. | Chromium, production wasm at 4× slowdown, BENCH_QUICK_LIFT with timing listeners and both BENCH_REPLAY modes. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

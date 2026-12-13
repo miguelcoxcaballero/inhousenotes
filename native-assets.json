@@ -17,8 +17,8 @@
       "mime": "application/javascript"
     },
     "/host/main.js": {
-      "sha256": "5b3289dabcb5c4a52a5da448ebdea62172d1df2ecb3e7e60b6d3372a730d3602",
-      "size": 66876,
+      "sha256": "d6c12d21c7ffbde0c479e4c560fa11a8584526ac56549b5d8c0d890700b73d03",
+      "size": 66922,
       "mime": "application/javascript"
     },
     "/host/test-api.js": {

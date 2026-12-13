@@ -4,26 +4,9 @@
 // Its byte reference is a separate store of hand-built status rows, read by the old host.
 // Time just the IndexedDB executor through its reply, including result encoding.
 // Use an empty disposable origin and synthetic out-of-line keys. No real library.
-import { resolve } from 'node:path';
-import { chromium } from '@playwright/test';
-import { chromiumExecutable } from '../parity/matrix.mjs';
+import { compareIdb } from './idb-compare.mjs';
 
-const reference = process.argv[2];
-if (!reference) throw new Error('Provide the reference host/idb.js file');
-const browser = await chromium.launch({ executablePath: chromiumExecutable() });
-try {
-  const page = await browser.newPage({ serviceWorkers: 'block' });
-  await page.route('https://library.test/**', route => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html>' });
-    if (path !== '/before.js' && path !== '/after.js') return route.abort();
-    return route.fulfill({ contentType: 'text/javascript', path: resolve(path === '/before.js' ? reference : 'host/idb.js') });
-  });
-  await page.goto('https://library.test/');
-  console.log(await page.evaluate(measure, process.env.BENCH_DOC_STATUS === '1'));
-} finally {
-  await browser.close();
-}
+console.log(await compareIdb(process.argv[2], measure, { arg: process.env.BENCH_DOC_STATUS === '1' }));
 
 async function measure(statusOnly) {
   const db = 'reads';

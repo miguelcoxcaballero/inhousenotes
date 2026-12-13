@@ -156,27 +156,34 @@ export default function install(host) {
 
   // ---- 3.2 IndexedDB: connections and transactions ----
   const dbs = new Map(); // handle → { idb, stores }
-  // One operation; `done(result)` runs when its last request succeeded.
+  // A read or a read-modify-write. Once the final write is queued,
+  // following requests will see it in order. Only tx.oncomplete can
+  // report success to Rust, even when the result is already known.
   const step = (store, stores, op, done) => {
     const then = (request, next) => { request.onsuccess = () => next(request.result); };
     switch (op.t) {
       case 1: then(store.get(op.k), done); break;
       case 2:
-        if (op.m === 2) then(store.get(op.k), old => { if (old === undefined) then(store.put(op.v, op.k), () => done(old)); else done(old); });
-        else if (op.m === 3) then(store.get(op.k), old => {
+        if (op.m === 2) then(store.get(op.k), old => {
+          if (old === undefined) store.put(op.v, op.k);
+          done(old);
+        });
+        else then(store.get(op.k), old => {
           // Fill: the stored object keeps its fields and gets the ones it lacks; the result is how it was before.
-          if (old === undefined) return then(store.put(op.v, op.k), () => done(old));
+          if (old === undefined) {
+            store.put(op.v, op.k);
+            return done(old);
+          }
           if (!isObject(old) || !isObject(op.v)) return done(old);
           const missing = Object.keys(op.v).filter(key => !Object.hasOwn(old, key));
           if (!missing.length) return done(old);
           const before = {};
           for (const key of Object.keys(old)) setField(before, key, old[key]);
           for (const key of missing) setField(old, key, op.v[key]);
-          then(store.put(old, op.k), () => done(before));
+          store.put(old, op.k);
+          done(before);
         });
-        else then(op.m === 1 ? store.add(op.v, op.k) : store.put(op.v, op.k), () => done());
         break;
-      case 3: then(op.r ? store.delete(op.r) : store.clear(), () => done()); break;
       case 4: {
         const limit = op.n || undefined;
         if (op.f & 1) {
@@ -214,15 +221,15 @@ export default function install(host) {
           if (op.f & 2 && typeof value === 'number') { const now = getPath(record, names); if (typeof now === 'number' && now >= value) continue; }
           setPath(record, names, value);
         }
-        then(store.put(record, op.k), () => done(old !== undefined));
+        store.put(record, op.k);
+        done(old !== undefined);
       }); break;
       case 8: then(store.get(op.k), current => {
         if (current === undefined || !sameValue(project(current, op.fields), op.expected)) return done(false);
         // All requests run inside the original read/write transaction.
         // An error in any delete rolls back every range in the group.
-        let last;
-        for (const { s, r } of op.deletes) last = store.transaction.objectStore(stores[s]).delete(r);
-        then(last, () => done(true));
+        for (const { s, r } of op.deletes) store.transaction.objectStore(stores[s]).delete(r);
+        done(true);
       }); break;
       default: then(store.get(op.k), old => {
         let record, sum;
@@ -235,7 +242,9 @@ export default function install(host) {
         } else {
           record = sum = (typeof old === 'number' ? old : 0) + op.d;
         }
-        then(op.f & 1 && sum <= 0 ? store.delete(op.k) : store.put(record, op.k), () => done(sum));
+        if (op.f & 1 && sum <= 0) store.delete(op.k);
+        else store.put(record, op.k);
+        done(sum);
       });
     }
   };
@@ -260,19 +269,31 @@ export default function install(host) {
     };
     tx.onerror = event => { failure = failure || event.target.error; };
     tx.onabort = () => fail(req, failure || tx.error);
-    // Independent reads share a snapshot. Queue them in one turn and
-    // preserve Rust's result positions. A read-modify-write must finish
-    // its follow-up requests before the next operation can run.
+    // Independent reads share a snapshot. In a write transaction a
+    // request that needs its old value is a barrier. Plain writes need
+    // no reply, so queue short runs without a task per stroke.
     const serial = tx.mode === 'readwrite';
     const issue = i => {
       try {
-        // A journal add has an undefined reply and no follow-up request.
-        // Queue the following patch's get immediately in transaction order.
-        // A duplicate add still aborts the transaction before any success reply.
-        const op = ops[i];
-        if (serial && op.t === 2 && op.m === 1 && ops[i + 1]?.t === 6) {
-          tx.objectStore(db.stores[op.s]).add(op.v, op.k);
+        let bytes = 0, count = 0;
+        for (;;) {
+          const op = ops[i];
+          if (op.t !== 3 && !(op.t === 2 && op.m <= 1)) break;
+          const store = tx.objectStore(db.stores[op.s]);
+          let request;
+          if (op.t === 3) request = op.r ? store.delete(op.r) : store.clear();
+          else {
+            request = op.m ? store.add(op.v, op.k) : store.put(op.v, op.k);
+            if (op.v instanceof Uint8Array) bytes += op.v.byteLength;
+          }
           results[i++] = undefined;
+          if (i === ops.length) return;
+          // Yield on the last request, keeping the transaction active.
+          // Bound synchronous serialization on large imports and page chunks.
+          if (++count >= 16 || bytes >= 65536) {
+            request.onsuccess = () => issue(i);
+            return;
+          }
         }
         step(tx.objectStore(db.stores[ops[i].s]), db.stores, ops[i], result => {
           results[i] = result;

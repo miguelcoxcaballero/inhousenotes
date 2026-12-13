@@ -155,7 +155,24 @@ test('transactions, the frozen schema, locks and the actor slot against the real
   expect(await databases(page)).toEqual([]);
   expect(await cmd(page, 'store.health')).toEqual({ health: 'closed', slot: null });
 
+  // Three chunks are consecutive blind writes in step 0. None needs
+  // the previous key to come back before it can join the transaction.
+  await page.evaluate(() => {
+    const proto = IDBObjectStore.prototype, put = proto.put;
+    let previous;
+    window.chunkWrites = [];
+    proto.put = function (...args) {
+      const request = put.apply(this, args);
+      if (this.name === 'chunks') {
+        if (previous) window.chunkWrites.push(previous.readyState);
+        previous = request;
+        if (window.chunkWrites.length === 2) proto.put = put;
+      }
+      return request;
+    };
+  });
   const { steps, health } = await selftest(page, { run: 'basic', db: 'ihn6-selftest-basic' });
+  expect(await page.evaluate(() => window.chunkWrites)).toEqual(['pending', 'pending']);
   expect(health).toBe('closed');
   expect(steps.map(step => step.status)).toEqual([0, -7, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0]);
 
