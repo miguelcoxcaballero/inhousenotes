@@ -477,6 +477,9 @@ Persistence hooks (session → store, §7):
   to true, preserving other tabs' fields. The host queues the add and the patch read together in IndexedDB
   request order. A duplicate add aborts both. Only after commit is `SyncEngine::local_batch` called.
   Received batches are applied and appended in one transaction.
+  Pending local writes and checkpoint requests belong to their open session. Closing the document releases
+  its in-memory acknowledgements. The store continues committing queued transactions for the original
+  document. A delayed response cannot enqueue ink, confirm a save or retry a checkpoint in another session.
 - **Compaction and journal retention.** When the pen is idle (180 ms window, 1200 ms within a burst — 5.18.0's
   gating), journal entries are folded into page chunks, but entries stay in `ops` until `retain()` reports them
   covered by the relay seal (own batches), by every known peer/tab VV and by the latest known export, or until they

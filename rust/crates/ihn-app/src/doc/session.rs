@@ -113,6 +113,16 @@ struct Partial {
     at: usize,
 }
 
+/// One journal transaction belongs to one open session. Dropping this
+/// receipt leaves the storage transaction intact, including its retry.
+struct PendingAppend {
+    req: u32,
+    actor: u64,
+    seq: u32,
+    batch: EncodedBatch,
+    with_record: bool,
+}
+
 /// One open document.
 pub struct Session {
     pub doc_id: DocId,
@@ -131,9 +141,9 @@ pub struct Session {
     pub export_size: f64,
     record_stored: bool,
     journal: Journal,
-    uncommitted: u32,
+    compact_req: u32,
     /// Own batches whose IDB append is in flight: kept off every transport until the commit (SYNC §6 invariant 1).
-    unstored: Vec<(u64, u32)>,
+    unstored: Vec<PendingAppend>,
     /// `doc.vv` without `unstored` (what the sync engine is told while `unstored` is not empty).
     wire_vv: VersionVector,
     failed: bool,
@@ -180,9 +190,6 @@ pub struct State {
     s: Option<Session>,
     load: Option<Load>,
     later: Vec<(u32, i32)>,
-    /// Local appends in flight: request → the batches they carry.
-    appends: Vec<(u32, Vec<EncodedBatch>, bool)>,
-    compact_req: u32,
     asset_req: u32,
     net_req: u32,
     /// Hashes of the asset read in flight, in request order, and whether a record patch precedes them.
@@ -216,7 +223,7 @@ pub fn get_mut(app: &mut App) -> Option<&mut Session> { app.st.doc_session.s.as_
 /// The open document's id, or "".
 pub fn doc_id(app: &App) -> &str { get(app).map_or("", |s| &s.doc_id) }
 pub fn local(app: &App) -> Local {
-    get(app).map_or(Local::default(), |s| Local { pending: s.uncommitted > 0, failed: s.failed, saved_at: s.saved_at })
+    get(app).map_or(Local::default(), |s| Local { pending: !s.unstored.is_empty(), failed: s.failed, saved_at: s.saved_at })
 }
 
 impl Session {
@@ -233,7 +240,7 @@ impl Session {
             export_size: 0.0,
             record_stored: false,
             journal: Journal::default(),
-            uncommitted: 0,
+            compact_req: 0,
             unstored: Vec::new(),
             wire_vv: VersionVector::default(),
             failed: false,
@@ -277,11 +284,11 @@ impl Session {
         }
         let (mut vv, out) = (VersionVector::default(), &self.unstored);
         for (a, top) in self.doc.vv.iter() {
-            let cut = out.iter().filter(|k| k.0 == a.0).map(|k| k.1).min().map_or(top, |m| top.min(m - 1));
+            let cut = out.iter().filter(|k| k.actor == a.0).map(|k| k.seq).min().map_or(top, |m| top.min(m - 1));
             vv.raise(a, cut);
         }
         for (a, seq) in self.doc.vv.extras() {
-            if !out.contains(&(a.0, seq)) {
+            if !out.iter().any(|k| k.actor == a.0 && k.seq == seq) {
                 vv.add(a, seq);
             }
         }
@@ -643,8 +650,8 @@ pub fn with_replica<R>(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut d
 /// transaction, out-buffer) while the open runs. Only when this tab will compact: persistent, holding the network
 /// lock, storage healthy, no compaction in flight; otherwise they take the journal path.
 pub fn receive_owned(app: &mut App, host: &mut dyn Host, batches: Vec<EncodedBatch>) -> Option<ReceiveResult> {
-    let fold = !store::degraded(app) && app.st.doc_session.compact_req == 0;
     let mut s = app.st.doc_session.s.take()?;
+    let fold = !store::degraded(app) && s.compact_req == 0;
     let contact = app.sched.is_busy();
     let (wall, fold) = (host.time() as u64, fold && s.persistent && s.net_holder);
     s.refresh_wire();
@@ -792,10 +799,8 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
         if let Some(mark) = mark {
             t.kv_put(&s.account, &kv::ctr(actor), &Value::from(mark as f64));
         }
-        s.uncommitted += 1;
-        s.unstored.push((actor, seq));
         let req = app.req(Mod::DocSession);
-        app.st.doc_session.appends.push((req, vec![encoded], with_record));
+        get_mut(app).unwrap().unstored.push(PendingAppend { req, actor, seq, batch: encoded, with_record });
         store::tx(app, host, req, t);
     } else {
         // Degraded storage: the in-memory journal holds the batch and the relay seal is the durability point.
@@ -808,11 +813,11 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
     Some(Edit { seq, inverse, changes })
 }
 
-fn appended(app: &mut App, host: &mut dyn Host, (batches, with_record): (Vec<EncodedBatch>, bool), io: &crate::abi::Io) {
+fn appended(app: &mut App, host: &mut dyn Host, at: usize, io: &crate::abi::Io) {
     let time = host.time();
     let Some(s) = get_mut(app) else { return };
+    let PendingAppend { batch, with_record, .. } = s.unstored.swap_remove(at);
     let mut reply = Reply::new(io);
-    s.uncommitted = s.uncommitted.saturating_sub(1);
     if reply.ok() {
         s.saved_at = time;
         // The `docs` record vanished (retention in another tab): the batch is stored, write the record again.
@@ -830,8 +835,7 @@ fn appended(app: &mut App, host: &mut dyn Host, (batches, with_record): (Vec<Enc
         s.failed = true;
     }
     let Some(s) = get_mut(app) else { return };
-    s.unstored.retain(|k| !batches.iter().any(|b| b.header().is_some_and(|(a, q, _)| (a.0, q) == *k)));
-    s.outbox.extend(batches);
+    s.outbox.push(batch);
     shell::signal(app, host, sig::COMMITTED, "");
     shell::signal(app, host, sig::STATE, "");
 }
@@ -929,9 +933,9 @@ pub fn compact(app: &mut App, host: &mut dyn Host, force: bool) {
 
 fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool) {
     merge_pending(app, host, true);
-    let (wall, degraded, busy) = (host.time() as u64, store::degraded(app), app.st.doc_session.compact_req != 0);
+    let (wall, degraded) = (host.time() as u64, store::degraded(app));
     let Some(s) = get_mut(app) else { return };
-    if !s.persistent || degraded || busy || s.batches_pending() || !(s.net_holder || force) {
+    if !s.persistent || degraded || s.compact_req != 0 || s.batches_pending() || !(s.net_holder || force) {
         return;
     }
     // Keep the append journal and dirty markers intact
@@ -1051,7 +1055,7 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
         t.ops_trim(&s.doc_id, actor, seq);
     }
     let req = app.req(Mod::DocSession);
-    app.st.doc_session.compact_req = req;
+    get_mut(app).unwrap().compact_req = req;
     store::tx(app, host, req, t);
 }
 
@@ -1257,18 +1261,15 @@ fn route_io(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
         } else {
             loaded(app, host, Some(io));
         }
-    } else if let Some(at) = st.appends.iter().position(|a| a.0 == io.req) {
-        let (_, batches, with_record) = st.appends.swap_remove(at);
-        appended(app, host, (batches, with_record), io);
-    } else if io.req == st.compact_req {
-        st.compact_req = 0;
+    } else if let Some(at) = st.s.as_ref().and_then(|s| s.unstored.iter().position(|a| a.req == io.req)) {
+        appended(app, host, at, io);
+    } else if let Some(s) = st.s.as_mut().filter(|s| s.compact_req == io.req) {
+        s.compact_req = 0;
         if io.status < 0 {
-            if let Some(s) = st.s.as_mut() {
-                s.full_compact = true;
-                // Folded import batches live only in the dirty pages until a compaction succeeds.
-                app.sched.defer(W_COMPACT, COMPACT_QUIET_MS, true);
-            }
-        } else if let Some(s) = st.s.as_mut() {
+            s.full_compact = true;
+            // Folded import batches live only in the dirty pages until a compaction succeeds.
+            app.sched.defer(W_COMPACT, COMPACT_QUIET_MS, true);
+        } else {
             // A checkpoint of the document is a local save (5.18.0 `confirmLocalSave` after `saveToIndexedDb`, which
             // also runs when a document opens): the save details then say `This device · Saved`.
             s.saved_at = host.time();
@@ -1356,7 +1357,7 @@ fn state_json(app: &App) -> String {
     format!(
         "{{\"docId\":{},\"account\":{},\"pages\":{},\"items\":{},\"live\":{},\"name\":{},\"vv\":{},\"snapshot\":\"{:032x}\",\"snapshotBytes\":{},\"canEdit\":{},\"writable\":{},\"persistent\":{},\"netHolder\":{},\"journal\":{},\"uncommitted\":{},\"failed\":{},\"assets\":{},\"missing\":{}}}",
         json_str(&s.doc_id), json_str(&s.account), s.doc.order().len(), s.doc.items.len(), s.doc.items.values().filter(|i| i.is_live()).count(), json_str(&s.doc.name.v),
-        json_str(&ihn_core::codec::b64_encode(&vv.buf, false)), ihn_core::id::fnv1a128(&snap), snap.len(), s.can_edit, s.writable(), s.persistent, s.net_holder, s.journal.e.len(), s.uncommitted, s.failed, s.assets.len(), missing
+        json_str(&ihn_core::codec::b64_encode(&vv.buf, false)), ihn_core::id::fnv1a128(&snap), snap.len(), s.can_edit, s.writable(), s.persistent, s.net_holder, s.journal.e.len(), s.unstored.len(), s.failed, s.assets.len(), missing
     )
 }
 
@@ -1547,6 +1548,90 @@ mod tests {
     }
 
     #[test]
+    fn late_local_saves_cannot_publish_ink_to_the_next_session() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        drain_local(&mut app);
+        stroke(&mut app, &mut host, 42.);
+        let expected = snap(&app);
+        assert!(local(&app).pending);
+        // A non-persistent document opens without waiting on IndexedDB.
+        load(&mut app, &mut host, "", "another", NOTIFY);
+        event(&mut app, &mut host, &Event::Timer(T_LATER));
+        assert_eq!(doc_id(&app), "another");
+        db.pump(&mut app, &mut host);
+        assert!(drain_local(&mut app).is_empty(), "old ink reached a different outbox");
+        let s = get(&app).unwrap();
+        assert_eq!(s.saved_at, 0., "the new document has never been saved");
+        assert!(!s.failed);
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(snap(&app), expected, "the original write must still commit");
+    }
+
+    #[test]
+    fn late_checkpoint_cannot_mark_the_next_document_saved_or_retry_it() {
+        for abort in [false, true] {
+            let (mut app, mut host, mut db) = boot();
+            open(&mut app, &mut host, &mut db);
+            first_page(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+            compact(&mut app, &mut host, true);
+            assert_ne!(get(&app).unwrap().compact_req, 0);
+            if abort { db.fail_writes.push_back(status::ERROR); }
+            load(&mut app, &mut host, "", "another", NOTIFY);
+            event(&mut app, &mut host, &Event::Timer(T_LATER));
+            db.pump(&mut app, &mut host);
+            let s = get(&app).unwrap();
+            assert_eq!(s.doc_id, "another");
+            assert_eq!(s.saved_at, 0.);
+            assert!(!s.full_compact);
+        }
+    }
+
+    #[test]
+    fn a_failed_append_from_a_closed_session_cannot_fail_the_new_one() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        db.fail_writes.push_back(status::ERROR);
+        stroke(&mut app, &mut host, 42.);
+        load(&mut app, &mut host, "", "another", NOTIFY);
+        event(&mut app, &mut host, &Event::Timer(T_LATER));
+        db.pump(&mut app, &mut host);
+        assert_eq!(doc_id(&app), "another");
+        assert_eq!(local(&app), Local::default());
+        assert!(drain_local(&mut app).is_empty());
+    }
+
+    #[test]
+    fn delayed_journal_flush_releases_each_local_stroke_once_in_order() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        drain_local(&mut app);
+        // Accumulate edits without delivering any IndexedDB callbacks.
+        for i in 1..=256 { stroke(&mut app, &mut host, i as f64); }
+        let expected = snap(&app);
+        assert!(local(&app).pending);
+        assert!(drain_local(&mut app).is_empty());
+        db.pump(&mut app, &mut host);
+        let out = drain_local(&mut app);
+        assert!(!local(&app).pending);
+        assert_eq!(out.len(), 256);
+        for (i, batch) in out.iter().enumerate() {
+            assert_eq!(batch.header().unwrap().1, 2 + i as u32);
+        }
+        close(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(snap(&app), expected);
+    }
+
+    #[test]
     fn old_import_batches_go_straight_into_chunks() {
         let (mut app, mut host, mut db) = boot();
         open(&mut app, &mut host, &mut db);
@@ -1581,14 +1666,14 @@ mod tests {
         db.pump(&mut app, &mut host);
         work(&mut app, &mut host);
         assert!(get(&app).unwrap().preparing.is_some());
-        assert_eq!(app.st.doc_session.compact_req, 0);
+        assert_eq!(get(&app).unwrap().compact_req, 0);
         // No page has been written, the complete journal is still durable.
         db.pump(&mut app, &mut host);
         assert_eq!(db.dbs[store::DB_NAME][2].len(), 32);
         app.sched.set_busy(Mod::EditorInput, true);
         for _ in 0..10 { work(&mut app, &mut host); }
         assert!(get(&app).unwrap().preparing.is_some());
-        assert_eq!(app.st.doc_session.compact_req, 0);
+        assert_eq!(get(&app).unwrap().compact_req, 0);
         app.sched.set_busy(Mod::EditorInput, false);
         stroke(&mut app, &mut host, 33.0);
         db.pump(&mut app, &mut host);
@@ -1638,7 +1723,7 @@ mod tests {
             stroke(&mut app, &mut host, 200.0 + i as f64);
             db.pump(&mut app, &mut host);
             work(&mut app, &mut host);
-            assert_ne!(app.st.doc_session.compact_req, 0);
+            assert_ne!(get(&app).unwrap().compact_req, 0);
             let s = get(&app).unwrap();
             assert!(s.preparing.is_none());
             let mut out = Writer::default();
@@ -1676,7 +1761,7 @@ mod tests {
         stroke(&mut app, &mut host, 77.0);
         let expected = snap(&app);
         compact(&mut app, &mut host, false);
-        assert_ne!(app.st.doc_session.compact_req, 0);
+        assert_ne!(get(&app).unwrap().compact_req, 0);
         let s = get(&app).unwrap();
         assert!(s.preparing.is_none());
         let mut out = Writer::default();

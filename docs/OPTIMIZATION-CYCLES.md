@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.128
+## Measurements through 6.2.129
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -200,5 +200,9 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Local journal commits for 240 short strokes per build | Document metadata reads 480 → 240 and writes 480 → 240. Median lift to commit 14 → 11 ms, median run p95 74.1 → 54.9 ms. Frames over 25 ms 11 → 12. | BENCH_JOURNAL in ink-frames.mjs. Five alternating runs per build of 48 synthetic strokes, one per animation frame in Chromium at 4× slowdown. Medians of run medians. No frame rate gain established. |
 | Transaction abort and retry during a journal append | Aborting after the metadata write undid the original add and document patch. A retry could store both keys. A separate duplicate key aborted the entire transaction. | internal-store, Chromium. The first fault injection caused a successful automatic reopen. Registering after the host handler allowed inspection of the rollback. Six rapid appends in 08-save-reopen each issued a single read before the add callback. |
 | Quick lifts at 4× slowdown | 35/36 lines visible before lift, one at 209 ms. During another build, 24/24 visible before lift on both versions, worst line 58 → 168 ms. No ghost pixels or drops. All 54 replay arcs also clean. | BENCH_QUICK_LIFT, first set with timing listeners, paired runs without. PNG recording includes browser and scheduling delays. Physical latency remains unmeasured. |
+| Switch to a memory-only document before the previous write replies | Formerly, the previous document's stroke reached the new outbox and a checkpoint could set its local saved time. Now late success and failure leave the next session untouched. A successful write is still present when reopening the original document. | Rust doc::session tests with held journal and checkpoint replies. Reproduced at the session boundary. No evidence that a different document was uploaded to Drive. |
+| Delivering 256 queued local write confirmations | EncodedBatch::header calls 32,896 → 0 while processing the acknowledgements. Both outboxes hold all 256 sequences in order. Snapshot digest a0a6aee4224aad73948b61ebf4326a22 on both builds. | Rust MemDb. Isolated counter around pump after queuing 256 strokes. The permanent delayed_journal_flush test checks order, pending state and byte identity on reopen. Measured calls, excluding end-to-end rendering and device storage latency. |
+| Local journal under 336 short strokes per build | Both builds kept one metadata read and write per stroke. Median lift to commit 10.8 → 11.6 ms, median run p95 48.7 → 60.4 ms. Intervals over 25 ms rose from 11 to 19. All queues had issued their last write when input stopped. | Seven paired BENCH_JOURNAL runs on 6.2.128 and 6.2.129. Chromium at 4× slowdown. This session isolation fix has no demonstrated latency benefit on a short queue. Keep investigating intermittent stalls. |
+| Quick lifts and repeated raw arcs | All 36 lines appeared before lift, median line time 22 ms, worst 117 ms. No drops or ghosts. Another 54 replay arcs had no chords. | Chromium, production wasm at 4× slowdown. BENCH_QUICK_LIFT with timing listeners and both BENCH_REPLAY modes. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
