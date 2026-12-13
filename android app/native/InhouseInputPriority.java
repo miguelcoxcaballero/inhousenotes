@@ -10,6 +10,7 @@ import java.util.ArrayList;
 final class InhouseInputPriority {
     private static final long QUIET_MS = 600;
     private static long quietAt;
+    private static long nextApproach;
     // More than one Activity can be resumed on a tablet. Count windows,
     // not pointers. Never retain the Activity or its view in this queue.
     private static int activeWindows;
@@ -35,8 +36,11 @@ final class InhouseInputPriority {
 
     // The existing worker timer checks this deadline. A pen approach
     // must not queue a handler of its own or shorten a touch deadline.
-    static void deferUntil(long deadline) {
-        quietAt = Math.max(quietAt, deadline);
+    static void approach(long now) {
+        long deadline = now + InhouseRefreshRatePolicy.Proximity.WARM_MS;
+        if (activeWindows != 0 || deadline <= quietAt || now < nextApproach) return;
+        quietAt = deadline;
+        nextApproach = now + InhouseRefreshRatePolicy.Proximity.REARM_MS;
     }
 
     // A wake only posts a new check, so work never starts inline in
@@ -53,6 +57,9 @@ final class InhouseInputPriority {
         if (!touching) return;
         touching = false;
         if (--activeWindows != 0) return;
+        // A real contact rearms the worker guard independently of the
+        // panel. Noisy hover exits alone cannot keep delaying the outbox.
+        nextApproach = 0;
         quietAt = deadline;
         while (!waiting.isEmpty()) waiting.remove(waiting.size() - 1).run();
     }

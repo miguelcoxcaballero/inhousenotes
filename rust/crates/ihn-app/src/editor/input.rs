@@ -512,7 +512,7 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let out = host.out();
-    out.listen(Ui::CANVAS_CONTAINER, "pointerdown", L_DOWN, 0);
+    out.listen(Ui::CANVAS_CONTAINER, "pointerdown", L_DOWN, listen::PEN_SURFACE);
     out.listen(Ui::CANVAS_CONTAINER, "pointermove", L_MOVE, listen::BARREL_START);
     for (e, id) in [("pointerup", L_UP), ("pointercancel", L_CANCEL), ("lostpointercapture", L_LOST)] {
         out.listen(Ui::CANVAS_CONTAINER, e, id, 0);
@@ -541,7 +541,13 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Pointer(p) => match p.listener {
-            L_DOWN => down(app, host, &p),
+            L_DOWN => {
+                // For pen input the document's capture listener delegates to us.
+                if p.ptype == ptr::PEN {
+                    super::images::remember(app, p.raw.x, p.raw.y);
+                }
+                down(app, host, &p)
+            }
             L_MOVE | L_RAW => moved(app, host, &p),
             L_UP | L_CANCEL | L_LOST | L_DOC_UP | L_DOC_CANCEL => up(app, host, &p),
             L_BACKGROUND => background_tap(app, host, &p),

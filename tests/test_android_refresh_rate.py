@@ -113,18 +113,18 @@ public class RefreshRatePolicyTest {
         InhouseRefreshRatePolicy.Proximity pen = new InhouseRefreshRatePolicy.Proximity();
         int boosts = 0;
         for (long t = 0; t < 30000; t += 4) {
-            if (pen.entered(t, false)) boosts++;
+            if (pen.entered() && pen.tryWarm(t, false)) boosts++;
         }
         if (boosts != 1) throw new AssertionError("Sustained hover refreshed the boost");
         pen.exited();
-        if (!pen.entered(30000, false)) throw new AssertionError("New approach ignored");
+        if (!(pen.entered() && pen.tryWarm(30000, false))) throw new AssertionError("New approach ignored");
         pen.exited();
-        if (pen.entered(30500, false)) throw new AssertionError("Noisy re-entry refreshed the boost");
+        if (pen.entered() && pen.tryWarm(30500, false)) throw new AssertionError("Noisy re-entry refreshed the boost");
         pen.exited();
-        if (pen.entered(33000, true)) throw new AssertionError("Hover replaced the touch deadline");
-        if (pen.entered(35000, false)) throw new AssertionError("Hover outlived the touch deadline");
+        if (pen.entered() && pen.tryWarm(33000, true)) throw new AssertionError("Hover replaced the touch deadline");
+        if (pen.entered() && pen.tryWarm(35000, false)) throw new AssertionError("Hover outlived the touch deadline");
         pen.exited();
-        if (!pen.entered(36000, false)) throw new AssertionError("Proximity did not rearm");
+        if (!(pen.entered() && pen.tryWarm(36000, false))) throw new AssertionError("Proximity did not rearm");
         InhouseRefreshRatePolicy.Idle idle = new InhouseRefreshRatePolicy.Idle();
         if (!idle.schedule(400)) throw new AssertionError("Hover did not arm");
         idle.down();

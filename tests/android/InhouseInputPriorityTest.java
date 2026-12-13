@@ -14,16 +14,14 @@ public class InhouseInputPriorityTest {
         // approach window applies once, even at 250 hover reports/s.
         InhouseRefreshRatePolicy.Proximity pen = new InhouseRefreshRatePolicy.Proximity();
         for (long t = 0; t < 30000; t += 4) {
-            if (pen.entered(now + t, false)) {
-                InhouseInputPriority.deferUntil(now + t + InhouseRefreshRatePolicy.Proximity.WARM_MS);
-            }
+            if (pen.entered()) InhouseInputPriority.approach(now + t);
             assert InhouseInputPriority.remaining(now + t) == Math.max(0, 400 - t);
         }
         assert wakes[0] == 0;
         now += 30000;
         pen.exited();
-        assert pen.entered(now, false);
-        InhouseInputPriority.deferUntil(now + InhouseRefreshRatePolicy.Proximity.WARM_MS);
+        assert pen.entered();
+        InhouseInputPriority.approach(now);
         assert InhouseInputPriority.remaining(now) == 400;
 
         // A 60-second contact needs no polling. Even if the pen stops moving,
@@ -38,10 +36,24 @@ public class InhouseInputPriorityTest {
         first.end(now);
         assert wakes[0] == 1;
         assert !InhouseInputPriority.waitForRelease(worker);
-        InhouseInputPriority.deferUntil(now + 400);
+        InhouseInputPriority.approach(now);
         assert InhouseInputPriority.remaining(now + 599) == 1;
         assert InhouseInputPriority.remaining(now + 600) == 0;
 
+        // The panel is still fast for 1500 ms after touch. The worker's
+        // 600 ms timer would otherwise expire just as the tip returns.
+        pen.exited();
+        assert pen.entered();
+        InhouseInputPriority.approach(now + 550);
+        assert !pen.tryWarm(now + 550, true);
+        for (long t = 560; t < 2000; t += 10) {
+            pen.exited();
+            if (pen.entered()) InhouseInputPriority.approach(now + t);
+        }
+        assert InhouseInputPriority.remaining(now + 600) == 350;
+        assert InhouseInputPriority.remaining(now + 950) == 0;
+
+        now += 2000;
         // A timer that fires during another stroke waits again. Releasing
         // a secondary pointer must not release the primary contact.
         first.begin();

@@ -3,7 +3,7 @@
 
 const DOM = 1 << 8;
 const KIND_DOM = 1, KIND_POINTER = 2;
-const BARREL_START = 16, VIEWPORT_MOVE = 32; // abi::listen
+const BARREL_START = 16, VIEWPORT_MOVE = 32, PEN_SURFACE = 64, SKIP_SURFACE_PEN = 128; // abi::listen
 const POINTER_TYPE = { mouse: 1, pen: 2, touch: 3 };
 export default function install(host) {
   // Handles are chosen by Rust: 1..4 fixed, 16.. the ids of index.html, 1024.. dynamic.
@@ -12,6 +12,7 @@ export default function install(host) {
   // listener id → Map(event type → entry): one id may serve several event types of one node (the document title's
   // focus/blur/keydown/pointerdown/click); listening again with an id and type replaces that pair only.
   const listeners = new Map();
+  let penSurface = null;
   const observers = new Map();
   // node → its handle, or an array when Rust holds several handles to one node (a `Ui` id that is also queried).
   const handles = new WeakMap();
@@ -67,7 +68,7 @@ export default function install(host) {
   // thousands of points can finish with a short coalesced replay.
   const RAW_LIMIT = 256;
   const rawSamples = [];
-  let raw = null, rawNode = 0, rawResult = 0, rawCount = 0;
+  let raw = null, rawNode = 0, rawResult = 0, rawCount = 0, rawDrained = false;
   // Raw input owns the pressure at an accepted position. A move can
   // repeat the same path with rounded pressure or tilt, even across a
   // capture target change within the same drawing listener.
@@ -76,11 +77,12 @@ export default function install(host) {
 
   function resetRaw() {
     raw = null;
+    rawDrained = false;
     rawCount = rawSamples.length = 0;
   }
 
   function rememberRaw(h, event, batch, result) {
-    if (raw && (raw.pointerId !== event.pointerId || rawNode !== h)) resetRaw();
+    if (rawDrained || (raw && (raw.pointerId !== event.pointerId || rawNode !== h))) resetRaw();
     // In the usual one-to-one case just retain the event.
     if (raw || batch?.length) {
       if (!rawCount && raw) rawSamples[rawCount++] = raw;
@@ -196,6 +198,13 @@ export default function install(host) {
       // that summary, even when the move rounds the pressure or tilt.
       const handled = match && (count ? skip === count
         : sameSample(rawEndpoint(), event) || (rawEndpoint() !== raw && samePosition(raw, event)));
+      // A display batch can end at the tip, then appear again at the
+      // start of the next move. Retain the ordered samples until the
+      // next raw update or a genuinely new move. No copy or new buffer.
+      if (handled && rawCount > 1) {
+        rawDrained = true;
+        return rawResult;
+      }
       resetRaw();
       if (handled) return rawResult;
       // Preserve every additional hardware sample, even at the same timestamp.
@@ -232,7 +241,13 @@ export default function install(host) {
     else if (bits & 8) options.passive = false;
     const registration = { node, h, code, bits, capture: options.capture, fn: null };
     const fn = event => {
-      if (options.once) listeners.get(id)?.delete(type);
+      if (options.once) {
+        listeners.get(id)?.delete(type);
+        if (registration === penSurface) penSurface = null;
+      }
+      // A surface press already records activity in the editor. Avoid
+      // serializing the same pointer batch and target path in capture.
+      if ((bits & SKIP_SURFACE_PEN) && event.pointerType === 'pen' && penSurface?.node.contains(event.target)) return;
       // abi::listen. Filter before asking the browser for coalesced events
       // or crossing into wasm. The active drawing listener has neither flag.
       if ((registration.bits & BARREL_START) && (event.pointerType !== 'pen' || !(event.buttons & 2))) return;
@@ -256,6 +271,8 @@ export default function install(host) {
       return;
     }
     if (old) old.node.removeEventListener(type, old.fn, { capture: old.capture });
+    if (old === penSurface) penSurface = null;
+    if (bits & PEN_SURFACE) penSurface = registration;
     registration.fn = fn;
     byType.set(type, registration);
     node.addEventListener(type, fn, options);
@@ -263,7 +280,10 @@ export default function install(host) {
   function unlisten(id) {
     const byType = listeners.get(id);
     if (!byType) return;
-    for (const [type, entry] of byType) entry.node.removeEventListener(type, entry.fn, { capture: entry.capture });
+    for (const [type, entry] of byType) {
+      if (entry === penSurface) penSurface = null;
+      entry.node.removeEventListener(type, entry.fn, { capture: entry.capture });
+    }
     listeners.delete(id);
   }
   // One observer per listener id; further `observe` ops with that id add nodes to it. Each callback is one event.

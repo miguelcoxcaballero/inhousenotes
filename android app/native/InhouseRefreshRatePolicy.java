@@ -8,13 +8,17 @@ final class InhouseRefreshRatePolicy {
     // requesting the faster mode unless the user actually makes contact.
     static final class Proximity {
         static final long WARM_MS = 400;
-        private static final long REARM_MS = 2000;
+        static final long REARM_MS = 2000;
         private boolean nearby;
         private long eligibleAt;
 
-        boolean entered(long now, boolean interactive) {
+        boolean entered() {
             if (nearby) return false;
             nearby = true;
+            return true;
+        }
+
+        boolean tryWarm(long now, boolean interactive) {
             if (interactive || now < eligibleAt) return false;
             eligibleAt = now + REARM_MS;
             return true;

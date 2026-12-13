@@ -78,11 +78,11 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return;
         if (action == MotionEvent.ACTION_HOVER_EXIT) {
             proximity.exited();
-        } else if (proximity.entered(event.getEventTime(), interactive)) {
+        } else if (proximity.entered()) {
             // Keep a pending worker from creating a second WebView just
             // before tip-down, even on fixed-rate and power-limited panels.
-            InhouseInputPriority.deferUntil(SystemClock.uptimeMillis() + InhouseRefreshRatePolicy.Proximity.WARM_MS);
-            if (!modes.canBoost()) return;
+            InhouseInputPriority.approach(SystemClock.uptimeMillis());
+            if (!proximity.tryWarm(event.getEventTime(), interactive) || !modes.canBoost()) return;
             // Let the display switch before tip-down. A real touch takes
             // over the idle deadline and keeps unbuffered dispatch.
             beginInteraction();

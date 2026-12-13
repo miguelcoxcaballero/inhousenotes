@@ -44,6 +44,7 @@ export function trackInkBroadcasts() {
   };
 }
 
+export const repeatReplayModes = ['repeat5', 'repeat4', 'repeat3', 'repeat2', 'endpoint', 'twice'];
 export const splitReplayModes = ['split2', 'split3', 'split4', 'overlap2', 'overlap4', 'middle'];
 export const replayModes = ['pressure', 'tilt', 'target', 'raw parent', 'raw centroid', 'summary only'];
 
@@ -91,6 +92,21 @@ export async function replayPenArcs(el, { modes, rows, y }) {
     if (mode === 'raw centroid' || summary) {
       await new Promise(requestAnimationFrame);
       rawChord = ink(i, top);
+    }
+    if (mode.startsWith('repeat') || mode === 'endpoint' || mode === 'twice') {
+      // One display event reaches the tip. The next contains a repeated
+      // run ending at the same tip followed by a genuinely new sample.
+      for (let n = 0; n < (mode === 'twice' ? 2 : 1); n++) {
+        const echo = point('pointermove', ...path.at(-1));
+        if (mode !== 'endpoint') {
+          Object.defineProperty(echo, 'getCoalescedEvents', { value: () =>
+            path.map(([x, y]) => point('pointermove', x, y)) });
+        }
+        el.dispatchEvent(echo);
+        await new Promise(requestAnimationFrame);
+        rawChord ||= ink(i, top);
+      }
+      if (mode.startsWith('repeat')) path.splice(0, path.length - Number(mode.at(-1)));
     }
     if (mode.startsWith('split') || mode.startsWith('overlap') || mode === 'middle') {
       // The second move can include originals already seen in the first.

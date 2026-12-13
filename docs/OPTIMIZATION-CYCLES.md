@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.131
+## Measurements through 6.2.132
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -212,5 +212,11 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Receiving a batch while the pen writes to the same database, 6.2.130 → 6.2.131 | Median 64 journal entries 43.8 → 13.3 ms, 1,024 entries 655.6 → 122.8 ms, success handlers 1,027 → 66. A local append on another connection queued behind 1,024 entries completed in 549.9 → 111.8 ms. Final stored bytes match. | tests/v6/perf/journal-write.mjs, Chromium at 4× CPU slowdown. Nine paired runs per size, five for contention. Synthetic 512-byte entries, commit and readback. Local storage times only. Duplicate key injections midway and at a 64 KiB yield rolled back every insert. |
 | 240 quick strokes per build | Median lift to commit 10.0 → 9.9 ms, median run p95 59.1 → 65.0 ms, intervals over 25 ms 13 → 11. One metadata read and write per stroke with no unissued requests. | Five paired BENCH_JOURNAL runs on 6.2.130 and 6.2.131 at 4× slowdown. Variability includes a 122 ms initial press on one baseline run. No clear win for individual strokes. |
 | Pen preview during the write changes | All 36 quick lines visible before lift, median line time 20 ms, maximum 63 ms. No drops or ghost pixels. All 72 replay arcs clean. | Chromium, production wasm at 4× slowdown, BENCH_QUICK_LIFT with timing listeners and both BENCH_REPLAY modes. |
+| Repeated input after a display event has already reached the tip | 18/36 ghost chords → 0/36. All 36 arcs present. All 72 other replay arcs also clean. | 6.2.131 → 6.2.132, production Chromium at 4× slowdown. BENCH_REPLAY=repeat, split and 1 in ink-frames.mjs. The editor test also checks the point count, a genuine reversal and the reopened page. |
+| Pen contacts and ink placement | Two pointer batches → one on a canvas press. 48 live tile hashes and three final canvas hashes match at 100%, 142% and 201%. | 04d-pen-pressure.spec.mjs counts sample reads and checks paste placement inside and outside the surface. Separate Chromium pixel probe on a pressure stroke. |
+| Android pen approach 550 ms after a touch ends | A worker due at 600 ms now waits until 950 ms. 144 noisy exits and entries do not extend the deadline or replace the display boost. | InhouseInputPriorityTest.java, generated native sources on Java 21. Only applies to worker startup. Existing uploads continue. No APK produced. |
+| Rejected change to pass numeric transforms through the wasm boundary | Median first frame 24.8 → 28.8 ms. Intervals over 25 ms rose from 13 to 18 despite fewer allocations. Kept the previous transform path. | Eight paired runs on 2,400 strokes at 4× CPU slowdown. Experimental build excluded from the release. |
+| First press with 2,400 strokes and pressure input at 120 samples/s | Median first down handler 17.4 → 10.05 ms, first frame callback 36.1 → 38.75 ms. Intervals over 25 ms rose from 10 to 11. All 48 contacts reached a frame before lift on both builds. | Four alternating pairs of production bench.mjs pen runs with 4× CPU slowdown. No demonstrated frame delivery gain. |
+| Local writing and quick lifts | All 288 journal writes completed on each build. Median lift to commit 12.9 → 14.3 ms empty and 9.9 → 10.9 ms dense. Intervals over 25 ms rose from 10 to 16. 36/36 quick lines visible before lift, no drops or ghost marks, median 22 ms and maximum 146 ms. | Three sets of 48 letters per page type and build with BENCH_JOURNAL and optional BENCH_DENSE. Three additional BENCH_QUICK_LIFT runs on 6.2.132 at 4× slowdown. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

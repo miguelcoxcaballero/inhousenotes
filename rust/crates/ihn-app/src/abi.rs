@@ -213,6 +213,10 @@ pub mod listen {
     pub const BARREL_START: u8 = 16;
     /// Pan and pinch read the latest non-pen location only.
     pub const VIEWPORT_MOVE: u8 = 32;
+    /// The editor handles pen presses inside this surface, including activity and paste coordinates.
+    pub const PEN_SURFACE: u8 = 64;
+    /// Document activity fallback for pen presses outside the registered surface.
+    pub const SKIP_SURFACE_PEN: u8 = 128;
 }
 
 /// [`Config::flags`] (`ihn_init`).

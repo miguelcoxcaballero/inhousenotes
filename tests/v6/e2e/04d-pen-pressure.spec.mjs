@@ -1,7 +1,7 @@
 // 04d-pen-pressure (W7): the S Pen side button erases while held without changing the toolbar tool, and (6.2.1) pen
 // ink follows the stylus pressure only slightly — on the v6 fixture container of 04-ink.
 import zlib from 'node:zlib';
-import { holdLongPen, liftLongPen, replayModes, splitReplayModes, replayPenArcs } from '../fixtures/pen.mjs';
+import { holdLongPen, liftLongPen, replayModes, splitReplayModes, repeatReplayModes, replayPenArcs } from '../fixtures/pen.mjs';
 import { test, expect, seedSession, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
@@ -321,16 +321,32 @@ test('the canvas handles a pen release once and a missed release still reaches t
   expect(await page.evaluate(() => window.releases)).toEqual([]);
   await expect.poll(async () => (await session(page)).live).toBe(base + 1);
   // A synthetic pen cannot be captured, so the release may land outside.
-  await canvas.evaluate(el => {
+  const { reads, position } = await canvas.evaluate(el => {
     const rect = el.getBoundingClientRect();
     const event = (type, x, buttons) => new PointerEvent(type, { bubbles: true, pointerId: 99,
       pointerType: 'pen', isPrimary: true, clientX: rect.x + x, clientY: rect.y + 310,
       buttons, pressure: buttons ? 0.6 : 0 });
-    el.dispatchEvent(event('pointerdown', 120, 1));
+    // The host serializes pressure once per trip across the wasm boundary.
+    const down = event('pointerdown', 120, 1);
+    const pressure = down.pressure;
+    let reads = 0;
+    Object.defineProperty(down, 'pressure', { get() { ++reads; return pressure; } });
+    el.dispatchEvent(down);
     document.dispatchEvent(event('pointerup', 200, 0));
     el.dispatchEvent(event('pointerup', 200, 0));
+    return { reads, position: [down.clientX, down.clientY] };
   });
+  expect(reads).toBe(1);
+  expect((await cmd(page, 'editor.images.state')).last).toEqual(position);
   expect(await page.evaluate(() => window.releases)).toEqual([99, 99]);
+  // The capture listener still owns pen contacts outside the drawing surface.
+  await page.evaluate(() => {
+    for (const type of ['pointerdown', 'pointerup']) document.body.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerId: 100, pointerType: 'pen', clientX: 24, clientY: 28,
+      buttons: type === 'pointerdown' ? 1 : 0
+    }));
+  });
+  expect((await cmd(page, 'editor.images.state')).last).toEqual([24, 28]);
   expect((await cmd(page, 'editor.input.state')).contact).toBe(false);
   await expect.poll(async () => (await session(page)).live).toBe(base + 2);
   expect(problems).toEqual([]);
@@ -579,21 +595,29 @@ test('coalesced pen moves never retrace raw points with a shared timestamp', asy
     send('pointerup', 390);
     // A real reversal can pass through two earlier positions on a
     // low-resolution clock. The order must match before we skip a move.
-    send('pointerdown', 100);
-    send('pointerrawupdate', 110, 120, 130, 140, 150);
-    send('pointermove', 130, 120);
-    const reverseMiddle = state();
-    send('pointerup', 120);
+    const reverseMiddle = [false, true].map(acknowledged => {
+      send('pointerdown', 100);
+      send('pointerrawupdate', 110, 120, 130, 140, 150);
+      if (acknowledged) send('pointermove', 110, 120, 130, 140, 150);
+      send('pointermove', 130, 120);
+      const points = state();
+      send('pointerup', 120);
+      return points;
+    });
     return { raw, replay, extra, reversal, burst, buffered, drained, wrapped, reverseMiddle };
   });
   expect.soft(samples).toEqual({ raw: 4, replay: 4, extra: 7, reversal: 10,
-    burst: { points: 481, events: 240 }, buffered: 97, drained: 98, wrapped: 272, reverseMiddle: 8 });
+    burst: { points: 481, events: 240 }, buffered: 97, drained: 98, wrapped: 272, reverseMiddle: [8, 8] });
   await expect.poll(() => inkHeight(page, 291, 335, 345)).toBeGreaterThan(0);
   expect(await inkHeight(page, 291, 415, 425)).toBe(0);
   expect(problems).toEqual([]);
 });
 
 async function reopenInk(page, canvas) {
+  // The automatic history entry is part of the canonical snapshot.
+  // Wait for its own journal write too, or pagehide can add it after
+  // we read the expected hash even though all pen samples are intact.
+  await expect.poll(async () => (await cmd(page, 'doc.versions.state')).captures).toBeGreaterThan(0);
   await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
   const saved = (await session(page)).snapshot;
   await open(page, '/?drive=v6-doc&e2e=1');
@@ -679,10 +703,17 @@ test('replaying the same pen path with different pressure, tilt, target or summa
   expect.soft(samples).toEqual(modes.map(() => ({ points: 7, arc: true, chord: false })));
   const split = await canvas.evaluate(replayPenArcs, { modes: splitReplayModes, rows: 1, y: 610 });
   expect.soft(split).toEqual(splitReplayModes.map(() => ({ points: 7, arc: true, chord: false })));
+  const repeated = await canvas.evaluate(replayPenArcs, { modes: repeatReplayModes, rows: 1, y: 295 });
+  expect.soft(repeated).toEqual(repeatReplayModes.map(() => ({ points: 7, arc: true, chord: false })));
   const real = await canvas.evaluate(replayPenArcs, { modes: ['single original', 'newer move'], rows: 1, y: 510 });
   expect(real).toEqual([0, 1].map(() => ({ points: 8, arc: true, chord: true })));
   const checkArcs = async () => {
     for (const x of [150, 260]) expect(await inkHeight(page, x, 499, 530)).toBeGreaterThan(0);
+    for (const [i, mode] of repeatReplayModes.entries()) {
+      const x = 150 + i * 110;
+      expect(await inkHeight(page, x, 255, 270), mode).toBeGreaterThan(0);
+      expect.soft(await inkHeight(page, x, 284, 315), mode).toBe(0);
+    }
     for (const [i, mode] of splitReplayModes.entries()) {
       const x = 150 + i * 110;
       expect(await inkHeight(page, x, 570, 585), mode).toBeGreaterThan(0);

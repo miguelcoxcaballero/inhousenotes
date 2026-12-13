@@ -2,8 +2,10 @@
 // BENCH_INK_LATENCY=1 measures press and lift through Chromium's EventLatency
 // without PNG recording. Run again without it to check the actual pixels.
 // BENCH_REPLAY=1 checks the production tip bitmap for chords after repeated input.
+// BENCH_REPLAY=repeat repeats a batch after a move already reached its tip.
 // BENCH_REPLAY=split replays a single raw batch across two display moves.
 // BENCH_JOURNAL=1 measures dispatch, journal requests and lift to IndexedDB completion.
+// Add BENCH_DENSE=1 to write on a page with 2,400 existing strokes.
 // BENCH_LONG_MOVE=1 counts page repaints after one movement too wide for the tip.
 // BENCH_QUICK_LIFT=1 starts the next stroke immediately and checks for old pixels at the new location.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
@@ -17,7 +19,7 @@ import { chromium } from '@playwright/test';
 import { startServer } from '../server.mjs';
 import { createMock } from '../mock/google.mjs';
 import { addScene, addAccounts, ANA } from '../mock/fixtures.mjs';
-import { replayModes, splitReplayModes, replayPenArcs } from '../fixtures/pen.mjs';
+import { replayModes, splitReplayModes, repeatReplayModes, replayPenArcs } from '../fixtures/pen.mjs';
 import { chromiumExecutable } from '../parity/matrix.mjs';
 
 const server = await startServer({ root: process.cwd(), overlay: resolve(process.argv[2] || 'build') });
@@ -33,7 +35,7 @@ async function run() {
   const context = await browser.newContext({ viewport: { width: 1100, height: 820 }, serviceWorkers: 'block' });
   const mock = createMock({ drive: { now: () => Date.now() } });
   addAccounts(mock);
-  const file = addScene(mock, 'template');
+  const file = addScene(mock, process.env.BENCH_DENSE ? 'dense-page' : 'template');
   await mock.install(context);
   await context.addInitScript(entries => {
     for (const [k,v] of Object.entries(entries)) localStorage.setItem(k, v);
@@ -175,7 +177,8 @@ async function run() {
     return;
   }
   if (process.env.BENCH_REPLAY) {
-    const modes = process.env.BENCH_REPLAY === 'split' ? splitReplayModes : replayModes;
+    const modes = process.env.BENCH_REPLAY === 'repeat' ? repeatReplayModes
+      : process.env.BENCH_REPLAY === 'split' ? splitReplayModes : replayModes;
     const rows = await canvas.evaluate(replayPenArcs, { modes, rows: 6, y: 245 });
     const arcs = rows.filter(r => r.arc).length, ghosts = rows.filter(r => r.chord).length;
     console.log(JSON.stringify({ samples: rows.length, arcs, ghosts }));

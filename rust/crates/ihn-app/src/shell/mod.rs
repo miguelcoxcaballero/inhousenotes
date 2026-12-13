@@ -634,7 +634,7 @@ fn listeners(_app: &mut App, host: &mut dyn Host) {
     out.listen(Node::DOCUMENT, "touchstart", L_ACT_TOUCH, listen::CAPTURE | listen::PASSIVE);
     out.listen(Node::DOCUMENT, "wheel", L_ACT_WHEEL, listen::CAPTURE | listen::PASSIVE);
     out.listen(Node::DOCUMENT, "keydown", L_ACT_KEY, listen::CAPTURE);
-    out.listen(Node::DOCUMENT, "pointerdown", L_ACT_DOWN, listen::CAPTURE | listen::PASSIVE);
+    out.listen(Node::DOCUMENT, "pointerdown", L_ACT_DOWN, listen::CAPTURE | listen::PASSIVE | listen::SKIP_SURFACE_PEN);
 }
 
 /// v5: `interruptProcessingForUserInput()` — fresh input postpones background work and, with the editor on screen,
