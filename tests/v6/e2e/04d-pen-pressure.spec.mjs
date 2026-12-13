@@ -1,7 +1,7 @@
 // 04d-pen-pressure (W7): the S Pen side button erases while held without changing the toolbar tool, and (6.2.1) pen
 // ink follows the stylus pressure only slightly — on the v6 fixture container of 04-ink.
 import zlib from 'node:zlib';
-import { holdLongPen, liftLongPen } from '../fixtures/pen.mjs';
+import { holdLongPen, liftLongPen, replayModes, replayPenArcs } from '../fixtures/pen.mjs';
 import { test, expect, seedSession, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
@@ -573,6 +573,16 @@ test('coalesced pen moves never retrace raw points with a shared timestamp', asy
   expect(problems).toEqual([]);
 });
 
+async function reopenInk(page, canvas) {
+  await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
+  const saved = (await session(page)).snapshot;
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  expect((await session(page)).snapshot).toBe(saved);
+}
+
 test('resampled move positions stay out of pen previews and saved ink', async ({ page, context, mock, problems }) => {
   await seedSession(context, mock);
   await seedContainer(page, mock);
@@ -630,13 +640,32 @@ test('resampled move positions stay out of pen previews and saved ink', async ({
     }
   };
   await checkLines();
-  await expect.poll(async () => (await session(page)).uncommitted).toBe(0);
-  const saved = (await session(page)).snapshot;
+  await reopenInk(page, canvas);
+  await checkLines();
+  expect(problems).toEqual([]);
+});
+
+test('replaying the same pen path with different tilt, pressure or capture target adds no chord', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
   await open(page, '/?drive=v6-doc&e2e=1');
   await opened(page, 'v6-doc');
   await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
   await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
-  expect((await session(page)).snapshot).toBe(saved);
-  await checkLines();
+  const modes = replayModes;
+  const samples = await canvas.evaluate(replayPenArcs, { modes, rows: 1, y: 400 });
+  expect.soft(samples).toEqual(modes.map(() => ({ points: 7, arc: true, chord: false })));
+  const checkArcs = async () => {
+    for (const [i, mode] of modes.entries()) {
+      const x = 150 + i * 140;
+      expect(await inkHeight(page, x, 360, 375), mode).toBeGreaterThan(0);
+      expect.soft(await inkHeight(page, x, 389, 420), mode).toBe(0);
+    }
+  };
+  await checkArcs();
+  await reopenInk(page, canvas);
+  await checkArcs();
   expect(problems).toEqual([]);
 });

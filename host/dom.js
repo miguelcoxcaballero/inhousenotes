@@ -68,8 +68,11 @@ export default function install(host) {
   const RAW_LIMIT = 256;
   const rawSamples = [];
   let raw = null, rawNode = 0, rawResult = 0, rawCount = 0;
-  const sameSample = (a, b) => a.timeStamp === b.timeStamp && a.clientX === b.clientX && a.clientY === b.clientY
-    && a.pressure === b.pressure && a.buttons === b.buttons && a.tiltX === b.tiltX && a.tiltY === b.tiltY;
+  // Raw input owns the pressure at an accepted position. A move can
+  // repeat the same path with rounded pressure or tilt, even across a
+  // capture target change within the same drawing listener.
+  const samePosition = (a, b) => a.timeStamp === b.timeStamp && a.clientX === b.clientX && a.clientY === b.clientY && a.buttons === b.buttons;
+  const sameSample = (a, b) => samePosition(a, b) && a.pressure === b.pressure && a.tiltX === b.tiltX && a.tiltY === b.tiltY;
 
   function resetRaw() {
     raw = null;
@@ -77,13 +80,13 @@ export default function install(host) {
   }
 
   function rememberRaw(h, event, batch, result) {
-    if (raw && (raw.pointerId !== event.pointerId || rawNode !== h || raw.target !== event.target)) resetRaw();
+    if (raw && (raw.pointerId !== event.pointerId || rawNode !== h)) resetRaw();
     // In the usual one-to-one case just retain the event.
     if (raw || batch?.length) {
       if (!rawCount && raw) rawSamples[rawCount++] = raw;
       const n = batch?.length || 0;
       for (let i = 0; i < n; i++) rawSamples[rawCount++ % RAW_LIMIT] = batch[i];
-      if (!n || !sameSample(event, batch[n - 1])) rawSamples[rawCount++ % RAW_LIMIT] = event;
+      if (!n || !samePosition(event, batch[n - 1])) rawSamples[rawCount++ % RAW_LIMIT] = event;
     }
     raw = event;
     rawNode = h;
@@ -91,7 +94,7 @@ export default function install(host) {
   }
 
   function replayLength(batch) {
-    if (!rawCount) return sameSample(raw, batch[0]) ? 1 : 0;
+    if (!rawCount) return samePosition(raw, batch[0]) ? 1 : 0;
     // The Rust pen rejects samples older than the last point anyway.
     // After wraparound, match only the remaining, possibly same-time,
     // prefix. Never skip a new point on timestamp alone.
@@ -100,9 +103,9 @@ export default function install(host) {
       while (start < batch.length && batch[start].timeStamp < raw.timeStamp) start++;
     }
     for (let len = Math.min(rawSamples.length, batch.length - start); len > 0; len--) {
-      if (!sameSample(raw, batch[start + len - 1])) continue;
+      if (!samePosition(raw, batch[start + len - 1])) continue;
       let i = 0;
-      while (i < len - 1 && sameSample(rawSamples[(rawCount - len + i) % RAW_LIMIT], batch[start + i])) i++;
+      while (i < len - 1 && samePosition(rawSamples[(rawCount - len + i) % RAW_LIMIT], batch[start + i])) i++;
       if (i === len - 1) return start + len;
     }
     return 0;
@@ -156,7 +159,7 @@ export default function install(host) {
     }
     if (raw && kind && kind !== 9 && event.pointerId === raw.pointerId) {
       const match = kind === 2 && rawNode === h && event.pointerType === 'pen'
-        && event.buttons === 1 && event.target === raw.target;
+        && event.buttons === 1;
       const count = coalesced?.length || 0;
       const skip = match && count ? replayLength(coalesced) : 0;
       // Like PointerBatch::samples, use either the original samples or

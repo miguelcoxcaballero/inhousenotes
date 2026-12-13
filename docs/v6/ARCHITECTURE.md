@@ -36,6 +36,8 @@ your work unit. `BUILD-PLAN.md` says which files you own; `TESTING.md` says how 
    batch updates by animation frame. A pen move with coalesced samples uses their positions. The
    browser may resample the parent event for display, so appending it could introduce a spurious bend.
    Match the suffix of previous raw updates to the start of the next batch before sending new points to Rust.
+   Compare time, coordinates and buttons in order for the same pen and drawing listener. Preserve
+   pressure from the raw path if tilt or pressure differs on replay, even across a capture target change.
    Preserve distinct samples with the same timestamp and accept single moves on older WebViews.
 
 ---

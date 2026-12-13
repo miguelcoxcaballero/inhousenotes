@@ -43,3 +43,45 @@ export function trackInkBroadcasts() {
     return send.apply(this, arguments);
   };
 }
+
+export const replayModes = ['pressure', 'tilt', 'target', 'raw parent'];
+
+// Each arc has seven positions including contact and the new point after the replay.
+// Sample the active canvas before lifting. The production build has no point counter.
+export async function replayPenArcs(el, { modes, rows, y }) {
+  const rect = el.getBoundingClientRect();
+  const counts = [];
+  const tile = el.parentElement.querySelector('.pen-tile');
+  const ink = (i, y) => {
+    const area = tile.getBoundingClientRect();
+    const p = { x: rect.x + (150 + i * 140) * rect.width / 794, y: rect.y + y * rect.height / 1123 };
+    const data = tile.getContext('2d').getImageData((p.x - area.x) * tile.width / area.width - 3,
+      (p.y - area.y) * tile.height / area.height - 8, 6, 16).data;
+    return data.some((v, j) => j % 4 === 3 && v > 100);
+  };
+  for (let k = 0; k < rows * modes.length; k++) {
+    const i = k % modes.length, mode = modes[i];
+    const top = y + Math.floor(k / modes.length) * 65;
+    const t = performance.now();
+    const point = (type, x, y = 0, extra = {}) => {
+      const e = new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'pen', isPrimary: true,
+        clientX: rect.x + (130 + i * 140 + x) * rect.width / 794, clientY: rect.y + (top + y) * rect.height / 1123,
+        buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6, ...extra });
+      Object.defineProperty(e, 'timeStamp', { value: t });
+      return e;
+    };
+    const path = [[4, 0], [12, -24], [20, -32], [28, -24], [36, 0]];
+    el.dispatchEvent(point('pointerdown', 0));
+    const raw = point('pointerrawupdate', 36, 0, mode === 'raw parent' ? { tiltX: 1 } : {});
+    Object.defineProperty(raw, 'getCoalescedEvents', { value: () => path.map(([x, y]) => point('pointerrawupdate', x, y)) });
+    (mode === 'target' ? el.parentElement : el).dispatchEvent(raw);
+    const move = point('pointermove', 40);
+    const extra = mode === 'pressure' ? { pressure: 0.601 } : mode === 'tilt' ? { tiltX: 1 } : {};
+    Object.defineProperty(move, 'getCoalescedEvents', { value: () => [...path, [40, 0]].map(([x, y]) => point('pointermove', x, y, extra)) });
+    el.dispatchEvent(move);
+    await new Promise(requestAnimationFrame);
+    counts.push({ points: window.__IHN_TEST_API__?.cmd('editor.pen.state').points, arc: ink(i, top - 32), chord: ink(i, top) });
+    el.dispatchEvent(point('pointerup', 40));
+  }
+  return counts;
+}
