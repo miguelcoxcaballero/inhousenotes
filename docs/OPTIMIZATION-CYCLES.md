@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.116
+## Measurements through 6.2.117
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -159,5 +159,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Receive 36 new pen strokes on a page already holding 2,400 | 29 full clears and bitmap copies → 0. All 36 drew individually. Each version showed 35 live previews before lift. Undo restored the checked area byte for byte and redo restored ink. | 6.2.114 → 6.2.115, three alternating 12-contact pairs in Chromium, production modules, separate windows, 4× slowdown on writer, local tab transport. Counts measure page operations, not panel latency. Dense undo test in 11-two-devices. |
 | Touch startup while the editor takes 300 ms to download | 1 blocking editor request → 0 during pull-to-refresh setup | 00-boot, Chromium touch emulation with remembered session flag. A populated signed-in library can still trigger another synchronous load. |
 | Returning user on touch Home, library present and editor download delayed 500 ms | Blocking duplicate editor requests fell from 6/6 launches to 0/6. Median first recent card in DOM 1,396 → 835 ms. Home code grew 3,320 bytes gzip and deferred code shrank 3,146 bytes gzip. | Two alternating sequences in production Chromium with 360 × 800 touch emulation and Drive fixtures. Other build work shared the CPU. The 02-home regression test holds the editor download until the first card is visible. |
+| Resume a dense page after yielding every 320 strokes | Median Rust command generation at 2,400 strokes 1,393 → 699 µs. At 9,600 strokes 19,773 → 4,231 µs. All 1,732,659 bytes identical in the largest case. | Five release runs of the scroll-preview example, eight 40-stroke chunks per yield. Excludes rasterization. Real yields depend on a 4 ms time budget. |
+| First draw on 2,400 strokes and subsequent edits | Identical SHA-256 of all RGBA pixels in all six opens. Median canvas insertion to paint marker 836 → 716 ms, one pair slower. Provisional erasure and undo restored the checked area exactly. | Three alternating 6.2.116 / 6.2.117 pairs in production Chromium with 4× CPU slowdown, competing tests. This timing is noisy and does not establish a frame rate. Remote erase in 11-two-devices. |
+| Replay coalesced pen events and lift in quick succession | 24/24 arcs, no chord. 12/12 visible before lift, no stale tip pixels or dropped lines detected. | Production build, ink-frames replay and quick-lift checks, Chromium 4× CPU slowdown. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

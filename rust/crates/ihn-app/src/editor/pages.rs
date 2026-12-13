@@ -1230,6 +1230,17 @@ fn painted(app: &mut App, host: &mut dyn Host, id: Id) {
     clear_preview(app, host, id);
 }
 
+fn paint_until_yield(g: &mut Gfx, host: &mut dyn Host, started: f64, mut paint: impl FnMut(&mut Gfx) -> bool) -> bool {
+    loop {
+        let done = paint(g);
+        flush_gfx(g, host);
+        host.flush();
+        if done || host.now() - started >= STAGED_SLICE_MS {
+            return done;
+        }
+    }
+}
+
 fn staged_slice(app: &mut App, host: &mut dyn Host) {
     let Some(mut job) = app.st.editor_pages.staged.take() else { return };
     let id = job.page;
@@ -1251,16 +1262,18 @@ fn staged_slice(app: &mut App, host: &mut dyn Host) {
     }
     if !job.done {
         let started = host.now();
-        // A view indexes every stroke. Reuse it until yielding back to
-        // the event loop, then recheck the document generation as usual.
-        job.done = with_view(app, id, |g, view| loop {
-            let done = job.staged.paint(&mut g.cmds, &mut g.paths, view, STAGED_SLICE);
-            flush_gfx(g, host);
-            host.flush();
-            if done || host.now() - started >= STAGED_SLICE_MS {
-                break done;
-            }
-        }).unwrap_or(true);
+        // A resumed ink run needs only its next range. A provisional
+        // erasure has a different order with fragments, so keep its view.
+        job.done = if job.staged.ink_phase() && !app.st.collab.run.as_ref().is_some_and(|run| !run.sync.core.live.erases.is_empty()) {
+            with_gfx(app, |app, g| {
+                let Some(d) = doc(app) else { return true };
+                paint_until_yield(g, host, started, |g| job.staged.paint_ink(&mut g.cmds, &mut g.paths, d, id, STAGED_SLICE))
+            })
+        } else {
+            with_view(app, id, |g, view| {
+                paint_until_yield(g, host, started, |g| job.staged.paint(&mut g.cmds, &mut g.paths, view, STAGED_SLICE))
+            }).unwrap_or(true)
+        };
         app.st.editor_pages.staged = Some(job);
         app.sched.timer(host.out(), T_STAGED, 0.0);
         return;

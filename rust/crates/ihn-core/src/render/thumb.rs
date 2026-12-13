@@ -4,7 +4,7 @@
 use super::cmd::{Cmds, Img, Src, Surf};
 use super::page::{self, Bg, PageView};
 use super::template::Templates;
-use super::{pen, PageItems, PathCache};
+use super::{pen, PathCache};
 use crate::doc::Doc;
 use crate::id::Id;
 use crate::geom::{js_max, js_min};
@@ -78,18 +78,11 @@ impl ScrollPreview {
     /// Advance over the draw list without rebuilding the complete page for
     /// every chunk. The caller checks the page generation after every yield.
     pub fn document_strokes(&mut self, c: &mut Cmds, paths: &mut PathCache, doc: &Doc, page: Id, limit: usize) -> bool {
-        let run = &doc.draw_list(page).strokes;
-        let end = run.len().min(self.index.saturating_add(limit));
         c.select(self.surf);
-        for r in &run[self.index.min(end)..end] {
-            if let Some(s) = PageItems::resolve(doc, r).filter(|s| s.drawable()) {
-                pen::draw(c, paths, &s);
-            }
-        }
-        self.index = end;
-        self.confirmed = end;
+        let done = page::document_strokes(c, paths, doc, page, &mut self.index, limit);
+        self.confirmed = self.index;
         self.revision = doc.chunk_revision;
-        end == run.len()
+        done
     }
     /// Only for a known single-stroke insertion. Skipped revisions (even
     /// on another page), inserted layers and reordering force a fresh render.

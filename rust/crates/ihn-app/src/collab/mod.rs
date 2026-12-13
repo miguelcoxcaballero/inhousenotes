@@ -773,6 +773,9 @@ fn repaint_erases(app: &mut App, host: &mut dyn Host) {
     todo.sort_unstable();
     todo.dedup();
     for page in todo {
+        // Previous slices used different hidden items and fragments.
+        // Never resume their stroke index against another draw order.
+        pages::touch(app, page);
         pages::request_repaint(app, host, page);
     }
 }

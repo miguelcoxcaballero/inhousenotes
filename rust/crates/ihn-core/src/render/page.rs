@@ -3,7 +3,9 @@
 use super::cmd::{Cmds, Composite, Img, Src, Surf};
 use super::template::Templates;
 use super::{pen, ImageRef, PageItems, PathCache, StrokeRef};
+use crate::doc::Doc;
 use crate::geom::js_max;
+use crate::id::Id;
 use crate::jsmath;
 use crate::op::Template;
 
@@ -43,6 +45,20 @@ pub fn strokes(c: &mut Cmds, paths: &mut PathCache, strokes: &[StrokeRef]) {
     for s in strokes.iter().filter(|s| s.drawable()) {
         pen::draw(c, paths, s);
     }
+}
+
+/// Resolve just the next range of the ordered ink run. Callers validate
+/// their page generation before resuming after each yield.
+pub(super) fn document_strokes(c: &mut Cmds, paths: &mut PathCache, doc: &Doc, page: Id, index: &mut usize, limit: usize) -> bool {
+    let run = doc.draw_list(page).strokes;
+    let end = run.len().min(index.saturating_add(limit));
+    for r in &run[(*index).min(end)..end] {
+        if let Some(s) = PageItems::resolve(doc, r) {
+            pen::draw(c, paths, &s);
+        }
+    }
+    *index = end;
+    end == run.len()
 }
 
 /// Keep the shared cache for common sizes. A zoom-specific bitmap larger
@@ -167,6 +183,16 @@ impl Staged {
             self.index = 0;
         }
         true
+    }
+    /// Covers and images have already been painted. Only committed ink
+    /// matches the document index. Provisional erasures still use paint().
+    pub fn ink_phase(&self) -> bool { self.phase == 1 }
+    pub fn paint_ink(&mut self, c: &mut Cmds, paths: &mut PathCache, doc: &Doc, page: Id, limit: usize) -> bool {
+        debug_assert!(self.ink_phase());
+        c.select(self.target);
+        let done = document_strokes(c, paths, doc, page, &mut self.index, limit);
+        if done { self.phase = 2; }
+        done
     }
     /// The atomic copy to the visible canvas, then the processing canvas is released.
     pub fn blit(self, c: &mut Cmds, canvas: Surf) {

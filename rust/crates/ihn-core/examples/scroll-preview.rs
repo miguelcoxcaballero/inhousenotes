@@ -4,7 +4,7 @@ use ihn_core::doc::{Author, Doc, Tx};
 use ihn_core::id::{ActorId, IdGen};
 use ihn_core::op::{Background, Body, Color, Template, Tool};
 use ihn_core::render::cmd::Cmds;
-use ihn_core::render::page::{Bg, PageView};
+use ihn_core::render::page::{Bg, PageView, Staged};
 use ihn_core::render::template::Templates;
 use ihn_core::render::thumb::ScrollPreview;
 use ihn_core::render::{PageItems, PathCache};
@@ -51,5 +51,33 @@ fn main() {
         let (new, actual) = render(true);
         assert!(reference == actual, "preview commands differ for {n} strokes");
         println!("{n} strokes, {} identical bytes, {old} -> {new} us", actual.len());
+
+        // Model eight 40-stroke chunks per yield. Rebuild the old view on
+        // every resume, then compare the entire byte stream with direct reads.
+        let staged = |stream| {
+            let mut c = Cmds::new();
+            let mut paths = PathCache::default();
+            let items = || PageItems::collect(&doc, page, &|_| None);
+            let mut job = Staged::begin(&mut c, &mut Templates::new(901, 902), (794, 1123), &view(&items()), 1.0);
+            let start = Instant::now();
+            'slices: loop {
+                if stream && job.ink_phase() {
+                    for _ in 0..8 {
+                        if job.paint_ink(&mut c, &mut paths, &doc, page, 40) { break 'slices; }
+                    }
+                } else {
+                    let all = items();
+                    for _ in 0..8 {
+                        if job.paint(&mut c, &mut paths, &view(&all), 40) { break 'slices; }
+                    }
+                }
+            }
+            job.discard(&mut c);
+            (start.elapsed().as_micros(), c.take())
+        };
+        let (old, reference) = staged(false);
+        let (new, actual) = staged(true);
+        assert!(reference == actual, "staged commands differ for {n} strokes");
+        println!("staged {n} strokes, {} identical bytes, {old} -> {new} us", actual.len());
     }
 }

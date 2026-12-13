@@ -550,6 +550,24 @@ test('a remote append on dense paper paints only the new stroke, undo restores t
     await a.page.click('#btn-redo');
     await expect.poll(unchanged).toBe(false);
     await same(a.page, reader);
+
+    // Provisional erasures hide runs before the batch arrives. The next
+    // normal paint must resume with the committed order, including undo.
+    await reader.evaluate(() => { delete window.initialInk; });
+    await unchanged();
+    await a.page.click('#btn-eraser');
+    const erase = await penInput(a);
+    await erase('mousePressed', 125);
+    await erase('mouseMoved', 160);
+    await expect.poll(async () => (await collab(reader)).erasing).toBe(1);
+    await expect.poll(unchanged).toBe(false);
+    expect((await session(reader)).live).toBe(base + 1);
+    await erase('mouseReleased', 160);
+    await expect.poll(async () => (await session(reader)).live).toBeLessThan(base + 1);
+    await expect.poll(async () => (await collab(reader)).erasing).toBe(0);
+    await a.page.click('#btn-undo');
+    await expect.poll(unchanged).toBe(true);
+    await same(a.page, reader);
     expect(a.problems).toEqual([]);
   } finally {
     await a.context.close();
