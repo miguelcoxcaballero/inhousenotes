@@ -261,6 +261,7 @@ impl Part for Peers {
                     cx.send(Dest::Peer(inst), &h);
                 }
                 (c.fails, c.ping_at) = (0, now);
+                if c.state != State::Open { cx.reader_joined(Dest::Peer(inst)); }
                 Self::set(cx, inst, c, State::Open, 0.0);
                 self.unpost(cx, inst);
                 let remote = cx.presence.remotes.entry(inst).or_default();

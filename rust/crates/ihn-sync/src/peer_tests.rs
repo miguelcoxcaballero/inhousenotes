@@ -436,7 +436,12 @@ fn glare_the_smaller_offer_wins() {
     let hs = s.frames_to(LARGE);
     let hl = l.frames_to(SMALL);
     assert!(matches!(&hs[..], [Frame::Hello { inst: SMALL, .. }]) && matches!(&hl[..], [Frame::Hello { inst: LARGE, .. }]));
+    s.io(SyncIo::Lifecycle(Lifecycle::Contact(true)));
     s.io(SyncIo::Rtc(RtcEvent::Message { peer: LARGE, ch: Channel::Ctl, bytes: hl[0].encode() }));
+    assert!(s.take().contains(&SyncEffect::ReplayInk(Dest::Peer(LARGE))));
+    // Only the transition to Open should replay the prefix.
+    s.io(SyncIo::Rtc(RtcEvent::Message { peer: LARGE, ch: Channel::Ctl, bytes: hl[0].encode() }));
+    assert!(!s.take().contains(&SyncEffect::ReplayInk(Dest::Peer(LARGE))));
     l.io(SyncIo::Rtc(RtcEvent::Message { peer: SMALL, ch: Channel::Ctl, bytes: hs[0].encode() }));
     assert_eq!((s.state(LARGE), l.state(SMALL)), (Link::Open, Link::Open));
     assert!(l.sync.core.mail_out.is_empty() && l.sync.core.mail_changed);
@@ -452,7 +457,9 @@ fn glare_the_smaller_offer_wins() {
     x.io(SyncIo::Rtc(RtcEvent::ChannelOpen { peer: LARGE, ch: Channel::Bulk }));
     let Frame::Hello { vv, profile, presence, .. } = x.frames_to(LARGE).remove(0) else { panic!() };
     let wrong = Frame::Hello { doc_id: "other".into(), inst: LARGE, vv, profile, presence };
+    x.io(SyncIo::Lifecycle(Lifecycle::Contact(true)));
     x.io(SyncIo::Rtc(RtcEvent::Message { peer: LARGE, ch: Channel::Ctl, bytes: wrong.encode() }));
+    assert!(!x.fx.contains(&SyncEffect::ReplayInk(Dest::Peer(LARGE))));
     assert!(x.take().iter().any(|e| matches!(e, SyncEffect::Rtc(RtcReq::Close { peer: LARGE }))));
     assert_eq!(x.state(LARGE), Link::Handshake, "backoff after a failed handshake");
 }
@@ -825,4 +832,43 @@ fn replayed_live_headers_and_points_do_not_reset_the_line_or_renew_its_lease() {
     assert_eq!(s.sync.core.live.version, before);
     s.tick(16001.0);
     assert!(s.sync.core.live.strokes.is_empty());
+}
+
+#[test]
+fn only_a_matching_tab_join_while_editing_requests_the_active_prefix() {
+    let mut s = Solo::new(SMALL, peer_parts());
+    let hello = peer::hello(&s.sync.core, &s.rep);
+    let joined = SyncEffect::ReplayInk(Dest::Tabs);
+    s.io(SyncIo::Tab(hello.encode()));
+    assert!(!s.take().contains(&joined));
+    s.io(SyncIo::Lifecycle(Lifecycle::Contact(true)));
+    let mut wrong = hello.clone();
+    if let Frame::Hello { doc_id, .. } = &mut wrong { *doc_id = "other".into(); }
+    s.io(SyncIo::Tab(wrong.encode()));
+    assert!(!s.take().contains(&joined));
+    s.io(SyncIo::Tab(hello.encode()));
+    assert!(s.take().contains(&joined));
+    s.sync.core.can_edit = false;
+    s.io(SyncIo::Tab(hello.encode()));
+    assert!(!s.take().contains(&joined));
+}
+
+#[test]
+fn long_prefix_uses_ordered_packets_and_preserves_every_pressure() {
+    use crate::wire::{INK_CHUNK, MAX_LIVE_POINTS, PART_DATA, put_ink_points};
+    let mut s = Solo::new(SMALL, vec![live::part().unwrap()]);
+    s.io(SyncIo::Tab(Frame::InkBegin { live: 33, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true }.encode()));
+    let n = MAX_LIVE_POINTS as usize;
+    let xy: Vec<f64> = (0..n * 2).map(|i| i as f64 / 80.0).collect();
+    let p: Vec<f32> = (0..n).map(|i| (i % 1024) as f32 / 1024.0).collect();
+    for from in (0..n).step_by(INK_CHUNK) {
+        let end = n.min(from + INK_CHUNK);
+        let mut w = ihn_core::codec::Writer::default();
+        put_ink_points(&mut w, 33, from as u32, &xy[from * 2..end * 2], Some(&p[from..end]));
+        assert!(w.buf.len() <= PART_DATA);
+        s.io(SyncIo::Tab(w.buf));
+    }
+    let stroke = &s.sync.core.live.strokes[&33];
+    assert_eq!(stroke.xy, xy);
+    assert_eq!(stroke.p.as_deref(), Some(p.as_slice()));
 }

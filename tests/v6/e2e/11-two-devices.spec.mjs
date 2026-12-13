@@ -6,7 +6,7 @@
 // once, closing the `ihn6-net` holder hands polling and the relay to tab 2; (e) a Drive-side rename reaches the open
 // document's title. Presence avatars go `p2p-connecting` → `p2p-connected`.
 import zlib from 'node:zlib';
-import { trackInkBroadcasts } from '../fixtures/pen.mjs';
+import { holdLongPen, liftLongPen, trackInkBroadcasts } from '../fixtures/pen.mjs';
 import { test, expect, seedSession, ANA, BEN, CHO } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 }, launchOptions: { ...(process.env.IHN_CHROMIUM ? { executablePath: process.env.IHN_CHROMIUM } : {}), args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] } });
@@ -438,7 +438,19 @@ test('solo ink skips broadcasts and a second tab sees the in-progress stroke fro
     await send('mouseMoved', 184);
     await expect.poll(async () => (await cmd(tab, 'collab.live'))[0]?.points, { timeout: 3000 }).toBe(22);
     expect((await session(tab)).live).toBe(base);
-    await send('mouseReleased', 184);
+    // No additional pen motion while another reader joins. Existing readers
+    // should keep the prefix and all readers must see the next point.
+    const late = await a.context.newPage();
+    await openDoc(late, { edit: false });
+    await expect.poll(async () => (await cmd(late, 'collab.live'))[0]?.points, { timeout: 3000 }).toBe(22);
+    await send('mouseMoved', 188);
+    for (const reader of [tab, late]) {
+      await expect.poll(() => cmd(reader, 'collab.live')).toMatchObject([{ ended: false, points: 23 }]);
+    }
+    await send('mouseReleased', 188);
+    await expect.poll(async () => (await session(late)).live).toBe(base + 1);
+    await expect.poll(() => cmd(late, 'collab.live')).toEqual([]);
+    await same(a.page, late);
     await expect.poll(async () => (await session(tab)).live).toBe(base + 1);
     await expect.poll(async () => (await cmd(tab, 'collab.live')).length).toBe(0);
     expect(await a.page.evaluate(() => window.inkFrames[0])).toBe(0x10);
@@ -757,6 +769,94 @@ test('repeating a live header mid-stroke does not erase the line or lose the nex
     await expect.poll(async () => (await session(reader)).live).toBe(base + 1);
     await expect.poll(live).toEqual([]);
     await same(a.page, reader);
+    expect([...problems, ...a.problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
+
+test('a lift before the next animation frame sends every remaining point before InkEnd', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(() => {
+      const send = BroadcastChannel.prototype.postMessage;
+      window.liveOrder = [];
+      addEventListener('pointerdown', e => { window.livePenId = e.pointerId; }, true);
+      BroadcastChannel.prototype.postMessage = function (bytes) {
+        if (this.name.startsWith('ihn6:') && bytes instanceof ArrayBuffer) {
+          const frame = new Uint8Array(bytes);
+          // Both the offset and count fit into one byte for this short stroke.
+          if (frame[0] === 0x11) window.liveOrder.push([frame[9], frame[10]]);
+          if (frame[0] === 0x12) window.liveOrder.push('end');
+        }
+        return send.apply(this, arguments);
+      };
+    });
+    await openDoc(a.page);
+    const reader = await a.context.newPage();
+    await openDoc(reader, { edit: false });
+    const base = (await session(reader)).live;
+    const send = await penInput(a);
+    await send('mousePressed', 90);
+    await send('mouseMoved', 105);
+    await expect.poll(() => cmd(reader, 'collab.live')).toMatchObject([{ ended: false, points: 2 }]);
+    await a.page.locator('canvas.page-canvas[data-page="0"]').evaluate(el => {
+      const box = el.getBoundingClientRect();
+      // Use the active pen id from the original contact.
+      const id = window.livePenId;
+      for (let i = 1; i <= 3; i++) el.dispatchEvent(new PointerEvent(i < 3 ? 'pointermove' : 'pointerup', {
+        bubbles: true, isPrimary: true, pointerId: id, pointerType: 'pen', buttons: i < 3 ? 1 : 0,
+        pressure: i < 3 ? 0.6 : 0, clientX: box.x + (105 + 15 * i) * box.width / 794, clientY: box.y + 250 * box.height / 1123
+      }));
+    });
+    await expect.poll(async () => (await session(reader)).live).toBe(base + 1);
+    expect(await a.page.evaluate(() => window.liveOrder)).toEqual([[0, 1], [1, 1], [2, 3], 'end']);
+    await same(a.page, reader);
+    expect([...problems, ...a.problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
+
+test('late readers get all 4097 samples in order without repainting the stationary pen', async ({ browser, page, mock, problems }) => {
+  await seedDoc(page, mock);
+  const a = await device(browser, mock);
+  try {
+    await a.page.addInitScript(() => {
+      const send = BroadcastChannel.prototype.postMessage;
+      window.packetSizes = [];
+      BroadcastChannel.prototype.postMessage = function (bytes) {
+        if (this.name.startsWith('ihn6:') && bytes instanceof ArrayBuffer && new Uint8Array(bytes)[0] === 0x11) {
+          window.packetSizes.push(bytes.byteLength);
+        }
+        return send.apply(this, arguments);
+      };
+    });
+    await openDoc(a.page);
+    const base = (await session(a.page)).live;
+    const canvas = a.page.locator('canvas.page-canvas[data-page="0"]');
+    await canvas.evaluate(holdLongPen);
+    const readers = [];
+    let frames;
+    for (let i = 0; i < 2; i++) {
+      const tab = await a.context.newPage();
+      readers.push(tab);
+      await openDoc(tab, { edit: false });
+      await expect.poll(() => cmd(tab, 'collab.live')).toMatchObject([{ ended: false, points: 4097 }]);
+      const state = await cmd(a.page, 'editor.pen.state');
+      if (i === 0) frames = state.frames;
+      else expect(state.frames).toBe(frames);
+    }
+    const sizes = await a.page.evaluate(() => window.packetSizes);
+    expect(sizes).toHaveLength(4);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(60 * 1024);
+    await canvas.evaluate(liftLongPen);
+    for (const tab of readers) {
+      await expect.poll(async () => (await session(tab)).live).toBe(base + 1);
+      await expect.poll(() => cmd(tab, 'collab.live')).toEqual([]);
+      await same(a.page, tab);
+    }
     expect([...problems, ...a.problems]).toEqual([]);
   } finally {
     await a.context.close();

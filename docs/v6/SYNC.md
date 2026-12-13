@@ -604,11 +604,15 @@ drop the assembly. A frame that fails to decode closes the channel.
   pen or eraser contact. This keeps preview IDs independent of clock resolution across writers and
   tabs. IDs stay local to the live protocol and never replace document item IDs.
 - The editor calls `SyncEngine::live(LivePreview)` once per animation frame during a stroke with the samples added
-  since the previous frame: `InkBegin` on the first call, one `InkPts` per frame. ≤ 24,000 points per stroke (5.x).
+  since the previous frame: `InkBegin` on the first call, one or more `InkPts` per frame. ≤ 24,000 preview points per stroke (5.x).
+- A validated peer opening its link or another tab opening the same document gets the current header
+  and already published points, including pressure. Only the joining channel receives the prefix.
+  Other tabs sharing that channel ignore the overlap. Packets stay within 60 KiB so a long prefix
+  stays on the ordered control channel alongside subsequent points. There is no second stroke buffer.
 - A repeated start or a fully overlapping point packet leaves the active preview and its expiry intact.
   Incoming points still update peer health and reach sibling tabs. They reuse the existing timer
   unless protocol work is due or queued.
-- Pen up: `InkEnd{live, item}` then the `Batches` frame with the stroke's `ItemPut`. Cancel: `InkCancel`.
+- Pen up: send any remaining samples before `InkEnd{live, item}`, then the `Batches` frame with the stroke's `ItemPut`. Cancel: `InkCancel`.
 - Erasers: `Erase` (complete current hidden set and fragments) at most every 50 ms; `EraseEnd` before the batch.
 - Receivers draw previews in the remote-ink overlay. After `InkEnd`, each sync tick checks `Replica::has_item`
   for the finished stroke. As soon as its item or tombstone is present, the receiver drops the preview.
@@ -934,6 +938,7 @@ pub enum SyncEffect {
     Http { id: u32, req: HttpReq },                   // executed by ihn-app::drive (auth, deadlines, 401 retry)
     Rtc(RtcReq),                                      // Create{peer, ice}, SetRemote{peer, kind, sdp}, Answer{peer}, Close{peer}
     Send { to: Dest, ch: Channel, bytes: Vec<u8> },   // Dest = Peer(inst) | Tabs
+    ReplayInk(Dest),                                 // prefix owned by the active editor
     Digest { id: u32, bytes: Vec<u8> },               // SHA-256 (effect family 3.8)
     Deflate { id: u32, inflate: bool, bytes: Vec<u8> }, // deflate-raw (effect family 3.10)
     Persist(SyncRecord),                              // mapping to stores: ARCHITECTURE §7.1 table "SyncRecord"

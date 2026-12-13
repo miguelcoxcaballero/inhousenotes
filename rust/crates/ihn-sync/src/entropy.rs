@@ -105,6 +105,7 @@ impl Part for Entropy {
                 match f {
                     Frame::Hello { doc_id, vv, .. } if *doc_id == cx.doc_id => {
                         // A new tab: tell it what we have and send what it lacks (§11).
+                        cx.reader_joined(Dest::Tabs);
                         cx.send(Dest::Tabs, &Frame::Have(r.version_vector().clone()));
                         send_missing(cx, Dest::Tabs, &mut vv.clone(), &mut self.tabs_need_snapshot, r);
                         cx.peer_vv.insert(PeerRef::Tab, vv.clone());

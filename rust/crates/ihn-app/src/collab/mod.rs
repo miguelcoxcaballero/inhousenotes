@@ -32,7 +32,7 @@ use ihn_core::op::{Body, Color};
 use ihn_core::render::{overlay, StrokeRef};
 use ihn_core::snapshot::{EncodedBatch, EncodedSnapshot};
 use ihn_core::stamp::{Stamp, VersionVector};
-use ihn_sync::wire::Profile;
+use ihn_sync::wire::{self, Frame, Profile, INK_CHUNK};
 use ihn_sync::{ArchiveRef, AssetRef, Channel, Config, Dest, Lifecycle, LockEvent, Phase, Range, RtcEvent, RtcReq, SdpKind, Stored, Sync, SyncEffect, SyncIo, SyncRecord};
 
 const T_TICK: u32 = tag(Mod::Collab, 1);
@@ -512,6 +512,25 @@ fn peer_rec(host: &mut dyn Host, op: u8, peer: u64) -> usize {
     m
 }
 
+fn send_frame(app: &App, host: &mut dyn Host, to: Dest, ch: Channel, bytes: &[u8]) {
+    let m = match to {
+        Dest::Peer(peer) => {
+            let m = peer_rec(host, op::RTC_SEND, peer);
+            host.out().w.u8((ch == Channel::Bulk) as u8);
+            m
+        }
+        Dest::Tabs => {
+            let Some(run) = app.st.collab.run.as_ref() else { return };
+            let w = &mut host.out().w;
+            let m = w.rec(fam::FX, op::BC_SEND);
+            w.str(&run.bc);
+            m
+        }
+    };
+    host.out().w.bytes(bytes);
+    host.out().w.end(m);
+}
+
 fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>) -> Vec<SyncIo> {
     let mut follow = Vec::new();
     for e in effects {
@@ -541,19 +560,19 @@ fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>)
                 };
                 host.out().w.end(m);
             }
-            SyncEffect::Send { to: Dest::Peer(peer), ch, bytes } => {
-                let m = peer_rec(host, op::RTC_SEND, peer);
-                host.out().w.u8((ch == Channel::Bulk) as u8);
-                host.out().w.bytes(&bytes);
-                host.out().w.end(m);
-            }
-            SyncEffect::Send { to: Dest::Tabs, bytes, .. } => {
-                let Some(run) = app.st.collab.run.as_ref() else { continue };
-                let w = &mut host.out().w;
-                let m = w.rec(fam::FX, op::BC_SEND);
-                w.str(&run.bc);
-                w.bytes(&bytes);
-                w.end(m);
+            SyncEffect::Send { to, ch, bytes } => send_frame(app, host, to, ch, &bytes),
+            SyncEffect::ReplayInk(to) => {
+                let Some((live, page, s)) = pen::sent_prefix(app) else { continue };
+                let header = Frame::InkBegin { live, page, tool: s.tool, color: s.color.clone(), width: s.width, has_p: true };
+                send_frame(app, host, to, Channel::Ctl, &header.encode());
+                let mut w = Writer::default();
+                for (i, xy) in s.xy.chunks(2 * INK_CHUNK).enumerate() {
+                    let from = i * INK_CHUNK;
+                    let p = s.p.map(|p| &p[from..from + xy.len() / 2]);
+                    w.buf.clear();
+                    wire::put_ink_points(&mut w, live, from as u32, xy, p);
+                    send_frame(app, host, to, Channel::Ctl, &w.buf);
+                }
             }
             SyncEffect::Digest { id, bytes } => {
                 let req = app.req(Mod::Collab);

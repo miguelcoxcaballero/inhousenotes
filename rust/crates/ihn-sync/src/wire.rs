@@ -25,6 +25,8 @@ pub const MAX_ASSEMBLIES: usize = 4;
 pub const ASSEMBLY_TTL_MS: f64 = 60_000.0;
 /// Live ink: points per stroke (5.x value).
 pub const MAX_LIVE_POINTS: u64 = 24_000;
+/// A pressure point takes 20 bytes (two f64 and one f32). Reserve space for the frame header.
+pub const INK_CHUNK: usize = (PART_DATA - 20) / 20;
 
 /// SYNC §8.3 `Profile` (relay header and `Hello`).
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
@@ -143,6 +145,17 @@ fn get_presence(r: &mut Reader) -> Option<PresenceState> {
     Some(PresenceState { mode, page: get_id(r)?, tool_colour: get_color(r)?, save_phase: r.u8()? })
 }
 
+/// Shared by ordinary frames and a late reader's prefix, which borrows the
+/// active stroke instead of cloning its coordinates and pressure values.
+pub fn put_ink_points(w: &mut Writer, live: u64, from: u32, xy: &[f64], p: Option<&[f32]>) {
+    w.u8(0x11);
+    w.u64(live);
+    w.leb(from as u64);
+    w.leb(xy.len() as u64 / 2);
+    xy.iter().for_each(|v| w.f64(*v));
+    p.unwrap_or_default().iter().for_each(|v| w.f32(*v));
+}
+
 impl Frame {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
@@ -203,14 +216,7 @@ impl Frame {
                 w.f64(*width);
                 w.u8(*has_p as u8);
             }
-            Frame::InkPts { live, from, xy, p } => {
-                w.u8(0x11);
-                w.u64(*live);
-                w.leb(*from as u64);
-                w.leb(xy.len() as u64 / 2);
-                xy.iter().for_each(|v| w.f64(*v));
-                p.iter().flatten().for_each(|v| w.f32(*v));
-            }
+            Frame::InkPts { live, from, xy, p } => put_ink_points(w, *live, *from, xy, p.as_deref()),
             Frame::InkEnd { live, item } => {
                 w.u8(0x12);
                 w.u64(*live);

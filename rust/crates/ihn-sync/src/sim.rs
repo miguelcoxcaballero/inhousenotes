@@ -788,6 +788,7 @@ impl Sim {
                 self.push_io(other, delay, SyncIo::Rtc(RtcEvent::Message { peer: inst, ch, bytes }));
             }
             SyncEffect::Rtc(req) => self.rtc(d, req),
+            SyncEffect::ReplayInk(_) => {} // no editor or active pen in the simulator
         }
     }
 

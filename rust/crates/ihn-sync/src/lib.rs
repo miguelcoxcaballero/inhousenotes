@@ -231,6 +231,8 @@ pub enum SyncEffect {
     Http { id: u32, req: HttpReq },
     Rtc(RtcReq),
     Send { to: Dest, ch: Channel, bytes: Vec<u8> },
+    /// A validated reader joined during contact. The editor owns the in-flight samples.
+    ReplayInk(Dest),
     /// SHA-256 (effect family 3.8).
     Digest { id: u32, bytes: Vec<u8> },
     /// deflate-raw (effect family 3.10).
@@ -560,6 +562,12 @@ impl Core {
         }
     }
     pub fn send_raw(&mut self, to: Dest, ch: Channel, bytes: Vec<u8>) { self.effects.push(SyncEffect::Send { to, ch, bytes }) }
+    fn reader_joined(&mut self, to: Dest) {
+        if self.contact && self.visible && self.can_edit && self.leaving_since.is_none() {
+            self.effects.push(SyncEffect::ReplayInk(to));
+        }
+    }
+
     /// To the tabs and every open peer.
     pub fn send_all(&mut self, frame: &Frame) {
         self.send(Dest::Tabs, frame);

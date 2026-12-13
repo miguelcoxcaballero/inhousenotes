@@ -97,7 +97,15 @@ pub fn set_live_sink(app: &mut App, host: &mut dyn Host, on: bool) {
     }
 }
 
-/// The live preview packets produced since the last call (`SyncEngine::live`).
+/// Only the prefix sent to existing readers. Pending points follow through
+/// the normal frame or lift, with no second paint or change to the sender.
+pub(crate) fn sent_prefix(app: &App) -> Option<(u64, Id, StrokeRef<'_>)> {
+    let st = &app.st.editor_pen;
+    if !st.active || !st.sink || st.sent == 0 { return None; }
+    Some((st.live_id, st.page, stroke(st.tool, &st.color, st.width, &st.xy[..2 * st.sent], &st.p[..st.sent])))
+}
+
+
 /// The pen stroke being drawn, if any: its page, the bounds of its real samples, and its width.
 pub fn live_ink(app: &App) -> Option<(Id, [f64; 4], f64)> {
     let st = &app.st.editor_pen;
@@ -161,12 +169,20 @@ fn paint(app: &mut App, host: &mut dyn Host) {
     }
     let st = &mut app.st.editor_pen;
     st.frames += 1;
-    let n = st.p.len();
-    if st.sink && st.sent < n {
-        st.out.push(LivePreview::Points { live: st.live_id, from: st.sent as u32, xy: st.xy[2 * st.sent..].to_vec(), p: Some(st.p[st.sent..].to_vec()) });
-        st.sent = n;
-    }
+    queue_points(st);
     crate::collab::wake(app, host);
+}
+
+// Keep even a long first prefix on the ordered control channel with
+// InkBegin and InkEnd. Bulk messages could be overtaken by later points.
+fn queue_points(st: &mut State) {
+    if !st.sink { return; }
+    let n = st.p.len().min(ihn_sync::wire::MAX_LIVE_POINTS as usize);
+    while st.sent < n {
+        let end = n.min(st.sent + ihn_sync::wire::INK_CHUNK);
+        st.out.push(LivePreview::Points { live: st.live_id, from: st.sent as u32, xy: st.xy[2 * st.sent..2 * end].to_vec(), p: Some(st.p[st.sent..end].to_vec()) });
+        st.sent = end;
+    }
 }
 
 /// v5: `clearEraserPreview(pageIndex)` (how the live tip is removed at lift).
@@ -302,8 +318,10 @@ impl ToolHandler for Pen {
             pages::ink_committed(app, page, item);
             history::record(app, host, page, e.inverse, points);
         }
-        if app.st.editor_pen.sink {
-            app.st.editor_pen.out.push(LivePreview::End { live: live_id, item });
+        let st = &mut app.st.editor_pen;
+        if st.sink {
+            queue_points(st);
+            st.out.push(LivePreview::End { live: live_id, item });
         }
         clear_cursor(app, host, page);
         crate::collab::wake(app, host);

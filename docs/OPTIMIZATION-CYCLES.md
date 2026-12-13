@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.112
+## Measurements through 6.2.113
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -151,5 +151,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | 120 incoming point packets with a pending deadline, no other work due | Full protocol ticks 120 → 0. Timer replacements 120 → 0. All coordinates retained. | Rust Sync simulator, synthetic one point per ms. Local queued edits and expired timers still run the normal path. No inference about physical FPS. |
 | Pen replay with rounded pressure, different tilt, a changed event target in the same listener, or tilt only on the raw parent | All four seven-point arcs showed 12 samples and a spurious chord in 6.2.111. With position-based replay matching, all four retain 7 samples and no chord. | Chromium `04d-pen-pressure`. Synthetic equal-time events, bitmap checked during contact, after lift and after reopening. Physical stylus unmeasured. |
 | Same replay across 24 arcs, production build with 4× Chromium CPU slowdown | 24 → 0 chords before lift. All 24 arcs visible on both builds. | `BENCH_REPLAY=1` in `tests/v6/perf/ink-frames.mjs`, 6.2.111 → 6.2.112. Canvas pixels, no display latency measurement. |
+| Join while a writer holds the pen still, then draw one more point | Third tab went from a missing line to 22/22 points before motion and 23/23 after. A separate 4,097-point stroke reached two readers in two packets per join. The second join added zero writer paints. | Chromium `11-two-devices`. The two readers and writer retained identical documents. Rust simulates a peer joining and rejects a mismatched document. |
+| Lift before the next animation frame | Last 3 points missing from preview → all 5 points sent in order before `InkEnd`. Final document still converges. | Chromium two tabs, simulated lift. Rust test checks coordinates and pressure over 24,000 points within the 60 KiB control limit. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
