@@ -584,7 +584,20 @@ test(`receiving a ${label} while writing waits for a pause and keeps the local s
     });
     await send('mouseMoved', 180);
     expect((await session(page)).pages).toBe(1);
+    // Rest the tip in place. The quiet window starts on release, even
+    // when the last move was a long time ago. Keep the local journal
+    // available immediately, before the next letter.
+    await page.waitForTimeout(300);
+    await page.evaluate(() => {
+      window.afterLift = new Promise(resolve => {
+        window.addEventListener('pointerup', () => setTimeout(() => {
+          const { pages, live } = window.__IHN_TEST_API__.cmd('doc.session.state');
+          resolve({ pages, live });
+        }, 70), { once: true, capture: true });
+      });
+    });
     await send('mouseReleased', 180);
+    expect.soft(await page.evaluate(() => window.afterLift)).toEqual({ pages: 1, live: 1 });
     await expect.poll(async () => (await session(page)).live).toBe(1604);
     expect(await session(page)).toMatchObject({ pages: 4, uncommitted: 0 });
     expect([...a.problems, ...problems]).toEqual([]);

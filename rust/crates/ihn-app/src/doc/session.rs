@@ -736,7 +736,12 @@ fn after(app: &mut App, host: &mut dyn Host) {
         store::tx(app, host, req, tx);
     }
     if queued {
-        if app.sched.is_busy() && !bulk {
+        if bulk && (app.sched.is_busy() || app.st.editor_viewport.pen_writing) {
+            // A small pending delivery may already have armed a zero-delay
+            // drain before this became a paste or a catch-up burst.
+            app.sched.cancel(W_DRAIN);
+            app.sched.defer(W_DRAIN, MERGE_QUIET_MS, true);
+        } else if app.sched.is_busy() {
             app.sched.frame(host.out(), Mod::DocSession);
         } else {
             app.sched.defer(W_DRAIN, 0.0, true);
@@ -1223,7 +1228,8 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             let budget = if app.sched.is_busy() { CONTACT_BUDGET_MS } else { IDLE_BUDGET_MS };
             // A frame armed for a small message may already be queued
             // when a large burst arrives. Do not start it during contact.
-            let contact = matches!(event, Event::Frame(_)) && app.sched.is_busy();
+            let contact = matches!(event, Event::Frame(_))
+                && (app.sched.is_busy() || app.st.editor_viewport.pen_writing);
             let done = get_mut(app).is_some_and(|s| !(contact && s.bulk()) && s.drain(host, budget));
             after(app, host);
             if done {

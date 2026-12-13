@@ -398,6 +398,9 @@ fn finish(app: &mut App, host: &mut dyn Host, pointer_id: i32) {
     let st = &mut app.st.editor_input;
     let Some(c) = st.contact.filter(|c| c.pointer_id == pointer_id) else { return };
     st.contact = None;
+    // A held tip can be stationary for seconds. Quiet time for merges,
+    // compaction and export starts when the contact actually ends.
+    app.sched.activity(host.now());
     app.sched.set_busy(Mod::EditorInput, false);
     app.sched.timer(host.out(), T_PEN_IDLE, PEN_IDLE_MS);
     if c.ptype == ptr::PEN && matches!(c.tool, Tool::Pen | Tool::Highlighter) {
@@ -1004,6 +1007,19 @@ mod tests {
         assert!(dirty(&t));
         t.send(L_UP, ptr::UP, ptr::PEN, &[(146.0, 76.0, 5.0)], 0);
         assert!(dirty(&t), "the local bitmap lacks the concurrent change");
+    }
+
+    #[test]
+    fn a_stationary_pen_does_not_count_as_idle_on_release() {
+        let mut t = boot();
+        let start = t.host.now;
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(140.0, 75.0, start)], 1);
+        t.host.advance(3000.0);
+        // Dispatch itself can be delayed. Do not count that delay as idle.
+        t.send(L_UP, ptr::UP, ptr::PEN, &[(146.0, 76.0, start + 2500.0)], 0);
+        assert_eq!(t.app.sched.quiet_for(t.host.now), 0.0);
+        t.host.advance(175.0);
+        assert_eq!(t.app.sched.quiet_for(t.host.now), 175.0);
     }
 
     #[test]
