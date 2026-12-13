@@ -78,7 +78,11 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) return;
         if (action == MotionEvent.ACTION_HOVER_EXIT) {
             proximity.exited();
-        } else if (modes.canBoost() && proximity.entered(event.getEventTime(), interactive)) {
+        } else if (proximity.entered(event.getEventTime(), interactive)) {
+            // Keep a pending worker from creating a second WebView just
+            // before tip-down, even on fixed-rate and power-limited panels.
+            InhouseInputPriority.deferUntil(SystemClock.uptimeMillis() + InhouseRefreshRatePolicy.Proximity.WARM_MS);
+            if (!modes.canBoost()) return;
             // Let the display switch before tip-down. A real touch takes
             // over the idle deadline and keeps unbuffered dispatch.
             beginInteraction();
@@ -98,7 +102,9 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
                 content.requestUnbufferedDispatch(event);
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            input.end(event.getEventTime());
+            // The input queue can already be delayed. Give the editor
+            // the full quiet window from dispatch, including the final ink.
+            input.end(SystemClock.uptimeMillis());
         }
         // Unbuffered stylus dispatch above remains active on every panel.
         // Skip boost/idle callbacks on fixed 60 Hz displays or in power save.

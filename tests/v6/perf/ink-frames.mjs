@@ -3,6 +3,7 @@
 // without PNG recording. Run again without it to check the actual pixels.
 // BENCH_REPLAY=1 checks the production tip bitmap for chords after repeated input.
 // BENCH_REPLAY=split replays a single raw batch across two display moves.
+// BENCH_LONG_MOVE=1 counts page repaints after one movement too wide for the tip.
 // BENCH_QUICK_LIFT=1 starts the next stroke immediately and checks for old pixels at the new location.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
 // Compare timings separately without tracing, which adds renderer overhead.
@@ -46,6 +47,62 @@ async function run() {
   const rect = await canvas.boundingBox();
   const cdp = await context.newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.argv[3] || 4) });
+  if (process.env.BENCH_LONG_MOVE) {
+    // A wide movement followed by ordinary handwriting, all in one contact.
+    // Count submissions to each surface without reading pixels mid-frame.
+    await cdp.send('Performance.enable');
+    const taskMs = async () => (await cdp.send('Performance.getMetrics')).metrics.find(m => m.name === 'TaskDuration').value * 1000;
+    const start = await taskMs();
+    const result = await canvas.evaluate(async node => {
+      const cls = ['page-canvas', 'cursor-overlay', 'pen-tile'];
+      const calls = [0, 0, 0];
+      const rect = node.getBoundingClientRect();
+      const proto = CanvasRenderingContext2D.prototype;
+      const originals = { stroke: proto.stroke, fill: proto.fill };
+      const frame = () => new Promise(requestAnimationFrame);
+      for (const [method, f] of Object.entries(originals)) {
+        proto[method] = function (...args) {
+          if (this.canvas.parentNode === node.parentNode) {
+            const index = cls.findIndex(c => this.canvas.classList.contains(c));
+            if (index >= 0) calls[index]++;
+          }
+          return f.apply(this, args);
+        };
+      }
+      const send = (type, x, y, pressure) => node.dispatchEvent(new PointerEvent(type, {
+        pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true,
+        buttons: type === 'pointerup' ? 0 : 1, pressure, clientX: rect.x + x * rect.width / 794,
+        clientY: rect.y + y * rect.height / 1123
+      }));
+      try {
+        send('pointerdown', 130, 340, 0.6);
+        send('pointermove', 430, 340, 0.4);
+        await frame();
+        const cursor = node.parentElement.querySelector('.cursor-overlay');
+        const visible = () => getComputedStyle(cursor).visibility === 'visible';
+        const wide = visible();
+        calls.fill(0);
+        const intervals = [];
+        let last = await frame();
+        for (let i = 1; i <= 96; i++) {
+          send('pointermove', 430 + i * 2, 340 + 12 * Math.sin(i / 6), 0.55 + 0.2 * Math.cos(i / 7));
+          const now = await frame();
+          intervals.push(+(now - last).toFixed(2));
+          last = now;
+        }
+        const draws = Object.fromEntries(cls.map((c, i) => [c, calls[i]]));
+        const fullCursor = visible();
+        send('pointerup', 622, 340 + 12 * Math.sin(16), 0);
+        intervals.sort((a, b) => a - b);
+        return { wide, fullCursor, draws, p95: intervals[91], max: intervals.at(-1), over25: intervals.filter(t => t > 25).length };
+      } finally {
+        Object.assign(proto, originals);
+      }
+    });
+    const taskPerMove = +((await taskMs() - start) / 96).toFixed(2);
+    console.log(JSON.stringify({ ...result, taskPerMove }));
+    return;
+  }
   if (process.env.BENCH_REPLAY) {
     const modes = process.env.BENCH_REPLAY === 'split' ? splitReplayModes : replayModes;
     const rows = await canvas.evaluate(replayPenArcs, { modes, rows: 6, y: 245 });

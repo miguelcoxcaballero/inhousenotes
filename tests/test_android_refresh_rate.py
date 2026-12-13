@@ -178,6 +178,7 @@ public class RefreshRatePolicyTest {
             self.skipTest("JDK required for input priority execution")
         classes = self.project / "classes"
         subprocess.run([javac, "-d", classes, self.java / "InhouseInputPriority.java",
+                        self.java / "InhouseRefreshRatePolicy.java",
                         ROOT / "tests/android/InhouseInputPriorityTest.java"], check=True)
         subprocess.run([java, "-ea", "-cp", classes, PACKAGE + ".InhouseInputPriorityTest"], check=True)
 

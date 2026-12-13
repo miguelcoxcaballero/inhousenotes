@@ -38,7 +38,9 @@ your work unit. `BUILD-PLAN.md` says which files you own; `TESTING.md` says how 
    Match the suffix of previous raw updates to the start of the next batch before sending new points to Rust.
    Compare time, coordinates and buttons in order for the same pen and drawing listener. Preserve
    pressure from the raw path if tilt or pressure differs on replay, even across a capture target change.
-   Preserve distinct samples with the same timestamp and accept single moves on older WebViews.
+   If a move repeats only the start of a raw batch, consume that prefix when at least two consecutive
+   originals match and retain the rest for the next move. Preserve distinct samples with the same timestamp
+   and accept single moves on older WebViews.
 
 ---
 
@@ -553,8 +555,8 @@ toggling and the 90 ms resolution resync are computed in `editor/pages.rs` with 
 Rust computes geometry; JS replays. For each stroke the pen path (centripetal Catmull–Rom, straight below 2 px,
 `moveTo` + `bezierCurveTo`/`lineTo`) is emitted once into a `Path2D` handle cached by `(item id, body stamp)`;
 repaints emit `stroke_path`. Highlighter, single-point dot, legacy cover and legacy erase-area rules, image draws,
-template draws, live ink (definitive segments to the page bitmap each frame, newest segment on the cursor overlay,
-remaining segments at lift), eraser cursor, damage-region repaint, staged repaint (>128 strokes or >2048-point
+template draws, live ink (page-aligned tile for normal pen movements, full cursor for long jumps
+and highlighters, remaining segments at lift), eraser cursor, damage-region repaint, staged repaint (>128 strokes or >2048-point
 strokes: offscreen canvas, ≤4 ms slices, atomic blit, generation guard) and remote live overlay are ported from the
 5.18.0 functions named in `spec/editor.md` §6 with identical call sequences. Numbers are the same IEEE f64 maths
 (+, −, ×, ÷, `sqrt` are correctly rounded in both); every other `Math.*` goes through `jsmath` (§6.5).
@@ -917,15 +919,17 @@ pointerdown/move/up (capture on the page canvas; document-level release recovery
   host: getCoalescedEvents() → pack samples into a Float64Array view of wasm memory (no objects) → ihn_event(POINTER)
   rust: accept/reject (pen always; touch/mouse only with "Draw with finger", touch also 2 s after pen; palm rejection;
         second finger → pinch handover), page lookup with geometry cached at pointerdown,
-        append samples (dedupe identical batches → zero work), request ONE frame
-rAF → ihn_frame: live segments to the page bitmap + newest segment on the cursor overlay (one path, one stroke call)
+        paint the initial dot and first pen segment immediately, batch subsequent samples by frame
+rAF → ihn_frame: redraw the small live tile, committing stable segments on rollover
+    long jump → page bitmap and full cursor until the newest segment fits on the tile again
 pointerup: remaining segments; Tx.add_stroke → Batch → apply → journal append effect → SyncEngine.local_batch
            → undo entry; heavy work waits for 180 ms idle / 1200 ms burst quiet
 ```
 
-Per event Rust does O(samples) work with no allocation (pre-reserved point vectors), no layout reads, no IDB or
-network; the out-buffer for a pointer event is empty unless a frame is requested. Live preview packets for remote
-viewers are produced on the frame, rate-limited by SYNC.md. Remote ink never blocks local ink: during contact,
+Normal move events append to pre-reserved vectors using the geometry cached on contact. When the latest
+segment fits again, the renderer clears and hides the large cursor in the same frame that paints the new
+tile. Both use a shared pressure filter and curve position. Live preview packets for remote viewers are
+produced during paint and at lift, rate-limited by SYNC.md. Remote ink never blocks local ink: during contact,
 remote batches are applied within a ~0.5 ms per-frame budget and the rest is queued for idle slices (§4.4); the perf
 check includes a remote 20k-op batch arriving mid-stroke (no long task).
 
@@ -984,6 +988,9 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
   sealed relay or the latest PDF. Retention protects those documents. For each pending document,
   take `ihn6-net`, flush the relay, create/export (forced export, SYNC §14.1) and report
   `{busy, pending, errors}` to `InhouseBackground.complete`.
+- **Android input priority** defers startup of the background WebView for 400 ms on a new pen
+  approach. Continuous hover does not extend the deadline. Active contacts block startup until release
+  and a 600 ms quiet period measured from input dispatch. The delay also applies to fixed-rate displays.
 - **Android static resources** share an application-scoped `InhouseAssetStore`. Foreground and background
   WebViews read the signed APK manifest lazily on the request thread. The loader only handles static GET
   subresources matching both the production origin and the manifest digest. Each response owns its stream.

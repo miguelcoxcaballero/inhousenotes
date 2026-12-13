@@ -10,6 +10,22 @@ public class InhouseInputPriorityTest {
         assert !InhouseInputPriority.waitForRelease(worker);
         assert InhouseInputPriority.remaining(now) == 0;
 
+        // 30 seconds in range must not starve the outbox. The 400 ms
+        // approach window applies once, even at 250 hover reports/s.
+        InhouseRefreshRatePolicy.Proximity pen = new InhouseRefreshRatePolicy.Proximity();
+        for (long t = 0; t < 30000; t += 4) {
+            if (pen.entered(now + t, false)) {
+                InhouseInputPriority.deferUntil(now + t + InhouseRefreshRatePolicy.Proximity.WARM_MS);
+            }
+            assert InhouseInputPriority.remaining(now + t) == Math.max(0, 400 - t);
+        }
+        assert wakes[0] == 0;
+        now += 30000;
+        pen.exited();
+        assert pen.entered(now, false);
+        InhouseInputPriority.deferUntil(now + InhouseRefreshRatePolicy.Proximity.WARM_MS);
+        assert InhouseInputPriority.remaining(now) == 400;
+
         // A 60-second contact needs no polling. Even if the pen stops moving,
         // starting a second WebView must wait for actual release.
         first.begin();
@@ -22,6 +38,7 @@ public class InhouseInputPriorityTest {
         first.end(now);
         assert wakes[0] == 1;
         assert !InhouseInputPriority.waitForRelease(worker);
+        InhouseInputPriority.deferUntil(now + 400);
         assert InhouseInputPriority.remaining(now + 599) == 1;
         assert InhouseInputPriority.remaining(now + 600) == 0;
 

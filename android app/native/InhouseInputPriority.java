@@ -33,10 +33,16 @@ final class InhouseInputPriority {
         waiting.remove(wake);
     }
 
-    // MotionEvent and Handler use uptime. A wake only posts a new check,
-    // so work never starts inline in input dispatch or onPause.
-    void end(long time) {
-        release(Math.max(quietAt, time + QUIET_MS));
+    // The existing worker timer checks this deadline. A pen approach
+    // must not queue a handler of its own or shorten a touch deadline.
+    static void deferUntil(long deadline) {
+        quietAt = Math.max(quietAt, deadline);
+    }
+
+    // A wake only posts a new check, so work never starts inline in
+    // input dispatch or onPause.
+    void end(long deliveredAt) {
+        release(Math.max(quietAt, deliveredAt + QUIET_MS));
     }
 
     void pause() {

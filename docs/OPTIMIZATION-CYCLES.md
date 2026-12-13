@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.126
+## Measurements through 6.2.127
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -194,5 +194,8 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | An edit commits after the retention scan but before cleanup | The previous implementation removed the document with both batches and the page chunk. Conditional deletion now retains all four rows. The already synced, unchanged document still expires. | Offline settings in Chromium, concurrent IndexedDB write. Tested with getAllRecords and the getAll fallback. |
 | Abort during conditional deletion | A forced abort after the second delete left all three stores intact. An unchanged retry removed all three rows. | Isolated Chromium transaction on synthetic data, abort injected into the ops delete success callback. |
 | Quick pen lifts with simultaneous tests, then in isolation | 11/12 lines visible before lift under concurrent load. The delayed line took 240 ms. Isolated runs reached 24/24 on each version, zero ghost marks and zero drops in all runs. | Chromium, 4× CPU slowdown, BENCH_QUICK_LIFT. Median line times by isolated run 18/19 ms on 6.2.125 and 19.5/22.5 ms on 6.2.126. No demonstrated pen latency gain from this sync change. |
+| One 300 px pen jump and 96 short pressure movements | Page draw calls 96 → 3, large cursor 96 → 0, small tile 0 → 96. Median main thread task time per move 10.82 → 8.11 ms. Intervals over 25 ms fell from 13 to 6 across three runs. Worst frames 200 → 183.3 ms. | BENCH_LONG_MOVE in ink-frames.mjs, Chromium 156 at 4× CPU slowdown, three alternating runs per build. Includes setup and release time. Frame-paced synthetic events, 60 Hz. |
+| Short pen contacts and raw sample replay | 36/36 lines visible before lift on each build. First dot median 31.5 → 27 ms. Line median 20 ms on both, worst line 179 → 56 ms. No drops or ghosts. All 54 additional replay arcs clear on the new build. | BENCH_INK_TIMING and BENCH_QUICK_LIFT, three 12-contact runs per build, Chromium at 4× slowdown. These contacts stay on a small surface throughout. No causal claim for timing changes here. |
+| Android background startup while a stylus approaches | A worker defers startup for 400 ms once per approach without a recurring timer. 7,500 hover reports over 30 s do not prolong the delay. Touch release preserves 600 ms from dispatch. | JVM tests for input priority and proximity. Physical energy and latency unmeasured. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

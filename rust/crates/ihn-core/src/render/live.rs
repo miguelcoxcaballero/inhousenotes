@@ -176,6 +176,9 @@ pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
         l * page.sx >= at.0 + pad && r * page.sx <= at.0 + edge - pad
             && t * page.sy >= at.1 + pad && b * page.sy <= at.1 + edge - pad
     };
+    // When returning from the large cursor, try the latest segment
+    // first. If it is still too long, the caller advances the page once.
+    if origin.is_none() && last > 0 && !fits(at, last - 1) { return None; }
     let from = live.curve.unwrap_or(0);
     if last - from >= TILE_POINTS || !fits(at, from) {
         page.begin(c);

@@ -35,7 +35,6 @@ pub struct State {
     live: Live,
     bounds: Option<Bounds>,
     tile: Option<(f64, f64)>,
-    full_page: bool,
     frame_armed: bool,
     /// Live preview packets for remote viewers (only while a sink is attached).
     sink: bool,
@@ -61,7 +60,6 @@ impl Default for State {
             live: Live::default(),
             bounds: None,
             tile: None,
-            full_page: false,
             frame_armed: false,
             sink: false,
             out: Vec::new(),
@@ -136,7 +134,7 @@ fn stroke<'a>(tool: Tool, color: &'a Color, width: f64, xy: &'a [f64], p: &'a [f
 fn paint(app: &mut App, host: &mut dyn Host) {
     let page = app.st.editor_pen.page;
     if let Some((target, mut cursor)) = surfaces(app, page) {
-        let tile = if app.st.editor_pen.full_page { None } else { pages::pen_tile(app, host, page) };
+        let tile = if app.st.editor_pen.tool == Tool::Pen { pages::pen_tile(app, host, page) } else { None };
         let ink = pages::with_gfx(app, |app, g| {
             let st = &mut app.st.editor_pen;
             let s = stroke(st.tool, &st.color, st.width, &st.xy, &st.p);
@@ -151,11 +149,19 @@ fn paint(app: &mut App, host: &mut dyn Host) {
                         }
                         st.tile = Some(at);
                     }
+                    // A long segment needs the page-sized cursor only until
+                    // the next tip fits. Retire its provisional pixels in the
+                    // same frame as the new tile, keeping the curve position.
+                    if cursor.bounds.is_some() {
+                        live::clear_cursor(&mut g.cmds, &mut cursor);
+                        st.bounds = None;
+                        return Some(false);
+                    }
                     return None;
                 }
-                st.full_page = true;
-                st.tile = None;
-                host.out().style(node, "visibility", Some("hidden"));
+                if st.tile.take().is_some() {
+                    host.out().style(node, "visibility", Some("hidden"));
+                }
             }
             let ink = live::update(&mut g.cmds, &mut st.live, target, &mut cursor, &s);
             st.bounds = cursor.bounds;
@@ -220,7 +226,6 @@ impl ToolHandler for Pen {
         let min = if tool == Tool::Highlighter { js_max(0.6, width * 0.12) } else { 0.001 };
         st.min_d2 = min * min;
         st.live.reset();
-        st.full_page = tool != Tool::Pen;
         st.tile = None;
         st.bounds = None;
         st.sent = 0;

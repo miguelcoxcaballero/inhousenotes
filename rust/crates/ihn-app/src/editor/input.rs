@@ -782,6 +782,22 @@ mod tests {
     }
 
     #[test]
+    fn wide_pen_movements_release_the_full_cursor_before_lift() {
+        let mut t = boot();
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
+        let mut expected = vec![10.0, 10.0];
+        for (i, (x, wide)) in [(510.0, true), (513.0, false), (115.0, true), (510.0, true), (516.0, false)].into_iter().enumerate() {
+            t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(x, 60.0, 2.0 + i as f64)], 1);
+            t.frame();
+            assert_eq!(pages::active(&t.app, t.page).unwrap().ink_hidden[1], !wide, "move {i}");
+            expected.extend([x - 100.0, 10.0]);
+        }
+        t.send(L_UP, ptr::UP, ptr::PEN, &[(516.0, 60.0, 8.0)], 0);
+        assert_eq!(t.live_strokes(), vec![expected]);
+        assert_eq!(history::depth(&t.app), (1, 1));
+    }
+
+    #[test]
     fn pen_stroke_commits_one_batch_and_undo_redo_restore_it() {
         let mut t = boot();
         let r = t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);

@@ -218,7 +218,20 @@ for (const backend of ['canvas', 'no transfer API', 'context loss']) {
     expect(await inkHeight(page, 156, 335, 345)).toBeGreaterThan(0);
     // A single event longer than the small preview falls back to the full cursor.
     await event('mouseMoved', 540);
+    const cursor = page.locator('.page-wrapper[data-page="0"] canvas.cursor-overlay');
     await expect(tile).toBeHidden();
+    await expect(cursor).toBeVisible();
+    // Resume using the small surface during the same contact. The long
+    // segment becomes permanent and the previous cursor leaves no pixels.
+    await event('mouseMoved', 544);
+    await expect(tile).toBeVisible();
+    await expect(cursor).toBeHidden();
+    await expect.poll(() => livePixel(543)).toBeGreaterThan(128);
+    expect(await inkHeight(page, 470, 335, 345)).toBeGreaterThan(0);
+    expect(await cursor.evaluate(el => {
+      const row = Math.round(el.height * 340 / 1123);
+      return el.getContext('2d').getImageData(0, row - 3, el.width, 7).data.some((v, i) => i % 4 === 3 && v);
+    })).toBe(false);
     await event('mouseReleased', 548);
     await expect.poll(async () => (await session(page)).live).toBe(base + 1);
     for (const x of [128, 156, 196, 212, 252, 310, 470, 540]) {
