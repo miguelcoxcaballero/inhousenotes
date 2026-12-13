@@ -130,6 +130,32 @@ test('search waits 250 ms and lists once; sync files never match', async ({ page
 test.describe('touch', () => {
   test.use({ hasTouch: true, viewport: { width: 360, height: 800 } });
 
+  test('signed-in Home paints recent files while the editor download is held', async ({ page, context, mock, problems }) => {
+    fixtures.library(mock);
+    await seedSession(context, mock);
+    const requests = [];
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await page.route('**/wasm/ihn-2.wasm*', async route => {
+      const type = route.request().resourceType();
+      requests.push(type);
+      // A synchronous XHR must be allowed through so it can fail the
+      // assertion instead of deadlocking the browser's main thread.
+      if (type === 'fetch') await pending;
+      await route.continue();
+    });
+    try {
+      await page.goto('/');
+      await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
+      expect(requests).toEqual(['fetch']);
+      expect(await page.evaluate(() => performance.getEntriesByName('ihn-wasm2-ready').length)).toBe(0);
+    } finally {
+      release();
+    }
+    await page.waitForFunction(() => performance.getEntriesByName('ihn-wasm2-ready').length);
+    expect(problems).toEqual([]);
+  });
+
   test('pull-to-refresh lists once', async ({ page, context, mock, problems }) => {
     await open(page, context, mock);
     await expect.poll(async () => (await cmd(page, 'drive.home.state')).crawling).toBe(false);

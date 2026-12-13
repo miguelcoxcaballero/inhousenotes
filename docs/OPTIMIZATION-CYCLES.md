@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.115
+## Measurements through 6.2.116
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -158,5 +158,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Reader in a separate window, dense page, 3 × 24 contacts per build | All 72 strokes reached the reader in each build. Overlay drawn before end 72 → 71. Writer rAF before lift 72 → 70. Intervals above 25 ms 19/543 → 14/531. Worst writer interval 150 → 283 ms. | `BENCH_LIVE_READER=1 BENCH_PEN_HZ=120 BENCH_PRESSURE=1 BENCH_INK_MESSAGES=1 BENCH_PEN_COUNT=24 BENCH_PRODUCTION=1`, 4× Chromium slowdown on writer. First pair overlapped other tests. No consistent display latency gain established. |
 | Receive 36 new pen strokes on a page already holding 2,400 | 29 full clears and bitmap copies → 0. All 36 drew individually. Each version showed 35 live previews before lift. Undo restored the checked area byte for byte and redo restored ink. | 6.2.114 → 6.2.115, three alternating 12-contact pairs in Chromium, production modules, separate windows, 4× slowdown on writer, local tab transport. Counts measure page operations, not panel latency. Dense undo test in 11-two-devices. |
 | Touch startup while the editor takes 300 ms to download | 1 blocking editor request → 0 during pull-to-refresh setup | 00-boot, Chromium touch emulation with remembered session flag. A populated signed-in library can still trigger another synchronous load. |
+| Returning user on touch Home, library present and editor download delayed 500 ms | Blocking duplicate editor requests fell from 6/6 launches to 0/6. Median first recent card in DOM 1,396 → 835 ms. Home code grew 3,320 bytes gzip and deferred code shrank 3,146 bytes gzip. | Two alternating sequences in production Chromium with 360 × 800 touch emulation and Drive fixtures. Other build work shared the CPU. The 02-home regression test holds the editor download until the first card is visible. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
