@@ -919,7 +919,7 @@ impl Sync {
         }
     }
 
-    /// A press without a live audience only needs to inhibit new seals,
+    /// An idle engine on press only needs to inhibit new seals,
     /// snapshots and exports. Keep the existing timer and let ordinary IO,
     /// the timer or the lift run the next pump. An export in progress needs
     /// Change::Contact immediately so the host can stop its worker.
@@ -936,6 +936,17 @@ impl Sync {
         true
     }
 
+    /// The first point arrives with its header. Deliver both in order on
+    /// contact, under the same guards as a local press. Mixed actions,
+    /// expired deadlines and export cancellation still need the full pump.
+    pub fn preview_contact(&mut self, now: f64, packets: &[LivePreview]) -> Option<Vec<SyncEffect>> {
+        let [LivePreview::Begin { live, .. }, LivePreview::Points { live: first, from: 0, .. }] = packets else { return None };
+        if live != first || self.timer <= now || !self.try_begin_contact(now) {
+            return None;
+        }
+        Some(self.emit_preview(packets))
+    }
+
     /// Point packets have no replica, persistence or scheduling effects.
     /// Keep the already armed timer. A full pump on every display frame
     /// would run the journal, Drive and export paths and re-arm the timer.
@@ -946,10 +957,14 @@ impl Sync {
             return None;
         }
         self.at(now);
+        Some(self.emit_preview(packets))
+    }
+
+    fn emit_preview(&mut self, packets: &[LivePreview]) -> Vec<SyncEffect> {
         for packet in packets {
             self.each(|p, cx| p.live(cx, packet));
         }
-        Some(std::mem::take(&mut self.core.effects))
+        std::mem::take(&mut self.core.effects)
     }
 
     /// Incoming points only extend a preview's lifetime. Keep the existing

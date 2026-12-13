@@ -693,19 +693,22 @@ pub fn wake(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let now = host.now();
-    if busy && contact && packets.is_empty()
-        && app.st.collab.run.as_mut().is_some_and(|run| run.sync.try_begin_contact(now)) {
-        return;
-    }
-    if busy && !contact {
-        if let Some(run) = app.st.collab.run.as_mut() {
-            if let Some(effects) = run.sync.preview_points(now, &packets) {
-                let gen = run.gen;
-                for ev in apply(app, host, gen, effects) {
-                    io(app, host, ev);
-                }
-                return;
+    if busy {
+        let Some(run) = app.st.collab.run.as_mut() else { return };
+        let effects = if !contact {
+            run.sync.preview_points(now, &packets)
+        } else if packets.is_empty() {
+            if run.sync.try_begin_contact(now) { return; }
+            None
+        } else {
+            run.sync.preview_contact(now, &packets)
+        };
+        if let Some(effects) = effects {
+            let gen = run.gen;
+            for ev in apply(app, host, gen, effects) {
+                io(app, host, ev);
             }
+            return;
         }
     }
     drive(app, host, |s, r| {

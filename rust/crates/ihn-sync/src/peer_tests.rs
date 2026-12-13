@@ -779,8 +779,7 @@ fn contact_releases_compacted_gap_to_peers_on_backgrounding() {
     assert!(matches!(&s.frames_to(LARGE)[..], [Frame::Snapshot(_)]));
 }
 
-#[test]
-fn receiving_live_points_preserves_deadlines_and_local_edits() {
+fn counted_peer() -> (Solo, std::rc::Rc<std::cell::Cell<u32>>) {
     use std::{cell::Cell, rc::Rc};
     struct Counter(Rc<Cell<u32>>);
     impl Part for Counter {
@@ -789,7 +788,12 @@ fn receiving_live_points_preserves_deadlines_and_local_edits() {
     let count = Rc::new(Cell::new(0));
     let mut parts = crate::parts();
     parts.push(Box::new(Counter(count.clone())));
-    let mut s = Solo::new(SMALL, parts);
+    (Solo::new(SMALL, parts), count)
+}
+
+#[test]
+fn receiving_live_points_preserves_deadlines_and_local_edits() {
+    let (mut s, count) = counted_peer();
     let begin = Frame::InkBegin { live: 19, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true };
     let point = |i| Frame::InkPts { live: 19, from: i, xy: vec![i as f64, 21.0], p: Some(vec![0.4]) }.encode();
     s.io(SyncIo::Tab(begin.encode()));
@@ -904,4 +908,58 @@ fn live_packets_reach_only_open_peers_and_tabs_with_the_same_ordered_bytes() {
             assert_eq!(count, n.min(24_000 - 127));
         }
     }
+}
+
+#[test]
+fn first_live_point_reaches_the_reader_without_a_drive_tick_or_rearming_timers() {
+    let (mut s, count) = counted_peer();
+    s.io(SyncIo::Tab(Frame::InkBegin { live: 2048, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true }.encode()));
+    s.take();
+    assert!(s.sync.timer > s.now && s.sync.timer.is_finite());
+    let packets = |live| [
+        LivePreview::Begin { live, page: Id(5), tool: Tool::Pen, color: Color::Hex(1), width: 2.0, has_p: true },
+        LivePreview::Points { live, from: 0, xy: vec![12.0, 21.0], p: Some(vec![0.4]) },
+    ];
+    let mut ticks = 0;
+    let mut timers = 0;
+    for live in 0..120 {
+        s.now += 1.0;
+        count.set(0);
+        let deadline = s.sync.timer;
+        let batch = packets(live);
+        let fx = if let Some(sent) = s.sync.preview_contact(s.now, &batch) {
+            sent
+        } else {
+            for p in batch { s.sync.live(p); }
+            s.io(SyncIo::Lifecycle(Lifecycle::Contact(true)));
+            s.take()
+        };
+        ticks += count.get();
+        timers += fx.iter().filter(|e| matches!(e, SyncEffect::Timer { .. })).count();
+        let data = fx.iter().filter_map(|e| match e {
+            SyncEffect::Send { to: Dest::Tabs, ch: Channel::Ctl, bytes } => Frame::decode(bytes),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(matches!(&data[..], [Frame::InkBegin { live: a, .. }, Frame::InkPts { live: b, from: 0, .. }] if *a == live && *b == live));
+        assert!(s.sync.core.contact);
+        assert_eq!(s.sync.timer, deadline);
+        s.sync.live(LivePreview::Cancel { live });
+        s.io(SyncIo::Lifecycle(Lifecycle::Contact(false)));
+        s.take();
+    }
+    assert_eq!(ticks, 0, "the first point should not pump the Drive and PDF paths");
+    assert_eq!(timers, 0);
+    let batch = packets(121);
+    let [header, _] = packets(122);
+    let [_, point] = packets(123);
+    assert!(s.sync.preview_contact(s.now, &[header, point]).is_none());
+    s.sync.core.status.export = ihn_core::doc::ExportPhase::Building;
+    assert!(s.sync.preview_contact(s.now, &batch).is_none());
+    s.sync.core.status.export = ihn_core::doc::ExportPhase::Idle;
+    assert!(s.sync.preview_contact(s.now, &batch[1..]).is_none());
+    assert!(s.sync.preview_contact(s.sync.timer, &batch).is_none());
+    let edit = s.rep.edit(1230, &mut ihn_core::testutil::Rng::new(12));
+    s.sync.local_batch(&edit);
+    assert!(s.sync.preview_contact(s.now, &batch).is_none());
+    assert!(!s.sync.core.contact);
 }

@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.119
+## Measurements through 6.2.120
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -166,5 +166,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Android outbox handoffs while offline, waiting for the pen and already processing | 360 handoffs in the queue model produced two scans with the final edit included. The previous append policy would queue a request per handoff. | JVM InhouseSyncHandoffTest exercises the native scheduling decision with modelled KEEP and APPEND semantics. SDK and WorkManager compilation separately. Requires a future APK. No on-device energy measurement. |
 | Pen replay with five input variants, including a same-time raw summary inside an arc | 6/30 spurious chords → 0/30, all 30 arcs present. Affected paths went from 13 samples to the original 7. A separate 12/12 quick lifts retained visible ink before lift with no detected stale tips or dropped lines. | Chromium, production build with 4× CPU slowdown, ink-frames replay and quick-lift checks. Sample count and reopen checked in the instrumented editor. Synthetic input. |
 | Returning Home while the editor and Drive are slow | Blocking editor requests on cached startup 4/4 → 0/4. Median time to the first recent card in the DOM 499 → 299 ms. The initial wasm fell from 271,991 to 271,622 bytes gzip -9 despite including the local library paths. | Four interleaved pairs in touch Chromium, 360×800, 700 ms mock Drive delay and 800 ms editor fetch delay, other tests running. A separate browser test holds both responses through first visible cached cards. |
+| Start a live stroke while a second writer has a preview open | 120 presses → 120 headers and first points in order. Full sync and PDF ticks on those presses fell from 120 to 0. No timer changes. Queued local edits, expired timers, mixed packets and an active PDF build take the ordinary path. | Rust sync simulation counting calls to the component tick method. No claim about radio latency. |
+| Two windows, 24 short pressure strokes per run | Both versions drew all 72 previews before lift. Median of run medians to the first animation callback 11.9 → 10.7 ms. Median press listener time unchanged at 1.6 ms. First callback p95 by run 43.4/27.8/17.5 → 69.8/17.4/18.2 ms. The slowest run regressed, so there is no consistent latency win. | Three interleaved pairs in Chromium, production wasm, 4× CPU slowdown, 120 Hz simulated input. BroadcastChannel and mock Drive. This measures callback timing only. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

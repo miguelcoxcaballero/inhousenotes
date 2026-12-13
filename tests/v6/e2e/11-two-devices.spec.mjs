@@ -746,11 +746,14 @@ test('two writers starting in the same millisecond keep independent live lines',
       Date.now = () => t;
       window.restoreClock = () => { Date.now = now; };
     }, time);
-    await first('mousePressed', 90);
-    await first('mouseMoved', 105);
     const lengths = async () => (await cmd(reader, 'collab.live')).map(s => s.points).sort();
+    await first('mousePressed', 90);
+    // Contact itself publishes the dot, even if the nib then stays still.
+    await expect.poll(lengths).toEqual([1]);
+    await first('mouseMoved', 105);
     await expect.poll(lengths).toEqual([2]);
     await second('mousePressed', 510);
+    await expect.poll(lengths).toEqual([1, 2]);
     for (const writer of [a.page, b]) await writer.evaluate(() => window.restoreClock());
     await second('mouseMoved', 520);
     await second('mouseMoved', 530);
