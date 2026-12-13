@@ -594,30 +594,47 @@ test(`receiving a ${label} while writing waits for a pause and keeps the local s
 });
 }
 
-test('a passive editor receives ink during uninterrupted handwriting without P2P', async ({ browser, page, mock, problems }) => {
-  await seedDoc(page, mock, { permissions: [{ type: 'user', role: 'writer', emailAddress: BEN }] });
-  const a = await device(browser, mock, ANA, { block: true });
-  const b = await device(browser, mock, BEN, { block: true });
-  try {
-    await Promise.all([openDoc(a.page), openDoc(b.page, { edit: false })]);
-    for (const d of [a, b]) await expect.poll(async () => (await collab(d.page)).mode).toBe('Alone');
-    const base = (await session(b.page)).live;
-    const cdp = await a.context.newCDPSession(a.page);
-    const start = Date.now();
-    let strokes = 0, visible = 0;
-    while (Date.now() - start < 7500) {
-      await stroke(a.page, cdp, line(120 + 50 * (strokes % 10), 280 + 22 * Math.floor(strokes / 10), 4));
-      strokes++;
-      if (!visible && (await session(b.page)).live > base) visible = Date.now() - start;
-      await a.page.waitForTimeout(70);
+for (const reader of [BEN, ANA]) {
+  const who = reader === ANA ? 'returning owner' : 'shared editor';
+  test(`a passive editor receives ink during uninterrupted handwriting without P2P (${who})`, async ({ browser, page, mock, problems }) => {
+    const permissions = reader === ANA ? [] : [{ type: 'user', role: 'writer', emailAddress: BEN }];
+    await seedDoc(page, mock, { permissions });
+    const a = await device(browser, mock, ANA, { block: true });
+    const b = await device(browser, mock, reader, { block: true });
+    try {
+      if (reader === ANA) {
+        // Only the first installation has written here. After leaving
+        // its own record is the only evidence of a previous session.
+        await openDoc(a.page);
+        const pen = await a.context.newCDPSession(a.page);
+        await stroke(a.page, pen, line(120, 180));
+        await expect(a.page.locator('#save-indicator')).toHaveClass(/\bsaved\b/, { timeout: 20_000 });
+        await a.page.click('#btn-drive-home svg');
+        await expect(a.page.locator('#drive-home')).toBeVisible();
+        await expect.poll(() => Object.entries(mock.drive.file('v6-doc').properties)
+          .some(([k, v]) => k.startsWith('ihn6_') && v.split('|').at(-1).includes('l'))).toBe(true);
+      }
+      await Promise.all([openDoc(a.page), openDoc(b.page, { edit: false })]);
+      for (const d of [a, b]) await expect.poll(async () => (await collab(d.page)).mode).toBe('Alone');
+      await same(a.page, b.page);
+      const base = (await session(b.page)).live;
+      const cdp = await a.context.newCDPSession(a.page);
+      const start = Date.now();
+      let strokes = 0, visible = 0;
+      while (Date.now() - start < 7500) {
+        await stroke(a.page, cdp, line(120 + 50 * (strokes % 10), 280 + 22 * Math.floor(strokes / 10), 4));
+        strokes++;
+        if (!visible && (await session(b.page)).live > base) visible = Date.now() - start;
+        await a.page.waitForTimeout(70);
+      }
+      expect(strokes).toBeGreaterThan(10);
+      expect(visible).toBeGreaterThan(0);
+      test.info().annotations.push({ type: 'continuous-first-ms', description: String(visible) });
+      await same(a.page, b.page, 25_000);
+      expect((await session(b.page)).live).toBe(base + strokes);
+      expect([...a.problems, ...b.problems, ...problems]).toEqual([]);
+    } finally {
+      await Promise.all([a.context.close(), b.context.close()]);
     }
-    expect(strokes).toBeGreaterThan(10);
-    expect(visible).toBeGreaterThan(0);
-    test.info().annotations.push({ type: 'continuous-first-ms', description: String(visible) });
-    await same(a.page, b.page, 25_000);
-    expect((await session(b.page)).live).toBe(base + strokes);
-    expect([...a.problems, ...b.problems, ...problems]).toEqual([]);
-  } finally {
-    await Promise.all([a.context.close(), b.context.close()]);
-  }
-});
+  });
+}

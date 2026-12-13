@@ -470,6 +470,11 @@ or finding a peer ends this window. During discovery, the first pending relay wr
 unsealed data and the pen must have lifted to begin normal automatic sealing. The ordinary two-second
 write cap, retries, explicit saves and exit handling still apply.
 
+**Returning writer (6.2.106).** A previous relay generation on this installation also qualifies the first
+write for this deadline. A second device sees the writer's old record and may be looking for updates even
+when the writer itself sees no other device. No extra reads or writes on open. Without a prior record or
+sharing hint, a passive reader still uses the normal solo poll.
+
 **Discovery on save (6.2.45).** A visible solo writer asks Drive for `version` and `properties` alongside the id
 in its normal record PATCH. A newer response, or the PDF preflight, can reveal a changed record for another
 installation. If the record is valid and active, bring the next poll forward once. An outstanding poll or retry

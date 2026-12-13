@@ -492,8 +492,10 @@ impl Relay {
         // The leader arms pending_since on takeover, including a clean
         // open. Bound the initial wait from there, not the last letter:
         // repeated strokes otherwise outlive the reader's discovery polls.
+        // A returning owner may see only its own previous record while
+        // another device is looking for a change to that record.
         // write_tick still yields until the pen lifts.
-        if cx.mode == Mode::Alone && cx.discovery_left > 0 && !self.wrote_at.is_finite() {
+        if cx.mode == Mode::Alone && !self.wrote_at.is_finite() && (cx.discovery_left > 0 || cx.stored.relay_gen > 0) {
             cadence.flush_max = mode::FIRST_FLUSH_MS;
         }
         let mut due = f64::INFINITY;

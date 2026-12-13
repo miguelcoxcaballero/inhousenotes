@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.105
+## Measurements through 6.2.106
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -139,5 +139,6 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Manual Android PDF export, from begin to finish, 12 MiB + 1 byte | Median 153.9 → 107.65 ms, maximum 224.6 → 194.2 ms. The two first exports were 154.5 and 159.6 → 194.2 and 158.4 ms, so no consistent cold-start gain. Main wasm input for slices 12,582,913 → 0 bytes, SHA-256 identical in every run. Exact chunk boundaries, a one-byte tail and cancellation on a failed second read covered separately. | 6.2.102 → 6.2.103. Two Chromium contexts per version, five exports each, reversed order, tracing off. Run 08-save-reopen with IHN_PDF_EXPORT_BENCH=1. Simulated Android bridge accepts 70 base64 chunks, excluding Drive transfer and physical disk writes. |
 | Manual Android export using WebMessageListener instead of synchronous base64 writes | 12 MiB + 1 byte requires 16,777,220 base64 characters or 12,584,324 binary bytes including headers and the UTF-8 name. 70 binary frames in order, at most one awaiting acknowledgement. AndroidX test sent 72,000,000 bytes on a 16 MiB JVM heap. All 400 storage writes used a background thread. Cancellation during a stalled final write discarded the pending download and the next export succeeded. | 6.2.104. Node packet tests, JVM AndroidX WebMessageCompat, recording MediaStore and Chromium simulated bridges. No APK generated. Installed clients still use the 6.2.103 transport. Physical IPC timing, energy and frame rates remain unmeasured. |
 | First of 40 handwritten strokes, two accounts, direct peer channel blocked | First stroke visible while still writing in 0 → 120 of 120 runs. Median 26,640 → 2,120 ms and P95 29,310 → 3,440 ms. A second set of 120 seeds gave 2,120 ms and 3,440 ms. One isolated edit changed from 2,445 → 2,255 ms median. No full-document comparison failed. | 6.2.104 → 6.2.105, Rust Drive simulator. Opening offset 0.5–6 seconds, 160 ms contact, 80 ms gap, sampled at the end of each gap. Four initial metadata GETs on a shared file, at most six more over two minutes idle and zero new requests while hidden. No real Drive timing. |
+| Personal document reopened by its sole previous writer, another installation signed into the same account, no direct connection | First stroke reached the second device mid-burst in 0 → 120 of 120 runs. Median 26,710 → 2,280 ms. P95 29,410 → 3,600 ms. Worst case 29,660 → 3,840 ms. Both installations converged in every run. | 6.2.105 → 6.2.106. Rust Drive simulator, repeated input every 240 ms until first delivery or 40 attempts, first edit 0.5–6 seconds after reopen. This requires a previous writer record. A private document with no previous activity on either device can still wait for the ordinary 20-second poll. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

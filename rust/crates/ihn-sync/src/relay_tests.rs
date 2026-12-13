@@ -968,3 +968,38 @@ fn shared_startup_has_a_fixed_idle_budget() {
     go(&mut sim, 120_000.0);
     assert!(!sim.devs[reader].effects[at..].iter().any(|e| matches!(e, SyncEffect::Http { .. })));
 }
+
+#[test]
+fn same_owner_first_stroke_after_a_previous_visit() {
+    // The writer's old record lets the second tablet look for a returning
+    // device, but the writer doesn't yet know about the second tablet.
+    let mut samples = Vec::new();
+    for seed in 120..240 {
+        let (mut sim, doc, d) = world(seed, &[ANN], false);
+        let writer = d[0];
+        let reader = sim.add_dev(ANN, 0x3000, 0.0, all);
+        sim.open(writer, &doc);
+        go(&mut sim, 1000.0);
+        sim.edit(writer);
+        go(&mut sim, 6000.0);
+        sim.io(writer, SyncIo::Lifecycle(Lifecycle::Leave));
+        go(&mut sim, 5000.0);
+        assert!(record(&sim, &doc, writer).is_some_and(|r| r.flags.contains('l')));
+        sim.crash(writer);
+        sim.open(writer, &doc);
+        sim.open(reader, &doc);
+        go(&mut sim, 500.0 + ((seed - 120) % 12) as f64 * 500.0);
+        let start = sim.now;
+        let first = sim.edit(writer);
+        for _ in 0..40 {
+            go(&mut sim, 240.0);
+            if has(&sim, reader, &first) { break; }
+            sim.edit(writer);
+        }
+        assert!(until(&mut sim, 40000.0, |s| has(s, reader, &first)));
+        samples.push(sim.now - start);
+        assert!(until(&mut sim, 45000.0, |s| s.converged(&[writer, reader])));
+    }
+    eprintln!("First owner stroke ms {samples:?}");
+    assert!(p95(samples) < 5500.0);
+}
