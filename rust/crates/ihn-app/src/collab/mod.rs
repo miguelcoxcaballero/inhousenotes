@@ -693,15 +693,23 @@ pub fn wake(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let now = host.now();
-    if busy {
+    if busy && contact && packets.is_empty() {
         let Some(run) = app.st.collab.run.as_mut() else { return };
-        let effects = if !contact {
-            run.sync.preview_points(now, &packets)
-        } else if packets.is_empty() {
-            if run.sync.try_begin_contact(now) { return; }
-            None
-        } else {
+        if run.sync.try_begin_contact(now) { return; }
+    }
+    wake_pending(app, host, now, busy, contact, packets);
+}
+
+// A solo pen press above only marks the contact. Leave the transport,
+// pending export cancellation and release handling off its compilation path.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn wake_pending(app: &mut App, host: &mut dyn Host, now: f64, busy: bool, contact: bool, packets: Vec<LivePreview>) {
+    if busy && !packets.is_empty() {
+        let Some(run) = app.st.collab.run.as_mut() else { return };
+        let effects = if contact {
             run.sync.preview_contact(now, &packets)
+        } else {
+            run.sync.preview_points(now, &packets)
         };
         if let Some(effects) = effects {
             let gen = run.gen;

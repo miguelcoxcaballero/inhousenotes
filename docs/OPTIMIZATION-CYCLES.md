@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.122
+## Measurements through 6.2.123
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -175,5 +175,9 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Android background worker while two Activities are receiving input | A pause in one window woke the worker while the other was writing. With separate contacts, zero early wakeups. The last lift starts the 600 ms quiet period and a detached view releases its contact. | JVM tests for overlapping windows and duplicate releases, SDK compilation. Native changes require a future APK. |
 | Signed-in Home startup after relinking Rust | Before the fix both startup tests fetched the editor twice. With stable names for numbered symbols, 0 synchronous retries across 3 touch launches on the release build. | Chromium, local Drive mock with 500 ms latency and the editor held for 1,500 ms. |
 | 90 pen contacts per version on 2,400 strokes, 6.2.121 → 6.2.122 | 90/90 with a frame callback before lift on both. Median CPU per step 5.60 → 5.33 ms. First callback p95 by run 17.8/18.8/20.4 → 91.6/17.3/18.0 ms. Contact intervals over 25 ms rose from 11 to 13. | Three alternating runs per build of bench.mjs, production Chromium at 4× slowdown with simulated 120 Hz pressure input. No consistent frame latency improvement. Investigate stalls on the first run. |
+| First pen press after a cold editor open, 6.2.122 → 6.2.123 | The three wasm functions for down, paint and collaboration wake total 15,684 → 3,685 bytes. The browser can leave selection handles, full-page drawing and queued network work uncompiled on a solo press. | Production build, function body sizes from a second build with symbols. Wide strokes, highlighters and active export cancellation retain their fallback paths. |
+| First pen contact in Chromium with synchronous compilation tracing | Median lazy compile time during the first down 9.45 → 2.91 ms, down through lift 16.52 → 12.33 ms. The down event including dispatch took 19.49 → 13.84 ms. | Four runs per build on 2,400 strokes with 4× CPU slowdown, simulated 120 Hz pressure input and BENCH_TRACE_COMPILE. The full window includes other work on the same thread. |
+| Pressure at contact and after lifting | 7,792,293 command bytes match 6.2.122, including the stamp on the first frame. 36/36 arcs and 12/12 quick lifts without ghost marks. | pen-contact and ink-frames.mjs. Tests compare a pressure change on sample two and a later change at three zoom scales. |
+| First press without tracing, 4 runs of 12 contacts per build | Median first down listeners 16.35 → 11.00 ms and first frame callback 33.75 → 25.90 ms. Both reached a frame before all 48 lifts. Slowest first callback 45.7 → 109.8 ms and contact intervals above 25 ms 5 → 6. | BENCH_PEN_DETAIL with the same simulated input, Chromium and 4× slowdown. Lower median did not prevent occasional stalls. No physical display timing. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

@@ -798,7 +798,9 @@ fn compare_live_curve(scale: f64) {
     setup.set_transform(target.sx, 0.0, 0.0, target.sy, 0.0, 0.0);
     let tile_start = setup.take().len();
 
-    for pressure in [false, true] {
+    // Include a pressure change immediately after the fixed-size first
+    // dot and one several frames later. Each must include the first sample.
+    for variable_from in [1, 6, usize::MAX] {
         let mut live = Live::default();
         let mut at = None;
         let mut xy = Vec::new();
@@ -807,7 +809,7 @@ fn compare_live_curve(scale: f64) {
         for i in 0..144 {
             let t = i as f64;
             xy.extend([160.0 + if i < 80 { t } else { 80.0 + 5.0 * (t - 80.0) }, 330.0 + crate::jsmath::sin(t * 0.3) * 14.0]);
-            p.push(if pressure && i > 5 { (0.5 + crate::jsmath::sin(t / 7.0) * 0.4) as f32 } else { 0.5 });
+            p.push(if i >= variable_from { (0.5 + crate::jsmath::sin(t / 7.0) * 0.4) as f32 } else { 0.5 });
             let mut s = StrokeRef::new(Tool::Pen, &Color::Hex(0x235678), 2.6, &xy);
             s.p = Some(&p);
             let mut actual = Cmds::new();
@@ -821,7 +823,7 @@ fn compare_live_curve(scale: f64) {
             let expected = expected.take();
             let tail = &expected[page_start..];
             let actual = actual.take();
-            assert!(actual.ends_with(tail), "changed curve at {i}, pressure={pressure}");
+            assert!(actual.ends_with(tail), "changed curve at {i}, variable_from={variable_from}");
             if old == live.curve { assert_eq!(actual.len(), tile_start + tail.len(), "extra pass at {i}"); }
         }
         assert!(live.curve.is_some());

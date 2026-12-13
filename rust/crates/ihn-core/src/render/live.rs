@@ -80,6 +80,9 @@ fn padded(e: [f64; 4], padding: f64, keep: bool) -> Bounds {
 }
 
 /// v5: `updateLiveStroke(pageIndex, canvas, stroke, previewCanvas, metrics)` (app-v5.js:4660), once per frame.
+// Ordinary pen strokes stay on a small tile. Compile the full-page
+// renderer only when the highlighter or a large stroke needs it.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn update(c: &mut Cmds, live: &mut Live, page: PageTarget, cursor: &mut Cursor, s: &StrokeRef) -> Option<bool> {
     if s.tool == Tool::Highlighter {
         return highlighter_append(c, live, cursor, s);
@@ -159,9 +162,11 @@ pub(super) fn clear_tile(c: &mut Cmds, tile: Surf, edge: f64) {
 
 pub fn update_tile(c: &mut Cmds, live: &mut Live, page: PageTarget, tile: Surf,
                    origin: Option<(f64, f64)>, s: &StrokeRef) -> Option<(f64, f64)> {
-    let radii = live.pressure.live(s);
     let edge = tile_px(page.sx) as f64;
     let last = s.len().checked_sub(1)?;
+    // A single dot has a fixed radius. The first segment will process
+    // both pressures in order, even if the user lifts before a frame.
+    let radii = if last == 0 { None } else { live.pressure.live(s) };
     let (x, y) = s.pt(last);
     let centre = || (crate::jsmath::round(page.sx * x - edge * 0.5), crate::jsmath::round(page.sy * y - edge * 0.5));
     let mut at = origin.unwrap_or_else(centre);

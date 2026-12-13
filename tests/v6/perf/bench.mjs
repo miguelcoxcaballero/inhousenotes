@@ -12,6 +12,7 @@
 //             move, rAF ms per frame p95, frame interval p95
 //             BENCH_PDF_PLAN=1 times the v6 editor event up to the first message per PDF job.
 //             BENCH_PEN_DETAIL=1 records per-contact JS, synchronous geometry and canvas time with BENCH_PEN_HZ.
+//             BENCH_TRACE_COMPILE=1 counts synchronous wasm compilations during the first pen press and stroke.
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
 //             BENCH_CHECKPOINT_WORK=1 with BENCH_PEN_GAP_MS=1500 samples timers near the 1200 ms local checkpoint.
@@ -322,18 +323,40 @@ function countCanvasCalls() {
   }
 }
 
+// A trace includes worker threads and sometimes other pages. Count only
+// compilation on the main thread receiving this gesture. Include the first
+// move and lift in the second window to catch work shifted off pointerdown.
+function firstContactCompile(events) {
+  const inputs = events.filter(e => e.ph === 'X' && e.name === 'EventDispatch');
+  const down = inputs.find(e => e.args?.data?.type === 'pointerdown');
+  if (!down) throw Error('Missing first press in the pen trace');
+  const here = e => e.pid === down.pid && e.tid === down.tid && e.ts >= down.ts;
+  const up = inputs.find(e => here(e) && e.args?.data?.type === 'pointerup');
+  if (!up) throw Error('Missing first lift in the pen trace');
+  const compiles = events.filter(e => e.ph === 'X' && e.name === 'wasm.CompileLazy' && here(e));
+  function through(event) {
+    const calls = compiles.filter(e => e.ts + e.dur <= event.ts + event.dur);
+    return { functions: calls.length, compileMs: r2(calls.reduce((sum, e) => sum + e.dur, 0) / 1000) };
+  }
+  return { dispatchMs: r2(down.dur / 1000), press: through(down), stroke: through(up) };
+}
+
 // BENCH_TRACE=1: the repaint window is traced; the result lists the main-thread top-level tasks and the event names
 // by total duration (renderer main thread only).
-async function startTrace(cdp) {
+async function startTrace(cdp, compile = false) {
   const events = [];
   const onData = e => events.push(...e.value);
   cdp.on('Tracing.dataCollected', onData);
-  await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'toplevel', 'blink', 'v8', 'cc', 'gpu', 'blink.animations', 'disabled-by-default-devtools.timeline.frame'], recordMode: 'recordAsMuchAsPossible' } });
-  return async () => {
+  const includedCategories = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'toplevel', 'blink',
+    'v8', 'cc', 'gpu', 'blink.animations', 'disabled-by-default-devtools.timeline.frame'];
+  if (compile) includedCategories.push('disabled-by-default-v8.wasm', 'v8.wasm');
+  await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories, recordMode: 'recordAsMuchAsPossible' } });
+  return async result => {
     const done = new Promise(res => cdp.once('Tracing.tracingComplete', res));
     await cdp.send('Tracing.end');
     await done;
     cdp.off('Tracing.dataCollected', onData);
+    if (compile) result.firstCompile = firstContactCompile(events);
     if (process.env.BENCH_TRACE_DUMP) fs.writeFileSync(process.env.BENCH_TRACE_DUMP, JSON.stringify(events));
     const main = new Set(events.filter(e => e.ph === 'M' && e.name === 'thread_name' && e.args.name === 'CrRendererMain').map(e => `${e.pid}:${e.tid}`));
     const sum = new Map();
@@ -680,7 +703,8 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
         }
         if (process.env.BENCH_JOURNAL) await s.page.evaluate(() => { self.__journalTimes.length = 0; });
         if (process.env.BENCH_CALLS) await s.page.evaluate(() => { __cc.by.clear(); __cc.on = true; });
-        const trace = process.env.BENCH_TRACE ? await startTrace(s.cdp) : null;
+        const compile = !!process.env.BENCH_TRACE_COMPILE;
+        const trace = process.env.BENCH_TRACE || compile ? await startTrace(s.cdp, compile) : null;
         if (process.env.BENCH_STALLS) await s.page.evaluate(() => { if (self.__stalls) self.__stalls.length = 0; });
         if (process.env.BENCH_PDF_PLAN) await s.page.evaluate(() => { self.__plans.length = 0; });
         const pause = Number(process.env.BENCH_PEN_GAP_MS || 60);
@@ -698,7 +722,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
             && c.path.endsWith('/files/' + s.file.id) && new URL(c.url).searchParams.get('fields') === 'id,version,properties')
             .map(c => c.at - burstStart);
         }
-        if (trace) out.pen.trace = await trace();
+        if (trace) out.pen.trace = await trace(out.pen);
         if (process.env.BENCH_PEN_DPR) out.pen.surface = await s.page.evaluate(() => {
           const tip = document.querySelector('canvas.pen-tile');
           const page = document.querySelector('canvas.page-canvas[data-page="0"]');

@@ -673,6 +673,8 @@ fn end(app: &mut App, host: &mut dyn Host) {
 }
 
 /// v5: the selection box's `pointerdown` (`setupSelectionBoxEvents`).
+// Keep lasso controls out of the function compiled on first pen contact.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn box_down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     let page = app.st.editor_selection.page;
     if page == Id::NONE || view::read_only(app) || app.st.editor_input.tool != input::Tool::Lasso || app.st.editor_selection.tf.is_some() {
