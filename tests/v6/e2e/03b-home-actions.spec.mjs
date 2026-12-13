@@ -132,10 +132,18 @@ test('offline documents and upload error dialogs', async ({ page, context, mock,
   expect(problems).toEqual([]);
 });
 
-test('retention keeps sealed strokes and their journal until the latest Drive PDF covers them', async ({ page, context, mock, problems }) => {
-  await open(page, context, mock);
-  await context.setOffline(true);
-  // Both copies are old and have clean flags. Only one PDF contains the second stroke.
+for (const mode of ['getAllRecords', 'getAll']) {
+  test(`retention keeps a lagging PDF and concurrent edits using ${mode}`, async ({ page, context, mock, problems }) => {
+    await open(page, context, mock);
+    await context.setOffline(true);
+    if (mode === 'getAll') await page.evaluate(() => { delete IDBObjectStore.prototype.getAllRecords; });
+    await checkRetention(page);
+    expect(problems).toEqual([]);
+  });
+}
+
+async function checkRetention(page) {
+  // All three records are old with clear flags. Only one PDF lags at scan time.
   const remaining = seed => page.evaluate(async ({ account, seed }) => {
     const db = await new Promise((resolve, reject) => {
       const open = indexedDB.open('inhouse-notes-v6');
@@ -151,7 +159,7 @@ test('retention keeps sealed strokes and their journal until the latest Drive PD
       });
       const seq = { '0000000000000001': 2 };
       if (seed) {
-        for (const [id, exported] of [['behind', 1], ['current', 2]]) {
+        for (const [id, exported] of [['behind', 1], ['current', 2], ['race', 2]]) {
           const vector = new Uint8Array([1, 1, 0, 0, 0, 0, 0, 0, 0, exported]);
           tx.objectStore('docs').put({ account, lastOpenedAt: 1, flags: { created: true },
             seq, relay: { sealed: seq }, exports: [['revision', vector]] }, id);
@@ -161,15 +169,39 @@ test('retention keeps sealed strokes and their journal until the latest Drive PD
       }
       const keys = stores.map(s => tx.objectStore(s).getAllKeys());
       await done;
-      return keys.map(k => k.result.map(key => Array.isArray(key) ? key[0] : key).filter(id => ['behind', 'current'].includes(id)));
+      return keys.map(k => k.result.map(key => Array.isArray(key) ? key[0] : key).filter(id => ['behind', 'current', 'race'].includes(id)));
     } finally { db.close(); }
   }, { account: ANA, seed });
-  expect(await remaining(true)).toEqual(Array(3).fill(['behind', 'current']));
+  expect(await remaining(true)).toEqual(Array(3).fill(['behind', 'current', 'race']));
   await page.click('#btn-drive-profile');
   await page.click('#drive-profile-menu [data-offline-settings]');
   const settings = page.locator('dialog#offline-settings');
+  // A second transaction queues a new stroke after the retention snapshot
+  // but before the settings dialog can schedule its deletion transaction.
+  await page.evaluate(() => {
+    const proto = IDBObjectStore.prototype;
+    const method = proto.getAllRecords ? 'getAllRecords' : 'getAll';
+    const original = proto[method];
+    proto[method] = function (...args) {
+      const result = original.apply(this, args);
+      if (this.name === 'docs' && this.transaction.mode === 'readwrite') {
+        proto[method] = original;
+        const tx = this.transaction.db.transaction(['docs', 'ops'], 'readwrite');
+        const docs = tx.objectStore('docs');
+        const read = docs.get('race');
+        read.onsuccess = () => {
+          const row = read.result;
+          row.seq = { '0000000000000001': 3 };
+          docs.put(row, 'race');
+          tx.objectStore('ops').put(new Uint8Array([3]), ['race', '0000000000000001', 3]);
+        };
+        tx.oncomplete = () => { window.appendedDuringPrune = true; };
+      }
+      return result;
+    };
+  });
   await settings.locator('button[value="save"]').click();
   await expect(settings).toHaveCount(0);
-  expect(await remaining(false)).toEqual([['behind'], ['behind'], ['behind']]);
-  expect(problems).toEqual([]);
-});
+  expect(await page.evaluate(() => window.appendedDuringPrune)).toBe(true);
+  expect(await remaining(false)).toEqual([['behind', 'race'], ['behind', 'race', 'race'], ['behind', 'race']]);
+}

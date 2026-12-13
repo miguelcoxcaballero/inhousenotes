@@ -81,33 +81,31 @@ impl VersionVector {
     }
     /// Records batch `(actor, seq)`; `false` if it was already there (or `seq == 0`, which is not a batch).
     pub fn add(&mut self, actor: ActorId, seq: u32) -> bool {
-        if seq == 0 || self.contains(actor, seq) {
-            return false;
+        let top = self.get(actor);
+        if seq <= top { return false; }
+        if seq > top + 1 {
+            return self.extras.entry(actor).or_default().insert(seq);
         }
-        self.extras.entry(actor).or_default().insert(seq);
-        self.settle(actor);
+        self.advance(actor, seq);
         true
     }
-    /// Moves extras that became contiguous into the contiguous seq.
-    fn settle(&mut self, actor: ActorId) {
-        let mut top = self.get(actor);
+    /// In-order delivery needs no temporary tree. On a gap fill, consume
+    /// any out-of-order batches that now belong to the contiguous prefix.
+    fn advance(&mut self, actor: ActorId, mut top: u32) {
         if let Some(extras) = self.extras.get_mut(&actor) {
-            while extras.first().is_some_and(|&s| s <= top + 1) {
+            while extras.first().is_some_and(|&s| s <= top.saturating_add(1)) {
                 top = top.max(extras.pop_first().unwrap_or(0));
             }
             if extras.is_empty() {
                 self.extras.remove(&actor);
             }
         }
-        if top > 0 {
-            self.seq.insert(actor, top);
-        }
+        self.seq.insert(actor, top);
     }
     /// Raises the contiguous seq of `actor` to at least `seq` (a snapshot or a seal covers everything below).
     pub fn raise(&mut self, actor: ActorId, seq: u32) {
         if seq > self.get(actor) {
-            self.seq.insert(actor, seq);
-            self.settle(actor);
+            self.advance(actor, seq);
         }
     }
     /// Pointwise union (snapshot merge).
@@ -168,7 +166,7 @@ impl VersionVector {
         let mut prev = None;
         for _ in 0..r.leb()? {
             let pair = (ActorId(r.u64()?), u32::try_from(r.leb()?).ok()?);
-            if prev.is_some_and(|p| p >= pair) || pair.1 <= self.get(pair.0) + 1 {
+            if prev.is_some_and(|p| p >= pair) || pair.1 <= self.get(pair.0).saturating_add(1) {
                 return None; // not canonical: unordered, or not above a gap
             }
             prev = Some(pair);
@@ -214,6 +212,22 @@ mod tests {
         assert_eq!(c.next(1000), 5002);
         c.observe(1000 + CLOCK_HORIZON_MS, 1000); // exactly at the horizon: observed
         assert_eq!(c.next(1000), 1000 + CLOCK_HORIZON_MS + 1);
+    }
+
+    #[test]
+    fn version_vector_snapshot_can_cover_the_last_possible_sequence() {
+        let mut vv = VersionVector::default();
+        let actor = ActorId(7);
+        assert!(vv.add(actor, u32::MAX));
+        vv.raise(actor, u32::MAX);
+        assert_eq!(vv.get(actor), u32::MAX);
+        assert_eq!(vv.extras().count(), 0);
+        assert!(!vv.add(actor, u32::MAX));
+        let mut w = Writer::default();
+        w.leb(1);
+        w.u64(actor.0);
+        w.leb(u32::MAX as u64);
+        assert_eq!(vv.decode_extras(&mut Reader::new(&w.buf)), None);
     }
 
     #[test]

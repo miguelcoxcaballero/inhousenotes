@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.125
+## Measurements through 6.2.126
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -189,5 +189,10 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Raw pen arc replayed by two successive display moves | 18/18 stray chords in 6.2.124 → 0/18. All 18 arcs remain. The other 36 replay paths and 12 quick lifts remain clean. | Chromium, production wasm and synthetic stylus at 4× CPU slowdown. BENCH_REPLAY=split ink-frames.mjs. 04d-pen-pressure checks the active bitmap, stored stroke and reopened page, with genuine reversals as controls. |
 | Saving offline settings with two expired, sealed documents | 6.2.124 deleted both documents. The new build preserves the document, journal and chunks for the lagging PDF and prunes the one fully represented on Drive. | 03b-home-actions, real IndexedDB with synthetic records, browser offline. |
 | Signed-in Home startup with editor download held | Both startup cases caught a synchronous editor request after the status query changed. Including the two scan helpers at startup restores the first paint while the editor request is still in flight. | 02-home, both a fresh library and a local copy with Drive unavailable. |
+| Sequence tracking for 200,000 inputs from four actors | In order 9.58 → 2.89 ms, out of order 9.02 → 5.33 ms, duplicates 5.62 → 2.15 ms. The common path advances the contiguous sequence without building a temporary tree for each edit. | batch-sequence example, native release profile. Median of eight alternating runs per build, 11 samples each. Isolated Rust bookkeeping, excluding network, storage and rendering. |
+| Applying a snapshot covering the last representable sequence with an outstanding gap | A checked build of the old code panicked on addition. The new code drains the gap, rejects duplicates, and rejects any extra entry beyond the limit. | Rust version vector unit test plus randomized delivery, merge and codec checks. |
+| An edit commits after the retention scan but before cleanup | The previous implementation removed the document with both batches and the page chunk. Conditional deletion now retains all four rows. The already synced, unchanged document still expires. | Offline settings in Chromium, concurrent IndexedDB write. Tested with getAllRecords and the getAll fallback. |
+| Abort during conditional deletion | A forced abort after the second delete left all three stores intact. An unchanged retry removed all three rows. | Isolated Chromium transaction on synthetic data, abort injected into the ops delete success callback. |
+| Quick pen lifts with simultaneous tests, then in isolation | 11/12 lines visible before lift under concurrent load. The delayed line took 240 ms. Isolated runs reached 24/24 on each version, zero ghost marks and zero drops in all runs. | Chromium, 4× CPU slowdown, BENCH_QUICK_LIFT. Median line times by isolated run 18/19 ms on 6.2.125 and 19.5/22.5 ms on 6.2.126. No demonstrated pen latency gain from this sync change. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

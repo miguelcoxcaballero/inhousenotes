@@ -87,6 +87,17 @@ const project = (value, fields) => {
   return row;
 };
 
+// Fail closed for types outside the portable record subset. Comparing the
+// complete projected fields also catches keys added by a concurrent writer.
+const sameValue = (a, b) => {
+  if (Object.is(a, b)) return true;
+  if (a instanceof Uint8Array) return b instanceof Uint8Array && a.length === b.length && a.every((v, i) => v === b[i]);
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  if (!isObject(a) || !isObject(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
+};
+
 export default function install(host) {
   // Bytes of an out-buffer record → structured value. Everything is copied: the callbacks run after wasm returned.
   const val = r => {
@@ -127,6 +138,12 @@ export default function install(host) {
         break;
       case 6: { op.k = val(r); op.f = r.u8(); op.p = []; for (let n = r.u32(); n > 0; n--) { const names = path(r); op.p.push([names, val(r)]); } break; }
       case 7: op.k = val(r); op.p = path(r); op.d = r.f64(); op.f = r.u8(); break;
+      case 8:
+        op.k = val(r);
+        op.fields = Array.from({ length: r.u32() }, () => path(r));
+        op.expected = val(r);
+        op.deletes = Array.from({ length: r.u8() }, () => ({ s: r.u8(), r: range(r) }));
+        break;
       default: throw new Error('ihn: unknown store operation');
     }
     return op;
@@ -140,7 +157,7 @@ export default function install(host) {
   // ---- 3.2 IndexedDB: connections and transactions ----
   const dbs = new Map(); // handle → { idb, stores }
   // One operation; `done(result)` runs when its last request succeeded.
-  const step = (store, op, done) => {
+  const step = (store, stores, op, done) => {
     const then = (request, next) => { request.onsuccess = () => next(request.result); };
     switch (op.t) {
       case 1: then(store.get(op.k), done); break;
@@ -199,6 +216,14 @@ export default function install(host) {
         }
         then(store.put(record, op.k), () => done(old !== undefined));
       }); break;
+      case 8: then(store.get(op.k), current => {
+        if (current === undefined || !sameValue(project(current, op.fields), op.expected)) return done(false);
+        // All requests run inside the original read/write transaction.
+        // An error in any delete rolls back every range in the group.
+        let last;
+        for (const { s, r } of op.deletes) last = store.transaction.objectStore(stores[s]).delete(r);
+        then(last, () => done(true));
+      }); break;
       default: then(store.get(op.k), old => {
         let record, sum;
         if (op.p.length) {
@@ -221,8 +246,12 @@ export default function install(host) {
     const results = new Array(ops.length);
     try {
       if (!db) throw new DOMException('The database connection is closed', 'InvalidStateError');
-      const names = [...new Set(ops.map(op => db.stores[op.s]))];
-      tx = db.idb.transaction(names, flags & 1 ? 'readwrite' : 'readonly', flags & 2 ? { durability: 'strict' } : undefined);
+      const names = new Set();
+      for (const op of ops) {
+        names.add(db.stores[op.s]);
+        if (op.deletes) for (const d of op.deletes) names.add(db.stores[d.s]);
+      }
+      tx = db.idb.transaction([...names], flags & 1 ? 'readwrite' : 'readonly', flags & 2 ? { durability: 'strict' } : undefined);
     } catch (error) { return fail(req, error); }
     tx.oncomplete = () => {
       const out = new Enc(host);
@@ -237,7 +266,7 @@ export default function install(host) {
     const serial = tx.mode === 'readwrite';
     const issue = i => {
       try {
-        step(tx.objectStore(db.stores[ops[i].s]), ops[i], result => {
+        step(tx.objectStore(db.stores[ops[i].s]), db.stores, ops[i], result => {
           results[i] = result;
           if (serial && i + 1 < ops.length) issue(i + 1);
         });

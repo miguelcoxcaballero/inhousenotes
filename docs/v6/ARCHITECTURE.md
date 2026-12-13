@@ -685,7 +685,11 @@ Rules:
 - One transaction per batch append (ops + seq) and per compaction (chunks + journal trimming).
 - Opening loads all chunks of the document (§4.4); rasters are lazy.
 - `onblocked` 1.5 s / open timeout 5 s / repeated quota errors → degraded mode (§4.4).
-- Retention pruning keeps 5.18.0's rules (unpinned, nothing unsealed, not open, older than `retentionDays`, default 14).
+- Retention pruning requires an unpinned, closed document older than `retentionDays` (default 14), with
+  every local sequence covered by the sealed relay and the latest PDF. Before deleting, `delete_if`
+  reads the status fields again inside a single read/write transaction on `docs`, `ops` and `chunks`.
+  A change to the account, flags, sequence, seals, exports, pin or last-opened time skips that document.
+  Other eligible documents can still be cleaned up.
 
 ### 7.2 localStorage / sessionStorage (kept keys, same formats as 5.18.0)
 

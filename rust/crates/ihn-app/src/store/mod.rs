@@ -561,6 +561,34 @@ mod tests {
     }
 
     #[test]
+    fn retention_skips_a_changed_row_without_skipping_other_documents() {
+        let (mut app, mut host, mut db) = boot();
+        let mut t = Tx::new();
+        for doc in ["edited", "opened", "pinned", "replaced", "current"] {
+            t.doc_put(doc, &sample_record());
+            t.chunk_put(doc, 1, b"content");
+        }
+        t.docs_status_scan();
+        let (status, r) = run_on(&mut app, &mut host, &mut db, t);
+        assert_eq!(status, status::OK);
+        let observed = &r.last().unwrap().items()[1];
+        let mut t = Tx::new();
+        t.doc_seq("edited", ACTOR, 1);
+        t.doc_patch("opened", &[(&["lastOpenedAt"], 1234.0.into())]);
+        t.doc_patch("pinned", &[(&["pinned"], (!sample_record().pinned).into())]);
+        t.doc_patch("replaced", &[(&["account"], "other".into())]);
+        let docs = ["edited", "opened", "pinned", "replaced", "current", "missing"];
+        for doc in docs { t.prune_doc(doc, observed); }
+        for doc in docs { t.chunk_scan(doc); }
+        let (status, r) = run_on(&mut app, &mut host, &mut db, t);
+        assert_eq!(status, status::OK);
+        for (i, doc) in docs.iter().enumerate() {
+            assert_eq!(r[4 + i], Value::Bool(*doc == "current"), "{doc}");
+            assert_eq!(r[10 + i].items().is_empty(), i >= 4, "{doc}");
+        }
+    }
+
+    #[test]
     fn a_large_transaction_leaves_in_pieces_and_commits_as_one() {
         let (mut app, mut host, mut db) = boot();
         let chunk = vec![7u8; 100 << 10];

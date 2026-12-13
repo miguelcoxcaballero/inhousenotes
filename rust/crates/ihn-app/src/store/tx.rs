@@ -14,6 +14,7 @@
 //! | 5 `count` | range | number |
 //! | 6 `patch` | key, u8 flags (1 = only when the record exists, 2 = max), u32 n, n × (path, value) | whether the record existed |
 //! | 7 `add` | key, path, f64 delta, u8 flags (1 = delete the record when the sum is ≤ 0) | the sum |
+//! | 8 `delete_if` | key, u32 count + paths, expected projection, u8 count + (store, range) pairs | whether the current projection matched and all ranges were removed |
 //!
 //! `patch` sets fields of an object record (`undefined` deletes the field; missing parents are created); with the
 //! `max` flag a number is only written over a smaller number (or over anything that is not a number), so a field
@@ -323,14 +324,34 @@ impl Tx {
     /// Only fields used by Home, upload_pending and prunable. Keep the entire revision
     /// list so malformed entries are skipped exactly as on a full read. Never write these rows back.
     pub fn docs_status_scan(&mut self) {
+        Self::status_fields(&mut self.scan_header(Store::Docs, Range::All, 0, 2));
+    }
+    fn status_fields(w: &mut W) {
         const FIELDS: &[&[&str]] = &[
             &["account"], &["flags"], &["seq"], &["relay", "sealed"], &["exports"], &["pinned"], &["lastOpenedAt"],
         ];
-        let mut w = self.scan_header(Store::Docs, Range::All, 0, 2);
         w.0.extend_from_slice(&(FIELDS.len() as u32).to_le_bytes());
         for path in FIELDS { w.path(path); }
     }
-    /// Removes a document with its chunks and journal (retention, delete forever). Asset references are the
+    /// Retention only. Recheck the observed row in the same transaction that
+    /// removes the document, journal and chunks. Any change defers cleanup.
+    pub fn prune_doc(&mut self, doc: &str, observed: &Value) {
+        let mut w = self.op(8, Store::Docs, true);
+        w.str(doc);
+        Self::status_fields(&mut w);
+        w.value(observed);
+        let ranges = [
+            (Store::Docs, Range::Only(Key::Str(doc))),
+            (Store::Chunks, Range::prefix(doc)),
+            (Store::Ops, Range::prefix(doc)),
+        ];
+        w.0.push(ranges.len() as u8);
+        for (store, range) in ranges {
+            w.0.push(store as u8);
+            range.write(&mut w);
+        }
+    }
+    /// Removes a document with its chunks and journal (delete forever). Asset references are the
     /// caller's ([`Tx::asset_ref`]).
     pub fn doc_delete(&mut self, doc: &str) {
         self.del(Store::Docs, Range::Only(Key::Str(doc)));

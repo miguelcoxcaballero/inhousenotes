@@ -148,6 +148,16 @@ fn descend<'a>(mut v: &'a mut Value, path: &[String]) -> &'a mut Value {
     v
 }
 
+fn project(value: &Value, fields: &[Vec<String>]) -> Result<Value, i32> {
+    let mut selected = Value::Obj(Vec::new());
+    for field in fields {
+        let (last, parents) = field.split_last().ok_or(status::ERROR)?;
+        let v = field.iter().fold(value, |v, name| v.get(name));
+        if !matches!(v, Value::Undef) { descend(&mut selected, parents).set(last, v.clone()); }
+    }
+    Ok(selected)
+}
+
 /// Runs the operations of one transaction on `stores`; the error is the transaction's failure status.
 fn exec(stores: &mut [Rows], r: &mut R, ops: u32) -> Result<Vec<u8>, i32> {
     let bad = status::ERROR;
@@ -200,13 +210,7 @@ fn exec(stores: &mut [Rows], r: &mut R, ops: u32) -> Result<Vec<u8>, i32> {
                 for (key, value) in hits {
                     w.value(key);
                     if flags & 2 != 0 {
-                        let mut selected = Value::Obj(Vec::new());
-                        for field in &fields {
-                            let (last, parents) = field.split_last().ok_or(bad)?;
-                            let v = field.iter().fold(value, |v, name| v.get(name));
-                            if !matches!(v, Value::Undef) { descend(&mut selected, parents).set(last, v.clone()); }
-                        }
-                        w.value(&selected);
+                        w.value(&project(value, &fields)?);
                     } else if flags & 1 == 0 {
                         w.value(value);
                     }
@@ -262,6 +266,22 @@ fn exec(stores: &mut [Rows], r: &mut R, ops: u32) -> Result<Vec<u8>, i32> {
                     (Err(i), false) => rows.insert(i, (key, record)),
                     (Err(_), true) => {}
                 }
+            }
+            8 => {
+                let key = r.value().ok_or(bad)?;
+                let mut fields = Vec::new();
+                for _ in 0..r.0.u32().ok_or(bad)? { fields.push(path(r).ok_or(bad)?); }
+                let expected = r.value().ok_or(bad)?;
+                let matched = match find(rows, &key) {
+                    Ok(i) => project(&rows[i].1, &fields)? == expected,
+                    Err(_) => false,
+                };
+                for _ in 0..r.0.u8().ok_or(bad)? {
+                    let target = stores.get_mut(r.0.u8().ok_or(bad)? as usize).ok_or(bad)?;
+                    let range = Bounds::read(r).ok_or(bad)?;
+                    if matched { target.retain(|row| !range.has(&row.0)); }
+                }
+                w.bool(matched);
             }
             _ => return Err(bad),
         }
