@@ -3,7 +3,7 @@
 // without PNG recording. Run again without it to check the actual pixels.
 // BENCH_REPLAY=1 checks the production tip bitmap for chords after repeated input.
 // BENCH_REPLAY=split replays a single raw batch across two display moves.
-// BENCH_JOURNAL=1 measures local journal requests and lift to IndexedDB completion.
+// BENCH_JOURNAL=1 measures dispatch, journal requests and lift to IndexedDB completion.
 // BENCH_LONG_MOVE=1 counts page repaints after one movement too wide for the tip.
 // BENCH_QUICK_LIFT=1 starts the next stroke immediately and checks for old pixels at the new location.
 // BENCH_CANVAS_TRACE=1 counts canvas resources produced on the input thread.
@@ -51,13 +51,16 @@ async function run() {
   if (process.env.BENCH_JOURNAL) {
     // Exercise the real editor, with one short stroke per frame. Observe
     // only transactions that add a local batch, excluding metadata sync.
+    await cdp.send('Performance.enable');
+    const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
+    const start = await metrics();
     const result = await canvas.evaluate(async node => {
       const proto = IDBObjectStore.prototype;
       const methods = { add: proto.add, get: proto.get, put: proto.put };
       const rows = new Map(), commits = [];
       const count = 48;
       const rect = node.getBoundingClientRect();
-      const starts = [];
+      const starts = [], cost = [[], [], []];
       try {
         for (const [name, method] of Object.entries(methods)) {
           proto[name] = function (...args) {
@@ -84,8 +87,10 @@ async function run() {
               buttons: j === 2 ? 0 : 1, pressure: j === 2 ? 0 : 0.6,
               clientX: rect.x + (x + j * 14) * rect.width / 794, clientY: rect.y + y * rect.height / 1123
             });
-            if (j === 2) starts.push(performance.now());
+            const at = performance.now();
+            if (j === 2) starts.push(at);
             node.dispatchEvent(event);
+            cost[j].push(performance.now() - at);
           }
           const now = await new Promise(requestAnimationFrame);
           intervals.push(now - last);
@@ -98,13 +103,19 @@ async function run() {
         if (rows.size !== count) throw Error('Expected ' + count + ' appends, got ' + rows.size);
         const times = Array.from(rows.values(), r => r.ms).sort((a,b) => a - b);
         const sum = name => Array.from(rows.values()).reduce((s,r) => s + r[name], 0);
-        return { count, queued, reads: sum('get'), writes: sum('put'), liftToCommitMedian: +times[23].toFixed(1),
+        // Synchronous dispatch only, in down/move/up order. The first
+        // contact can also incur lazy compilation or canvas allocation.
+        const first = cost.map(samples => +samples[0].toFixed(2));
+        const dispatch = cost.map(samples => +(samples.reduce((s, n) => s + n, 0) / count).toFixed(2));
+        return { count, queued, first, dispatch, reads: sum('get'), writes: sum('put'), liftToCommitMedian: +times[23].toFixed(1),
           p95: +times[45].toFixed(1), framesOver25: intervals.filter(t => t > 25).length };
       } finally {
         Object.assign(proto, methods);
       }
     });
-    console.log(JSON.stringify(result));
+    const end = await metrics();
+    const perStroke = key => +((end[key] - start[key]) * 1000 / result.count).toFixed(2);
+    console.log(JSON.stringify({ ...result, taskMs: perStroke('TaskDuration'), scriptMs: perStroke('ScriptDuration') }));
     return;
   }
   if (process.env.BENCH_LONG_MOVE) {

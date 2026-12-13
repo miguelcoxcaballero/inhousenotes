@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.129
+## Measurements through 6.2.130
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -204,5 +204,10 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Delivering 256 queued local write confirmations | EncodedBatch::header calls 32,896 → 0 while processing the acknowledgements. Both outboxes hold all 256 sequences in order. Snapshot digest a0a6aee4224aad73948b61ebf4326a22 on both builds. | Rust MemDb. Isolated counter around pump after queuing 256 strokes. The permanent delayed_journal_flush test checks order, pending state and byte identity on reopen. Measured calls, excluding end-to-end rendering and device storage latency. |
 | Local journal under 336 short strokes per build | Both builds kept one metadata read and write per stroke. Median lift to commit 10.8 → 11.6 ms, median run p95 48.7 → 60.4 ms. Intervals over 25 ms rose from 11 to 19. All queues had issued their last write when input stopped. | Seven paired BENCH_JOURNAL runs on 6.2.128 and 6.2.129. Chromium at 4× slowdown. This session isolation fix has no demonstrated latency benefit on a short queue. Keep investigating intermittent stalls. |
 | Quick lifts and repeated raw arcs | All 36 lines appeared before lift, median line time 22 ms, worst 117 ms. No drops or ghosts. Another 54 replay arcs had no chords. | Chromium, production wasm at 4× slowdown. BENCH_QUICK_LIFT with timing listeners and both BENCH_REPLAY modes. |
+| Overlapping pen positions on successive moves | On 6.2.129, an arc had a stray line in 12 of 36 cases. On 6.2.130 all 36 arcs remain, with zero stray lines. A separate 36-arc run with three to five moves per raw group went from 18 to zero. | Chromium, production wasm at 4× slowdown. BENCH_REPLAY=split reads the live canvas between moves. The pressure e2e checks the saved ink and verifies a genuine backwards movement is preserved. The other 36 replay paths were clean. |
+| Editing a second file during a pending upload | The leaving engine took the new session’s first batch. The fixed version retains it for its own engine, including a switch to another account with the same document ID. | Rust collab regression with a pending Leave and a memory-only edit before the replacement engine starts. |
+| Sync work during 48 short contacts | Skipped 41 of 48 release pumps. The remaining seven ran normally. All sequences were sealed and the final PDF covered the current version. | Rust Drive simulation, seed 247, one device. Each contact lasted 25 ms followed by a 15 ms gap. A tick, deadline or queued batch still forces processing. |
+| Local journal during 240 short strokes per version | One metadata read and write per stroke. No unissued writes after the final frame. Median of run medians from lift to IndexedDB completion 10.0 → 9.9 ms, median run p95 49.5 → 46.6 ms. Intervals above 25 ms increased from 7 to 10. Median CPU time per contact 12.11 → 11.96 ms, synchronous lift dispatch 1.58 → 1.60 ms. | Five paired BENCH_JOURNAL runs on 6.2.129 and 6.2.130. Chromium at 4× slowdown. No clear improvement in frame delivery. |
+| Quick lifts at 4× CPU slowdown | 36/36 lines visible before lift, no drops or ghost pixels. Median line time 19 ms, maximum 50 ms. First point median 31 ms, maximum 156 ms. | BENCH_QUICK_LIFT with timing listeners, three runs on the production build. PNG sampling includes compositor and recording overhead. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

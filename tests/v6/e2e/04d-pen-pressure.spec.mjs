@@ -577,10 +577,17 @@ test('coalesced pen moves never retrace raw points with a shared timestamp', asy
     send('pointermove', ...long.slice(-30), 390);
     const wrapped = state();
     send('pointerup', 390);
-    return { raw, replay, extra, reversal, burst, buffered, drained, wrapped };
+    // A real reversal can pass through two earlier positions on a
+    // low-resolution clock. The order must match before we skip a move.
+    send('pointerdown', 100);
+    send('pointerrawupdate', 110, 120, 130, 140, 150);
+    send('pointermove', 130, 120);
+    const reverseMiddle = state();
+    send('pointerup', 120);
+    return { raw, replay, extra, reversal, burst, buffered, drained, wrapped, reverseMiddle };
   });
   expect.soft(samples).toEqual({ raw: 4, replay: 4, extra: 7, reversal: 10,
-    burst: { points: 481, events: 240 }, buffered: 97, drained: 98, wrapped: 272 });
+    burst: { points: 481, events: 240 }, buffered: 97, drained: 98, wrapped: 272, reverseMiddle: 8 });
   await expect.poll(() => inkHeight(page, 291, 335, 345)).toBeGreaterThan(0);
   expect(await inkHeight(page, 291, 415, 425)).toBe(0);
   expect(problems).toEqual([]);

@@ -698,6 +698,8 @@ pub struct Sync {
     queued: Vec<Queued>,
     views: Vec<PeerView>,
     timer: f64,
+    /// Set only between an idle press and its first interaction with sync.
+    quiet_contact: bool,
 }
 
 impl Sync {
@@ -755,7 +757,7 @@ impl Sync {
             discovery_left: 0,
             retained_at: 0.0,
         };
-        Sync { core, parts, queued: Vec::new(), views: Vec::new(), timer: f64::INFINITY }
+        Sync { core, parts, queued: Vec::new(), views: Vec::new(), timer: f64::INFINITY, quiet_contact: false }
     }
 
     /// Sets the host time for the next `on_io` (which carries none). Call it before every `on_io`.
@@ -919,21 +921,47 @@ impl Sync {
         }
     }
 
+    fn idle_for_contact(&self) -> bool {
+        let c = &self.core;
+        !c.closed && c.visible && c.leaving_since.is_none() && c.flush == Flush::None
+            && self.queued.is_empty() && c.effects.is_empty() && !c.export.force
+            && c.status.export == ihn_core::doc::ExportPhase::Idle
+    }
+
     /// An idle engine on press only needs to inhibit new seals,
     /// snapshots and exports. Keep the existing timer and let ordinary IO,
     /// the timer or the lift run the next pump. An export in progress needs
     /// Change::Contact immediately so the host can stop its worker.
     pub fn try_begin_contact(&mut self, now: f64) -> bool {
-        let c = &self.core;
-        if c.closed || c.contact || !c.visible || c.leaving_since.is_some() || c.flush != Flush::None
-            || !self.queued.is_empty() || !c.effects.is_empty() || c.export.force
-            || c.status.export != ihn_core::doc::ExportPhase::Idle {
+        if self.core.contact || !self.idle_for_contact() {
             return false;
         }
         let c = &mut self.at(now).core;
         c.contact = true;
         c.last_input_at = c.now;
+        self.quiet_contact = true;
         true
+    }
+
+    /// The local write is in flight. If no engine work ran during the
+    /// stroke and its timer is still armed, the journal confirmation can
+    /// perform the next pump. Contact(false) alone only sets these fields.
+    pub fn try_end_contact(&mut self, now: f64) -> bool {
+        let c = &self.core;
+        if !self.quiet_contact || !c.contact || !self.idle_for_contact()
+            || c.mode != Mode::Alone || c.catching_up || !self.timer.is_finite() || self.timer <= now {
+            return false;
+        }
+        self.quiet_contact = false;
+        let c = &mut self.at(now).core;
+        c.contact = false;
+        c.last_input_at = c.now;
+        true
+    }
+
+    /// Transfer the journal's outgoing copy directly to the ordered queue.
+    pub fn local_batch_owned(&mut self, batch: EncodedBatch) {
+        self.queued.push(Queued::Batch(batch));
     }
 
     /// The first point arrives with its header. Deliver both in order on
@@ -961,6 +989,7 @@ impl Sync {
     }
 
     fn emit_preview(&mut self, packets: &[LivePreview]) -> Vec<SyncEffect> {
+        self.quiet_contact = false;
         for packet in packets {
             self.each(|p, cx| p.live(cx, packet));
         }
@@ -986,17 +1015,20 @@ impl Sync {
 
     /// Everything that is due after the inputs of this call were dispatched.
     fn pump(&mut self, r: &mut dyn Replica) -> Vec<SyncEffect> {
+        self.quiet_contact = false;
         if self.core.closed {
             self.queued.clear();
             return std::mem::take(&mut self.core.effects);
         }
-        for q in std::mem::take(&mut self.queued) {
+        let mut queued = std::mem::take(&mut self.queued);
+        for q in queued.drain(..) {
             match &q {
                 Queued::Batch(b) => self.each(|p, cx| p.local_batch(cx, b, r)),
                 Queued::Live(l) => self.each(|p, cx| p.live(cx, l)),
                 Queued::Presence(s) => self.each(|p, cx| p.presence(cx, s)),
             }
         }
+        self.queued = queued;
         let now = self.core.now;
         if self.core.last_input_at == f64::NEG_INFINITY {
             self.core.last_input_at = now; // opening the document counts as input for the Alone cadence
@@ -1069,7 +1101,7 @@ impl SyncEngine for Sync {
     type Effect = SyncEffect;
     type Io = SyncIo;
 
-    fn local_batch(&mut self, b: &EncodedBatch) { self.queued.push(Queued::Batch(b.clone())) }
+    fn local_batch(&mut self, b: &EncodedBatch) { self.local_batch_owned(b.clone()) }
     fn live(&mut self, p: LivePreview) { self.queued.push(Queued::Live(p)) }
     fn presence(&mut self, p: PresenceState) {
         self.core.own_presence = Some(p.clone());
@@ -1085,6 +1117,7 @@ impl SyncEngine for Sync {
     }
 
     fn on_io(&mut self, ev: SyncIo, r: &mut dyn Replica) -> Vec<SyncEffect> {
+        self.quiet_contact = false;
         if self.core.closed {
             return Vec::new();
         }

@@ -100,6 +100,8 @@ pub struct Run {
 }
 
 impl Run {
+    fn owns(&self, s: &session::Session) -> bool { self.doc == s.doc_id && self.account == s.account }
+
     /// The engine is leaving its document (Home / close): it still flushes, says goodbye and may export.
     pub fn leaving(&self) -> bool { self.leaving }
 
@@ -320,13 +322,20 @@ fn channel_name(account: &str, doc: &str) -> String { format!("ihn6:{:016x}:{doc
 
 // ---- engine lifecycle ---------------------------------------------------------------------------------------------
 
+/// A leaving engine can still receive confirmations while its replacement
+/// is loading. Keep the new session's outbox for its own engine.
+fn connected_session(app: &App) -> Option<&session::Session> {
+    let run = app.st.collab.run.as_ref()?;
+    session::get(app).filter(|s| run.owns(s))
+}
+
 /// A document finished opening: read the account's sync keys, then start its engine.
 fn opened(app: &mut App, host: &mut dyn Host) {
     let Some(s) = session::get(app) else { return };
     if !s.persistent || s.account.is_empty() || auth::signed_out(app) {
         return;
     }
-    if app.st.collab.run.as_ref().is_some_and(|r| r.doc == s.doc_id && !r.leaving) {
+    if app.st.collab.run.as_ref().is_some_and(|r| r.owns(s) && !r.leaving) {
         return;
     }
     let (account, doc) = (s.account.clone(), s.doc_id.clone());
@@ -395,8 +404,8 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
     let early = session::drain_local(app);
     let now = host.now();
     drive(app, host, |sync, r| {
-        for b in &early {
-            sync.local_batch(b);
+        for b in early {
+            sync.local_batch_owned(b);
         }
         sync.tick(now, r)
     });
@@ -406,6 +415,7 @@ fn own_presence(save_phase: u8) -> PresenceState { PresenceState { mode: Presenc
 
 /// Drops the engine at once (sign-out, another document): no request of it is answered any more.
 fn stop(app: &mut App, host: &mut dyn Host) {
+    app.st.collab.kv_req = Default::default();
     let Some(run) = app.st.collab.run.take() else { return };
     relay::abort(app, host, run.gen);
     crate::export::upload::stop(app, host);
@@ -578,7 +588,7 @@ fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>)
                 fx::deflate(host.out(), req, if inflate { fx::deflate_flag::INFLATE } else { 0 }, fx::Src::Bytes(&bytes));
             }
             SyncEffect::Persist(rec) => {
-                let Some(r) = session::get(app).filter(|s| app.st.collab.run.as_ref().is_some_and(|run| run.doc == s.doc_id)).map(|s| record_of(rec.clone(), &s.record)) else {
+                let Some(r) = connected_session(app).map(|s| record_of(rec.clone(), &s.record)) else {
                     persist_detached(app, host, rec);
                     continue;
                 };
@@ -591,10 +601,9 @@ fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>)
             SyncEffect::Lock { hold } => {
                 let Some(run) = app.st.collab.run.as_mut() else { continue };
                 run.want_lock = hold;
-                let doc = run.doc.clone();
                 if !hold {
                     follow.push(SyncIo::Locks(LockEvent::Net { held: false }));
-                } else if session::get(app).is_some_and(|s| s.net_holder && s.doc_id == doc) {
+                } else if connected_session(app).is_some_and(|s| s.net_holder) {
                     follow.push(SyncIo::Locks(LockEvent::Net { held: true }));
                 } else {
                     app.sched.timer(host.out(), T_LOCK, 500.0);
@@ -693,9 +702,11 @@ pub fn wake(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let now = host.now();
-    if busy && contact && packets.is_empty() {
+    if contact && packets.is_empty() {
+        let waiting = !busy && session::local(app).pending;
         let Some(run) = app.st.collab.run.as_mut() else { return };
-        if run.sync.try_begin_contact(now) { return; }
+        if busy && run.sync.try_begin_contact(now) { return; }
+        if waiting && run.sync.try_end_contact(now) { return; }
     }
     wake_pending(app, host, now, busy, contact, packets);
 }
@@ -865,11 +876,14 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Msg(m) => match m.chan {
             session::sig::OPENED if session::get(app).is_some_and(|s| s.doc_id.as_bytes() == m.data) => opened(app, host),
             session::sig::CLOSED => {
+                if app.st.collab.kv_req.1.as_bytes() == m.data {
+                    app.st.collab.kv_req = Default::default();
+                }
                 if app.st.collab.run.as_ref().is_some_and(|r| r.doc.as_bytes() == m.data) {
                     leave(app, host);
                 }
             }
-            session::sig::COMMITTED if app.st.collab.run.is_some() => {
+            session::sig::COMMITTED if connected_session(app).is_some() => {
                 let batches = session::drain_local(app);
                 // Committed after the Leave (the append was in flight): the leaving engine still uploads it.
                 if let Some(d) = app.st.collab.run.as_mut().and_then(|r| r.detached.as_mut()) {
@@ -883,8 +897,8 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                     let now = host.now();
                     let hidden = app.st.collab.run.as_ref().is_some_and(|r| r.hidden);
                     drive(app, host, |s, r| {
-                        for b in &batches {
-                            s.local_batch(b);
+                        for b in batches {
+                            s.local_batch_owned(b);
                         }
                         // The append finished after `pagehide` / hidden (SYNC §6 invariant 1 held the batch back
                         // from that flush): the page may be gone in a moment, so it leaves with keepalive too.
@@ -938,7 +952,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             if !run.want_lock || run.sync.core.leader {
                 return 0;
             }
-            if session::get(app).is_some_and(|s| s.net_holder && s.doc_id == run.doc) {
+            if connected_session(app).is_some_and(|s| s.net_holder) {
                 io(app, host, SyncIo::Locks(LockEvent::Net { held: true }));
             } else {
                 app.sched.timer(host.out(), T_LOCK, 500.0);
@@ -1060,6 +1074,27 @@ mod tests {
         assert_eq!(s.exports, vec![("h1".to_string(), vv)]);
         assert!(s.created && s.relay_pending && s.no_link);
         assert_eq!((s.id_pool, s.relay_folder), (vec!["id1".to_string()], Some("fold".to_string())));
+    }
+
+    #[test]
+    fn a_leaving_engine_cannot_take_a_new_sessions_first_commit() {
+        for other_account in [false, true] {
+            let (mut app, mut host, mut db) = store::fake::boot();
+            session::load(&mut app, &mut host, "writer@example.test", "doc", tag(Mod::DocOpen, 0x77));
+            db.pump(&mut app, &mut host);
+            app.st.collab.kv_req.1 = "doc".into();
+            start(&mut app, &mut host, &crate::abi::Io { req: 1, status: -1, obj: 0, data: &[] });
+            // The previous upload can still be draining while creation of
+            // the new file commits its first batch, before OPENED.
+            let run = app.st.collab.run.as_mut().unwrap();
+            run.leaving = true;
+            if other_account { run.account = "previous@example.test".into(); }
+            else { run.doc = "previous".into(); }
+            run.detached = Some(Detached { doc_id: run.doc.clone(), vv: VersionVector::default(), batches: Vec::new() });
+            session::get_mut(&mut app).unwrap().persistent = false;
+            session::edit(&mut app, &mut host, |tx| tx.set_name("First edit")).unwrap();
+            assert_eq!(session::drain_local(&mut app).len(), 1, "batch must wait for its own engine");
+        }
     }
 
     #[test]

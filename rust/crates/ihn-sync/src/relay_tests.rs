@@ -801,6 +801,86 @@ fn quiet_press_cannot_skip_pdf_cancellation_or_overtake_a_queued_packet() {
 }
 
 #[test]
+fn quiet_lifts_during_a_burst_still_upload_every_batch_and_the_pdf() {
+    let (mut sim, doc, d) = world(247, &[ANN], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 6000.0);
+    let mut skipped = 0;
+    for _ in 0..48 {
+        let now = sim.local(a);
+        if !sim.sync(a).try_begin_contact(now) {
+            sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(true)));
+        }
+        go(&mut sim, 25.0);
+        let now = sim.local(a);
+        if sim.sync(a).try_end_contact(now) {
+            skipped += 1;
+        } else {
+            sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+        }
+        assert!(!sim.sync(a).core.contact);
+        sim.edit(a);
+        go(&mut sim, 15.0);
+    }
+    eprintln!("quiet lifts {skipped}/48");
+    assert!(skipped > 24);
+    assert!(until(&mut sim, 10_000.0, |s| s.sync(a).status().unsealed_local == 0 &&
+        s.devs[a].stored.export_vv().is_some_and(|vv| vv.covers(&s.devs[a].replica.doc.vv))));
+}
+
+#[test]
+fn quiet_lift_preserves_the_timer_and_the_next_commit_saves_both_copies() {
+    let (mut sim, doc, d) = world(247, &[ANN], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 6000.0);
+    let now = sim.local(a);
+    let s = sim.sync(a);
+    let timer = s.timer;
+    assert!(timer > now && timer.is_finite());
+    assert!(s.try_begin_contact(now));
+    assert!(s.try_end_contact(now + 0.1));
+    assert_eq!(s.timer, timer);
+    assert!(!s.core.contact && s.core.effects.is_empty());
+    assert_eq!(s.core.last_input_at, now + 0.1);
+    assert!(!s.try_end_contact(now + 0.2));
+    sim.edit(a);
+    assert_ne!(sim.sync(a).status().unsealed_local, 0);
+    assert!(until(&mut sim, 10_000.0, |s| s.sync(a).status().unsealed_local == 0 &&
+        s.devs[a].stored.export_vv().is_some_and(|vv| vv.covers(&s.devs[a].replica.doc.vv))));
+}
+
+#[test]
+fn quiet_lift_cannot_skip_a_deadline_intervening_tick_or_queued_edit() {
+    let (mut sim, doc, d) = world(247, &[ANN], false);
+    let a = d[0];
+    sim.open(a, &doc);
+    go(&mut sim, 6000.0);
+    let now = sim.local(a);
+    let s = sim.sync(a);
+    assert!(s.try_begin_contact(now));
+    assert!(!s.try_end_contact(s.timer));
+    assert!(s.core.contact);
+    sim.tick(a);
+    assert!(!sim.sync(a).try_end_contact(now));
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+    let batch = sim.devs[a].replica.edit(now as u64, &mut Rng::new(1));
+    let bytes = batch.0.as_ptr();
+    let s = sim.sync(a);
+    assert!(s.try_begin_contact(now));
+    s.local_batch_owned(batch);
+    assert!(!s.try_end_contact(now));
+    assert!(matches!(&s.queued[..], [Queued::Batch(b)] if b.0.as_ptr() == bytes));
+    let capacity = s.queued.capacity();
+    sim.io(a, SyncIo::Lifecycle(Lifecycle::Contact(false)));
+    let s = sim.sync(a);
+    assert!(!s.core.contact && s.queued.is_empty());
+    assert_eq!(s.queued.capacity(), capacity);
+    assert_ne!(s.status().unsealed_local, 0);
+}
+
+#[test]
 fn ink_frames_skip_the_drive_pump_and_resume_the_pending_save_on_lift() {
     let (mut sim, doc, d) = world(247, &[ANN], false);
     let a = d[0];

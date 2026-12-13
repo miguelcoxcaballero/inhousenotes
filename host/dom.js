@@ -67,7 +67,7 @@ export default function install(host) {
   // thousands of points can finish with a short coalesced replay.
   const RAW_LIMIT = 256;
   const rawSamples = [];
-  let raw = null, rawNode = 0, rawResult = 0, rawCount = 0, rawStart = 0;
+  let raw = null, rawNode = 0, rawResult = 0, rawCount = 0;
   // Raw input owns the pressure at an accepted position. A move can
   // repeat the same path with rounded pressure or tilt, even across a
   // capture target change within the same drawing listener.
@@ -76,7 +76,7 @@ export default function install(host) {
 
   function resetRaw() {
     raw = null;
-    rawStart = rawCount = rawSamples.length = 0;
+    rawCount = rawSamples.length = 0;
   }
 
   function rememberRaw(h, event, batch, result) {
@@ -101,16 +101,19 @@ export default function install(host) {
     return rawCount ? rawSamples[(rawCount - 1) % RAW_LIMIT] : raw;
   }
 
-  // A display update can cover only the beginning of a raw batch. Require
-  // two or more original samples in order. One point alone could be a
-  // genuine reversal on a coarse clock. Keep the rest for the next move.
-  function consumeRawPrefix(batch) {
-    if (batch.length < 2 || batch.length >= rawCount - rawStart || rawCount - rawStart > RAW_LIMIT) return false;
-    for (let i = 0; i < batch.length; i++) {
-      if (!samePosition(rawSamples[(rawStart + i) % RAW_LIMIT], batch[i])) return false;
+  // Moves can repeat overlapping parts of a raw batch before a final
+  // replay ending at its tip. Keep the entire bounded history until then.
+  // A single interior point could be a genuine reversal on a coarse clock.
+  function rawSegment(batch) {
+    if (batch.length < 2 || batch.length >= Math.min(rawCount, RAW_LIMIT)) return false;
+    const end = rawCount - batch.length;
+    for (let start = Math.max(0, rawCount - RAW_LIMIT); start < end; start++) {
+      if (!samePosition(rawSamples[start % RAW_LIMIT], batch[0])) continue;
+      let i = 1;
+      while (i < batch.length && samePosition(rawSamples[(start + i) % RAW_LIMIT], batch[i])) i++;
+      if (i === batch.length) return true;
     }
-    rawStart += batch.length;
-    return true;
+    return false;
   }
 
   function replayLength(batch) {
@@ -123,7 +126,7 @@ export default function install(host) {
     if (rawCount > RAW_LIMIT) {
       while (start < batch.length && batch[start].timeStamp < endpoint.timeStamp) start++;
     }
-    for (let len = Math.min(rawCount - rawStart, RAW_LIMIT, batch.length - start); len > 0; len--) {
+    for (let len = Math.min(rawCount, RAW_LIMIT, batch.length - start); len > 0; len--) {
       if (!samePosition(endpoint, batch[start + len - 1])) continue;
       let i = 0;
       while (i < len - 1 && samePosition(rawSamples[(rawCount - len + i) % RAW_LIMIT], batch[start + i])) i++;
@@ -185,7 +188,7 @@ export default function install(host) {
         && event.buttons === 1;
       const count = coalesced?.length || 0;
       const skip = match && count ? replayLength(coalesced) : 0;
-      if (match && count && !skip && consumeRawPrefix(coalesced)) return rawResult;
+      if (match && count && !skip && rawSegment(coalesced)) return rawResult;
       // Like PointerBatch::samples, use either the original samples or
       // the display event. The latter can contain a resampled position.
       // With no originals a move may echo the raw summary (including

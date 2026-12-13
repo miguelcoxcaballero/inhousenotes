@@ -44,7 +44,7 @@ export function trackInkBroadcasts() {
   };
 }
 
-export const splitReplayModes = ['split2', 'split3', 'split4'];
+export const splitReplayModes = ['split2', 'split3', 'split4', 'overlap2', 'overlap4', 'middle'];
 export const replayModes = ['pressure', 'tilt', 'target', 'raw parent', 'raw centroid', 'summary only'];
 
 // Each arc has seven positions including contact and the new point after the replay.
@@ -92,10 +92,12 @@ export async function replayPenArcs(el, { modes, rows, y }) {
       await new Promise(requestAnimationFrame);
       rawChord = ink(i, top);
     }
-    if (mode.startsWith('split')) {
-      // The browser delivers the same originals over two moves. Check
-      // between moves too, when a temporary chord would be visible.
-      const prefix = path.splice(0, Number(mode.slice(5)));
+    if (mode.startsWith('split') || mode.startsWith('overlap') || mode === 'middle') {
+      // The second move can include originals already seen in the first.
+      // Check between moves too, when a temporary chord would be visible.
+      const prefix = mode === 'middle' ? path.splice(0, 4).slice(1)
+        : mode.startsWith('overlap') ? path.slice(0, Number(mode.at(-1)))
+        : path.splice(0, Number(mode.slice(5)));
       const partial = point('pointermove', ...prefix.at(-1));
       Object.defineProperty(partial, 'getCoalescedEvents', { value: () =>
         prefix.map(([x, y]) => point('pointermove', x, y)) });
