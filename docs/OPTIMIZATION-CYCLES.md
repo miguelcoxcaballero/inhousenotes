@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.114
+## Measurements through 6.2.115
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -156,5 +156,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Prepare live pressure data for a tab plus three direct readers | Median per group of 8 points 1,367 → 393 ns. For 3,071 points 180 → 96 µs. A tab alone at 3,071 points was effectively flat at 37.6 → 38.0 µs. | Five alternating pairs, median of seven runs per pair member, Rust release `ihn-sync --example ink-packets`, 6.2.113 → 6.2.114. Excludes transport, painting and storage. |
 | Fan out a pen stroke with and without pressure, including the 24,000-point limit | Receivers get identical ordered bytes. No packets to a handshaking peer. With 8 points for a tab and three peers, measured allocation calls 28 → 5 per group. | `live_packets_reach_only_open_peers_and_tabs_with_the_same_ordered_bytes` plus an isolated native allocator counter. Each recipient still needs its own send buffer. |
 | Reader in a separate window, dense page, 3 × 24 contacts per build | All 72 strokes reached the reader in each build. Overlay drawn before end 72 → 71. Writer rAF before lift 72 → 70. Intervals above 25 ms 19/543 → 14/531. Worst writer interval 150 → 283 ms. | `BENCH_LIVE_READER=1 BENCH_PEN_HZ=120 BENCH_PRESSURE=1 BENCH_INK_MESSAGES=1 BENCH_PEN_COUNT=24 BENCH_PRODUCTION=1`, 4× Chromium slowdown on writer. First pair overlapped other tests. No consistent display latency gain established. |
+| Receive 36 new pen strokes on a page already holding 2,400 | 29 full clears and bitmap copies → 0. All 36 drew individually. Each version showed 35 live previews before lift. Undo restored the checked area byte for byte and redo restored ink. | 6.2.114 → 6.2.115, three alternating 12-contact pairs in Chromium, production modules, separate windows, 4× slowdown on writer, local tab transport. Counts measure page operations, not panel latency. Dense undo test in 11-two-devices. |
+| Touch startup while the editor takes 300 ms to download | 1 blocking editor request → 0 during pull-to-refresh setup | 00-boot, Chromium touch emulation with remembered session flag. A populated signed-in library can still trigger another synchronous load. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

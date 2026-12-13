@@ -7,7 +7,7 @@
 // document's title. Presence avatars go `p2p-connecting` → `p2p-connected`.
 import zlib from 'node:zlib';
 import { holdLongPen, liftLongPen, trackInkBroadcasts } from '../fixtures/pen.mjs';
-import { test, expect, seedSession, ANA, BEN, CHO } from '../mock/fixtures.mjs';
+import { test, expect, seedSession, addScene, ANA, BEN, CHO } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 }, launchOptions: { ...(process.env.IHN_CHROMIUM ? { executablePath: process.env.IHN_CHROMIUM } : {}), args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] } });
 test.describe.configure({ timeout: 120_000 });
@@ -505,6 +505,52 @@ test('a tab requesting a full document during contact gets one snapshot with the
     expect(saved.uncommitted).toBe(0);
     expect(await a.page.evaluate(() => window.snapshots)).toEqual([saved.snapshot]);
     expect([...a.problems, ...problems]).toEqual([]);
+  } finally {
+    await a.context.close();
+  }
+});
+
+test('a remote append on dense paper paints only the new stroke, undo restores the old pixels', async ({ browser, mock }) => {
+  const { id } = addScene(mock, 'dense-page', { title: 'Dense.pdf' });
+  const a = await device(browser, mock);
+  try {
+    await openDoc(a.page, { id });
+    const reader = await a.context.newPage();
+    reader.on('pageerror', e => a.problems.push(e.message));
+    await openDoc(reader, { id, edit: false });
+    await same(a.page, reader);
+    const base = (await session(reader)).live;
+    expect(base).toBeGreaterThan(2000);
+    const canvas = reader.locator('canvas.page-canvas[data-page="0"][data-has-page-draw="1"]');
+    await canvas.evaluate(el => {
+      const ctx = el.getContext('2d');
+      window.fullPaints = 0;
+      for (const op of ['clearRect', 'drawImage']) {
+        const original = ctx[op];
+        ctx[op] = function (...args) {
+          window.fullPaints++;
+          return original.apply(this, args);
+        };
+      }
+    });
+    const unchanged = () => canvas.evaluate(el => {
+      const scale = el.width / 794;
+      const data = el.getContext('2d').getImageData(110 * scale, 240 * scale, 60 * scale, 20 * scale).data;
+      const initial = window.initialInk ??= data;
+      return data.length === initial.length && data.every((value, i) => value === initial[i]);
+    });
+    await unchanged();
+    await stroke(a.page, await a.context.newCDPSession(a.page), [[100, 250], [140, 250], [180, 250]]);
+    await expect.poll(async () => (await session(reader)).live).toBe(base + 1);
+    await expect.poll(unchanged).toBe(false);
+    expect(await reader.evaluate(() => window.fullPaints)).toBe(0);
+    await a.page.click('#btn-undo');
+    await expect.poll(async () => (await session(reader)).live).toBe(base);
+    await expect.poll(unchanged).toBe(true);
+    await a.page.click('#btn-redo');
+    await expect.poll(unchanged).toBe(false);
+    await same(a.page, reader);
+    expect(a.problems).toEqual([]);
   } finally {
     await a.context.close();
   }

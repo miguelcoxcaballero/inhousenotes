@@ -91,7 +91,7 @@ impl<'a> PageItems<'a> {
         items
     }
 
-    fn resolve(doc: &'a Doc, r: &crate::doc::DrawRef) -> Option<StrokeRef<'a>> {
+    pub fn resolve(doc: &'a Doc, r: &crate::doc::DrawRef) -> Option<StrokeRef<'a>> {
         StrokeRef::of(r.id, doc.live(r.id)?, r.bounds)
     }
 

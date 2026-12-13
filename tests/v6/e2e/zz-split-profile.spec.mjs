@@ -60,6 +60,28 @@ test('production build, signed in: Home with a library, then idle', async ({ pag
   await collectProd(page);
 });
 
+// A touch device sets up pull-to-refresh before the editor starts downloading.
+// Include the first gesture so even a slow connection does not block the UI.
+test.describe('touch startup', () => {
+  test.use({ hasTouch: true, viewport: { width: 360, height: 800 } });
+  test('production Home and first refresh', async ({ page, context, mock }) => {
+    fixtures.library(mock);
+    await seedSession(context, mock);
+    await page.goto('/');
+    await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: 180, y }] });
+    for (const end of [350, 420]) {
+      await touch('touchStart', 300);
+      for (const y of [318, 336, end]) await touch('touchMove', y);
+      await expect(page.locator('#drive-home')).toHaveClass(/home-is-pulling/);
+      await touch('touchEnd');
+    }
+    await expect(page.locator('#drive-home')).not.toHaveClass(/home-is-refreshing/);
+    await collectProd(page);
+  });
+});
+
 test.afterAll(() => {
   const named = (file, set) => { const names = JSON.parse(readFileSync(file, 'utf8')); return [...set].map(i => names[i]); };
   // Unnamed functions (their index as name) are always kept by split-wasm.mjs.

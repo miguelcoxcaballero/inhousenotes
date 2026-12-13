@@ -22,13 +22,13 @@ async function open(page, url = '/?e2e=1') {
   return { problems, requests };
 }
 
-test('boots signed out into Welcome with v6.2.114 labels and a clean console', async ({ page }) => {
+test('boots signed out into Welcome with v6.2.115 labels and a clean console', async ({ page }) => {
   const { problems, requests } = await open(page);
   await expect(page.locator('#welcome-view')).toBeVisible();
   await expect(page.locator('#drive-home')).toBeHidden();
   await expect(page.locator('#editor-view')).toBeHidden();
   const labels = await page.locator('[data-app-version]').allTextContents();
-  expect(labels).toEqual(['v6.2.114', 'v6.2.114']);
+  expect(labels).toEqual(['v6.2.115', 'v6.2.115']);
   expect(await page.evaluate(() => document.documentElement.dataset.bootDestination)).toBe('welcome');
 
   const api = await page.evaluate(() => {
@@ -37,7 +37,7 @@ test('boots signed out into Welcome with v6.2.114 labels and a clean console', a
   });
   expect(api.imports).toEqual(api.allowed);
   expect(api.imports).toHaveLength(10);
-  expect(api.state).toMatchObject({ version: '6.2.114', abi: 6, ready: true });
+  expect(api.state).toMatchObject({ version: '6.2.115', abi: 6, ready: true });
   expect(api.state.modules).toContain('shell');
   expect(api.state.flags & 4).toBe(4); // e2e
 
@@ -71,11 +71,34 @@ test('the test API exists only on localhost with ?e2e=1', async ({ page }) => {
   const wasm = [];
   page.on('request', request => { if (request.url().includes('/wasm/')) wasm.push(new URL(request.url()).pathname); });
   await page.goto('/');
-  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.114');
+  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.115');
   expect(await page.evaluate(() => typeof window.__IHN_TEST_API__)).toBe('undefined');
   // The production build, without the test API: its first part, then the second one fetched after boot (6.2).
   await page.waitForFunction(() => performance.getEntriesByName('ihn-wasm2-ready').length);
   expect(wasm).toEqual(['/wasm/ihn.wasm', '/wasm/ihn-2.wasm']);
+});
+
+test.describe('touch startup', () => {
+  test.use({ hasTouch: true });
+  test('Home initialises pull-to-refresh without a synchronous editor request', async ({ page }) => {
+    await page.route('https://accounts.google.com/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+    await page.addInitScript(() => {
+      localStorage.setItem('drive-remember-v1', '1');
+      window.syncEditorRequests = [];
+      const open = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (method, url, async, ...rest) {
+        if (async === false && String(url).includes('ihn-2.wasm')) window.syncEditorRequests.push(url);
+        return open.call(this, method, url, async, ...rest);
+      };
+    });
+    await page.route('**/wasm/ihn-2.wasm*', async route => {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await route.continue();
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => performance.getEntriesByName('ihn-wasm2-ready').length);
+    expect(await page.evaluate(() => window.syncEditorRequests)).toEqual([]);
+  });
 });
 
 test('a returning user boots to the Home skeleton, not Welcome', async ({ page }) => {

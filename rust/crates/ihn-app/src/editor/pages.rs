@@ -98,6 +98,8 @@ pub struct Row {
     pub h: f64,
     pub active: Option<Active>,
     pub needs_redraw: bool,
+    /// Number of committed items represented on a clean page canvas.
+    painted_items: usize,
     /// v5 `page.preview` (JPEG data URL) and `scrollPreviewDirty`.
     preview: Option<Rc<str>>,
     preview_dirty: bool,
@@ -372,7 +374,7 @@ fn make_row(app: &mut App, host: &mut dyn Host, id: Id, i: usize, animate: bool)
     if animate {
         out.class(wrapper, "new-page", true);
     }
-    Row { id, row, wrapper, w, h, active: None, needs_redraw: true, preview: None, preview_dirty: false, wrapper_bg: None, gen: 0, preview_failed_at: f64::NEG_INFINITY }
+    Row { id, row, wrapper, w, h, active: None, needs_redraw: true, painted_items: 0, preview: None, preview_dirty: false, wrapper_bg: None, gen: 0, preview_failed_at: f64::NEG_INFINITY }
 }
 
 fn drop_row(app: &mut App, host: &mut dyn Host, mut r: Row) {
@@ -540,7 +542,7 @@ pub fn add_page(app: &mut App, host: &mut dyn Host, animate: bool) -> Option<Id>
 /// Follows a model change (remote batches, a snapshot merge, local structure edits made elsewhere): rows for a
 /// changed page list, repaints for changed pages.
 pub fn changed(app: &mut App, host: &mut dyn Host, c: &ihn_core::doc::Changes) {
-    if c.order || order(app).as_slice() != doc(app).map_or(&[][..], |d| d.order()) {
+    if c.order || app.st.editor_pages.rows.iter().map(|r| &r.id).ne(doc(app).map_or(&[][..], |d| d.order())) {
         // The pages of a document that was shown empty (its pages arrive right after the open's first render) are
         // still the open's render: no forced visible pass (5.18.0 renders them once, deferred, `rebuild_opened`).
         let first = app.st.editor_pages.rows.is_empty();
@@ -552,6 +554,13 @@ pub fn changed(app: &mut App, host: &mut dyn Host, c: &ihn_core::doc::Changes) {
         render_all(app, host, first);
         viewport::update_transform(app, host);
         return;
+    }
+    if let ([page], [item], []) = (&c.pages[..], &c.items[..], &c.page_props[..]) {
+        if with_gfx(app, |app, g| append_ink(app, g, *page, *item)).is_some() {
+            flush(app, host);
+            ink_committed(app, *page, *item);
+            return;
+        }
     }
     let mut dims_changed = false;
     for id in c.page_props.iter() {
@@ -589,10 +598,36 @@ pub fn changed(app: &mut App, host: &mut dyn Host, c: &ihn_core::doc::Changes) {
     }
 }
 
+/// A single changed item and exactly one more item, last in paint order,
+/// prove that the existing pixels are a prefix. Never paint over provisional
+/// erasures, a live pen, or a pending repaint. All other changes use repaint.
+fn append_ink(app: &App, g: &mut Gfx, page: Id, item: Id) -> Option<()> {
+    let r = row(app, page)?;
+    let a = r.active.as_ref()?;
+    if r.needs_redraw || !a.drawn || a.px != a.target_px || app.sched.is_busy() || app.st.editor_viewport.pen_writing
+        || app.st.editor_pages.staged.as_ref().is_some_and(|job| job.page == page)
+        || app.st.collab.run.as_ref().is_some_and(|run| !run.sync.core.live.erases.is_empty()) {
+        return None;
+    }
+    let d = doc(app)?;
+    let items = d.draw_list(page);
+    let last = items.strokes.last()?;
+    if items.len() != r.painted_items + 1 || last.id != item { return None; }
+    let stroke = PageItems::resolve(d, last)?;
+    if stroke.len() > 2048 { return None; }
+    let c = &mut g.cmds;
+    c.ctx(a.surf, false);
+    c.save();
+    c.set_transform(a.px.0 as f64 / r.w, 0.0, 0.0, a.px.1 as f64 / r.h, 0.0, 0.0);
+    rpage::strokes(c, &mut g.paths, &[stroke]);
+    c.restore();
+    Some(())
+}
+
 /// The page's content changed: previews are stale, a running staged repaint restarts.
 pub fn touch(app: &mut App, id: Id) { invalidate(app, id, false) }
 
-/// Local ink is already on the bitmap. It can skip its own repaint but
+/// Newly appended ink is already on the bitmap. It can skip its own repaint but
 /// cannot discharge one owed to a remote edit or a resolution change.
 pub(super) fn ink_committed(app: &mut App, id: Id, item: Id) {
     // Only the pen/highlighter path can certify an append. A changed
@@ -610,6 +645,7 @@ pub(super) fn ink_committed(app: &mut App, id: Id, item: Id) {
 fn invalidate(app: &mut App, id: Id, already_painted: bool) {
     if let Some(r) = row_mut(app, id) {
         r.gen = r.gen.wrapping_add(1);
+        r.painted_items += already_painted as usize;
         r.needs_redraw |= !already_painted || !r.active.as_ref().is_some_and(|a| a.drawn);
         r.preview_dirty = true;
     }
@@ -1172,7 +1208,9 @@ fn resume_pending_paints(app: &mut App, host: &mut dyn Host) {
 }
 
 fn painted(app: &mut App, host: &mut dyn Host, id: Id) {
+    let count = doc(app).map_or(0, |d| d.draw_list(id).len());
     let Some(r) = row_mut(app, id) else { return };
+    r.painted_items = count;
     r.needs_redraw = false;
     let Some(a) = r.active.as_mut() else { return };
     let resized = a.px != a.target_px;

@@ -420,7 +420,18 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     });
     await openEditor({ page, file: s.file }, { edit: false });
     const overlay = page.locator('canvas.remote-live-overlay[data-page="0"]');
+    await page.waitForSelector('canvas.page-canvas[data-page="0"][data-has-page-draw="1"]');
     await overlay.evaluate(el => {
+      // Count committed page work separately from the ephemeral live overlay.
+      const page = document.querySelector('canvas.page-canvas[data-page="0"]').getContext('2d');
+      const work = window.pageWork = { copies: 0, clears: 0, strokes: 0, fills: 0 };
+      for (const [op, key] of Object.entries({ drawImage: 'copies', clearRect: 'clears', stroke: 'strokes', fill: 'fills' })) {
+        const original = page[op];
+        page[op] = function (...args) {
+          work[key]++;
+          return original.apply(this, args);
+        };
+      }
       // Consecutive strokes can share a visible overlay. Observe ink,
       // not a visibility change, and avoid expensive bitmap readbacks.
       const ctx = el.getContext('2d');
@@ -436,11 +447,11 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     });
     await s.page.bringToFront();
     return async count => {
-      const rows = await page.evaluate(() => window.inkStarts);
+      const { rows, work } = await page.evaluate(() => ({ rows: window.inkStarts, work: window.pageWork }));
       if (rows.length !== count || rows.some(row => !row.ended || row.first == null)) throw Error('A reader missed a live stroke boundary');
       const delays = rows.flatMap(row => row.drawn == null ? [] : [row.drawn]);
       await page.close();
-      return { starts: rows.length, frameBeforeEnd: rows.filter(r => r.frame < r.ended).length,
+      return { work, starts: rows.length, frameBeforeEnd: rows.filter(r => r.frame < r.ended).length,
         drawnBeforeEnd: delays.length, overlayP95: delays.length ? r2(pct(delays, 0.95)) : null };
     };
   }

@@ -243,6 +243,12 @@ _ZN7ihn_app4auth9update_uiE
 _ZN7ihn_app4home4Slot4nodeE
 _ZN7ihn_app4home4initE
 _ZN7ihn_app4home4loadE
+_ZN7ihn_app4home4pull10update_topE
+_ZN7ihn_app4home4pull4varsE
+_ZN7ihn_app4home4pull5resetE
+_ZN7ihn_app4home4pull6finishE
+_ZN7ihn_app4home4pull8set_pullE
+_ZN7ihn_app4home4pull9refreshedE
 _ZN7ihn_app4home5cards10file_innerE
 _ZN7ihn_app4home5cards10folder_artE
 _ZN7ihn_app4home5cards10short_date28_$u7b$$u7b$closure$u7d$$u7d$E
@@ -509,6 +515,7 @@ _ZN8ihn_core5codec6Writer7opt_strE
 _ZN8ihn_core5jsfmt3numE
 _ZN8ihn_core5jsfmt5fixedE
 _ZN8ihn_core5jsfmt8push_numE
+_ZN8ihn_core6jsmath3expE
 _ZN8ihn_core6jsmath3powE
 _ZN8ihn_core6render8template9Templates3newE
 _ZN8ihn_core7catalog10parse_time28_$u7b$$u7b$closure$u7d$$u7d$E
