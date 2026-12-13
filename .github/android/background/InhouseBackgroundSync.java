@@ -14,6 +14,10 @@ public final class InhouseBackgroundSync {
     private static final String ONCE = "inhouse-offline-outbox";
     // Previous installations kept polling after the last document was saved.
     private static final String PERIODIC = "inhouse-offline-retry";
+    private static final InhouseSyncHandoff handoff = new InhouseSyncHandoff();
+
+    static void scanStarting() { handoff.scanStarting(); }
+
     public interface Completion { void complete(JSONObject result); }
     public static void attach(Context context, WebView webView) { attach(context, webView, null); }
     public static boolean attach(Context context, WebView webView, Completion completion) {
@@ -36,11 +40,11 @@ public final class InhouseBackgroundSync {
     public static void schedule(Context context) {
         Constraints online = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
         WorkManager work = WorkManager.getInstance(context);
-        // A running scan may already have read the queue. Preserve the final
-        // handoff without cancelling a PDF upload already in progress.
-        work.enqueueUniqueWork(ONCE, ExistingWorkPolicy.APPEND_OR_REPLACE,
-            new OneTimeWorkRequest.Builder(InhouseSyncWorker.class).setConstraints(online)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build());
+        OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(InhouseSyncWorker.class)
+                .setConstraints(online)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build();
+        handoff.schedule(followUp -> work.enqueueUniqueWork(ONCE,
+                followUp ? ExistingWorkPolicy.APPEND_OR_REPLACE : ExistingWorkPolicy.KEEP, request));
         work.cancelUniqueWork(PERIODIC);
     }
     public static void cancel(Context context) {

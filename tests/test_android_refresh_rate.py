@@ -181,6 +181,15 @@ public class RefreshRatePolicyTest {
                         ROOT / "tests/android/InhouseInputPriorityTest.java"], check=True)
         subprocess.run([java, "-ea", "-cp", classes, PACKAGE + ".InhouseInputPriorityTest"], check=True)
 
+    def test_outbox_handoffs_coalesce_without_missing_a_late_edit(self):
+        javac, java = java_tool("javac"), java_tool("java")
+        if not javac or not java:
+            self.skipTest("JDK required for outbox scheduling")
+        classes = self.project / "classes"
+        subprocess.run([javac, "-d", classes, ROOT / ".github/android/background/InhouseSyncHandoff.java",
+                        ROOT / "tests/android/InhouseSyncHandoffTest.java"], check=True)
+        subprocess.run([java, "-ea", "-cp", classes, PACKAGE + ".InhouseSyncHandoffTest"], check=True)
+
     def test_worker_and_foreground_compile_together(self):
         androidx, jar, javac = os.environ.get("ANDROIDX_CLASSPATH"), android_jar(), java_tool("javac")
         if not (androidx and jar and javac):

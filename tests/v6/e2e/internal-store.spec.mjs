@@ -79,6 +79,46 @@ async function selftest(page, args, timeout = 20_000) {
 
 const databases = page => page.evaluate(async () => (await indexedDB.databases()).map(db => `${db.name}@${db.version}`).sort());
 
+test('read-only document scans enqueue one batch and preserve result order on older WebViews', async ({ page }) => {
+  const problems = await open(page);
+  const runs = [];
+  for (const legacy of [false, true]) {
+    const supportsRecords = await page.evaluate(legacy => {
+      const proto = IDBObjectStore.prototype;
+      if (legacy) Object.defineProperty(proto, 'getAllRecords', { value: undefined, configurable: true });
+      window.readBatches = [];
+      const started = new WeakMap();
+      for (const name of ['get', 'getAll', 'getAllKeys', 'getAllRecords', 'count']) {
+        const original = proto[name];
+        if (!original || original.tracked) continue;
+        proto[name] = function (...args) {
+          const req = original.apply(this, args);
+          if (this.transaction.mode === 'readonly') {
+            let tx = started.get(this.transaction);
+            if (!tx) {
+              tx = { calls: [], answered: false };
+              window.readBatches.push(tx);
+              started.set(this.transaction, tx);
+            }
+            tx.calls.push({ name, store: this.name, late: tx.answered });
+            req.addEventListener('success', () => { tx.answered = true; });
+          }
+          return req;
+        };
+        proto[name].tracked = true;
+      }
+      return typeof proto.getAllRecords === 'function';
+    }, legacy);
+    const { steps } = await selftest(page, { run: 'basic', db: 'ihn6-selftest-reads' });
+    runs.push(steps);
+    const reads = await page.evaluate(() => window.readBatches.flatMap(t => t.calls));
+    expect(reads.some(r => r.store === 'chunks' && r.name === (supportsRecords ? 'getAllRecords' : 'getAll'))).toBe(true);
+    expect(reads.filter(r => r.late)).toEqual([]);
+  }
+  expect(runs[1]).toEqual(runs[0]);
+  expect(problems).toEqual([]);
+});
+
 test('transactions, the frozen schema, locks and the actor slot against the real host', async ({ page }) => {
   const problems = await open(page);
   // The database is opened by the first use, not at boot.

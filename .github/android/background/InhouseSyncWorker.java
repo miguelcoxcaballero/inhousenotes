@@ -69,6 +69,9 @@ public final class InhouseSyncWorker extends Worker {
                 done.countDown();
             });
             if (!attached) { done.countDown(); return; }
+            // Work that is offline or waiting for the pen has not read the
+            // queue yet. Only a handoff after this boundary needs a successor.
+            InhouseBackgroundSync.scanStarting();
             webView.loadUrl("https://inhousenotes.com/sync.html?inhouse_app=1&offline-worker=1");
         } catch (Exception error) { done.countDown(); }
     }

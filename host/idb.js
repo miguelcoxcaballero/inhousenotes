@@ -148,10 +148,30 @@ export default function install(host) {
       case 3: then(op.r ? store.delete(op.r) : store.clear(), () => done()); break;
       case 4: {
         const limit = op.n || undefined;
-        then(store.getAllKeys(op.r, limit), keys => {
-          if (op.f & 1) done(keys);
-          else then(store.getAll(op.r, limit), values => done(keys.flatMap((key, i) => [key, values[i]])));
-        });
+        if (op.f & 1) {
+          then(store.getAllKeys(op.r, limit), done);
+        } else if (typeof store.getAllRecords === 'function') {
+          then(store.getAllRecords({ query: op.r ?? undefined, count: limit }), records => {
+            const pairs = new Array(records.length * 2);
+            for (let i = 0; i < records.length; i++) {
+              pairs[2 * i] = records[i].key;
+              pairs[2 * i + 1] = records[i].value;
+            }
+            done(pairs);
+          });
+        } else {
+          // Older WebViews return requests in transaction order. Both
+          // ranges see the same data, even inside a read-modify-write.
+          const keys = store.getAllKeys(op.r, limit);
+          then(store.getAll(op.r, limit), values => {
+            const ids = keys.result, pairs = new Array(ids.length * 2);
+            for (let i = 0; i < ids.length; i++) {
+              pairs[2 * i] = ids[i];
+              pairs[2 * i + 1] = values[i];
+            }
+            done(pairs);
+          });
+        }
         break;
       }
       case 5: then(store.count(op.r ?? undefined), done); break;
@@ -180,8 +200,6 @@ export default function install(host) {
       });
     }
   };
-  // The operations run strictly one after the other (each is issued when the previous one finished), so a
-  // read-modify-write sees everything before it in the same transaction.
   // Operations of FX 0x26 pieces waiting for their transaction record.
   const parts = [];
   const transact = (req, db, flags, ops) => {
@@ -199,16 +217,25 @@ export default function install(host) {
     };
     tx.onerror = event => { failure = failure || event.target.error; };
     tx.onabort = () => fail(req, failure || tx.error);
-    const run = i => {
-      if (i === ops.length) return;
+    // Independent reads share a snapshot. Queue them in one turn and
+    // preserve Rust's result positions. Writes may issue more requests
+    // from a callback, so each must finish before the next operation.
+    const serial = tx.mode === 'readwrite';
+    const issue = i => {
       try {
-        step(tx.objectStore(db.stores[ops[i].s]), ops[i], result => { results[i] = result; run(i + 1); });
+        step(tx.objectStore(db.stores[ops[i].s]), ops[i], result => {
+          results[i] = result;
+          if (serial && i + 1 < ops.length) issue(i + 1);
+        });
       } catch (error) {
         failure = error;
         try { tx.abort(); } catch (_) { /* already aborting */ }
       }
     };
-    run(0);
+    for (let i = 0; i < ops.length && !failure; i++) {
+      issue(i);
+      if (serial) break;
+    }
   };
   // Opens without creating or upgrading: null when the database does not exist. A connection that arrives after
   // the timeout is closed at once, so it can never block a 5.x tab.

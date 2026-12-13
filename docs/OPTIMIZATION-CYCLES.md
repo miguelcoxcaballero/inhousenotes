@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.117
+## Measurements through 6.2.118
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -162,5 +162,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Resume a dense page after yielding every 320 strokes | Median Rust command generation at 2,400 strokes 1,393 → 699 µs. At 9,600 strokes 19,773 → 4,231 µs. All 1,732,659 bytes identical in the largest case. | Five release runs of the scroll-preview example, eight 40-stroke chunks per yield. Excludes rasterization. Real yields depend on a 4 ms time budget. |
 | First draw on 2,400 strokes and subsequent edits | Identical SHA-256 of all RGBA pixels in all six opens. Median canvas insertion to paint marker 836 → 716 ms, one pair slower. Provisional erasure and undo restored the checked area exactly. | Three alternating 6.2.116 / 6.2.117 pairs in production Chromium with 4× CPU slowdown, competing tests. This timing is noisy and does not establish a frame rate. Remote erase in 11-two-devices. |
 | Replay coalesced pen events and lift in quick succession | 24/24 arcs, no chord. 12/12 visible before lift, no stale tip pixels or dropped lines detected. | Production build, ink-frames replay and quick-lift checks, Chromium 4× CPU slowdown. |
+| Library read transaction with three lookups, two full scans and a key scan | At 10, 500 and 2,000 documents the median went from 4.4, 23.3 and 65.0 ms to 1.8, 16.2 and 50.8 ms. With getAllRecords disabled the medians were 2.0, 17.1 and 55.2 ms. All replies identical. | tests/v6/perf/library-read.mjs against 89178e4 in Chromium, synthetic stores with 13 measured runs per variant after warmup. Includes IDB and reply encoding. Writes retain serial ordering. |
+| Android outbox handoffs while offline, waiting for the pen and already processing | 360 handoffs in the queue model produced two scans with the final edit included. The previous append policy would queue a request per handoff. | JVM InhouseSyncHandoffTest exercises the native scheduling decision with modelled KEEP and APPEND semantics. SDK and WorkManager compilation separately. Requires a future APK. No on-device energy measurement. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
