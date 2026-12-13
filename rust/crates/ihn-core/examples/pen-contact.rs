@@ -2,6 +2,7 @@
 //! Pass a file path after -- to save the complete drawing command stream for comparisons.
 //! Measures geometry and command encoding only. No browser, rasterization, I/O or sync in the timed runs.
 
+use ihn_core::codec::Writer;
 use ihn_core::op::{Color, Tool};
 use ihn_core::render::cmd::{Cmds, Surf};
 use ihn_core::render::live::{commit, update_tile, Live, PageTarget};
@@ -13,6 +14,7 @@ fn main() -> std::io::Result<()> {
     let mut dump = std::env::args_os().nth(1).map(std::fs::File::create).transpose()?.map(BufWriter::new);
     for n in [64, 512, 2048, 8192] {
         let mut cmds = Cmds::new();
+        let mut out = Writer::default();
         let (mut pts, mut pressure) = (Vec::new(), Vec::new());
         let mut live = Live::default();
         let target = PageTarget { surf: Surf(1), sx: 2.0, sy: 2.0 };
@@ -29,9 +31,11 @@ fn main() -> std::io::Result<()> {
             stroke.p = Some(&pressure[..i + 1]);
             origin = update_tile(&mut cmds, &mut live, target, Surf(2), origin, &stroke);
             assert!(origin.is_some());
-            std::hint::black_box(&cmds.w.buf);
-            if let Some(w) = &mut dump { w.write_all(&cmds.w.buf)?; }
-            cmds.w.buf.clear();
+            // Include the copy into the outgoing record made on every editor paint.
+            out.buf.clear();
+            cmds.flush_into(&mut out);
+            std::hint::black_box(&out.buf);
+            if let Some(w) = &mut dump { w.write_all(&out.buf)?; }
         }
         stroke.xy = &pts;
         stroke.p = Some(&pressure);

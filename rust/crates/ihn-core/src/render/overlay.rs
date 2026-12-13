@@ -113,7 +113,7 @@ pub fn remote_append(c: &mut Cmds, overlay: Surf, scale: f64, s: &StrokeRef, ren
     if pen::fills(s) {
         c.begin_path();
         let r = ink::radii(s.width, n, s.p);
-        ink::outline(c, ink::samples(s.xy, &r, start.saturating_sub(1), n - 1));
+        ink::segment_outline(c, s.xy, &r, start.saturating_sub(1), n - 1);
         with_css(s.color, |css| c.fill_style(css));
         c.fill();
         *rendered = n;

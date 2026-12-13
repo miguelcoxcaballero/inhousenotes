@@ -168,12 +168,32 @@ pub struct Sample {
     pub r: f64,
 }
 
+/// Drawing a single pressure stroke can visit this code many times
+/// per second. Reuse geometry buffers across paints on the same encoder.
+/// Never keep an unusually large paste or import alive for the next dot.
+#[derive(Default)]
+pub(super) struct Scratch {
+    samples: Vec<Sample>,
+    keep: Vec<bool>,
+    stack: Vec<(usize, usize)>,
+    left: Vec<P>,
+    right: Vec<P>,
+}
+
+const MAX_RETAINED: usize = 512;
+
 /// Samples of the spline segments `from..to` (segment i joins points i and i + 1), including both ends.
 pub fn samples(xy: &[f64], radii: &[f64], from: usize, to: usize) -> Vec<Sample> {
-    let n = xy.len() / 2;
     let mut out = Vec::new();
+    sample_into(&mut out, xy, radii, from, to);
+    out
+}
+
+fn sample_into(out: &mut Vec<Sample>, xy: &[f64], radii: &[f64], from: usize, to: usize) {
+    out.clear();
+    let n = xy.len() / 2;
     if n == 0 || from >= to || to >= n {
-        return out;
+        return;
     }
     let end = n - 1;
     let first = pt(xy, from);
@@ -197,18 +217,19 @@ pub fn samples(xy: &[f64], radii: &[f64], from: usize, to: usize) -> Vec<Sample>
             out.push(Sample { x, y, r: r1 + (r2 - r1) * t });
         }
     }
-    out
 }
 
 /// Ramer–Douglas–Peucker over (x, y, r): keeps the samples that move the outline by more than `SIMPLIFY`.
-fn simplify(s: &mut Vec<Sample>) {
+fn simplify(s: &mut Vec<Sample>, keep: &mut Vec<bool>, stack: &mut Vec<(usize, usize)>) {
     if s.len() < 3 {
         return;
     }
-    let mut keep = vec![false; s.len()];
+    keep.clear();
+    keep.resize(s.len(), false);
     keep[0] = true;
     keep[s.len() - 1] = true;
-    let mut stack = vec![(0usize, s.len() - 1)];
+    stack.clear();
+    stack.push((0, s.len() - 1));
     while let Some((a, b)) = stack.pop() {
         if b <= a + 1 {
             continue;
@@ -232,7 +253,7 @@ fn simplify(s: &mut Vec<Sample>) {
             stack.push((at, b));
         }
     }
-    let mut flags = keep.into_iter();
+    let mut flags = keep.iter().copied();
     s.retain(|_| flags.next().unwrap());
 }
 
@@ -253,7 +274,7 @@ fn unit(dx: f64, dy: f64) -> P {
 }
 
 /// One closed ribbon through `s` (≥ 2 distinct samples). With y pointing down, `arc` runs clockwise on screen.
-fn ribbon(c: &mut Cmds, s: &[Sample]) {
+fn ribbon(c: &mut Cmds, s: &[Sample], left: &mut Vec<P>, right: &mut Vec<P>) {
     let n = s.len();
     // Unit tangent at each sample: the chord through its neighbours.
     let tangent = |i: usize| {
@@ -262,7 +283,10 @@ fn ribbon(c: &mut Cmds, s: &[Sample]) {
     };
     // Normal on the "left" side: the tangent turned a quarter anticlockwise on screen.
     let normal = |t: P| (t.1, -t.0);
-    let (mut left, mut right) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    left.clear();
+    right.clear();
+    left.reserve(n);
+    right.reserve(n);
     for (i, p) in s.iter().enumerate() {
         let m = normal(tangent(i));
         left.push((p.x + m.0 * p.r, p.y + m.1 * p.r));
@@ -278,13 +302,13 @@ fn ribbon(c: &mut Cmds, s: &[Sample]) {
         c.line_to(end.0, end.1);
     };
     c.move_to(left[0].0, left[0].1);
-    edge(c, &left);
+    edge(c, left);
     // End cap: from the left edge round the front to the right edge.
     let (last, m) = (s[n - 1], normal(tangent(n - 1)));
     let a = jsmath::atan2(m.1, m.0);
     c.arc(last.x, last.y, last.r, a, a + PI);
     right.reverse();
-    edge(c, &right);
+    edge(c, right);
     // Start cap: from the right edge round the back to the left edge.
     let (first, m) = (s[0], normal(tangent(0)));
     let a = jsmath::atan2(m.1, m.0);
@@ -301,8 +325,17 @@ fn disc(c: &mut Cmds, s: Sample) {
 
 /// Appends the outline of `samples` to the current path: one ribbon per run between sharp turns.
 pub fn outline(c: &mut Cmds, mut s: Vec<Sample>) {
+    let mut scratch = std::mem::take(&mut c.ink);
     distinct(&mut s);
-    simplify(&mut s);
+    simplify(&mut s, &mut scratch.keep, &mut scratch.stack);
+    draw_outline(c, &s, &mut scratch);
+    if s.capacity() <= MAX_RETAINED {
+        scratch.samples = s;
+        c.ink = scratch;
+    }
+}
+
+fn draw_outline(c: &mut Cmds, s: &[Sample], scratch: &mut Scratch) {
     match s.len() {
         0 => return,
         1 => return disc(c, s[0]),
@@ -312,11 +345,17 @@ pub fn outline(c: &mut Cmds, mut s: Vec<Sample>) {
     for i in 1..s.len() - 1 {
         let (a, b) = (unit(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y), unit(s[i + 1].x - s[i].x, s[i + 1].y - s[i].y));
         if a.0 * b.0 + a.1 * b.1 < SPLIT_COS {
-            ribbon(c, &s[start..=i]);
+            ribbon(c, &s[start..=i], &mut scratch.left, &mut scratch.right);
             start = i;
         }
     }
-    ribbon(c, &s[start..]);
+    ribbon(c, &s[start..], &mut scratch.left, &mut scratch.right);
+}
+
+pub(super) fn segment_outline(c: &mut Cmds, xy: &[f64], radii: &[f64], from: usize, to: usize) {
+    let mut points = std::mem::take(&mut c.ink.samples);
+    sample_into(&mut points, xy, radii, from, to);
+    outline(c, points);
 }
 
 /// The whole stroke's outline (≥ 2 points).
@@ -326,12 +365,41 @@ pub fn stroke(c: &mut Cmds, xy: &[f64], width: f64, p: Option<&[f32]>) {
         return;
     }
     let r = radii(width, n, p);
-    outline(c, samples(xy, &r, 0, n - 1));
+    segment_outline(c, xy, &r, 0, n - 1);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_reuse_preserves_commands_and_releases_large_batches() {
+        let mut cmds = Cmds::new();
+        let mut out = crate::codec::Writer::default();
+        for n in [40, 4, 33, 2, 0, 900, 1, 21, 21] {
+            let xy: Vec<f64> = (0..n).flat_map(|i| [i as f64, (i % 3) as f64 * 4.0]).collect();
+            let radii = vec![1.5; n];
+            let end = n.saturating_sub(1);
+            let mut fresh = Cmds::new();
+            outline(&mut fresh, samples(&xy, &radii, 0, end));
+            segment_outline(&mut cmds, &xy, &radii, 0, end);
+            let first = out.buf.len();
+            cmds.flush_into(&mut out);
+            assert!(cmds.is_empty());
+            assert_eq!(out.buf[first..], fresh.take(), "at {n} points");
+            if n == 900 {
+                assert_eq!(cmds.ink.samples.capacity(), 0);
+                assert_eq!(cmds.ink.left.capacity(), 0);
+            } else if n >= 2 {
+                assert!(cmds.ink.samples.capacity() >= n);
+                assert!(cmds.w.buf.capacity() > 0);
+            }
+        }
+        cmds.w.buf.resize(65_537, 7);
+        cmds.flush_into(&mut out);
+        assert_eq!(cmds.w.buf.capacity(), 0);
+        assert!(out.buf.ends_with(&vec![7; 65_537]));
+    }
 
     #[test]
     fn pressure_is_append_only_and_matches_a_full_repaint_after_reset() {
@@ -454,15 +522,15 @@ mod tests {
         // A straight line of constant width keeps its two ends; a bend and a width change are kept.
         let line: Vec<Sample> = (0..50).map(|i| Sample { x: i as f64, y: 0.0, r: 1.0 }).collect();
         let mut straight = line.clone();
-        simplify(&mut straight);
+        simplify(&mut straight, &mut Vec::new(), &mut Vec::new());
         assert_eq!(straight.len(), 2);
         let mut bent = line.clone();
         bent[25].y = 1.0;
-        simplify(&mut bent);
+        simplify(&mut bent, &mut Vec::new(), &mut Vec::new());
         assert!(bent.len() <= 5 && bent.iter().any(|s| s.y == 1.0), "{bent:?}");
         let mut wider = line;
         wider[10].r = 1.5;
-        simplify(&mut wider);
+        simplify(&mut wider, &mut Vec::new(), &mut Vec::new());
         assert!(wider.iter().any(|s| s.r == 1.5));
     }
 

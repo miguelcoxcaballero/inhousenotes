@@ -80,8 +80,9 @@ export function instrument(bytes) {
 
 /** A function name without the hashes Rust puts in its symbols (legacy `17h<16 hex>E`, v0 `Cs<hash>_`): they change
  *  with the cargo features, so the test build and the production build would name the same function differently.
+ *  LLVM can also append a build-dependent numeric suffix to a legacy symbol when resolving name collisions.
  *  Generic instances then share a name and are kept together, which only keeps a little more. */
-export const stableName = name => name.replace(/17h[0-9a-f]{16}E$/, 'E').replace(/Cs[0-9A-Za-z]+_/g, 'Cs_');
+export const stableName = name => name.replace(/17h[0-9a-f]{16}E(?:\.\d+)?$/, 'E').replace(/Cs[0-9A-Za-z]+_/g, 'Cs_');
 
 /** `keep`: stable names (`stableName`) of the functions that stay in the first module (with the exported ones). */
 export function split(bytes, keep) {

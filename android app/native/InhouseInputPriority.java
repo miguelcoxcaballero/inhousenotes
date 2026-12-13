@@ -10,18 +10,21 @@ import java.util.ArrayList;
 final class InhouseInputPriority {
     private static final long QUIET_MS = 600;
     private static long quietAt;
-    private static boolean touching;
+    // More than one Activity can be resumed on a tablet. Count windows,
+    // not pointers. Never retain the Activity or its view in this queue.
+    private static int activeWindows;
+    private boolean touching;
     private static final ArrayList<Runnable> waiting = new ArrayList<>();
 
-    private InhouseInputPriority() {}
-
     // Main looper only. A stationary tip is still an active contact.
-    static void begin() {
+    void begin() {
+        if (touching) return;
         touching = true;
+        activeWindows++;
     }
 
     static boolean waitForRelease(Runnable wake) {
-        if (!touching) return false;
+        if (activeWindows == 0) return false;
         if (!waiting.contains(wake)) waiting.add(wake);
         return true;
     }
@@ -32,16 +35,18 @@ final class InhouseInputPriority {
 
     // MotionEvent and Handler use uptime. A wake only posts a new check,
     // so work never starts inline in input dispatch or onPause.
-    static void end(long time) {
+    void end(long time) {
         release(Math.max(quietAt, time + QUIET_MS));
     }
 
-    static void pause() {
+    void pause() {
         release(0);
     }
 
-    private static void release(long deadline) {
+    private void release(long deadline) {
+        if (!touching) return;
         touching = false;
+        if (--activeWindows != 0) return;
         quietAt = deadline;
         while (!waiting.isEmpty()) waiting.remove(waiting.size() - 1).run();
     }

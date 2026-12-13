@@ -133,7 +133,6 @@ _ZN52_$LT$char$u20$as$u20$core..str..pattern..Pattern$GT$13into_searcherE
 _ZN53_$LT$F$u20$as$u20$core..str..pattern..MultiCharEq$GT$7matchesE
 _ZN55_$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$15is_contained_inE
 _ZN55_$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$15strip_suffix_ofE
-_ZN58_$LT$alloc..string..String$u20$as$u20$core..fmt..Write$GT$9write_str17haf09a484558074d4E.8
 _ZN58_$LT$alloc..string..String$u20$as$u20$core..fmt..Write$GT$9write_strE
 _ZN5alloc11collections5btree3set21BTreeSet$LT$T$C$A$GT$6insertE
 _ZN5alloc11collections5btree4node115NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$16push_with_handleE
@@ -145,9 +144,6 @@ _ZN5alloc11collections5btree8navigate142_$LT$impl$u20$alloc..collections..btree.
 _ZN5alloc11collections9vec_deque21VecDeque$LT$T$C$A$GT$13push_back_mutE
 _ZN5alloc11collections9vec_deque21VecDeque$LT$T$C$A$GT$4growE
 _ZN5alloc3fmt6format12format_innerE
-_ZN5alloc3fmt6format17h6271d792841e3aecE.530
-_ZN5alloc3fmt6format17h6271d792841e3aecE.543
-_ZN5alloc3fmt6format17h6271d792841e3aecE.74
 _ZN5alloc3fmt6formatE
 _ZN5alloc3str17join_generic_copyE
 _ZN5alloc3str21_$LT$impl$u20$str$GT$18to_ascii_lowercaseE
@@ -181,8 +177,6 @@ _ZN60_$LT$alloc..string..String$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN60_$LT$alloc..string..String$u20$as$u20$core..fmt..Display$GT$3fmtE
 _ZN63_$LT$alloc..alloc..Global$u20$as$u20$core..alloc..Allocator$GT$10deallocateE
 _ZN63_$LT$alloc..alloc..Global$u20$as$u20$core..alloc..Allocator$GT$8allocateE
-_ZN63_$LT$ihn_core..catalog..Entry$u20$as$u20$core..clone..Clone$GT$5clone17ha8baf2904db72474E.163
-_ZN63_$LT$ihn_core..catalog..Entry$u20$as$u20$core..clone..Clone$GT$5clone17ha8baf2904db72474E.164
 _ZN63_$LT$ihn_core..catalog..Entry$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN64_$LT$ihn_app..store..sv..Value$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN66_$LT$ihn_app..home..badges..Deco$u20$as$u20$core..clone..Clone$GT$5cloneE

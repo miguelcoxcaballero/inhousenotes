@@ -152,6 +152,7 @@ pub enum Src {
 #[derive(Default)]
 pub struct Cmds {
     pub w: Writer,
+    pub(super) ink: super::ink::Scratch,
     surfs: u32,
     imgs: u32,
     paths: u32,
@@ -163,6 +164,16 @@ impl Cmds {
     pub fn new() -> Cmds { Cmds::default() }
     /// The commands encoded since the last call: the payload of one `[2][REC_BATCH]` record.
     pub fn take(&mut self) -> Vec<u8> { std::mem::take(&mut self.w.buf) }
+    /// Copy the complete batch to the host record. Keep the small buffer
+    /// between pen frames and release larger page repaints immediately.
+    pub fn flush_into(&mut self, out: &mut Writer) {
+        out.raw(&self.w.buf);
+        if self.w.buf.capacity() > 64 * 1024 {
+            self.w.buf = Vec::new();
+        } else {
+            self.w.buf.clear();
+        }
+    }
     pub fn is_empty(&self) -> bool { self.w.buf.is_empty() }
 
     fn o(&mut self, op: u8) { self.w.u8(op); }

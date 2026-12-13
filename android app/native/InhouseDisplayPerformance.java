@@ -20,6 +20,7 @@ import android.view.WindowManager;
 final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         View.OnAttachStateChangeListener {
     private final Activity activity;
+    private final InhouseInputPriority input = new InhouseInputPriority();
     private final View content;
     private final DisplayManager displays;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -90,14 +91,14 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         // Also protect pen input on 60 Hz panels and in battery saver.
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            InhouseInputPriority.begin();
+            input.begin();
             int tool = event.getToolType(event.getActionIndex());
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
                 // Android clears this hint at the end of the gesture. Finger scrolling keeps batching.
                 content.requestUnbufferedDispatch(event);
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            InhouseInputPriority.end(event.getEventTime());
+            input.end(event.getEventTime());
         }
         // Unbuffered stylus dispatch above remains active on every panel.
         // Skip boost/idle callbacks on fixed 60 Hz displays or in power save.
@@ -136,7 +137,7 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
     }
 
     void pause() {
-        if (resumed) InhouseInputPriority.pause();
+        input.pause();
         resumed = false;
         proximity.exited();
         interactive = false;
@@ -216,6 +217,8 @@ final class InhouseDisplayPerformance implements DisplayManager.DisplayListener,
         refresh();
     }
     @Override public void onViewDetachedFromWindow(View view) {
+        // A detached view may never receive the final UP or CANCEL.
+        input.pause();
         proximity.exited();
         idle.clear();
         main.removeCallbacks(idleTask);

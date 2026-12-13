@@ -146,7 +146,7 @@ pub(super) fn tail(c: &mut Cmds, s: &StrokeRef, done: &mut Option<usize>, last_t
         c.begin_path();
         // The new part as its own outline (round caps overlap the part drawn before, so no seam shows); the radii
         // come from the whole stroke so far, so they equal those of the committed stroke.
-        ink::outline(c, ink::samples(s.xy, r, from, to));
+        ink::segment_outline(c, s.xy, r, from, to);
         with_css(s.color, |css| c.fill_style(css));
         c.fill();
     } else {

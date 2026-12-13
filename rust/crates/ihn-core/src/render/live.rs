@@ -126,7 +126,7 @@ fn draw_tip(c: &mut Cmds, curve: Option<usize>, s: &StrokeRef, radii: Option<&[f
     pen::setup(c, s);
     if let Some(r) = radii {
         c.begin_path();
-        ink::outline(c, ink::samples(s.xy, r, from.min(last), last));
+        ink::segment_outline(c, s.xy, r, from.min(last), last);
         with_css(s.color, |css| c.fill_style(css));
         c.fill();
     } else {

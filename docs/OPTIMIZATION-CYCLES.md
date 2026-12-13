@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.121
+## Measurements through 6.2.122
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -170,5 +170,10 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Two windows, 24 short pressure strokes per run | Both versions drew all 72 previews before lift. Median of run medians to the first animation callback 11.9 → 10.7 ms. Median press listener time unchanged at 1.6 ms. First callback p95 by run 43.4/27.8/17.5 → 69.8/17.4/18.2 ms. The slowest run regressed, so there is no consistent latency win. | Three interleaved pairs in Chromium, production wasm, 4× CPU slowdown, 120 Hz simulated input. BroadcastChannel and mock Drive. This measures callback timing only. |
 | The next pen move repeats only the raw aggregate position, with a different tilt and no new hardware samples | 6/36 ghost chords → 0/36 including the new variant. All 36 curves present. 12/12 separately sampled rapid strokes visible before lift without stale tip pixels. | Chromium production replay and quick-lift checks with 4× CPU slowdown. Synthetic events. |
 | First pen press after opening a two-window session | In a 36-stroke run on 6.2.120 the first down took 18.4 ms in listeners, of which geometry accounted for 0.8 ms. Median listener time across all 36 was 1.7 ms. | Diagnostic only. BENCH_PEN_DETAIL with a simulated 120 Hz pressure pen and 4× slowdown. Includes measurement overhead. |
+| Pressure geometry and canvas output storage | 81,722 → 50 heap allocations or reallocations on 8,192 samples. Reusing the output alone took 45,987. The 7,792,293 drawing command bytes across 64/512/2,048/8,192 samples match exactly. | Native Rust pen-contact fixture with the outgoing buffer copy, separate allocator counter. Oversized sample and command buffers released, tested across long and short batches. |
+| Pressure geometry and command encoding, including copying the outgoing batch | Median 151.5 → 132 µs for 64 samples, 1,201 → 968.5 µs for 512, 4,548.5 → 3,796 µs for 2,048 and 18,572.5 → 15,588.5 µs for 8,192. | 24 interleaved release runs of each variant without allocation counting, native Linux. Times cover the whole contact simulation, excluding rasterization, browser and sync. |
+| Android background worker while two Activities are receiving input | A pause in one window woke the worker while the other was writing. With separate contacts, zero early wakeups. The last lift starts the 600 ms quiet period and a detached view releases its contact. | JVM tests for overlapping windows and duplicate releases, SDK compilation. Native changes require a future APK. |
+| Signed-in Home startup after relinking Rust | Before the fix both startup tests fetched the editor twice. With stable names for numbered symbols, 0 synchronous retries across 3 touch launches on the release build. | Chromium, local Drive mock with 500 ms latency and the editor held for 1,500 ms. |
+| 90 pen contacts per version on 2,400 strokes, 6.2.121 → 6.2.122 | 90/90 with a frame callback before lift on both. Median CPU per step 5.60 → 5.33 ms. First callback p95 by run 17.8/18.8/20.4 → 91.6/17.3/18.0 ms. Contact intervals over 25 ms rose from 11 to 13. | Three alternating runs per build of bench.mjs, production Chromium at 4× slowdown with simulated 120 Hz pressure input. No consistent frame latency improvement. Investigate stalls on the first run. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.

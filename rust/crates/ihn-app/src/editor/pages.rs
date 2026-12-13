@@ -225,10 +225,9 @@ fn flush_gfx(g: &mut Gfx, host: &mut dyn Host) {
     if g.cmds.is_empty() {
         return;
     }
-    let bytes = g.cmds.take();
     let out = host.out();
     let m = out.w.rec(abi::fam::CANVAS, REC_BATCH);
-    out.w.raw(&bytes);
+    g.cmds.flush_into(&mut out.w);
     out.w.end(m);
 }
 
