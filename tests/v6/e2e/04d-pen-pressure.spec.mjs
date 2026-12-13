@@ -657,9 +657,12 @@ test('replaying the same pen path with different pressure, tilt, target or summa
   const modes = replayModes;
   const samples = await canvas.evaluate(replayPenArcs, { modes, rows: 1, y: 400 });
   expect.soft(samples).toEqual(modes.map(() => ({ points: 7, arc: true, chord: false })));
+  const real = await canvas.evaluate(replayPenArcs, { modes: ['single original', 'newer move'], rows: 1, y: 510 });
+  expect(real).toEqual([0, 1].map(() => ({ points: 8, arc: true, chord: true })));
   const checkArcs = async () => {
+    for (const x of [150, 260]) expect(await inkHeight(page, x, 499, 530)).toBeGreaterThan(0);
     for (const [i, mode] of modes.entries()) {
-      const x = 150 + i * 140;
+      const x = 150 + i * 110;
       expect(await inkHeight(page, x, 360, 375), mode).toBeGreaterThan(0);
       expect.soft(await inkHeight(page, x, 389, 420), mode).toBe(0);
     }

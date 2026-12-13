@@ -44,7 +44,7 @@ export function trackInkBroadcasts() {
   };
 }
 
-export const replayModes = ['pressure', 'tilt', 'target', 'raw parent', 'raw centroid'];
+export const replayModes = ['pressure', 'tilt', 'target', 'raw parent', 'raw centroid', 'summary only'];
 
 // Each arc has seven positions including contact and the new point after the replay.
 // Sample the active canvas before lifting. The production build has no point counter.
@@ -54,7 +54,7 @@ export async function replayPenArcs(el, { modes, rows, y }) {
   const tile = el.parentElement.querySelector('.pen-tile');
   const ink = (i, y) => {
     const area = tile.getBoundingClientRect();
-    const p = { x: rect.x + (150 + i * 140) * rect.width / 794, y: rect.y + y * rect.height / 1123 };
+    const p = { x: rect.x + (150 + i * 110) * rect.width / 794, y: rect.y + y * rect.height / 1123 };
     const data = tile.getContext('2d').getImageData((p.x - area.x) * tile.width / area.width - 3,
       (p.y - area.y) * tile.height / area.height - 8, 6, 16).data;
     return data.some((v, j) => j % 4 === 3 && v > 100);
@@ -63,32 +63,43 @@ export async function replayPenArcs(el, { modes, rows, y }) {
     const i = k % modes.length, mode = modes[i];
     const top = y + Math.floor(k / modes.length) * 65;
     const t = performance.now();
-    const point = (type, x, y = 0, extra = {}) => {
+    const point = (type, x, y = 0, extra = {}, time = t) => {
       const e = new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'pen', isPrimary: true,
-        clientX: rect.x + (130 + i * 140 + x) * rect.width / 794, clientY: rect.y + (top + y) * rect.height / 1123,
+        clientX: rect.x + (130 + i * 110 + x) * rect.width / 794, clientY: rect.y + (top + y) * rect.height / 1123,
         buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.6, ...extra });
-      Object.defineProperty(e, 'timeStamp', { value: t });
+      Object.defineProperty(e, 'timeStamp', { value: time });
       return e;
     };
     const path = [[4, 0], [12, -24], [20, -32], [28, -24], [36, 0]];
     el.dispatchEvent(point('pointerdown', 0));
     // The aggregate event can land inside the curve even though every
     // original sample lies on the arc. Check before the next move as well.
-    const raw = point('pointerrawupdate', mode === 'raw centroid' ? 20 : 36, 0, mode === 'raw parent' ? { tiltX: 1 } : {});
+    const summary = mode === 'summary only' || mode === 'single original' || mode === 'newer move';
+    const raw = point('pointerrawupdate', mode === 'raw centroid' || summary ? 20 : 36, 0, mode === 'raw parent' ? { tiltX: 1 } : {});
     Object.defineProperty(raw, 'getCoalescedEvents', { value: () => path.map(([x, y]) => point('pointerrawupdate', x, y)) });
     (mode === 'target' ? el.parentElement : el).dispatchEvent(raw);
     let rawChord = false;
-    if (mode === 'raw centroid') {
+    const time = mode === 'newer move' ? t + 1 : t;
+    if (summary) {
+      // The unbundled same-time move repeats the raw summary. A new
+      // timestamp or an actual original at this position must survive.
+      const centre = point('pointermove', 20, 0, { tiltX: 1 }, time);
+      if (mode === 'single original') Object.defineProperty(centre, 'getCoalescedEvents', { value: () => [centre] });
+      el.dispatchEvent(centre);
+    }
+    if (mode === 'raw centroid' || summary) {
       await new Promise(requestAnimationFrame);
       rawChord = ink(i, top);
     }
-    const move = point('pointermove', 40);
+    const move = point('pointermove', 40, 0, {}, time);
     const extra = mode === 'pressure' ? { pressure: 0.601 } : mode === 'tilt' ? { tiltX: 1 } : {};
-    Object.defineProperty(move, 'getCoalescedEvents', { value: () => [...path, [40, 0]].map(([x, y]) => point('pointermove', x, y, extra)) });
+    if (!summary) {
+      Object.defineProperty(move, 'getCoalescedEvents', { value: () => [...path, [40, 0]].map(([x, y]) => point('pointermove', x, y, extra)) });
+    }
     el.dispatchEvent(move);
     await new Promise(requestAnimationFrame);
     counts.push({ points: window.__IHN_TEST_API__?.cmd('editor.pen.state').points, arc: ink(i, top - 32), chord: rawChord || ink(i, top) });
-    el.dispatchEvent(point('pointerup', 40));
+    el.dispatchEvent(point('pointerup', 40, 0, {}, time));
   }
   return counts;
 }

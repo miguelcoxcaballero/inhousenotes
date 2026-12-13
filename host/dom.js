@@ -164,7 +164,9 @@ export default function install(host) {
     let coalesced;
     if (!latestOnly && (kind === 2 || (kind === 9 && event.pointerType === 'pen' && event.buttons & 1))) {
       try { coalesced = event.getCoalescedEvents?.(); } catch (_) { /* synthetic input */ }
-      if (coalesced?.length === 1 && sameSample(coalesced[0], event)) coalesced = null;
+      // While matching a raw batch, even one original sample is evidence
+      // that this position is real, rather than a repeated display summary.
+      if (coalesced?.length === 1 && !(kind === 2 && rawCount) && sameSample(coalesced[0], event)) coalesced = null;
     }
     if (raw && kind && kind !== 9 && event.pointerId === raw.pointerId) {
       const match = kind === 2 && rawNode === h && event.pointerType === 'pen'
@@ -173,7 +175,11 @@ export default function install(host) {
       const skip = match && count ? replayLength(coalesced) : 0;
       // Like PointerBatch::samples, use either the original samples or
       // the display event. The latter can contain a resampled position.
-      const handled = match && (count ? skip === count : sameSample(rawEndpoint(), event));
+      // With no originals a move may echo the raw summary (including
+      // its timestamp) instead of the accepted endpoint. Never append
+      // that summary, even when the move rounds the pressure or tilt.
+      const handled = match && (count ? skip === count
+        : sameSample(rawEndpoint(), event) || (rawEndpoint() !== raw && samePosition(raw, event)));
       resetRaw();
       if (handled) return rawResult;
       // Preserve every additional hardware sample, even at the same timestamp.
@@ -353,7 +359,7 @@ export default function install(host) {
     [DOM | 22]: r => { const animation = nodes[r.u32()]; quiet(() => animation?.finish()); },
     [DOM | 23]: r => {
       const node = nodes[r.u32()], id = r.i32(), on = r.u8() !== 0;
-      if (raw?.pointerId === id) raw = null;
+      if (raw?.pointerId === id) resetRaw();
       quiet(() => (on ? node?.setPointerCapture(id) : node?.releasePointerCapture(id)));
     },
     [DOM | 24]: r => {

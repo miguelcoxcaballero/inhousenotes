@@ -11,6 +11,7 @@
 //   pen       on `dense-page` (2400 strokes × 12 points on page 0): listener ms per pointermove, CPU ms per
 //             move, rAF ms per frame p95, frame interval p95
 //             BENCH_PDF_PLAN=1 times the v6 editor event up to the first message per PDF job.
+//             BENCH_PEN_DETAIL=1 records per-contact JS, synchronous geometry and canvas time with BENCH_PEN_HZ.
 //             BENCH_STALLS=1 records the worst long animation frames and their script attribution, when supported.
 //             BENCH_PEN_GAP_MS=205 counts timers during contact and measures stalls between letters and during the final 1100 ms pause.
 //             BENCH_CHECKPOINT_WORK=1 with BENCH_PEN_GAP_MS=1500 samples timers near the 1200 ms local checkpoint.
@@ -97,6 +98,27 @@ function instrument() {
   };
   raf(tick);
   B.reset = () => { B.contactIntervals = []; B.events = []; B.frames = new Map(); B.intervals = []; B.last = 0; };
+}
+
+// Group by the actual dispatched PointerEvent. Include capture and bubble
+// without charging pointermove, idle tasks or the next animation frame to down.
+function detailPresses() {
+  const events = self.__pressWork = new WeakMap();
+  window.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'pen') events.set(e, { rect: 0, canvas: 0, reads: 0, draws: 0 });
+  }, true);
+  function time(proto, name, key, counter) {
+    const original = proto[name];
+    proto[name] = function (...args) {
+      const row = events.get(window.event);
+      if (!row) return original.apply(this, args);
+      const at = performance.now();
+      try { return original.apply(this, args); }
+      finally { row[key] += performance.now() - at; row[counter]++; }
+    };
+  }
+  time(Element.prototype, 'getBoundingClientRect', 'rect', 'reads');
+  for (const op of ['clearRect', 'stroke', 'fill', 'drawImage']) time(CanvasRenderingContext2D.prototype, op, 'canvas', 'draws');
 }
 
 function traceStalls() {
@@ -352,6 +374,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       trackPreviews: !!process.env.BENCH_PREVIEW_WORK, trackChunks: !!process.env.BENCH_CHECKPOINT_WORK
     });
     if (process.env.BENCH_STALLS) await context.addInitScript(traceStalls);
+    if (process.env.BENCH_PEN_DETAIL) await context.addInitScript(detailPresses);
     if (process.env.BENCH_PDF_PLAN) await context.addInitScript(tracePdfPlans);
     if (process.env.BENCH_INK_MESSAGES) await context.addInitScript(trackInkBroadcasts);
     const page = await context.newPage();
@@ -481,6 +504,7 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
       window.addEventListener('pointerdown', e => {
         if (e.pointerType !== 'pen') return;
         const row = current = { dispatch: performance.now() - e.timeStamp };
+        if (window.__pressWork) Object.assign(row, { at: e.timeStamp, work: window.__pressWork.get(e) });
         rows.push(row);
         requestAnimationFrame(() => { row.frame = performance.now() - e.timeStamp; });
       }, true);
@@ -517,6 +541,10 @@ export async function bench({ app = 'v5', root, overlay = null, throttle = 1, ru
     pen.cadence = { hz, contacts: rows.length, withoutFrameBeforeLift: rows.filter(row => !row.beforeLift).length,
       pressListeners: stats(down), liftListeners: stats(up), pressCalls, liftCalls,
       driverLateness: stats(times), dispatchDelay: stats(rows.map(row => row.dispatch)), firstFrame: stats(rows.map(row => row.frame)) };
+    if (process.env.BENCH_PEN_DETAIL) pen.presses = rows.map((row, i) => ({
+      at: r2(row.at), dispatch: r2(row.dispatch), frame: r2(row.frame), down: r2(down[i]), up: r2(up[i]),
+      ...row.work, rect: r2(row.work.rect), canvas: r2(row.work.canvas), driver: r2(times[i * (steps + 2)])
+    }));
     if (process.env.BENCH_SAVE_PAINT) pen.savePaint = await s.page.evaluate(() => window.savePaint);
     return pen;
 

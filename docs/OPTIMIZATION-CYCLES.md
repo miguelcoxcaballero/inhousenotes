@@ -14,7 +14,7 @@ Evaluate each dimension independently. A passing proxy measurement cannot qualif
 
 Record device, release, scenario, and raw measurements. Mark missing evidence as unmeasured.
 
-## Measurements through 6.2.120
+## Measurements through 6.2.121
 
 | Workload | Result | Scope |
 | --- | --- | --- |
@@ -168,5 +168,7 @@ Record device, release, scenario, and raw measurements. Mark missing evidence as
 | Returning Home while the editor and Drive are slow | Blocking editor requests on cached startup 4/4 → 0/4. Median time to the first recent card in the DOM 499 → 299 ms. The initial wasm fell from 271,991 to 271,622 bytes gzip -9 despite including the local library paths. | Four interleaved pairs in touch Chromium, 360×800, 700 ms mock Drive delay and 800 ms editor fetch delay, other tests running. A separate browser test holds both responses through first visible cached cards. |
 | Start a live stroke while a second writer has a preview open | 120 presses → 120 headers and first points in order. Full sync and PDF ticks on those presses fell from 120 to 0. No timer changes. Queued local edits, expired timers, mixed packets and an active PDF build take the ordinary path. | Rust sync simulation counting calls to the component tick method. No claim about radio latency. |
 | Two windows, 24 short pressure strokes per run | Both versions drew all 72 previews before lift. Median of run medians to the first animation callback 11.9 → 10.7 ms. Median press listener time unchanged at 1.6 ms. First callback p95 by run 43.4/27.8/17.5 → 69.8/17.4/18.2 ms. The slowest run regressed, so there is no consistent latency win. | Three interleaved pairs in Chromium, production wasm, 4× CPU slowdown, 120 Hz simulated input. BroadcastChannel and mock Drive. This measures callback timing only. |
+| The next pen move repeats only the raw aggregate position, with a different tilt and no new hardware samples | 6/36 ghost chords → 0/36 including the new variant. All 36 curves present. 12/12 separately sampled rapid strokes visible before lift without stale tip pixels. | Chromium production replay and quick-lift checks with 4× CPU slowdown. Synthetic events. |
+| First pen press after opening a two-window session | In a 36-stroke run on 6.2.120 the first down took 18.4 ms in listeners, of which geometry accounted for 0.8 ms. Median listener time across all 36 was 1.7 ms. | Diagnostic only. BENCH_PEN_DETAIL with a simulated 120 Hz pressure pen and 4× slowdown. Includes measurement overhead. |
 
 Physical Android frame delivery, pen latency, energy, native-only editing and production Drive latency remain unmeasured.
