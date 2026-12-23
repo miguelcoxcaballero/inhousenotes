@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ihn_boot_background">#151515</color>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ihn_boot_background</item>
+        <item name="android:statusBarColor">@color/ihn_boot_background</item>
+        <item name="android:navigationBarColor">@color/ihn_boot_background</item>
+        <item name="android:windowActivityTransitions">false</item>
+    </style>
+</resources>
