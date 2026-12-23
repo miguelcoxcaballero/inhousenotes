@@ -13,6 +13,7 @@ testapi = ["ihn-app/testapi"]
 [dependencies]
 ihn-app = { path = "../../../rust/crates/ihn-app" }
 ihn-core = { path = "../../../rust/crates/ihn-core" }
+ihn-pdf = { path = "../../../rust/crates/ihn-pdf" }
 ihn-ui = { path = "../ihn-ui" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 flate2 = "1.1"
