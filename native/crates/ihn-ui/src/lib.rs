@@ -7,3 +7,5 @@
 //! Module owners: tree/HTML/CSS/animation/input = N1; layout/text/SVG/paint = N2; `computed` and `render` are shared.
 pub mod computed;
 pub mod render;
+pub mod matrix;
+pub mod tree;
