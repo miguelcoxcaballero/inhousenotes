@@ -14,6 +14,8 @@ pub mod peer;
 pub mod relay;
 #[cfg(test)]
 pub mod sim;
+#[cfg(test)]
+mod chaos_tests;
 pub mod wire;
 
 use ihn_core::codec::{Reader, Writer};

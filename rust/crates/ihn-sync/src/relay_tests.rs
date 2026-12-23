@@ -4,10 +4,8 @@
 
 use super::*;
 use crate::export::{classify, push_name, Class};
-use crate::sim::{sha256, Sim, SimReplica, PROP_BYTES, PROP_KEYS, T0};
-use ihn_core::doc::{ReceiveResult, Tx};
-use std::collections::BTreeMap;
-use ihn_core::snapshot::{encode_batch, EncodedSnapshot};
+use crate::sim::{serve, sha256, Sim, SimReplica, PROP_BYTES, PROP_KEYS, T0};
+use ihn_core::snapshot::EncodedSnapshot;
 use ihn_core::stamp::Stamp;
 use ihn_core::testutil::Rng;
 
@@ -18,11 +16,8 @@ const VIC: &str = "vic@example.org";
 
 fn all() -> Vec<Box<dyn Part>> { crate::parts() }
 
-thread_local! {
-    /// Export builds served per device.
-    static BUILDS: std::cell::RefCell<BTreeMap<usize, u32>> = Default::default();
-}
-fn builds(d: usize) -> u32 { BUILDS.with(|b| b.borrow().get(&d).copied().unwrap_or(0)) }
+/// Export builds served per device.
+fn builds(sim: &Sim, d: usize) -> u32 { sim.devs[d].builds }
 
 // ------------------------------------------------------------------------------------------------ codecs
 
@@ -114,58 +109,6 @@ fn codecs_round_trip_and_never_panic() {
 }
 
 // ------------------------------------------------------------------------------------------------ world
-
-/// The host side of the export desk and of renames (what W4.5/W5.4 will do), then a tick.
-fn serve(sim: &mut Sim) {
-    for d in 0..sim.devs.len() {
-        let wall = sim.local(d) as u64;
-        let dev = &mut sim.devs[d];
-        let Some(sync) = dev.sync.as_mut() else { continue };
-        let rep = &mut dev.replica;
-        let desk = &mut sync.core.export;
-        let mut touched = false;
-        if let (Some(job), None) = (desk.build, &desk.built) {
-            desk.built = Some((job, Some((crate::PdfFile::Bytes([b"IHN6:".to_vec(), rep.snapshot().unwrap().0].concat()), rep.doc.vv.clone()))));
-            BUILDS.with(|b| *b.borrow_mut().entry(d).or_default() += 1);
-            touched = true;
-        }
-        if let (Some((job, _, _, bytes)), None) = (&desk.merge, &desk.merged) {
-            let vv = if let Some(snap) = bytes.strip_prefix(b"IHN6:") {
-                let snap = EncodedSnapshot(snap.to_vec());
-                let vv = snap.decode().ok().map(|d| d.vv);
-                rep.load_snapshot(&snap, PeerRef::Export);
-                vv
-            } else if let Some(batch) = bytes.strip_prefix(b"STROKES_") {
-                let b = EncodedBatch(batch.to_vec());
-                let mut vv = VersionVector::default();
-                if let Some((a, s, _)) = b.header() {
-                    vv.add(a, s);
-                }
-                let _: ReceiveResult = rep.receive(&[b], PeerRef::Export);
-                Some(vv)
-            } else {
-                Some(VersionVector::default())
-            };
-            desk.merged = Some((*job, vv));
-            touched = true;
-        }
-        if let Some(name) = desk.rename.take() {
-            if rep.doc.name.v != name {
-                let mut tx = Tx::new(&rep.doc, &mut rep.author, wall);
-                tx.set_name(&name);
-                let b = tx.commit();
-                let bytes = encode_batch(&b);
-                rep.doc.apply(&b);
-                rep.journal.insert((b.actor, b.seq), bytes.clone());
-                sync.local_batch(&bytes);
-            }
-            touched = true;
-        }
-        if touched {
-            sim.tick(d);
-        }
-    }
-}
 
 /// Runs `ms` in 10 ms steps, serving the desks.
 fn go(sim: &mut Sim, ms: f64) { go_by(sim, ms, 10.0) }
@@ -450,7 +393,7 @@ fn one_scribe_exports_etag_churn_needs_no_rebuild_and_descriptors_prevent_downlo
     meet(&mut sim, &doc, &[a, b, c]);
     go(&mut sim, 30_000.0);
     let t = sim.now - T0;
-    let (ba, bb, bc) = (builds(a), builds(b), builds(c));
+    let (ba, bb, bc) = (builds(&sim, a), builds(&sim, b), builds(&sim, c));
     for round in 0..4 {
         for &x in &[a, b, c] {
             edits(&mut sim, x, 3, 400.0);
@@ -466,8 +409,8 @@ fn one_scribe_exports_etag_churn_needs_no_rebuild_and_descriptors_prevent_downlo
     assert!(puts >= 3, "{puts} exports");
     assert!(sim.drive.log.iter().filter(|l| l.at >= t && l.kind == "put").all(|l| l.dev == a), "only the scribe exports");
     assert!(sim.drive.log.iter().any(|l| l.at >= t && l.kind == "put" && l.status == 412));
-    assert_eq!(builds(a) - ba, puts as u32, "a 412 with an unchanged head never rebuilds");
-    assert_eq!((builds(b), builds(c)), (bb, bc));
+    assert_eq!(builds(&sim, a) - ba, puts as u32, "a 412 with an unchanged head never rebuilds");
+    assert_eq!((builds(&sim, b), builds(&sim, c)), (bb, bc));
     let downloads = sim.drive.log.iter().filter(|l| l.at >= t && l.kind == "media" && l.file == doc).count();
     assert_eq!(downloads, 0, "the export descriptor arrives before anyone downloads");
     assert!(sim.converged(&[a, b, c]));
@@ -480,7 +423,7 @@ fn forced_export_by_a_non_scribe_while_the_scribe_writes() {
     meet(&mut sim, &doc, &[a, b]);
     edits(&mut sim, a, 10, 500.0);
     let t = sim.now - T0;
-    let bb = builds(b);
+    let bb = builds(&sim, b);
     sim.sync(b).core.export.force = true;
     sim.tick(b);
     let mut done = false;
@@ -490,7 +433,7 @@ fn forced_export_by_a_non_scribe_while_the_scribe_writes() {
         done |= sim.core(b).export.done.is_some();
     }
     assert!(done, "the forced export did not finish");
-    assert_eq!(builds(b) - bb, 1, "one loop");
+    assert_eq!(builds(&sim, b) - bb, 1, "one loop");
     assert_eq!(sim.drive.log.iter().filter(|l| l.dev == b && l.at >= t && l.kind == "put" && l.status == 200).count(), 1);
     assert_eq!(sim.drive.count(a, "put", t, f64::MAX), 0, "the scribe never was idle");
     assert!(!sim.core(b).export.force);
