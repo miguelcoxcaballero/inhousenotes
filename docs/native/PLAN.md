@@ -60,3 +60,4 @@ from CI. They stay NOT VERIFIED until measured on hardware; emulator and JVM num
 
 | Cycle | Date | Release | What changed | Evidence |
 |---|---|---|---|---|
+| 1 | 2026-12-23 | 6.2.133 | CI: nightly runs on `main` again, checks split into parallel jobs. Scorers fixed before measuring. Narrow cards no longer break names inside a word; updater label in English like the rest. | run 51464163057; `tests/scorers/web.mjs` |

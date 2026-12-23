@@ -1,0 +1,32 @@
+name: Web scores
+
+# Evidence for the web scorers (tests/scorers): one dedicated runner per profile, nothing else running on it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [desktop, mobile]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/scorers/web.mjs --profile ${{ matrix.profile }} --runs 5 --out test-results/scores/${{ matrix.profile }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scores-${{ matrix.profile }}
+          path: test-results/scores

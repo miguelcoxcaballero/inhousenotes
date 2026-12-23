@@ -55,7 +55,7 @@ test('app mode: offer 1.0.28 → 1.0.29, Update stays in the native bridge, prog
 test('app mode: both profile menus get the updater settings entry', async ({ page }) => {
   await openApp(page, { catalog: { schemaVersion: 1, channel: 'B', latest: null, releases: [] } });
   const entries = page.locator('[data-inhouse-update-settings]');
-  expect(await entries.evaluateAll(buttons => buttons.map(button => [button.hidden, button.textContent]))).toEqual([[false, 'Actualizaciones · A/B'], [false, 'Actualizaciones · A/B']]);
+  expect(await entries.evaluateAll(buttons => buttons.map(button => [button.hidden, button.textContent]))).toEqual([[false, 'Updates · A/B'], [false, 'Updates · A/B']]);
   await page.click('#btn-drive-profile');
   await page.locator('#drive-profile-menu [data-inhouse-update-settings]').click();
   await expect(page.getByRole('heading', { name: 'Updates', exact: true })).toBeVisible();

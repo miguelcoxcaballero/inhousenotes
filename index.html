@@ -7282,6 +7282,16 @@
                 font-size: 0.78rem;
             }
 
+            /* The narrow label may use the empty left part of the 40 px menu target: "Shared plan" no longer breaks
+               inside a word and the date keeps its day. */
+            #drive-home .drive-card-preview:not(.is-landscape) .drive-card-text {
+                margin-right: -12px;
+            }
+
+            #drive-home .drive-card-preview .drive-card-title {
+                overflow-wrap: break-word;
+            }
+
             .drive-page-title {
                 font-size: 1.5rem;
             }
@@ -8087,7 +8097,7 @@
                             <button class="btn btn-secondary" id="btn-drive-menu-logout" type="button">Sign out</button>
                         </div>
                         <button data-offline-settings type="button" class="btn btn-secondary">Offline documents</button>
-                        <button data-inhouse-update-settings hidden type="button" class="btn btn-secondary">Actualizaciones · A/B</button>
+                        <button data-inhouse-update-settings hidden type="button" class="btn btn-secondary">Updates · A/B</button>
                         <div data-app-version style="text-align:center;font-size:11px;color:#bbb;padding-top:4px;"></div>
                     </div>
                 </div>
@@ -8384,7 +8394,7 @@
                                     out</button>
                             </div>
                             <button data-offline-settings type="button" class="btn btn-secondary">Offline documents</button>
-                        <button data-inhouse-update-settings hidden type="button" class="btn btn-secondary">Actualizaciones · A/B</button>
+                        <button data-inhouse-update-settings hidden type="button" class="btn btn-secondary">Updates · A/B</button>
                         <div data-app-version style="text-align:center;font-size:11px;color:#bbb;padding-top:4px;"></div>
                         </div>
                     </div>
