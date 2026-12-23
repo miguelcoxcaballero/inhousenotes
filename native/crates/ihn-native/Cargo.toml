@@ -1,0 +1,13 @@
+[package]
+name = "ihn-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Native host of ihn-app: effect executors, SQLite store, worker thread and the Ui bridge"
+
+[dependencies]
+ihn-app = { path = "../../../rust/crates/ihn-app" }
+ihn-core = { path = "../../../rust/crates/ihn-core" }
+ihn-ui = { path = "../ihn-ui" }
+rusqlite = { version = "0.37", features = ["bundled"] }
