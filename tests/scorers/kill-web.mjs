@@ -26,12 +26,18 @@ async function open() {
   const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.IHN_CHROMIUM || undefined, viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
   await mock.install(context);
   await context.addInitScript(e => { if (!localStorage.getItem('seeded')) { localStorage.setItem('seeded', '1'); for (const [k, v] of Object.entries(e)) localStorage.setItem(k, v); } }, mock.session(ANA));
+  // What reached the page, for a stroke that is missing.
+    await context.addInitScript(() => {
+    const log = window.__log = []; const t = () => Math.round(performance.now() * 10) / 10;
+    for (const k of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'click', 'blur']) window.addEventListener(k, e => { const n = e.target, r = n?.id || n?.className?.baseVal || n?.className || n?.tagName; log.push([t(), k, String(r).slice(0, 40), e.pointerType, e.buttons]); if (k === 'pointerdown') setTimeout(() => log.push([t(), 'down was prevented', e.defaultPrevented]), 0); }, true);
+    addEventListener('DOMContentLoaded', () => new MutationObserver(m => { for (const x of m) { if (x.type === 'attributes' && x.target.id === 'editor-view') log.push([t(), 'view', x.target.className]); for (const n of [...x.addedNodes, ...x.removedNodes]) if (n.classList?.contains('page-canvas') || n.querySelector?.('.page-canvas')) log.push([t(), x.addedNodes.length ? 'added' : 'removed', n.className]); } }).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] }));
+  });
   const page = context.pages()[0] || await context.newPage();
   page.on('console', m => said.push(`${Date.now()} ${m.type()} ${m.text()}`.slice(0, 400))); page.on('pageerror', e => said.push(`${Date.now()} pageerror ${e.message}`));
   await page.goto(`${server.url}/?drive=${file.id}&e2e=1`);
   for (let i = 0; i < 1500; i++) {
     const s = await state(page);
-    if (s?.docId === file.id && s.writable && s.persistent && await page.evaluate(() => !!document.querySelector('canvas.page-canvas')?.offsetParent)) return { context, page, s };
+    if (s?.docId === file.id && s.writable && s.persistent && await page.evaluate(() => !!document.querySelector('canvas.page-canvas')?.offsetParent && !document.querySelector('#loading-overlay.visible'))) return { context, page, s };
     await sleep(20);
   }
   throw new Error(`the document did not open: ${JSON.stringify(await state(page))}`);
@@ -80,15 +86,20 @@ for (let k = 0; k <= kills; k++) {
   if (k === kills) { await context.close(); break; }
   if (await page.evaluate(() => document.querySelector('#editor-view').classList.contains('read-only'))) await page.click('#mode-toggle-btn');
   const cdp = await context.newCDPSession(page), box = await page.locator('canvas.page-canvas').first().boundingBox();
+  const at = [];
   const stroke = async () => {
-    const x = box.x + 60 + random() * (box.width - 200), y = Math.max(box.y, 90) + 40 + random() * 500;
+    const x = box.x + 60 + random() * (box.width - 200), y = Math.max(box.y, 90) + 40 + random() * 500; at.push([Math.round(x), Math.round(y)]);
     for (const [type, d, buttons] of [['mousePressed', 0, 1], ['mouseMoved', 12, 1], ['mouseMoved', 28, 1], ['mouseReleased', 30, 0]])
       await cdp.send('Input.dispatchMouseEvent', { type, x: x + d, y: y + d / 3, button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
   };
   const from = s.live, n = 1 + Math.floor(random() * 3);
   for (let i = 0; i < n; i++) await stroke();
   let now; for (let i = 0; i < 500; i++) { now = await state(page); if (now?.live === from + n && now.uncommitted === 0) break; await sleep(4); }
-  if (now?.live !== from + n || now.uncommitted !== 0) throw new Error(`not acknowledged: ${JSON.stringify(now)}`);
+  if (now?.live !== from + n || now.uncommitted !== 0) {
+    await sleep(3000);
+    if (opt('out')) await page.screenshot({ path: opt('out').replace(/json$/, 'png') }).catch(() => {});
+    throw new Error(`not acknowledged at ${k}: wanted ${from + n} from ${from}; after 3 s more ${JSON.stringify(await state(page))}; strokes ${JSON.stringify(at)}; page ${JSON.stringify(box)}; events ${JSON.stringify(await page.evaluate(() => window.__log).catch(() => null))}; ${said.slice(-6).join(' | ')}`);
+  }
   acked = now.live; result.acknowledged += n; sent = 2;
   // Two more strokes are on their way to the store when the browser dies.
   before = { now, stores: await stores(page) }; beforeSaid = said; said = [];

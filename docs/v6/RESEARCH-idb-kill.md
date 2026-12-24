@@ -6,3 +6,6 @@
   read: 26 losses in 8,779 kills. `upgradeneeded` says `dataLoss: "total"`, "database was corrupt: checksum mismatch".
 - `durability: "strict"` does not help (13 of 4,411 against 13 of 4,368 relaxed). A cut tail alone is recovered (tried by hand).
 - So every web app on Chromium has this. Strokes that are already in Drive come back; strokes written offline do not.
+- 6.12.2: what an earlier session stored and Drive lacks is copied to `localStorage` 0.1 s after the document opens, whoever
+  its author was. Before, a browser killed within 3 s of every start (seed 8: 17 kills in 25 s) never had a copy, and a session
+  that went on as another actor after a kill did not copy the batches of the one before.

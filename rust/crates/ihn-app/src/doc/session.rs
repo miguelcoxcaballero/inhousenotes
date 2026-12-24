@@ -69,6 +69,8 @@ const T_ASSETS: u32 = tag(Mod::DocSession, 5);
 const T_UNSENT: u32 = tag(Mod::DocSession, 6);
 /// Batches that Drive lacks after one to two of these get a second copy ([`super::unsent`]).
 const UNSENT_MS: f64 = 3_000.0;
+/// The first look at a document that an earlier session left with batches of its own.
+const UNSENT_FIRST_MS: f64 = 100.0;
 const T_LATER: u32 = tag(Mod::DocSession, 1);
 const W_COMPACT: u32 = tag(Mod::DocSession, 2);
 const W_DRAIN: u32 = tag(Mod::DocSession, 3);
@@ -1003,7 +1005,15 @@ fn unsent(app: &mut App, host: &mut dyn Host, all: bool) {
     while all || !busy {
         let last = s.record.seq.get(actor).copied().unwrap_or(0);
         let through = if all { last } else { s.unsent_seq };
-        let look = super::unsent::keep(host, &s.doc_id, &s.record, actor, through, s.journal.e.iter().filter(|e| e.actor == actor).map(|e| (e.seq, &e.bytes[..])));
+        // What earlier sessions of this browser wrote as somebody else has waited long enough.
+        let earlier = s.record.seq.iter().filter(|a| a.0 != actor).map(|a| (a.0, u32::MAX));
+        let mut look = super::unsent::Look::Clean;
+        for (actor, through) in earlier.chain([(actor, through)]) {
+            look = super::unsent::keep(host, &s.doc_id, &s.record, actor, through, s.journal.e.iter().filter(|e| e.actor == actor).map(|e| (e.seq, &e.bytes[..])));
+            if look == super::unsent::Look::More {
+                break;
+            }
+        }
         if look == super::unsent::Look::More {
             if all { continue }
             break;
@@ -1518,10 +1528,13 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
     let wanted: Vec<Hash> = s.referenced_assets().into_iter().collect();
     let (persistent, stored) = (s.persistent, s.record_stored);
     app.sched.new_session();
-    // Copies of an earlier session are looked at again, so that they go once Drive has their batches.
-    s.unsent_armed = persistent && super::unsent::docs(host, &l.account).contains(&l.doc_id);
+    // Copies of an earlier session are looked at again, so that they go once Drive has their batches. What it left without
+    // one has waited long enough: browsers that are killed soon after every start would never copy it.
+    let earlier = s.journal.e.iter().any(|e| s.record.seq.get(e.actor).is_some());
+    s.unsent_seq = s.author.as_ref().and_then(|a| s.record.seq.get(a.actor.0)).copied().unwrap_or(0);
+    s.unsent_armed = persistent && (earlier || super::unsent::docs(host, &l.account).contains(&l.doc_id));
     if s.unsent_armed {
-        app.sched.timer(host.out(), T_UNSENT, UNSENT_MS);
+        app.sched.timer(host.out(), T_UNSENT, if earlier { UNSENT_FIRST_MS } else { UNSENT_MS });
     }
     app.st.doc_session.s = Some(s);
     if persistent {
@@ -2327,6 +2340,31 @@ mod tests {
             assert!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty());
             assert!(!host.local.keys().any(|k| k.starts_with("ihn-unsent") && k.contains(&hex16(actor))));
         }
+    }
+
+    /// A browser that is killed again and again within seconds: every start copies at once what the one before it stored.
+    #[test]
+    fn what_an_earlier_session_left_is_copied_at_the_first_look() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        stroke(&mut app, &mut host, 1.0);
+        db.pump(&mut app, &mut host);
+        super::super::unsent::forget(&mut host, ACCOUNT, DOC); // killed before the second copies
+        let before = snap(&app);
+        let local = host.local.clone();
+        let (mut app, mut host, _) = boot();
+        host.local = local;
+        open(&mut app, &mut host, &mut db);
+        assert!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty());
+        event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+        assert_eq!(super::super::unsent::docs(&mut host, ACCOUNT), [DOC]);
+        // And with the database gone too, it is all there.
+        let local = host.local.clone();
+        let (mut app, mut host, mut db) = boot();
+        host.local = local;
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(snap(&app), before);
     }
 
     /// The second copies never take the room of the other keys, are made in slices, and not while the pen is down.
