@@ -5,6 +5,9 @@ export { FOLDER } from '../../../../../tests/v6/mock/drive.mjs';
 import { fixtures, ANA } from '../../../../../tests/v6/mock/fixtures.mjs';
 import { FOLDER } from '../../../../../tests/v6/mock/drive.mjs';
 
+/** The web app in a browser (driver/web.mjs). */
+export const web = () => import('./web.mjs');
+
 /** SHA-256 of the image below. */
 export const ASSET = 'c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77';
 /** A 1×1 PNG: the bytes of the photo asset. */
