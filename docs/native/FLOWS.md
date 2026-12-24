@@ -378,6 +378,12 @@ its row here, or the command fails.
 | a file of Drive opens beside the notebook, and the notes over its pages are never saved | yes | `flows_companion::allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook` |  |
 | on a phone the file goes below the notebook; one that cannot be read says so | yes | `flows_companion::on_a_phone_the_file_goes_below_and_a_broken_one_says_so` |  |
 
+## 21-phone-mode-button.spec.mjs
+
+| Web test | Android | Native test | Why |
+|---|---|---|---|
+| the whole Read/Edit button reacts on a phone | yes | `flows_companion::with_the_switch_off_it_answers_only_when_asked` |  |
+
 ## internal-canvas.spec.mjs
 
 | Web test | Android | Native proof | Why, or what differs |

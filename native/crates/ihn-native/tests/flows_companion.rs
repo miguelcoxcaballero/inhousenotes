@@ -7,6 +7,7 @@ mod driver;
 use driver::user::*;
 use driver::*;
 use ihn_native::engine::Options;
+use ihn_native::platform;
 use serde_json::{json, Value};
 
 type P = (f64, f64);
@@ -398,13 +399,13 @@ fn allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook() {
         let b = p.cmd("agent.beside", json!([]));
         n(&b["points"]) > 0 && b["shown"] == b["points"]
     });
-    assert!(net.eval("return JSON.stringify(mock.ai.calls.at(-1).body.messages)").as_str().unwrap().contains("F = m·a"));
+    assert!(net.eval("return JSON.stringify(mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages)").as_str().unwrap().contains("F = m·a"));
     p.reads("#beside-name", "Newton's laws");
     let ([l, _, w, _], [x, _, vw, _]) = (p.e.rect("#beside").unwrap(), p.e.rect("#canvas-viewport").unwrap());
     assert!(l == 0.0 && (w - 640.0).abs() < 1.0 && (x - 640.0).abs() < 1.0 && (vw - 640.0).abs() < 1.0, "{l} {w} {x} {vw}");
     // Only reads, and the notebook does not change.
-    let calls = net.eval("return (mock.drive.calls ?? mock.calls ?? []).filter(c => /doc-physics|txt-notes/.test(c.path ?? c.url ?? '') && c.method !== 'GET').length");
-    assert_eq!(calls, 0);
+    let calls = net.eval("return mock.calls.filter(c => /doc-physics|txt-notes/.test(c.url)).map(c => c.method)");
+    assert!(calls.as_array().unwrap().len() >= 2 && calls.as_array().unwrap().iter().all(|m| m == "GET"), "{calls}");
     p.click("#beside-close");
     p.gone("#beside");
     assert_eq!(p.cmd("doc.session.state", json!([])), state);
