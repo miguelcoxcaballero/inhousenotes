@@ -335,6 +335,14 @@ impl Phone {
                         return at;
                     }
                     why = format!("{} lies over it at {at:?}", ui.doc.tree.element(hit).map_or("nothing".into(), |e| format!("<{} {:?} {:?}>", ui.doc.tree.tag(hit), e.attr("id"), e.attr("class"))));
+                    // Under the tabs or a bar: the user scrolls it to the middle.
+                    let to = at.1 - v.h as f64 / 2.0;
+                    if to.abs() > 30.0 {
+                        self.wheel((at.0, v.h as f64 / 2.0), 0.0, to, 0);
+                        last = None;
+                        self.run(200);
+                        continue;
+                    }
                 }
                 last = Some((n, at));
             } else {
@@ -359,6 +367,12 @@ impl Phone {
         self.turn();
     }
     /// Presses at the first point and goes over the others in `steps` moves each, one per frame.
+    /// A click with a mouse. (After a touch the app takes the focus off buttons, so that they do not stay lit.)
+    #[track_caller]
+    pub fn mouse(&mut self, sel: &str) {
+        let at = self.aim(sel);
+        self.drag(MOUSE, &[at], 1);
+    }
     pub fn drag(&mut self, ptype: u8, points: &[P], steps: u32) {
         self.press_at(ptype, points[0]);
         self.move_over(ptype, points, steps);
@@ -445,6 +459,7 @@ impl Phone {
 
     /// A point of page `i`, in its own 794 × 1123 units, on the screen.
     pub fn at(&mut self, i: usize, x: f64, y: f64) -> P {
+        self.has(&format!(r#"canvas.page-canvas[data-page="{i}"]"#));
         let [l, t, w, h] = self.e.rect(&format!(r#"canvas.page-canvas[data-page="{i}"]"#)).expect("the page has a canvas");
         (l + x * w / 794.0, t + y * h / 1123.0)
     }

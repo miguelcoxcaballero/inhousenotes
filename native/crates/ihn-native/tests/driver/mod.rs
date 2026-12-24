@@ -317,7 +317,7 @@ impl Phone {
         let end = Instant::now() + Duration::from_secs(40);
         while !done(self) {
             if Instant::now() > end {
-                let states = ["shell", "doc.open", "doc.session", "doc.save_state", "collab", "export.pdf", "export.upload"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]")));
+                let states = ["shell", "doc.open", "doc.session", "doc.save_state", "collab", "export.pdf", "export.upload", "editor.input", "editor.toolbar", "editor.selection", "home.dialogs"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]")));
                 let log = self.device.log.lock().unwrap().clone();
                 panic!("timeout: {what}{}\n{}", states.concat(), log[log.len().saturating_sub(30)..].join("\n"));
             }
