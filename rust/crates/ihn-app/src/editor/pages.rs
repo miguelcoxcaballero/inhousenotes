@@ -79,7 +79,7 @@ pub struct Active {
     pub px: (u32, u32),
     /// The desired backing. Keep the actual size and scale until the
     /// replacement is ready so the pen always draws into the displayed bitmap.
-    target_px: (u32, u32),
+    pub target_px: (u32, u32),
     pub scale: f64,
     pub lasso_px: (u32, u32),
     pub lasso_scale: f64,
@@ -380,6 +380,7 @@ fn make_row(app: &mut App, host: &mut dyn Host, id: Id, i: usize, animate: bool)
 
 fn drop_row(app: &mut App, host: &mut dyn Host, mut r: Row) {
     if let Some(a) = r.active.take() {
+        crate::agent::page_hidden(app, host, r.id);
         drop_active(app, host, a);
     }
     let out = host.out();
@@ -969,6 +970,7 @@ fn attach(app: &mut App, host: &mut dyn Host, id: Id) {
     flush(app, host);
     apply_background(app, host, id, canvas);
     repaint(app, host, id);
+    crate::agent::page_shown(app, host, id);
     // painted() clears the preview only after the new pixels are on screen.
 }
 
@@ -1043,6 +1045,7 @@ fn release(app: &mut App, host: &mut dyn Host, id: Id) {
     if r.preview.is_none() || r.preview_dirty {
         request_page_preview(app, id);
     }
+    crate::agent::page_hidden(app, host, id);
     drop_active(app, host, a);
     apply_preview(app, host, id);
     if let Some(r) = row_mut(app, id) {
@@ -1098,6 +1101,7 @@ fn resize(app: &mut App, host: &mut dyn Host, id: Id, force: bool) {
     if resized {
         app.st.editor_pages.rows[i].needs_redraw = true;
         repaint(app, host, id);
+        crate::agent::page_shown(app, host, id);
     }
 }
 

@@ -340,15 +340,20 @@ pub fn status(app: &mut App, host: &mut dyn Host, text: &str, kind: impl Into<St
 
 /// "Soon": the answer of the features 5.18.0 removed (Diary, Agenda, Scan).
 // v5: app-v5.js:showSoonNotice
-pub fn soon(app: &mut App, host: &mut dyn Host) {
+pub fn soon(app: &mut App, host: &mut dyn Host) { notice(app, host, "Soon", 1800.0) }
+
+/// A short message in the same place, long enough to be read.
+pub fn toast(app: &mut App, host: &mut dyn Host, text: &str) { notice(app, host, text, 2200.0 + 45.0 * text.len() as f64) }
+
+fn notice(app: &mut App, host: &mut dyn Host, text: &str, ms: f64) {
     let out = host.out();
     if app.st.shell.soon.is_none() {
         app.st.shell.soon = out.insert_html(Node::BODY, Node::NONE, "<div id=\"soon-toast\" role=\"status\"></div>");
     }
     let toast = app.st.shell.soon;
-    out.text(toast, "Soon");
+    out.text(toast, text);
     out.class(toast, "visible", true);
-    app.sched.timer(out, T_SOON, 1800.0);
+    app.sched.timer(out, T_SOON, ms);
 }
 
 // ---- loading overlay --------------------------------------------------------------------------------------------

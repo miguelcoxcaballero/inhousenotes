@@ -231,10 +231,13 @@ fn sync_menu(app: &mut App, host: &mut dyn Host) {
 }
 
 /// v5: `positionEraserMenu()`.
-fn position_menu(app: &mut App, host: &mut dyn Host) {
+fn position_menu(app: &mut App, host: &mut dyn Host) { position_popup(app, host, Ui::BTN_ERASER, Ui::ERASER_MENU) }
+
+/// Places a menu beside its toolbar button, inside the window.
+pub fn position_popup(app: &mut App, host: &mut dyn Host, button: Node, menu: Node) {
     const MARGIN: f64 = 12.0;
-    let b = host.rect(Ui::BTN_ERASER);
-    let m = host.rect(Ui::ERASER_MENU);
+    let b = host.rect(button);
+    let m = host.rect(menu);
     let top_offset = top_offset(app, host);
     let inset = bottom_inset(app, host);
     let (vw, vh) = window(host);
@@ -246,8 +249,8 @@ fn position_menu(app: &mut App, host: &mut dyn Host) {
     left = MARGIN.max(left.min(vw - m.w - MARGIN));
     top = (top_offset + MARGIN).max(top.min(vh - m.h - MARGIN - inset));
     let out = host.out();
-    out.style(Ui::ERASER_MENU, "left", Some(&px(left)));
-    out.style(Ui::ERASER_MENU, "top", Some(&px(top)));
+    out.style(menu, "left", Some(&px(left)));
+    out.style(menu, "top", Some(&px(top)));
 }
 
 fn request(app: &mut App, host: &mut dyn Host, what: u8) {

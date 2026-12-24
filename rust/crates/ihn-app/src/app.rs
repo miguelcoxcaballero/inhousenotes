@@ -39,7 +39,7 @@ use crate::panels::{
     timeline as panels_timeline,
 };
 use crate::testapi as app;
-use crate::{auth, home, migrate, shell, store, updater};
+use crate::{agent, auth, home, migrate, shell, store, updater};
 
 /// One entry of the module table.
 pub struct Module {
@@ -123,6 +123,7 @@ modules! {
     ExportUser export_user "export.user";
     ExportLifecycle export_lifecycle "export.lifecycle";
     ExportHeadless export_headless "export.headless";
+    Agent agent "agent";
     Home home "home";
     HomeDialogs home_dialogs "home.dialogs";
     Migrate migrate "migrate";

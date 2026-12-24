@@ -1,0 +1,248 @@
+//! From an answer to pen strokes on the page: the size and tone of the writing, where it fits, and the strokes.
+
+use super::talk::Item;
+use ihn_core::doc::Doc;
+use ihn_core::hand;
+use ihn_core::id::Id;
+use ihn_core::op::{Body, Color, Tool};
+
+/// A stroke of the companion, in page units. It lives only in memory: never an item, an operation or a save.
+#[derive(Clone, Debug, Default)]
+pub struct Ghost {
+    /// The item of the answer it belongs to: a word group or a drawing is rubbed out whole.
+    pub group: usize,
+    pub xy: Vec<f64>,
+    pub p: Vec<f32>,
+    pub width: f64,
+    /// Points already written.
+    pub shown: usize,
+}
+
+/// The pen's colour, half way to white.
+pub fn tone(pen: &Color) -> Color {
+    let Color::Hex(c) = *pen else { return Color::Hex(0x8c97b8) };
+    let half = |shift: u32| (((c >> shift & 0xff) + 255 + 1) / 2) << shift;
+    Color::Hex(half(16) | half(8) | half(0))
+}
+
+/// The height of an `x` for writing beside the person's own: from the heights of their last strokes on the page.
+pub fn letter(doc: &Doc, page: Id) -> f64 {
+    let mut heights: Vec<f64> = doc.draw_list(page).strokes.iter().rev().filter(|r| is_pen(doc, r.id)).map(|r| r.bounds[3] - r.bounds[1]).filter(|h| (5.0..70.0).contains(h)).take(60).collect();
+    if heights.len() < 4 {
+        return 9.0;
+    }
+    heights.sort_by(f64::total_cmp);
+    (heights[heights.len() / 2] * 0.62).clamp(7.5, 14.0)
+}
+
+fn is_pen(doc: &Doc, id: Id) -> bool { matches!(doc.live(id).map(|i| &i.body.v), Some(Body::Stroke { tool: Tool::Pen, .. })) }
+
+const CELL: f64 = 8.0;
+
+/// Which parts of the page are taken, as counts summed from the top left corner.
+struct Taken {
+    w: usize,
+    h: usize,
+    cells: Vec<bool>,
+    sums: Vec<u32>,
+}
+
+impl Taken {
+    fn new(w: f64, h: f64) -> Taken {
+        let (w, h) = ((w / CELL).ceil().max(1.0) as usize, (h / CELL).ceil().max(1.0) as usize);
+        Taken { w, h, cells: vec![false; w * h], sums: vec![0; (w + 1) * (h + 1)] }
+    }
+    fn mark(&mut self, x: f64, y: f64) {
+        let (cx, cy) = ((x / CELL).floor(), (y / CELL).floor());
+        if cx >= 0.0 && cy >= 0.0 && (cx as usize) < self.w && (cy as usize) < self.h {
+            self.cells[cy as usize * self.w + cx as usize] = true;
+        }
+    }
+    fn line(&mut self, xy: &[f64]) {
+        if let [x, y, ..] = *xy {
+            self.mark(x, y);
+        }
+        for q in xy.windows(4).step_by(2) {
+            let n = ((q[2] - q[0]).abs().max((q[3] - q[1]).abs()) / CELL).ceil().min(400.0);
+            for i in 1..=n as usize {
+                let t = i as f64 / n;
+                self.mark(q[0] + (q[2] - q[0]) * t, q[1] + (q[3] - q[1]) * t);
+            }
+        }
+    }
+    fn area(&mut self, b: [f64; 4]) {
+        let mut y = b[1].max(0.0);
+        while y < b[3].min(self.h as f64 * CELL) {
+            let mut x = b[0].max(0.0);
+            while x < b[2].min(self.w as f64 * CELL) {
+                self.mark(x, y);
+                x += CELL;
+            }
+            y += CELL;
+        }
+    }
+    fn sum(&mut self) {
+        let row = self.w + 1;
+        for y in 0..self.h {
+            let mut line = 0;
+            for x in 0..self.w {
+                line += self.cells[y * self.w + x] as u32;
+                self.sums[(y + 1) * row + x + 1] = self.sums[y * row + x + 1] + line;
+            }
+        }
+    }
+    /// Taken cells under the box.
+    fn count(&self, x: f64, y: f64, w: f64, h: f64) -> u32 {
+        let at = |v: f64, max: usize| (v / CELL).clamp(0.0, max as f64);
+        let (x0, y0) = (at(x, self.w).floor() as usize, at(y, self.h).floor() as usize);
+        let (x1, y1) = (at(x + w, self.w).ceil() as usize, at(y + h, self.h).ceil() as usize);
+        let row = self.w + 1;
+        self.sums[y1 * row + x1] + self.sums[y0 * row + x0] - self.sums[y0 * row + x1] - self.sums[y1 * row + x0]
+    }
+}
+
+/// The nearest place to `(x, y)` where a `w` × `h` block covers nothing, or covers least: its corner and the cost.
+fn place(taken: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64)) -> (f64, f64, f64) {
+    const EDGE: f64 = 10.0;
+    let clamp = |x: f64, y: f64| (x.min(page.0 - w - EDGE).max(EDGE), y.min(page.1 - h - EDGE).max(EDGE));
+    let (x0, y0) = clamp(x, y);
+    let mut best = (x0, y0, f64::INFINITY);
+    for dy in -20i32..=45 {
+        for dx in -20i32..=20 {
+            let (px, py) = clamp(x + dx as f64 * CELL, y + dy as f64 * CELL);
+            let (ox, oy) = (px - x, py - y);
+            // Going up or left reads worse than going down or right.
+            let far = ox.abs() * if ox < 0.0 { 1.3 } else { 1.0 } + oy.abs() * if oy < 0.0 { 1.8 } else { 1.0 };
+            if far >= best.2 {
+                continue;
+            }
+            let cost = far + taken.count(px, py, w, h) as f64 * 60.0;
+            if cost < best.2 {
+                best = (px, py, cost);
+            }
+        }
+    }
+    best
+}
+
+/// Where an answer is written.
+pub struct Paper<'a> {
+    pub doc: &'a Doc,
+    pub page: Id,
+    pub w: f64,
+    pub h: f64,
+    /// Height of an `x` and width of the pen.
+    pub size: f64,
+    pub pen: f64,
+    pub seed: u64,
+}
+
+/// The strokes of an answer whose coordinates are page units.
+pub fn compose(paper: &Paper, items: &[Item]) -> Vec<Ghost> {
+    let mut taken = Taken::new(paper.w, paper.h);
+    let list = paper.doc.draw_list(paper.page);
+    for r in list.strokes {
+        if let Some(Body::Stroke { xy, tool, .. }) = paper.doc.live(r.id).map(|i| &i.body.v) {
+            if *tool != Tool::LegacyEraseArea {
+                taken.line(xy);
+            }
+        }
+    }
+    for r in list.images {
+        taken.area(r.bounds);
+    }
+    let mut out: Vec<Ghost> = Vec::new();
+    let limit = |v: f64, max: f64| v.clamp(2.0, (max - 2.0).max(2.0));
+    for (group, item) in items.iter().enumerate() {
+        let seed = paper.seed.wrapping_add(group as u64 * 7919);
+        let mut push = |s: hand::Stroke| {
+            if s.xy.len() >= 4 {
+                out.push(Ghost { group, xy: s.xy, p: s.p, width: paper.pen, shown: 0 });
+            }
+        };
+        match item {
+            Item::Text { text, x, y } => {
+                taken.sum();
+                let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
+                let room = (paper.w - x - 14.0).max((paper.w - 28.0).min(170.0));
+                let mut best: Option<(hand::Written, (f64, f64, f64))> = None;
+                for share in [1.0, 0.7, 0.45] {
+                    let max = room * share;
+                    if best.as_ref().is_some_and(|b| b.0.w <= max || b.1 .2 < 12.0) || (best.is_some() && max < 110.0) {
+                        continue;
+                    }
+                    let written = hand::write(text, paper.size, max, seed);
+                    // A narrower block costs its extra lines.
+                    let at = place(&taken, (paper.w, paper.h), (x, y), (written.w, written.h));
+                    let cost = at.2 + (1.0 - share) * 40.0;
+                    if best.as_ref().is_none_or(|b| cost < b.1 .2) {
+                        best = Some((written, (at.0, at.1, cost)));
+                    }
+                }
+                let Some((written, (px, py, _))) = best else { continue };
+                for mut s in written.strokes {
+                    for q in s.xy.chunks_exact_mut(2) {
+                        q[0] += px;
+                        q[1] += py;
+                    }
+                    taken.line(&s.xy);
+                    push(s);
+                }
+            }
+            Item::Path { points, smooth, head } => {
+                let points: Vec<(f64, f64)> = points.iter().map(|p| (limit(p.0, paper.w), limit(p.1, paper.h))).collect();
+                let line = hand::trace(&points, *smooth, seed);
+                let n = line.xy.len();
+                let tip = (line.xy.get(n.wrapping_sub(2)).copied().unwrap_or(0.0), line.xy.get(n.wrapping_sub(1)).copied().unwrap_or(0.0));
+                // The direction over the last few units of the shaft.
+                let from = line.xy.chunks_exact(2).rev().map(|q| (tip.0 - q[0], tip.1 - q[1])).find(|d| (d.0 * d.0 + d.1 * d.1).sqrt() > 9.0);
+                push(line);
+                if let (true, Some((dx, dy))) = (*head, from) {
+                    let k = paper.size * 1.05 / (dx * dx + dy * dy).sqrt();
+                    let (dx, dy) = (dx * k, dy * k);
+                    let (a, b) = ((tip.0 - dx * 0.85 - dy * 0.55, tip.1 - dy * 0.85 + dx * 0.55), (tip.0 - dx * 0.85 + dy * 0.55, tip.1 - dy * 0.85 - dx * 0.55));
+                    push(hand::trace(&[a, tip, b], false, seed ^ 3));
+                }
+            }
+            Item::Circle([x, y, a, b]) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
+        }
+    }
+    out
+}
+
+/// The box around the strokes, with room for the pen.
+pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
+    ghosts.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, g| {
+        let (s, pad) = (ihn_core::geom::bounds(&g.xy), g.width + 2.0);
+        [b[0].min(s[0] - pad), b[1].min(s[1] - pad), b[2].max(s[2] + pad), b[3].max(s[3] + pad)]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc, page: Id(1), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5 } }
+
+    #[test]
+    fn the_tone_is_lighter_than_the_pen() {
+        assert_eq!(tone(&Color::Hex(0x002fd9)), Color::Hex(0x8097ec));
+        assert_eq!(tone(&Color::Hex(0x000000)), Color::Hex(0x808080));
+    }
+
+    #[test]
+    fn text_stays_on_the_page_and_off_other_text() {
+        let doc = Doc::default();
+        let text = |x, y| Item::Text { text: "Restas 12 en los dos lados y divides entre tres".into(), x, y };
+        let g = compose(&paper(&doc), &[text(700.0, 1110.0), text(700.0, 1110.0), Item::Path { points: vec![(10.0, 10.0), (100.0, 40.0)], smooth: true, head: true }, Item::Circle([100.0, 100.0, 40.0, 20.0])]);
+        for s in &g {
+            let b = ihn_core::geom::bounds(&s.xy);
+            assert!(b[0] > -2.0 && b[1] > -4.0 && b[2] < 796.0 && b[3] < 1127.0, "{b:?}");
+        }
+        let of = |n| bounds(&g.iter().filter(|s| s.group == n).cloned().collect::<Vec<_>>());
+        let (a, b) = (of(0), of(1));
+        // Both boxes have 4 units around the ink.
+        assert!(a[3] - 8.0 < b[1] || b[3] - 8.0 < a[1] || a[2] - 8.0 < b[0] || b[2] - 8.0 < a[0], "{a:?} {b:?}");
+        assert_eq!(g.iter().filter(|s| s.group == 2).count(), 2);
+    }
+}
