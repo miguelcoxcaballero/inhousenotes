@@ -18,9 +18,7 @@ fn pixels_match_chromium() {
         // One state per screen is enough for every run.
         if !all && !["welcome-welcome.phone-360", "home-tabs-home.desktop-1280"].contains(&name.as_str()) { continue }
         let mut p = Page::load(&name, &css);
-        p.layout.show_edited(true);
-        let mut stream = vec![];
-        p.layout.paint(&mut p.doc.tree, &p.vp, &mut stream);
+        let stream = p.first_paint();
         let mut s = Scene::default();
         s.apply(&stream);
         for i in 1..5000 { if let Some(m) = p.doc.tree.images.get(i) { s.images.insert(i, m.url.to_string()); } }

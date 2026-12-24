@@ -63,3 +63,18 @@ native/stress/android.sh raster
 The test drives the production Rust editor through actual pointer events on a blank document. It records display lists before, during and immediately after each contact, including a tap, short segments, curves and variable pressure. The lift repeats the last coordinate. The Android test plays exactly those streams with the production Kotlin Presenter and CanvasEngine on Robolectric's API 36 native graphics backend (software canvas). It compares all four channels within each stroke region. A blank live and final pair aborts the test. A missing live stroke with a visible final is a real difference and contributes to the score. The result also records whether the high-bit live surface bindings can be located in the layer tree. A measured pixel difference above the threshold is reported to the scorer even when the probe itself ran correctly.
 
 This does not test a physical panel or the optional Android front buffer. The command creates a host-test source set in a private temporary directory just like the samples test.
+
+## Native and web editing the same document
+
+```sh
+npm run build
+node native/stress/cross.mjs
+```
+
+Install the repository's npm dependencies and Playwright Chromium first, or set `IHN_CHROMIUM` to a compatible Chromium executable. Use a clean checkout with the web build from that commit. `IHN_TEST_BUILD` selects an alternate built tree for experiments and suppresses the scorer key. `IHN_STRESS_DEBUG=1` prints progress and diagnostics to stderr.
+
+The Rust child runs the production native engine, UI and SQLite store in a private directory. The browser loads the real test-enabled app and has a separate IndexedDB profile. Both use a synthetic account on the same local tests/v6 Google mock. The harness routes the native HTTP ABI through loopback, including upload part ranges and file downloads. No real Drive account or signalling server is needed.
+
+After both open an identical, editable PDF, the test disconnects each client. The native session appends a stroke and the Chromium page receives pen input. Each must store a distinct revision before reconnect. The test requires the union of both edits, matching version vectors and matching canonical snapshot fingerprints. It forces an export on each side and independently opens all three PDFs (both deliveries and the mock's Drive file) in PDF.js. It checks for rendered ink and decodes each embedded snapshot with the Rust codec. Each must match the merged revision in full.
+
+Android bitmap encoding and settings have no platform implementation in this test. The native result may omit the raster template. The ink and editable snapshot checks still apply. The test measures convergence via the simulated network, not real internet latency or visual parity.

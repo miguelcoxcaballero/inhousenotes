@@ -123,7 +123,7 @@ impl Ui {
     pub fn take_requests(&mut self) -> Vec<Request> { std::mem::take(&mut self.requests) }
     pub fn viewport(&self) -> Viewport { self.vp }
     /// The key a canvas handle has in the render stream (`CANVAS`, `BIND`); 0: no such element.
-    pub fn canvas_key(&self, n: Node) -> u32 { self.doc.node(n.0).0 }
+    pub fn canvas_key(&self, n: Node) -> u32 { crate::paint::canvas_key(&self.doc.tree, self.doc.node(n.0)) }
 
     // --- ops --------------------------------------------------------------------------------------------------------
 
