@@ -347,7 +347,7 @@ pub fn remember(app: &mut App, host: &mut dyn Host) {
     let old = host.ls(LsOp::Get, PLACES_KEY, None).and_then(|s| Json::parse(&s));
     let mut all: Vec<String> = old.as_ref().map(Json::items).unwrap_or_default().iter().filter(|p| p.text("d") != doc).map(place_text).collect();
     if !top {
-        all.push(format!("{{\"d\":{},\"p\":\"{page}\",\"x\":{},\"y\":{},\"z\":{}}}", json_str(&doc), num(x), num(y - layout::page_top(app, i)), num(z)));
+        all.push(format!("{{\"d\":{},\"p\":\"{page}\",\"i\":{i},\"x\":{},\"y\":{},\"z\":{}}}", json_str(&doc), num(x), num(y - layout::page_top(app, i)), num(z)));
     }
     all.drain(..all.len().saturating_sub(PLACES));
     host.ls(LsOp::Set, PLACES_KEY, Some(&format!("[{}]", all.join(","))));
@@ -355,17 +355,19 @@ pub fn remember(app: &mut App, host: &mut dyn Host) {
 
 fn place_text(p: &Json) -> String {
     let n = |k| num(p.get(k).and_then(Json::as_f64).unwrap_or(0.0));
-    format!("{{\"d\":{},\"p\":{},\"x\":{},\"y\":{},\"z\":{}}}", json_str(p.text("d")), json_str(p.text("p")), n("x"), n("y"), n("z"))
+    format!("{{\"d\":{},\"p\":{},\"i\":{},\"x\":{},\"y\":{},\"z\":{}}}", json_str(p.text("d")), json_str(p.text("p")), n("i"), n("x"), n("y"), n("z"))
 }
 
-/// Goes back to where they were in this document. Its page may be gone, or not here yet: then it opens at the top.
+/// Goes back to where they were in this document. When its page is gone, the one with its number takes its place; a
+/// document that has fewer pages opens at the top.
 #[inline(never)]
 pub fn restore(app: &mut App, host: &mut dyn Host) {
     let doc = crate::doc::session::doc_id(app).to_string();
     let Some(all) = host.ls(LsOp::Get, PLACES_KEY, None).and_then(|s| Json::parse(&s)) else { return };
     let Some(p) = all.items().iter().find(|p| p.text("d") == doc) else { return };
-    let Some(i) = layout::pages(app).iter().position(|q| q.id.hex() == p.text("p")) else { return };
     let n = |k| p.get(k).and_then(Json::as_f64).filter(|v| v.is_finite());
+    let number = || n("i").map(|i| i as usize).filter(|&i| i < layout::len(app));
+    let Some(i) = layout::pages(app).iter().position(|q| q.id.hex() == p.text("p")).or_else(number) else { return };
     let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) else { return };
     let r = rect(app, host);
     if r.w <= 0.0 || r.h <= 0.0 {

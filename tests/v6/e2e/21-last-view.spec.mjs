@@ -49,6 +49,12 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 900 }], ['p
     await ready(page);
     await page.waitForTimeout(600);
     same(back, await middle(page));
+    // The page has another id now (a new copy of the document): its number is enough.
+    await page.evaluate(() => { const k = 'notebook-places-v1', all = JSON.parse(localStorage.getItem(k)); all[0].p = 'gone'; localStorage.setItem(k, JSON.stringify(all)); });
+    await page.reload();
+    await ready(page);
+    await page.waitForTimeout(600);
+    same(back, await middle(page));
     // Left at its top, it opens there.
     await page.mouse.move(viewport.width / 2, 450);
     for (let i = 0; i < 20; i++) await page.mouse.wheel(0, -900);
