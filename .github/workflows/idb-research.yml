@@ -1,0 +1,18 @@
+name: IndexedDB kill research
+on: { push: { branches: [work/idb] } }
+permissions: { contents: read }
+jobs:
+  kill:
+    strategy: { fail-fast: false, matrix: { mode: [relaxed, strict], seed: [1, 2, 3, 4, 5] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/research/idb-kill.mjs --mode ${{ matrix.mode }} --seconds 300 --seed ${{ matrix.seed }} --out idb
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'idb-${{ matrix.mode }}-${{ matrix.seed }}', path: idb }
