@@ -160,6 +160,16 @@ pub fn interacting(app: &App, now: f64) -> bool {
     st.is_panning || !st.pointers.is_empty() || st.inertia || st.pen_writing || st.gesture || app.sched.quiet_for(now) < RECENT_ACTIVITY_MS
 }
 
+#[cfg(test)]
+pub fn note_scroll_for_test(app: &mut App, on: bool) { app.st.editor_viewport.gesture = on }
+
+/// Only the view moves (pan, inertia, wheel, pinch): no pen on the page, no selection or panel drag.
+pub fn scrolling(app: &App) -> bool {
+    let st = &app.st.editor_viewport;
+    (st.gesture || st.is_panning || st.inertia) && !st.pen_writing && st.claimed.is_empty()
+        && !crate::panels::pages_panel::dragging(app) && !super::selection::transforming(app)
+}
+
 /// v5: `hasSmoothInteraction()` (a page structure edit waits while it is true).
 pub fn smooth(app: &App) -> bool {
     let st = &app.st.editor_viewport;
