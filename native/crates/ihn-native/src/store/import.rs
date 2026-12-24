@@ -325,17 +325,36 @@ impl Db {
             return Ok(Outcome::Already);
         }
         let found = blobs(p);
-        let mut lost = 0;
+        let mut lost = p.unread.len() + p.unread_local.len();
         // What is complete, and what is not, of every database.
         let mut sources: Vec<(Source, Source)> = Vec::new();
         for d in &p.databases {
             let (mut stores, mut held) = (Vec::new(), BTreeSet::new());
+            // Records that are known to exist and could not be read hold back what they belong to; without a key, all
+            // that they may belong to.
+            let mut unknown = false;
+            let mut open: BTreeSet<Option<&str>> = BTreeSet::new();
+            for u in p.unread.iter().filter(|u| u.origin == d.origin && u.database == d.name) {
+                match (&u.store, &u.key) {
+                    (Some(s), Some(k)) => drop(held.insert(unit(&d.name, s, k))),
+                    (Some(s), None) if d.name == DB_NAME && s == "assets" => unknown = true,
+                    // Independent of each other.
+                    (Some(s), None) if d.name == DB_NAME && !matches!(&s[..], "docs" | "chunks" | "ops") => {}
+                    (s, _) => drop(open.insert(s.as_deref())),
+                }
+            }
             for s in &d.stores {
                 let whole = |r: &ihn_legacy::Record| handles(&r.value).iter().all(|h| matches!(found.get(*h as usize), Some(Some(_))));
                 let mut rows: Rows = Vec::new();
                 for r in &s.records {
                     match key::encode(&r.key).filter(|_| whole(r)) {
-                        Some(k) => rows.push((k, r)),
+                        Some(k) => {
+                            let unit = unit(&d.name, &s.name, &r.key);
+                            if open.contains(&None) || !open.is_empty() && (unit == "all" || unit.starts_with("doc:")) {
+                                held.insert(unit);
+                            }
+                            rows.push((k, r));
+                        }
                         None => {
                             lost += 1;
                             held.insert(unit(&d.name, &s.name, &r.key));
@@ -345,9 +364,10 @@ impl Db {
                 stores.push((&s.name[..], rows));
             }
             let mut source = Source { origin: &d.origin, name: &d.name, version: u32::try_from(d.version).unwrap_or(u32::MAX), stores };
-            if d.name == DB_NAME && held.iter().any(|u| u.starts_with("assets:")) {
+            if d.name == DB_NAME && (unknown || held.iter().any(|u| u.starts_with("assets:"))) {
+                let there: BTreeSet<&str> = source.stores.iter().filter(|s| s.0 == "assets").flat_map(|s| &s.1).filter_map(|r| r.1.key.as_str()).collect();
                 for (id, parts) in source.documents() {
-                    let missing = |a: &String| held.contains(&unit(DB_NAME, "assets", &a.as_str().into()));
+                    let missing = |a: &String| unknown && !there.contains(&a[..]) || held.contains(&unit(DB_NAME, "assets", &a.as_str().into()));
                     if parts.doc().is_some_and(|doc| assets(&doc).iter().any(missing)) {
                         held.insert(format!("doc:{id}"));
                     }
@@ -358,7 +378,7 @@ impl Db {
         }
         sources.sort_by_key(|s| s.0.origin != ihn_legacy::APP);
         let incoming: Vec<Blob> = found.into_iter().map(Option::unwrap_or_default).collect();
-        if !p.is_complete() {
+        if !p.issues.is_empty() {
             let why = format!("{} parts of the profile could not be read ({})", p.issues.len(), p.issues.first().map_or(String::new(), |e| e.to_string()));
             let kept = self.import_run(&incoming, |db, work| {
                 let mut n = 0;
@@ -428,8 +448,8 @@ impl Db {
 
     /// The app looks once for data of 5.x and then never again; now there is some.
     fn migrate_again(&mut self, work: &mut Work) -> Res<()> {
-        self.import_database(DB_NAME, 1)?;
-        self.create_store(DB_NAME, "kv")?;
+        self.import_database(DB_NAME, ihn_app::store::DB_VERSION)?;
+        ihn_app::store::STORES.iter().try_for_each(|s| self.create_store(DB_NAME, s))?;
         for (k, mut v) in self.import_all(DB_NAME, "kv")? {
             if key::decode(&k).is_some_and(|k| k.items().get(1).and_then(Value::as_str) == Some(kv::MIGRATION)) && v.get("deleted").flag() {
                 v.set("deleted", false.into());
@@ -669,7 +689,7 @@ mod tests {
         for (what, spoil) in breaks.drain(..) {
             let mut p = profile(&source.0);
             spoil(&mut p);
-            let blocked = !p.is_complete();
+            let blocked = !p.issues.is_empty();
             assert!(matches!(s.import(p).unwrap(), Outcome::Incomplete(..)), "{what}");
             assert!(s.import_pending(), "{what}");
             if blocked {
@@ -723,6 +743,36 @@ mod tests {
         assert_eq!((ids("docs"), ids("chunks")), (["d".into()].into(), ["d".into()].into()), "what was taken over does not come back");
         let migration = read(&s, DB_NAME, "kv").into_iter().find(|r| r.0.items()[1].as_str() == Some(kv::MIGRATION)).unwrap();
         assert!(!migration.1.get("deleted").flag(), "the app looks for data of 5.x again");
+    }
+
+    #[test]
+    fn records_the_reader_could_not_read_hold_back_what_they_belong_to() {
+        let key = |id: &str| Some(Value::Arr(vec![id.into(), 0.0.into()]));
+        let cases: [(&str, Option<&str>, Option<Value>, &[&str]); 7] = [
+            ("nothing", None, None, &["d", "e"]),
+            ("a page of d", Some("chunks"), key("d"), &["e"]),
+            ("a stroke of some document", Some("ops"), None, &[]),
+            ("a number of the device", Some("kv"), None, &["d", "e"]),
+            ("a picture that no document shows", Some("assets"), None, &["d", "e"]),
+            ("anything", None, None, &[]),
+            ("a document nobody knew of", Some("docs"), Some("f".into()), &["d", "e"]),
+        ];
+        for (i, (what, store, k, want)) in cases.into_iter().enumerate() {
+            let dir = Dir::new("unread");
+            let s = dir.open();
+            let ((mut d, _), (mut e, _)) = (doc("d", 1, true), doc("e", 3, true));
+            d.origin = APP.into();
+            d.stores.iter_mut().zip(e.stores.drain(..)).for_each(|(t, a)| if t.name != "kv" { t.records.extend(a.records) });
+            let mut p = Profile { databases: vec![d], ..Default::default() };
+            if i > 0 {
+                p.unread.push(ihn_legacy::Unread { origin: APP.into(), database: DB_NAME.into(), store: store.map(String::from), key: k });
+            }
+            assert_eq!(matches!(s.import(p).unwrap(), Outcome::Incomplete(..)), i > 0, "{what}");
+            let ids: Vec<String> = read(&s, DB_NAME, "docs").into_iter().map(|r| doc_of(&r.0).to_string()).collect();
+            assert_eq!(ids, want, "{what}");
+            let kept = read(&s, "salvage:https://inhousenotes.com:inhouse-notes-v6", "docs").len();
+            assert_eq!(kept, 2 - want.len(), "{what}");
+        }
     }
 
     fn copy(d: &Database) -> Database {

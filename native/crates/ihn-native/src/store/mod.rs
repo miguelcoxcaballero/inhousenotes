@@ -229,12 +229,22 @@ impl Shared {
         let blobs = Blobs::open(dir.join("blobs"))?;
         let temp = Temp::open(cache.join("ihn"))?;
         let file = dir.join("store.db");
-        let (mut db, salvaged) = salvage::open(&file, &blobs)?;
+        let (mut db, mut salvaged) = salvage::open(&file, &blobs)?;
+        let settings = match db.ls_all() {
+            Err(e) if salvage::damaged(&e) && salvaged.is_none() => {
+                drop(db);
+                salvage::request(&file);
+                (db, salvaged) = salvage::open(&file, &blobs)?;
+                db.ls_all()?
+            }
+            other => other?,
+        };
+        db.report_damage();
         blobs.collect(&db.file_ids()?, salvage::happened(&file))?;
         db.checkpoint(true);
         let reader = Db::open(&file, blobs.clone(), true)?;
         let core = Arc::new(Core {
-            ls: ls::Ls::new(db.ls_all()?),
+            ls: ls::Ls::new(settings),
             blobs,
             sched: Mutex::default(),
             wake_writer: Condvar::new(),
@@ -297,6 +307,12 @@ impl Core {
         let (tx, rx) = std::sync::mpsc::channel();
         self.call(move |_| tx.send(()).unwrap_or(()));
         rx.recv_timeout(limit).is_ok()
+    }
+
+    /// What the threads do, for the log.
+    pub fn describe(&self) -> String {
+        let s = lock(&self.sched);
+        format!("writing {:?}, reading {:?}, waiting {} + {}", s.writing, s.reading, s.writer.len(), s.reader.len())
     }
 
     // ---- connections (`host/idb.js`, 0x20..0x25) ----

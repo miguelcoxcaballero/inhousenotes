@@ -367,10 +367,22 @@ impl Engine {
             self.import();
         }
         let until = self.core.now() + SLICE;
-        let mut first = true;
+        let mut limit = usize::MAX;
         loop {
-            // Timers first, so a stream of completions cannot hold them up; each round takes those set before it.
-            let (now, mark) = (self.core.now(), self.core.timers.mark());
+            // What arrived while this thread was busy comes before the timers, or an answer that is here would be too
+            // late for its timeout. Then in turns, so that a stream of completions cannot hold the timers up; each
+            // round takes those set before it.
+            let mark = self.core.timers.mark();
+            let mut n = 0;
+            while let Some(msg) = (n < limit).then(|| self.core.inbox.pop()).flatten() {
+                self.take(msg);
+                n += 1;
+                if self.core.now() > until {
+                    break;
+                }
+            }
+            limit = 16;
+            let now = self.core.now();
             self.core.run_later(now);
             self.settle();
             while self.app.is_some() {
@@ -381,15 +393,6 @@ impl Engine {
             if self.headless_frame(now) {
                 self.settle();
             }
-            let mut n = 0;
-            while let Some(msg) = (n < 16).then(|| self.core.inbox.pop()).flatten() {
-                self.take(msg);
-                n += 1;
-                if self.core.now() > until {
-                    break;
-                }
-            }
-            first &= n > 0;
             if self.core.inbox.is_empty() {
                 break;
             }
@@ -725,6 +728,15 @@ impl Engine {
     }
 
     pub fn is_ready(&self) -> bool { self.core.ready }
+
+    /// Where the first element of a CSS selector is (`x, y, w, h` in CSS px), for the desktop driver.
+    #[cfg(all(feature = "ui", feature = "testapi"))]
+    pub fn rect(&mut self, selector: &str) -> Option<[f64; 4]> {
+        let ui = self.ui.as_mut()?;
+        let n = ui.doc.query(ihn_ui::tree::Id::DOCUMENT, selector);
+        let r = (!n.is_none()).then(|| ui.rect_of(n))?;
+        (r.w > 0.0 && r.h > 0.0).then_some([r.x, r.y, r.w, r.h])
+    }
 
     /// `__IHN_TEST_API__.cmd`.
     pub fn test(&mut self, name: &str, args: &str) -> String {

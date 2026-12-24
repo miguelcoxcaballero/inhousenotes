@@ -26,3 +26,11 @@ libc = "0.2"
 snap = "1.1"
 # WebRTC data channels, sans-IO (algesten/str0m; the crates.io crate named `str0` is something else).
 #str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+# The desktop driver: the real app with the Drive mock of the e2e suite (needs node).
+[[test]]
+name = "app"
+required-features = ["ui", "testapi"]

@@ -204,3 +204,24 @@ impl Core {
         });
     }
 }
+
+/// Gives the free pages of the heap back to the system.
+pub(crate) fn purge() {
+    extern "C" {
+        #[cfg(target_os = "android")]
+        fn mallopt(param: i32, value: i32) -> i32;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // SAFETY: both only touch memory that nobody uses. `M_PURGE_ALL` (Android 14) or `M_PURGE` (9).
+    #[cfg(target_os = "android")]
+    unsafe {
+        if mallopt(-104, 0) == 0 {
+            mallopt(-101, 0);
+        }
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        malloc_trim(0);
+    }
+}

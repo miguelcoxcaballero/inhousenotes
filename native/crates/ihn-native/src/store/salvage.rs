@@ -21,6 +21,7 @@ use ihn_app::store::schema::{kv, DocRecord, Relay};
 use ihn_app::store::sv::Value;
 use ihn_app::store::DB_NAME;
 use rusqlite::config::DbConfig;
+use rusqlite::types::{ToSqlOutput, Type};
 use rusqlite::{params, Connection, ErrorCode, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -43,7 +44,7 @@ pub struct Report {
     pub missing_files: usize,
 }
 
-fn damaged(e: &rusqlite::Error) -> bool { matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)) }
+pub(super) fn damaged(e: &rusqlite::Error) -> bool { matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)) }
 
 fn beside(file: &Path, suffix: &str) -> PathBuf { file.with_file_name(format!("{}{suffix}", file.file_name().unwrap_or_default().to_string_lossy())) }
 
@@ -285,6 +286,8 @@ fn reset(new: &Connection, lost: &HashMap<i64, Option<Vec<Vec<u8>>>>, unsure: bo
     let keys = |id: i64| -> Res<Vec<Vec<u8>>> { Ok(new.prepare(&format!("SELECT k FROM s{id}"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?) };
     let (docs, chunks, ops, kvs) = (store("docs"), store("chunks"), store("ops"), store("kv"));
     let of = |id: Option<i64>| id.map_or(Some(&[][..]), |id| lost.get(&id).and_then(|l| l.as_deref()));
+    // A store that is not in the list any more has lost everything.
+    let unsure = unsure || (docs.is_some() || chunks.is_some() || ops.is_some()) && ihn_app::store::STORES.iter().any(|s| store(s).is_none());
     let whole = !unsure && [docs, chunks, ops, kvs].into_iter().all(|id| of(id).is_some_and(<[_]>::is_empty));
     if whole {
         return Ok(());
@@ -401,18 +404,21 @@ fn rows(old: &Connection, new: &Connection, table: &str, columns: usize, report:
     let mut put = new.prepare(&format!("INSERT OR IGNORE INTO {table} VALUES ({marks})"))?;
     // `meta` and `ls` have no rowid; their key order serves as well.
     let by = if matches!(table, "meta" | "ls") { "k" } else { "rowid" };
-    let mut n = 0;
-    for order in ["ASC", "DESC"] {
+    let (mut n, mut bad) = (0, false);
+    'read: for order in ["ASC", "DESC"] {
         let Ok(mut q) = old.prepare(&format!("SELECT * FROM {table} ORDER BY {by} {order}")) else { break };
         let Ok(mut rows) = q.query([]) else { continue };
         loop {
             match rows.next() {
+                Ok(None) if bad => break 'read,
                 Ok(None) => return Ok(n),
                 Err(_) => break,
                 Ok(Some(row)) => {
-                    let values: Result<Vec<rusqlite::types::Value>, _> = (0..columns).map(|i| row.get(i)).collect();
-                    if let Ok(values) = values {
-                        put.execute(rusqlite::params_from_iter(values)).map(|k| n += k)?;
+                    // Not `Value`: that panics on a text that is not UTF-8.
+                    let values = (0..columns).map(|i| row.get_ref(i).ok().filter(|v| v.data_type() != Type::Text || v.as_str().is_ok())).collect::<Option<Vec<_>>>();
+                    match values {
+                        Some(values) => put.execute(rusqlite::params_from_iter(values.iter().map(|v| ToSqlOutput::Borrowed(*v)))).map(|k| n += k)?,
+                        None => bad = true,
                     }
                 }
             }

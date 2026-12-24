@@ -445,3 +445,58 @@ fn damage_met_by_a_read_is_salvaged_at_the_next_start() {
     t.scan(Store::Docs, Range::All, 0, false);
     assert!(run(&s, 1, 1, t, &[]).unwrap().0[0].items().len() >= 2 * 198);
 }
+
+/// Runs SQL on the database of a closed store.
+fn sql(d: &Dir, sql: &str) { rusqlite::Connection::open(d.0.join("files/ihn/store.db")).unwrap().execute_batch(sql).unwrap() }
+
+#[test]
+fn a_damaged_setting_does_not_hide_the_others() {
+    let d = Dir::new("setting");
+    {
+        let s = d.open();
+        s.ls.set("good", "1").unwrap();
+        s.ls_changed();
+    }
+    sql(&d, "INSERT INTO ls(k, v) VALUES ('bad', CAST(X'ff' AS TEXT)), (CAST(X'fe' AS TEXT), 'x'); INSERT INTO meta(k, v) VALUES ('m', CAST(X'41ff' AS TEXT))");
+    // The first start goes on without it, the next one makes a new file. The old one keeps it.
+    for salvaged in [false, true, false] {
+        let s = d.open();
+        assert_eq!((s.ls.get("good"), s.ls.get("bad"), s.salvaged.is_some()), (Some("1".into()), None, salvaged));
+    }
+    assert!(std::fs::read_dir(d.0.join("files/ihn")).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains(".bad-")));
+}
+
+#[test]
+fn a_database_that_lost_a_store_gets_it_back_when_it_is_opened() {
+    use ihn_app::store::schema::DocRecord;
+    let d = Dir::new("incomplete");
+    let name = ihn_app::store::DB_NAME;
+    let put = |s: &Shared| {
+        let mut t = Tx::new();
+        t.get(Store::Docs, Key::Str("d"));
+        t.put(Store::Ops, Put::Replace, Key::Op("d", 5, 1), &Value::Bytes(vec![1]));
+        run(s, 1, 1, t, &[]).unwrap().0[0].clone()
+    };
+    {
+        let s = d.open();
+        open(&s, 1, 1, name, 1).unwrap();
+        let mut t = Tx::new();
+        t.doc_put("d", &DocRecord { account: "a".into(), exports: vec![("head".into(), vec![1])], ..Default::default() });
+        run(&s, 1, 1, t, &[]).unwrap();
+        put(&s);
+    }
+    // Its table is still there, without a name.
+    let lose = || sql(&d, "DELETE FROM stores WHERE name IN ('ops', 'kv')");
+    lose();
+    {
+        let s = d.open();
+        open(&s, 1, 1, name, 1).unwrap();
+        assert_eq!(DocRecord::from_value(&put(&s)).account, "a");
+    }
+    lose();
+    std::fs::write(d.0.join("files/ihn/store.db.damaged"), b"").unwrap();
+    let s = d.open();
+    assert_eq!(s.salvaged.as_ref().unwrap().reset, ["d"], "the journal is gone, so the head in Drive comes first");
+    open(&s, 1, 1, name, 1).unwrap();
+    assert!(DocRecord::from_value(&put(&s)).exports.is_empty());
+}

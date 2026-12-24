@@ -70,6 +70,8 @@ pub struct Core {
     /// The store is ready for the app.
     pub start: bool,
     pub touch_points: u32,
+    /// The heap will be returned to the system soon.
+    pub tidying: bool,
     random: std::fs::File,
 }
 
@@ -126,6 +128,7 @@ impl Core {
             ready: false,
             ui_answers: Vec::new(),
             touch_points: 0,
+            tidying: false,
             start: false,
             random: std::fs::File::open("/dev/urandom")?,
             inbox,
@@ -272,7 +275,7 @@ impl Core {
             abi::chan::OAUTH => self.auth_callback(&String::from_utf8_lossy(data)),
             platform::chan::HEADERS => self.http_headers(Reader::new(data).u32().unwrap_or(0)),
             platform::chan::FILES => self.shell_files(data),
-            platform::chan::MEMORY => {}
+            platform::chan::MEMORY => self.pool.run(crate::sys::purge),
             _ => self.message(chan, 0, data),
         }
     }
