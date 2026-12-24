@@ -128,8 +128,8 @@ fn place(taken: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64)
 
 /// Where an answer is written.
 pub struct Paper<'a> {
-    pub doc: &'a Doc,
-    pub page: Id,
+    /// The page of the notebook whose ink it keeps clear of.
+    pub doc: Option<(&'a Doc, Id)>,
     pub w: f64,
     pub h: f64,
     /// Height of an `x` and width of the pen.
@@ -141,16 +141,18 @@ pub struct Paper<'a> {
 /// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
 pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
     let mut taken = Taken::new(paper.w, paper.h);
-    let list = paper.doc.draw_list(paper.page);
-    for r in list.strokes {
-        if let Some(Body::Stroke { xy, tool, .. }) = paper.doc.live(r.id).map(|i| &i.body.v) {
-            if *tool != Tool::LegacyEraseArea {
-                taken.line(xy);
+    if let Some((doc, page)) = paper.doc {
+        let list = doc.draw_list(page);
+        for r in list.strokes {
+            if let Some(Body::Stroke { xy, tool, .. }) = doc.live(r.id).map(|i| &i.body.v) {
+                if *tool != Tool::LegacyEraseArea {
+                    taken.line(xy);
+                }
             }
         }
-    }
-    for r in list.images {
-        taken.area(r.bounds);
+        for r in list.images {
+            taken.area(r.bounds);
+        }
     }
     let mut out: Vec<Ghost> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
@@ -263,7 +265,7 @@ pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
 mod tests {
     use super::*;
 
-    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc, page: Id(1), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5 } }
+    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5 } }
 
     #[test]
     fn the_tone_is_lighter_than_the_pen() {

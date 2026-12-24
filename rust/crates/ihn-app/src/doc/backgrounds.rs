@@ -135,6 +135,12 @@ pub fn apply(app: &mut App, host: &mut dyn Host, page: Id) {
 
 /// v5: `queuePdfPageRender(i)`.
 fn queue(app: &mut App, host: &mut dyn Host, page: Id) {
+    // The first pages can ask before the document is announced as opened: they already belong to it.
+    let id = session::doc_id(app).to_string();
+    if st(app).doc != id {
+        reset(app, host);
+        st(app).doc = id;
+    }
     if let Some((hash, _)) = pdf_of(app, page) {
         source(app, host, hash);
     }
@@ -368,6 +374,11 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             if !m.data.is_empty() && m.data == id.as_bytes() && app.st.doc_backgrounds.doc != id {
                 reset(app, host);
                 st(app).doc = id;
+                // What the pages on the screen had asked for went with the rest.
+                let ids: Vec<Id> = pages::order(app).into_iter().filter(|id| pages::active(app, *id).is_some() && pdf_of(app, *id).is_some()).collect();
+                for id in ids {
+                    apply(app, host, id);
+                }
             }
             0
         }
@@ -451,6 +462,26 @@ mod tests {
         w.buf
     }
     fn render_req(app: &App) -> Option<(u32, Id)> { app.st.doc_backgrounds.render.as_ref().map(|r| (r.req, r.page)) }
+
+    #[test]
+    fn pages_that_ask_before_the_document_is_announced_are_drawn() {
+        for id in ["d", "e"] {
+            let (mut app, mut host) = boot(2);
+            let first = pages::order(&app)[0];
+            // `d`: asked before "opened" came. `e`: the document got its final id after they asked.
+            reset(&mut app, &mut host);
+            pages::set_pdf_raster(&mut app, &mut host, first, None);
+            queue(&mut app, &mut host, first);
+            let s = &app.st.doc_backgrounds;
+            assert!(s.queue.contains(&first) && s.sources.len() == 1, "{id} {} {} {} {}", s.queue.len(), s.sources.len(), s.doc, session::doc_id(&app));
+            if id == "e" {
+                st(&mut app).doc = "temporary".into();
+            }
+            shell::signal(&mut app, &mut host, session::sig::OPENED, "d");
+            assert!(st(&mut app).queue.contains(&first), "{id}");
+            assert!(st(&mut app).sources.len() == 1 && st(&mut app).doc == "d");
+        }
+    }
 
     #[test]
     fn scale_policy_is_5_18_0s() {

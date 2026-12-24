@@ -15,7 +15,7 @@ const FILES: &str = "https://www.googleapis.com/drive/v3/files";
 const ACCEPT: &[i32] = &[400, 403, 404, 410, 413, 416, 429, 500, 502, 503];
 /// Pages shown at once, and the longest side of their pictures.
 const PAGES: usize = 4;
-const SIDE: f64 = 1300.0;
+pub const SIDE: f64 = 1300.0;
 /// Characters of a text file, and bytes of a picture.
 const TEXT: usize = 24_000;
 const PICTURE: f64 = 4e6;
@@ -23,10 +23,10 @@ const PICTURE: f64 = 4e6;
 pub const STEPS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
-struct File {
-    id: String,
-    name: String,
-    mime: String,
+pub struct File {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
     key: String,
 }
 
@@ -60,9 +60,28 @@ pub struct Files {
     blob: u32,
     /// The open PDF: its file, handle and number of pages.
     pdf: Option<(usize, u32, u32)>,
+    /// That PDF belongs to the pane beside the notebook.
+    lent: bool,
 }
 
-fn kind(mime: &str) -> &'static str {
+impl Files {
+    /// With what the pane beside the notebook shows, which needs no second look for it.
+    pub fn with(open: Option<(&File, Option<(u32, u32)>)>) -> Files {
+        let Some((file, pdf)) = open else { return Files::default() };
+        Files { known: vec![file.clone()], pdf: pdf.map(|p| (0, p.0, p.1)), lent: pdf.is_some(), ..Files::default() }
+    }
+    /// A file that a list showed, with its PDF if that is the one open: it is the caller's from now on.
+    pub fn take(&mut self, id: &str) -> Option<(File, Option<(u32, u32)>)> {
+        let at = self.known.iter().position(|k| k.id == id)?;
+        let pdf = self.pdf.filter(|p| p.0 == at && !self.lent).map(|p| (p.1, p.2));
+        if pdf.is_some() {
+            self.pdf = None;
+        }
+        Some((self.known[at].clone(), pdf))
+    }
+}
+
+pub fn kind(mime: &str) -> &'static str {
     match mime {
         "application/pdf" => "PDF",
         "application/vnd.google-apps.document" => "Google document",
@@ -85,9 +104,22 @@ pub fn doing(f: &Files) -> Option<String> {
     }
 }
 
-/// The only way this module speaks to Drive.
+/// The only kind of request that goes to Drive from here.
+pub fn get(url: &str, blob: bool) -> Req { Req { accept: ACCEPT, blob, timeout_ms: 120_000.0, body_idle_ms: 30_000.0, ..Req::get(url) } }
+
+/// Where the content of `k` is: itself, or a Google document as a PDF. `None`: it cannot be opened.
+pub fn content_url(k: &File) -> Option<String> {
+    let of = format!("{FILES}/{}", fx::url_encode(&k.id));
+    let key = if k.key.is_empty() { String::new() } else { format!("&resourceKey={}", fx::url_encode(&k.key)) };
+    match kind(&k.mime) {
+        "text" | "PDF" | "picture" => Some(format!("{of}?alt=media{key}")),
+        what if what.starts_with("Google") => Some(format!("{of}/export?mimeType=application%2Fpdf{key}")),
+        _ => None,
+    }
+}
+
 fn read(app: &mut App, host: &mut dyn Host, url: &str, blob: bool, step: Step) {
-    let req = client::request(app, host, Mod::Agent, Req { accept: ACCEPT, blob, timeout_ms: 120_000.0, body_idle_ms: 30_000.0, ..Req::get(url) });
+    let req = client::request(app, host, Mod::Agent, get(url, blob));
     if let Some(f) = state(app) {
         (f.step, f.req) = (step, req);
     }
@@ -121,13 +153,9 @@ pub fn start(app: &mut App, host: &mut dyn Host, asked: &str, errand: Errand) {
                 return draw(app, host);
             }
             let k = &f.known[at];
-            let of = format!("{FILES}/{}", fx::url_encode(&k.id));
-            let key = if k.key.is_empty() { String::new() } else { format!("&resourceKey={}", fx::url_encode(&k.key)) };
-            let (what, mime) = (kind(&k.mime), k.mime.clone());
-            match what {
-                "text" => read(app, host, &format!("{of}?alt=media{key}"), false, Step::Text),
-                "PDF" | "picture" => read(app, host, &format!("{of}?alt=media{key}"), true, Step::Download),
-                _ if mime.starts_with("application/vnd.google-apps.") && what.starts_with("Google") => read(app, host, &format!("{of}/export?mimeType=application%2Fpdf{key}"), true, Step::Download),
+            match (kind(&k.mime), content_url(k)) {
+                ("text", Some(url)) => read(app, host, &url, false, Step::Text),
+                (_, Some(url)) => read(app, host, &url, true, Step::Download),
                 _ => done(app, host, "This kind of file cannot be opened here.".into()),
             }
         }
@@ -222,7 +250,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
         }
         Step::Open => {
             host.out().obj_release(std::mem::take(&mut f.blob));
-            if let Some((_, old, _)) = f.pdf.take() {
+            if let Some((_, old, _)) = f.pdf.take().filter(|_| !std::mem::take(&mut f.lent)) {
                 pdfjs::close(host.out(), old);
             }
             f.pdf = Some((f.file, io.obj, pdfjs::Opened::parse(io.data).map_or(1, |o| o.pages)));
@@ -249,7 +277,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             let picture = kind(&k.mime) == "picture";
             f.pictures.push(format!("data:{};base64,{}", if picture { &k.mime } else { "image/jpeg" }, b64_encode(io.data, false)));
             if picture {
-                let text = format!("The picture \"{}\".", k.name);
+                let text = format!("The picture \"{}\". For notes on it, it is page 1.", k.name);
                 done(app, host, text);
             } else {
                 draw(app, host);
@@ -267,7 +295,7 @@ pub fn close(app: &mut App, host: &mut dyn Host, f: Files) {
     if f.blob != 0 {
         host.out().obj_release(f.blob);
     }
-    if let Some((_, pdf, _)) = f.pdf {
+    if let Some((_, pdf, _)) = f.pdf.filter(|_| !f.lent) {
         pdfjs::close(host.out(), pdf);
     }
 }
