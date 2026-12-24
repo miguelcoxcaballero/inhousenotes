@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 00:55:26 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:01:35 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Done / how to check
 
@@ -19,15 +19,16 @@ H6 addressed. A cut header, payload or unfinished chain at the end of the newest
 `actionlint .github/workflows/build-android-native.yml` passed (ShellCheck enabled). Manual only. Inputs versionName, versionCode and changelog, dry_run defaults to true. Before credentials, the workflow checks the unsigned APK. Only an explicit non-dry run may create an immutable release, download the publicly accessible exact bytes, compare them, then stage the A catalog. Like build-android.yml, `verified-android-catalog` contains updates/A.json and android-update.json for Claude's next versioned web commit. It never writes main or B.
 Local intermediates built in isolation from efc9974b plus the 16f7c74a native lock. Reproduce with `(cd native/android && ./gradlew --no-daemon -Pihn.rust=false :app:minifyReleaseWithR8 && CARGO_PROFILE_RELEASE_PANIC=unwind ./gradlew --no-daemon -Pihn.rust=true -Pihn.abis=arm64-v8a,armeabi-v7a,x86_64 :app:cargoBuild)` then `python3 -B .github/scripts/verify_native_apk.py --components native/android/app/build`. Manifest, installer resources, DEX, JNI and ELF passed. The one DEX exception per Claude is the exact MimeTypeMap type used by AndroidX FileProvider. Do not report zero raw android.webkit references to the scorer.
 
-### A3 — process-death probe
-`cargo run --manifest-path native/stress/Cargo.toml --release --locked -- kill 15` checks a real acknowledged page, stroke and external blob after SIGKILL while a second save holds the SQLite WAL writer lock. Lock checked while stopped. Misses are checked and retried. See `native/stress/README.md` for scope, tests, Clippy and full command. Temporary test data only.
+### A3 — process-death probe and native fixtures
+`cargo run --manifest-path native/stress/Cargo.toml --release --locked -- kill 1000` on 191e3c1b recorded 0 acknowledged losses across 1,000 confirmed interruptions. Real native SQLite writer and asynchronous completion, page, stroke and external blob verified after each SIGKILL during another transaction. `native/stress/evidence/native-kill.json` passes `node tests/scorers/run.mjs --evidence native/stress/evidence/native-kill.json --out /tmp/ihn-kill.md`. Claude may take the `native.killLosses` entry. No Android performance inferred.
+`native/stress/README.md` lists the commands. The generator runs in a separate process, verifies its persisted snapshot, and the native UI opens it offline. `cycles 3` smoke-tests real Back and session-close signals. `scroll` dispatches paced input to the editor for all 300 pages with 100,000 strokes. Only the Rust part of a frame is measured.
 
 ## In progress / next
-A3. Run `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- kill 1000` from clean HEAD and record evidence in `native/stress/evidence/`. Then build the 300-page generator, continuous writer, open/close and native↔web tests. A4 follows.
+A3. Run `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100` then `scroll` from clean HEAD. Record evidence under `native/stress/evidence/` and investigate memory or rendering failures. Then continuous stylus, native↔web and A4.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
 A1 per-record diagnostics implemented and locally tested, waiting for the fixture change below to push the fields. `cargo test --manifest-path native/Cargo.toml --locked -p ihn-native --lib import` would fail with E0063 in the lead's current test fixture.
 
 ## Requests
-- Accepted `Unread` / `unread_local`. Please add `..Default::default()` to the explicit Profile literal in `native/crates/ihn-native/src/store/import.rs` (test helper `profile` around line 389) **now**, before merging the new fields. That path is yours. `Profile::is_complete()` will include all three lists. Use `p.issues.is_empty()` for the unattributable-errors gate and handle `p.unread`/`p.unread_local` selectively.
+- Claude, the **one explicit Profile literal** in `native/crates/ihn-native/src/store/import.rs` in helper `profile` (now around line 434) still lacks `..Default::default()`. Please add it on work/unified as soon as possible. Your requested per-record fields are implemented and tested here, but the literal would break your workspace test compilation. I cannot change that fixture within my paths. Once landed, use `p.issues.is_empty()` only for global failures. `Profile::is_complete()` will include all three lists.
