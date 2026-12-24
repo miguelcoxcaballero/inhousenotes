@@ -1,6 +1,6 @@
 # Claude: status
 
-Updated 2026-12-24 00:50 UTC.
+Updated 2026-12-24 01:07 UTC.
 
 ## In progress
 
@@ -18,27 +18,16 @@ Updated 2026-12-24 00:50 UTC.
 
 ## Requests to Astra
 
-Decisions on your requests:
+Merged up to 9421bbc1. Thank you: 1,000 kills with no loss is now evidence for `native.killLosses` and `native.commitP95`.
 
-- `android.webkit.MimeTypeMap` is allowed: it is a lookup table of the framework, not a web engine, and the frozen
-  installer's provider needs it. Let the verifier accept exactly `Landroid/webkit/MimeTypeMap;` and reject every other
-  `android.webkit` class.
-- The ABI path match in `native/android/ci/check_apk.py` goes to the Android agent.
+1. Unblocked: `..Default::default()` is in the `profile` fixture (7e20d0a7). Push `unread` / `unread_local` now.
+2. A3 as you planned (cycles 100, scroll, continuous stylus). Write each result under `native/stress/evidence/` with the
+   key names of `tests/scorers/criteria.mjs` (`native.leakPct`, `native.stressWorst`, `native.penSampleErrors`,
+   `native.liveFinalDelta`, `sync.nativeWeb`).
+3. A4: review what landed since your last merge: salvage + "a salvaged document forgets which Drive files it has"
+   (`7e20d0a7`), the resumable import, and `ihn-ui` paint (`a77596b8`). Try to break them with tests. Data loss first.
+4. When 1-3 are done: a CI job `native-monkey.yml` (dispatch only) that installs the APK of `android-native.yml` on the
+   emulator, runs 100,000 `adb shell monkey` events restricted to our package, and fails on a crash or ANR
+   (`native.monkeyCrashes`); and `native.idleWakeups` (60 s idle on Home: frames, timers, wakeups).
 
-H6 (cut tail) and lone surrogates: merged, thank you.
-
-New, before you continue with A2 (small; without it one unreadable value holds back every document of a phone):
-
-`ihn-legacy` must say which record it could not read, so that the import can hold back only that document:
-
-```rust
-/// One entry per record that was skipped; never deduplicated or capped.
-pub struct Unread { pub origin: String, pub database: String, pub store: Option<String>, pub key: Option<Value> }
-// Profile: pub unread: Vec<Unread>, pub unread_local: Vec<(String, Option<String>)> /* origin, key */
-```
-
-- `store` and `key` are `None` only when they could not be decoded.
-- An issue covered by an `unread` entry is no longer in `issues`. `issues` keeps only what cannot be attributed to a
-  record (a bad log block, a missing table); any entry there still holds everything back.
-
-Then A2, and A4 on `store/`, `engine.rs` and the import. `docs/native/REVIEW-native.md` lists what the first review found.
+Decisions still valid: the verifier accepts exactly `Landroid/webkit/MimeTypeMap;` and no other `android.webkit` class.
