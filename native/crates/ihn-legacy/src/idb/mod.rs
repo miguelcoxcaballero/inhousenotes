@@ -145,6 +145,7 @@ impl Row<'_> {
         db: u64,
         base: &Path,
         profile: &mut Profile,
+        decoder: &mut v8::Decoder,
     ) -> Result<Record> {
         let key = key::decode(raw_key)?;
         let mut data = Cursor(self.data.ok_or(Error::Invalid("missing record data"))?);
@@ -159,7 +160,7 @@ impl Row<'_> {
         let body = external::unwrap(data.0, &mut files)?;
         let first =
             u32::try_from(profile.blobs.len()).map_err(|_| Error::Limit("profile blobs"))?;
-        let value = v8::decode(&body, &files, first)?;
+        let value = decoder.decode(&body, &files, first)?;
         profile.blobs.append(&mut files);
         Ok(Record { key, value })
     }
@@ -200,7 +201,14 @@ fn inject_generated(value: &mut Value, path: &str, key: &Value) -> Result<()> {
 }
 
 impl StoreInfo<'_> {
-    fn decode(self, db: u64, schema: u64, base: &Path, profile: &mut Profile) -> Result<Store> {
+    fn decode(
+        self,
+        db: u64,
+        schema: u64,
+        base: &Path,
+        profile: &mut Profile,
+        decoder: &mut v8::Decoder,
+    ) -> Result<Store> {
         let name = self.name.ok_or(Error::Invalid("missing store name"))?;
         let key_path = match (self.path, self.has_path) {
             (Some(KeyPath::String(s)), Some(false)) if s.is_empty() => KeyPath::None,
@@ -213,7 +221,7 @@ impl StoreInfo<'_> {
         let mut records = vec![];
         let mut next_key = self.next.unwrap_or(1);
         for (encoded, row) in self.rows {
-            match row.record(encoded, schema, db, base, profile) {
+            match row.record(encoded, schema, db, base, profile, decoder) {
                 Ok(mut record) => {
                     if let (true, KeyPath::String(path)) = (auto_increment, &key_path) {
                         if let Err(e) = inject_generated(&mut record.value, path, &record.key) {
@@ -248,7 +256,13 @@ impl StoreInfo<'_> {
     }
 }
 
-fn origin(dir: &Path, origin: &str, identifier: &str, p: &mut Profile) -> Result<()> {
+fn origin(
+    dir: &Path,
+    origin: &str,
+    identifier: &str,
+    p: &mut Profile,
+    decoder: &mut v8::Decoder,
+) -> Result<()> {
     let sqlite = dir.join(identifier);
     if directory(&sqlite)? && sqlite.read_dir()?.next().is_some() {
         report(&mut p.issues, Error::Unsupported("SQLite IndexedDB"));
@@ -289,7 +303,7 @@ fn origin(dir: &Path, origin: &str, identifier: &str, p: &mut Profile) -> Result
         } // never completed its initial upgrade
         let mut stores = vec![];
         for def in info.stores.into_values() {
-            match def.decode(id, schema, &base, p) {
+            match def.decode(id, schema, &base, p, decoder) {
                 Ok(store) => stores.push(store),
                 Err(e) => report(&mut p.issues, e),
             }
@@ -311,11 +325,12 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
     if !directory(&dir)? {
         return Ok(());
     }
+    let mut decoder = v8::Decoder::new();
     for (url, identifier) in [
         (APP, "https_inhousenotes.com_0"),
         (SHELL, "https_localhost_0"),
     ] {
-        if let Err(e) = origin(&dir, url, identifier, p) {
+        if let Err(e) = origin(&dir, url, identifier, p, &mut decoder) {
             report(&mut p.issues, e);
         }
     }

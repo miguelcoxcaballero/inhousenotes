@@ -11,21 +11,42 @@ const MAX_DEPTH: u8 = 90;
 const MAX_NODES: usize = 1_000_000;
 const MAX_OUTPUT: usize = 128 * 1024 * 1024;
 
-pub(super) fn decode(bytes: &[u8], files: &[Blob], first: u32) -> Result<Value> {
-    let (version, r) = envelope(bytes)?;
-    let mut parser = Parser {
-        r,
-        version,
-        files,
-        first,
-        nodes: vec![],
-        ids: vec![],
-        slots: MAX_NODES,
-    };
-    let root = parser.item(0)?;
-    parser.padding();
-    parser.r.finish()?;
-    parser.expand(root, 0, &mut Budget(MAX_OUTPUT))
+// A tiny sparse array or chain of references can expand to megabytes. One
+// budget covers the whole profile, including both origins. External blob
+// contents remain on disk and are not charged as resident data.
+pub(super) struct Decoder {
+    remaining: usize,
+}
+
+impl Decoder {
+    pub(super) fn new() -> Self {
+        Self {
+            remaining: 256 * 1024 * 1024,
+        }
+    }
+    pub(super) fn decode(&mut self, bytes: &[u8], files: &[Blob], first: u32) -> Result<Value> {
+        if self.remaining < std::mem::size_of::<Value>() {
+            return Err(Error::Limit("profile values"));
+        }
+        let (version, r) = envelope(bytes)?;
+        let mut parser = Parser {
+            r,
+            version,
+            files,
+            first,
+            nodes: vec![],
+            ids: vec![],
+            slots: MAX_NODES,
+        };
+        let root = parser.item(0)?;
+        parser.padding();
+        parser.r.finish()?;
+        let allowed = self.remaining.min(MAX_OUTPUT);
+        let mut budget = Budget(allowed);
+        let result = parser.expand(root, 0, &mut budget);
+        self.remaining -= allowed - budget.0;
+        result
+    }
 }
 
 fn envelope(bytes: &[u8]) -> Result<(u64, Cursor<'_>)> {
@@ -71,6 +92,7 @@ fn envelope(bytes: &[u8]) -> Result<(u64, Cursor<'_>)> {
 enum Node<'a> {
     Pending,
     Leaf(Value),
+    Blob(u32, &'a Blob),
     Buffer(&'a [u8]),
     View(Option<u8>, &'a [u8]),
     Object(Vec<(String, usize)>),
@@ -212,12 +234,7 @@ impl<'a> Parser<'a> {
             .ok()
             .and_then(|n| self.first.checked_add(n))
             .ok_or(Error::Limit("blob index"))?;
-        let blob = Value::Blob {
-            obj,
-            size: f.size as f64,
-            mime: f.mime.clone(),
-        };
-        self.node(Node::Leaf(blob), true)
+        self.node(Node::Blob(obj, f), true)
     }
 
     fn view(&mut self, data: &'a [u8]) -> Result<usize> {
@@ -369,11 +386,17 @@ impl<'a> Parser<'a> {
         budget.charge(std::mem::size_of::<Value>())?;
         let value = match &self.nodes[id] {
             Node::Pending => return Err(Error::Invalid("unfinished V8 object")),
+            Node::Blob(obj, f) => {
+                budget.charge(f.mime.len())?;
+                Value::Blob {
+                    obj: *obj,
+                    size: f.size as f64,
+                    mime: f.mime.clone(),
+                }
+            }
             Node::Leaf(v) => {
                 match v {
-                    Value::Big(s) | Value::Str(s) | Value::Blob { mime: s, .. } => {
-                        budget.charge(s.len())?
-                    }
+                    Value::Big(s) | Value::Str(s) => budget.charge(s.len())?,
                     _ => {}
                 }
                 v.clone()
@@ -461,7 +484,7 @@ mod tests {
     fn value(body: &[u8]) -> Result<Value> {
         let mut data = vec![255, 20, 255, 16];
         data.extend(body);
-        decode(&data, &[], 0)
+        Decoder::new().decode(&data, &[], 0)
     }
 
     #[test]
@@ -511,14 +534,14 @@ mod tests {
             mime: "image/png".into(),
         };
         assert_eq!(
-            decode(&data, &[file], 7),
+            Decoder::new().decode(&data, &[file], 7),
             Ok(Value::Blob {
                 obj: 7,
                 size: 0.,
                 mime: "image/png".into()
             })
         );
-        assert!(decode(&data, &[], 0).is_err());
+        assert!(Decoder::new().decode(&data, &[], 0).is_err());
         data[10] += 1;
         assert!(envelope(&data).is_err());
     }
@@ -541,6 +564,29 @@ mod tests {
         assert!(value(wire).is_ok());
         for len in 0..wire.len() {
             assert!(value(&wire[..len]).is_err());
+        }
+    }
+
+    #[test]
+    fn one_budget_for_repeated_values_and_origins() {
+        let wire = b"\xff\x14\xff\x10\x22\x01a";
+        let mut decoder = Decoder {
+            remaining: std::mem::size_of::<Value>() + 1,
+        };
+        assert_eq!(decoder.decode(wire, &[], 0), Ok(Value::Str("a".into())));
+        assert!(decoder.decode(wire, &[], 0).is_err());
+    }
+
+    #[test]
+    fn mutation_corpus_never_assumes_valid_fields() {
+        let wire = b"\xff\x14\xff\x10o\x22\x01xA\x02B\x03abcVB\x00\x02\x00^\x02$\x00\x02{\x01";
+        assert!(Decoder::new().decode(wire, &[], 0).is_ok());
+        for pos in 0..wire.len() {
+            for b in 0..=255 {
+                let mut changed = *wire;
+                changed[pos] = b;
+                let _ = Decoder::new().decode(&changed, &[], 0);
+            }
         }
     }
 
