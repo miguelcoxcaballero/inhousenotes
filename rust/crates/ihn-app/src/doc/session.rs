@@ -1260,6 +1260,7 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
         }
     }
     let mut t = StoreTx::new();
+    t.strict = true; // survives a power cut, with the appends before it
     let mut vv = ihn_core::codec::Writer::default();
     s.doc.vv.encode(&mut vv);
     s.record.vv = vv.buf;
@@ -2198,6 +2199,23 @@ mod tests {
         db.pump(&mut app, &mut host);
         open(&mut app, &mut host, &mut db);
         assert!(snap(&app) == expected);
+    }
+
+    /// B17: a relaxed transaction can be lost when the power fails. The checkpoint after a pause reaches the disk, and
+    /// with it the appends before it (one log); a single stroke does not wait for the disk.
+    #[test]
+    fn a_checkpoint_is_flushed_to_the_disk_and_a_stroke_does_not_wait_for_it() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        db.pump_io(&mut app, &mut host);
+        let before = db.strict_transactions;
+        stroke(&mut app, &mut host, 1.0);
+        db.pump_io(&mut app, &mut host);
+        assert_eq!(db.strict_transactions, before);
+        compact(&mut app, &mut host, false);
+        db.pump(&mut app, &mut host);
+        assert_eq!(db.strict_transactions, before + 1);
     }
 
     #[test]
