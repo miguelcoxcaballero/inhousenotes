@@ -54,8 +54,7 @@ android {
             matchingFallbacks += "release"
         }
     }
-    sourceSets.getByName("benchmark").kotlin.srcDir("src/demo/kotlin")
-    sourceSets.getByName("debug").kotlin.srcDir("src/demo/kotlin")
+    for (name in listOf("debug", "benchmark")) sourceSets.getByName(name) { kotlin.srcDir("src/demo/kotlin"); res.srcDir("src/demo/res") }
     buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -74,6 +73,7 @@ android {
             test.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             test.systemProperty("ihn.repo", repo.path)
+            (findProperty("ihn.states") as String?)?.let { test.systemProperty("ihn.states", it) }
             test.systemProperty("ihn.shots", layout.buildDirectory.dir("shots").get().asFile.path)
             // `native/build-android.sh --host`, then `-Pihn.host=true --tests '*RealCoreTest'`: the real core in these tests.
             if ((findProperty("ihn.host") as String?) == "true") test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)

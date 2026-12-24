@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
 import com.local.inhousenotes.core.Core
+import com.local.inhousenotes.lab.Lab
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -58,7 +59,9 @@ class Engine(private val replay: (java.nio.ByteBuffer) -> Unit) : Choreographer.
         if (!visible) return
         wanted = false
         frames += 1
+        val from = System.nanoTime()
         core?.let { settle(it.frame(nanos / 1e6)) }
+        Lab.frame(nanos, System.nanoTime() - from, wanted)
     }
 
     fun stop() {

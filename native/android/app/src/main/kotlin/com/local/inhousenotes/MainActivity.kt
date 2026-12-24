@@ -28,6 +28,8 @@ import com.local.inhousenotes.core.Core
 import com.local.inhousenotes.core.Cores
 import com.local.inhousenotes.core.Life
 import com.local.inhousenotes.core.Writer
+import com.local.inhousenotes.lab.Lab
+import com.local.inhousenotes.perf.Boot
 import com.local.inhousenotes.perf.DisplayPerformance
 import com.local.inhousenotes.services.Connectivity
 import com.local.inhousenotes.services.Services
@@ -52,6 +54,8 @@ class MainActivity : ComponentActivity(), Services.Window {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        Boot.mark("activity")
+        Lab.open(this, intent)
         bars(false)
         val v = com.local.inhousenotes.ui.CoreView(this)
         view = CoreViewHolder(v)
@@ -87,7 +91,7 @@ class MainActivity : ComponentActivity(), Services.Window {
                 return true
             }
         })
-        core.onFirstFrame = { core.background = null; reportFullyDrawn() }
+        core.onFirstFrame = { core.background = null; Boot.mark("drawn"); Boot.log(); reportFullyDrawn() }
     }
 
     private fun bars(fullscreen: Boolean) {
@@ -122,6 +126,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     /** Opens the store while the window comes up: the first start brings the documents of the 5.x app over. */
     private fun prepare() = Services.io.execute {
         val problem = Cores.prepare(this)
+        Boot.mark("prepared")
         runOnUiThread { if (problem == null) { ready = true; startWhenReady() } else failed(problem) }
     }
     private fun startWhenReady() {
@@ -143,6 +148,7 @@ class MainActivity : ComponentActivity(), Services.Window {
         val c = Cores.create(this, Config(flags, w, h, core.density, safe, touches, media, link), services)
         link = ""
         if (c == null) { failed("The app could not start."); started = false; return }
+        Boot.mark("engine")
         core.engine.start(c)
         services.attach(c)
         waiting?.let { services.message(Chan.OAUTH, it); waiting = null }
@@ -224,6 +230,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        Lab.open(this, intent)
         if (!handleRedirect(intent)) deepLink(intent).takeIf { it.isNotEmpty() }?.let { core.engine.core?.lifecycle(Life.DEEP_LINK, s = it) }
     }
     private fun deepLink(i: Intent?): String = i?.data?.takeIf { it.scheme == "https" || it.scheme == "http" }?.toString() ?: ""

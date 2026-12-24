@@ -64,6 +64,14 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
             return Matrix().apply { setValues(floatArrayOf(a * k, c * k, x, b * k, e * k, y, 0f, 0f, 1f)) }
         }
 
+        /** The scale of a matrix that only moves, turns and scales evenly; 0 for any other. */
+        private fun similarity(m: Matrix): Float {
+            val v = FloatArray(9).also(m::getValues)
+            val a = v[0]; val b = v[3]; val c = v[1]; val e = v[4]
+            val k = Math.hypot(a.toDouble(), b.toDouble()).toFloat()
+            return if (k > 0f && Math.abs(a - e) <= k * 1e-4f && Math.abs(b + c) <= k * 1e-4f) k else 0f
+        }
+
         private fun path(): Item {
             val m = matrix(scaled = true)
             val flags = r.u8()
@@ -81,6 +89,9 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
                 strokeJoin = JOINS[join]
                 if (dash.size >= 2 && dash.any { it > 0 }) pathEffect = DashPathEffect(if (dash.size % 2 == 0) dash else dash + dash, 0f)
             } else null
+            // Strokes are antialiased better without a matrix on the canvas: bake a similarity into the path.
+            val k = similarity(m)
+            if (k > 0f && (dash.isEmpty() || dash.none { it > 0 })) { path.transform(m); s?.strokeWidth = width * k; return PathItem(null, path, f, s) }
             return PathItem(m, path, f, s)
         }
 

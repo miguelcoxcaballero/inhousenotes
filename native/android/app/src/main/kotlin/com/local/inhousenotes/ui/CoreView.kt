@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import androidx.core.graphics.Insets
 import com.local.inhousenotes.core.Core
+import com.local.inhousenotes.lab.Lab
 import com.local.inhousenotes.render.FrontInk
 import com.local.inhousenotes.render.Presenter
 import com.local.inhousenotes.services.Http
@@ -56,8 +57,11 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
 
     // ------------------------------------------------------------------------------------------- picture
     override fun onDraw(canvas: Canvas) {
+        val from = System.nanoTime()
         presenter.draw(canvas)
         presenter.frameDrawn()
+        Lab.drew(System.nanoTime() - from)
+        Lab.ink()
         if (presenter.tree.root != 0) onFirstFrame?.let { onFirstFrame = null; it() }
     }
     val hasContent: Boolean get() = presenter.tree.root != 0
@@ -101,6 +105,7 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
         pen(e)
+        if (Pointers.type(e, 0) == Pointers.PEN) Lab.pen()
         return pointers.event(e)
     }
     private val frontInk: FrontInk? = if (Build.VERSION.SDK_INT >= 33 && FrontInk.supported()) FrontInk(this, presenter).also { presenter.ink = it } else null

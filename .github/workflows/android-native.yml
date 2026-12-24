@@ -92,6 +92,8 @@ jobs:
       - name: No web runtime in the APK
         run: python3 ci/check_apk.py "$(ls app/build/outputs/apk/benchmark/*.apk | head -1)" --sdk "$ANDROID_HOME"
         working-directory: native/android
+      - run: npm ci --no-audit --no-fund # the Google mock
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }
       - name: Allow KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -112,7 +114,7 @@ jobs:
         if: always()
         run: |
           cd native/android/build/device 2>/dev/null || exit 0
-          { echo '```'; tail -5 instrumentation.txt; cat start.txt frames.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          { echo '```'; tail -5 instrumentation.txt; tail -3 a_homeOpenWrite.txt b_reopened.txt; cat start.txt frames.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
           tail -60 logcat-ihn.txt || true
       - uses: actions/upload-artifact@v4
         if: always()

@@ -2,6 +2,7 @@ package com.local.inhousenotes.services
 
 import com.local.inhousenotes.core.Reader
 import com.local.inhousenotes.core.Writer
+import com.local.inhousenotes.lab.Lab
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -113,6 +114,7 @@ internal class Http(private val headers: (req: Int) -> Unit, private val done: (
                 .pingInterval(0, TimeUnit.SECONDS)
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
                 .dispatcher(Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 12 })
+                .let(Lab::client)
                 .build()
         }
         /** Small public files (images, update catalogs). */

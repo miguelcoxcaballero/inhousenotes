@@ -15,6 +15,7 @@ import android.view.SurfaceView
 import android.view.ViewGroup
 import androidx.annotation.RequiresApi
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import com.local.inhousenotes.lab.Lab
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -97,7 +98,7 @@ internal class FrontInk(private val parent: ViewGroup, private val presenter: Pr
         val shot = Shot(now.retain(), at, place.first, place.second)
         recent += shot
         while (recent.size > KEEP) recent.removeFirst().release()
-        try { r.renderFrontBufferedLayer(shot); shown++ } catch (e: RuntimeException) { fail(e) }
+        try { r.renderFrontBufferedLayer(shot); shown++; Lab.ink() } catch (e: RuntimeException) { fail(e) }
     }
 
     /** The stroke belongs to the page now. The window shows it one frame after its commit. */
