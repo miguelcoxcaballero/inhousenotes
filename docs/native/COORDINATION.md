@@ -54,7 +54,7 @@ process kills during saves, native↔web convergence, 100 open/close cycles; P50
 **A4 — adversarial review.** Read what Claude has pushed and try to break it: data loss first, then sync, crashes, parity,
 performance. Findings with a failing test or an exact reproduction, in the status file, most severe first.
 
-Astra's paths: `native/crates/ihn-legacy`, `native/stress`, `.github/workflows/build-android-native.yml`,
+Astra's paths: `native/crates/ihn-legacy`, `native/Cargo.lock` (shared), `native/stress`, `.github/workflows/build-android-native.yml`,
 `.github/scripts/verify_native_apk.py`, `docs/native/status/astra.md`. Add the crate to `native/Cargo.toml`.
 
 ## If one stops
