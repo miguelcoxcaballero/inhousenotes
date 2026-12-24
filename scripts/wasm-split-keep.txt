@@ -260,6 +260,7 @@ _ZN7ihn_app3dom38_$LT$impl$u20$ihn_app..abi..OutBuf$GT$7observeE
 _ZN7ihn_app3dom38_$LT$impl$u20$ihn_app..abi..OutBuf$GT$7releaseE
 _ZN7ihn_app3dom38_$LT$impl$u20$ihn_app..abi..OutBuf$GT$8unlistenE
 _ZN7ihn_app4auth12ensure_tokenE
+_ZN7ihn_app4auth12load_profileE
 _ZN7ihn_app4auth13known_accountE
 _ZN7ihn_app4auth15init_drive_authE
 _ZN7ihn_app4auth16profile_response28_$u7b$$u7b$closure$u7d$$u7d$E
