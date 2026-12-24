@@ -344,6 +344,41 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         return RectF(item.dst.rect).also { m.mapRect(it) }
     }
 
+    fun visible(key: Int, at: RectF): Pair<RectF, List<RectF>>? {
+        val chain = chain(holder(key) ?: return null) ?: return null
+        val clip = RectF(at)
+        val covers = ArrayList<RectF>()
+        val m = Matrix()
+        for ((i, l) in chain.withIndex()) {
+            m.preTranslate(l.props.x, l.props.y)
+            l.props.matrix?.let(m::preConcat)
+            l.props.clip?.let { c -> val r = RectF(c.rect); m.mapRect(r); if (!clip.intersect(r)) return null }
+            m.preTranslate(-l.props.scrollX, -l.props.scrollY)
+            val items = l.list.items
+            val from = items.indexOfFirst { if (i < chain.size - 1) it is ChildItem && it.layer == chain[i + 1].id else it is CanvasItem && it.key == key }
+            for (k in from + 1 until items.size) cover(items[k], m, clip, covers)
+        }
+        return clip to covers
+    }
+    /** Other canvases are transparent where the pen writes; everything else counts with its box. */
+    private fun cover(item: Item, m: Matrix, clip: RectF, out: ArrayList<RectF>) {
+        if (item is CanvasItem || out.size > 48) return
+        if (item is ChildItem) {
+            val l = layers[item.layer] ?: return
+            if (l.props.opacity <= 0f) return
+            val n = Matrix(m).apply { preTranslate(l.props.x, l.props.y); l.props.matrix?.let(::preConcat) }
+            var inner = clip
+            l.props.clip?.let { c -> val r = RectF(c.rect); n.mapRect(r); if (!r.intersect(clip)) return; inner = r }
+            n.preTranslate(-l.props.scrollX, -l.props.scrollY)
+            for (i in l.list.items) cover(i, n, inner, out)
+            return
+        }
+        val b = Bounds().also(item::bounds).rect()
+        if (b.isEmpty) return
+        m.mapRect(b)
+        if (b.intersect(clip)) out += b
+    }
+
     /** Everything painted before `chain.last()`, in view coordinates. Children are drawn live (or replayed when [soft]). */
     private fun below(c: Canvas, chain: List<Layer>) {
         c.drawColor(background)

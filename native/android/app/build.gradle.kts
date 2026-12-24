@@ -171,7 +171,7 @@ abstract class CargoBuild : DefaultTask() {
                 workingDir = workspace.get().asFile
                 environment("CARGO_TARGET_DIR", target.get().asFile.path)
                 environment("CARGO_TARGET_${key.uppercase()}_LINKER", clang)
-                environment("CARGO_TARGET_${key.uppercase()}_RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--strip-debug")
+                environment("CARGO_TARGET_${key.uppercase()}_RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--strip-all")
                 environment("CC_$key", clang)
                 environment("CARGO_PROFILE_RELEASE_PANIC", "unwind") // the engine contains its panics
                 environment("AR_$key", bin.resolve("llvm-ar").path)

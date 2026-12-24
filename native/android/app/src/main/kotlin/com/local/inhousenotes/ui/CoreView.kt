@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import androidx.core.graphics.Insets
 import com.local.inhousenotes.core.Core
+import com.local.inhousenotes.render.FrontInk
 import com.local.inhousenotes.render.Presenter
 import com.local.inhousenotes.services.Http
 
@@ -99,9 +100,14 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
     override fun onInterceptTouchEvent(e: MotionEvent) = false
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        pen(e)
         return pointers.event(e)
     }
-    override fun onHoverEvent(e: MotionEvent): Boolean = pointers.event(e)
+    private val frontInk: FrontInk? = if (Build.VERSION.SDK_INT >= 33 && FrontInk.supported()) FrontInk(this, presenter).also { presenter.ink = it } else null
+    private fun pen(e: MotionEvent) { if (Build.VERSION.SDK_INT >= 33 && Pointers.type(e, 0) == Pointers.PEN) frontInk?.warm() }
+    /** The window is hidden: nothing of it may stay on top of other apps. */
+    fun hidden() { if (Build.VERSION.SDK_INT >= 33) frontInk?.close() }
+    override fun onHoverEvent(e: MotionEvent): Boolean { pen(e); return pointers.event(e) }
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             val v = ViewConfiguration.get(context)
