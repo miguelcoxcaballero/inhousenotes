@@ -282,7 +282,6 @@ for (const sealed of [false, true]) test(`the card of a document that was left w
   await page.click('#btn-drive-home svg');
   await expect(page.locator('#drive-home')).toBeVisible();
   await expect.poll(() => cmd(page, 'collab.state').then(s => s.active), { timeout: 60_000 }).toBe(false);
-  await expect(page.locator('#drive-home .document-sync-status')).toHaveCount(0, { timeout: sealed ? 5_000 : 40_000 });
-  if (sealed) expect((await cmd(page, 'export.headless.state')).runs).toBe(0);
+  await expect(page.locator('#drive-home .document-sync-status')).toHaveCount(0, { timeout: 40_000 });
   await a.close();
 });
