@@ -173,6 +173,8 @@ class UpdaterTest {
     /** The states of the web captures (test-results/ihn-ui-shots), side by side with them. Chromium draws the text in another font. */
     @Test @Config(sdk = [36], qualifiers = "w360dp-h800dp-xxhdpi") fun likeTheWebOnAPhone() = pairs("phone-360")
     @Test @Config(sdk = [36], qualifiers = "w820dp-h1180dp-xhdpi") fun likeTheWebOnATablet() = pairs("tablet-820")
+    @Test @Config(sdk = [36], qualifiers = "w412dp-h915dp-420dpi") fun likeTheWebOnAPhone412() = pairs("phone-412")
+    @Test @Config(sdk = [36], qualifiers = "w1280dp-h800dp-land-mdpi") fun likeTheWebOnADesktop() = pairs("desktop-1280")
     private fun pairs(size: String) {
         val r = release("1.0.30", 31, "Inhouse Notes 6.").put("apkSizeBytes", 6815744)
         answer = { catalog(if ("/A.json" in it) "A" else "B", r) }
@@ -180,6 +182,12 @@ class UpdaterTest {
             idle()
             val v = a.window.decorView
             val got = Stage.hardware(v.width, v.height) { v.draw(it) }
+            // The sheet and its scrim alone, for StreamsTest: the page of the same state goes below it.
+            if (name.startsWith("updater-offer") || name.startsWith("updater-channels")) {
+                val content = a.findViewById<ViewGroup>(android.R.id.content)
+                val alone = Stage.hardware(v.width, v.height) { content.draw(it) }
+                File(System.getProperty("ihn.repo")!!, "native/android/app/build/parity/sheet-$name.$size.png").apply { parentFile!!.mkdirs() }.outputStream().use { alone.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            }
             val want = Stage.load(File(System.getProperty("ihn.repo")!!, file)) ?: return
             val both = android.graphics.Bitmap.createBitmap(got.width + want.width + 8, maxOf(got.height, want.height), android.graphics.Bitmap.Config.ARGB_8888)
             android.graphics.Canvas(both).apply { drawBitmap(got, 0f, 0f, null); drawBitmap(want, got.width + 8f, 0f, null) }
@@ -188,7 +196,9 @@ class UpdaterTest {
             fun card(b: android.graphics.Bitmap): Pair<Float, Float> { val d = a.resources.displayMetrics.density; val x = (b.width / 2 - 60 * d).toInt()
                 val rows = (0 until b.height).filter { y -> android.graphics.Color.red(b.getPixel(x, y)) >= 238 }; return rows.first() / d to rows.last() / d }
             val g = card(got); val w = card(want)
-            assertTrue("$name.$size: $g, the web $w", Math.abs(g.first - w.first) <= 1 && Math.abs(g.second - w.second) <= 1)
+            // Views have whole pixels: where a dp is 2.625 of them, every line can be half a pixel taller.
+            val near = if (a.resources.displayMetrics.density % 1f == 0f) 1f else 3f
+            assertTrue("$name.$size: $g, the web $w", Math.abs(g.first - w.first) <= near && Math.abs(g.second - w.second) <= near)
         }
         u.resume(); pair("updater-offer")
         assertTrue(u.dismiss()); idle()

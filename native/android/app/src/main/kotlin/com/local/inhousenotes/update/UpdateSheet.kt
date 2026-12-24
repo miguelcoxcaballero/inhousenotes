@@ -108,6 +108,8 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
         setText(value, TextView.BufferType.SPANNABLE)
         fontFeatureSettings = "tnum"
     }
+    /** Whole pixels can make the measured width a hair too small for the text; it must not break for that. */
+    private fun TextView.oneLine() { maxLines = 1; setHorizontallyScrolling(true) }
     /** The line height of CSS, on every line: `setLineHeight` leaves the last one, and so each single line, as it is. */
     private class Line(private val h: Int) : android.text.style.LineHeightSpan {
         override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
@@ -177,12 +179,12 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
         b.put(check, side = -24)
         val credits = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            fun link(t: String, url: String) = text(t, 12f, 16f, p.variant, spacing = .4f).apply { setPadding(px(2), px(12), px(2), px(12)); setOnClickListener { updater.browse(url) }; isFocusable = true }
+            fun link(t: String, url: String) = text(t, 12f, 16f, p.variant, spacing = .4f).apply { setPadding(px(2), px(12), px(2), px(12)); oneLine(); setOnClickListener { updater.browse(url) }; isFocusable = true }
             addView(link("Made by Inhouse", "https://inhouse.miguelcoxcaballero.com/"))
             addView(text("·", 12f, 16f, p.variant).apply { setPadding(px(8), 0, px(8), 0) })
             addView(link("GitHub", "https://github.com/${Catalog.REPOSITORY}"))
         }
-        b.put(LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; addView(credits, LinearLayout.LayoutParams(0, -2, 1f)); addView(button("Done") { updater.close() }) }, 24)
+        b.put(LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; addView(credits, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = -px(2) }); addView(button("Done") { updater.close() }) }, 24)
     }
 
     override fun warning() {
