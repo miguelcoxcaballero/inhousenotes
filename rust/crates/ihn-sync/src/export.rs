@@ -355,7 +355,10 @@ impl Export {
             (self.fails, self.loops, self.fast) = (0, 0, 0);
             return self.idle(cx);
         }
-        let covered = known.is_some_and(|vv| self.vv.covers(&vv));
+        // Built without an image: a head that came meanwhile may have it, which its version vector does not say. It is
+        // read first; the next build stands on it.
+        let blind = meta.head != self.base && !self.lack.is_empty();
+        let covered = !blind && known.is_some_and(|vv| self.vv.covers(&vv));
         // Also for the head we built on: the relay can describe a revision before its strokes reach us.
         if meta.head.is_empty() || covered {
             return self.put(cx, etag);
