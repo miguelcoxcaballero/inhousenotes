@@ -57,14 +57,34 @@ internal object Lab {
     private var ui = Times(); private var pen = Times()
     private var work = 0L; private var last = 0L; private var chained = false; private var missed = 0; private var period = Long.MAX_VALUE; private var touched = 0L
 
-    const val INPUT = 0; const val CORE = 1; const val RECORD = 2
-    private val names = listOf("input", "core", "record")
-    private var parts = List(3) { Times() }
-    /** What the UI thread spends on pointer events, in the core's frame call and recording the window; a frame's rest is the replay. */
-    fun part(k: Int, ns: Long) = parts[k].add(ns)
+    const val INPUT = 0; const val CORE = 1; const val RECORD = 2; const val CANVAS = 3; const val LAYERS = 4; const val FRONT = 5
+    private val names = listOf("input", "core", "record", "canvas", "layers", "front")
+    private var parts = List(6) { Times() }
+    /** What the UI thread spends on pointer events, in the core's frame call, recording the window and in parts of the replay. */
+    fun part(k: Int, ns: Long) { parts[k].add(ns); now[k] += ns }
+    /** The time this thread really had a processor: the emulator's display takes most of them. */
+    fun cpu() = android.os.Debug.threadCpuTimeNanos()
+    fun layers(n: Int) { changed += n }
+
+    // The slowest frames, each with everything since the one before it.
+    private val now = LongArray(6)
+    private var changed = 0; private var wall = 0L; private var busy = 0L
+    private var cpu = Times()
+    private val slow = ArrayList<Pair<Long, String>>()
+    private fun close() {
+        if (wall > 0) {
+            cpu.add(busy)
+            fun ms(n: Long) = Math.round(n / 1e4) / 100.0
+            slow += wall to "${ms(wall)} ms, cpu ${ms(busy)}, $changed layers changed: " + names.indices.filter { now[it] > 50_000 }.joinToString { "${names[it]} ${ms(now[it])}" }
+            slow.sortByDescending { it.first }
+            if (slow.size > 8) slow.removeAt(8)
+        }
+        now.fill(0); changed = 0; wall = 0; busy = 0
+    }
 
     /** `work` ns of one frame of the core (its call and the replay), and whether it asked for the next one. */
-    fun frame(vsync: Long, work: Long, more: Boolean) {
+    fun frame(vsync: Long, work: Long, cpu: Long, more: Boolean) {
+        wall += work; busy += cpu
         if (chained && last != 0L) {
             val gap = vsync - last
             if (gap in 3_000_000 until period) period = gap
@@ -75,7 +95,7 @@ internal object Lab {
         this.work = work
     }
     /** The window recorded its frame in `work` ns: it belongs to the core's frame of the same vsync. */
-    fun drew(work: Long) { part(RECORD, work); if (this.work > 0 && ui.v.isNotEmpty()) { ui.v[ui.v.size - 1] = this.work + work; this.work = 0 } else ui.add(work) }
+    fun drew(work: Long, cpu: Long) { part(RECORD, work); wall += work; busy += cpu; close(); if (this.work > 0 && ui.v.isNotEmpty()) { ui.v[ui.v.size - 1] = this.work + work; this.work = 0 } else ui.add(work) }
     fun pen() { if (touched == 0L) touched = System.nanoTime() }
     /** Ink of the pen was handed to the display. */
     fun ink() { if (touched != 0L) { pen.add(System.nanoTime() - touched); touched = 0 } }
@@ -83,7 +103,9 @@ internal object Lab {
     fun report(label: String): String {
         val out = JSONObject().put("label", label).put("ui", ui.json()).put("pen", pen.json()).put("missed", missed).put("periodMs", if (period == Long.MAX_VALUE) 0.0 else Math.round(period / 1e4) / 100.0)
         names.forEachIndexed { k, n -> out.put(n, parts[k].json()) }
-        parts = List(3) { Times() }
+        out.put("cpu", cpu.json()).put("slow", org.json.JSONArray(slow.map { it.second }))
+        cpu = Times(); slow.clear()
+        parts = List(6) { Times() }
         ui = Times(); pen = Times(); missed = 0; chained = false; touched = 0
         return out.toString()
     }

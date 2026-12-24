@@ -59,9 +59,9 @@ class Engine(private val replay: (java.nio.ByteBuffer) -> Unit) : Choreographer.
         if (!visible) return
         wanted = false
         frames += 1
-        val from = System.nanoTime()
+        val from = System.nanoTime(); val cpu = Lab.cpu()
         core?.let { val r = it.frame(nanos / 1e6); Lab.part(Lab.CORE, System.nanoTime() - from); settle(r) }
-        Lab.frame(nanos, System.nanoTime() - from, wanted)
+        Lab.frame(nanos, System.nanoTime() - from, Lab.cpu() - cpu, wanted)
     }
 
     fun stop() {

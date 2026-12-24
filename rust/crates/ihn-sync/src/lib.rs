@@ -513,6 +513,11 @@ pub struct Core {
     lock_wanted: bool,
     poll: Option<u32>,
     poll_at: f64,
+    /// The PDF in Drive is another device's, and Drive has not said yet whether it has the images held here.
+    pub export_unsure: bool,
+    /// As the leader: the other tabs were told that its PDF is not enough yet; in another tab: the leader said so.
+    tabs_wait: bool,
+    tabs_head: String,
     polled_at: f64,
     poll_fails: u32,
     /// Consecutive 404 answers of the poll.
@@ -833,6 +838,9 @@ impl Sync {
             lock_wanted: false,
             poll: None,
             poll_at: 0.0,
+            export_unsure: false,
+            tabs_wait: false,
+            tabs_head: String::new(),
             polled_at: f64::NEG_INFINITY,
             poll_fails: 0,
             gone: 0,
@@ -1183,10 +1191,17 @@ impl Sync {
         c.status.online = c.online;
         c.status.not_created = !c.stored.created;
         c.status.head_unknown = c.can_edit && c.head_unknown();
-        c.status.export_pending = c.stored.export_pending || (c.can_edit && !r.version_vector().is_empty() && !c.drive_vv().is_some_and(|vv| vv.covers(r.version_vector())));
+        c.status.export_pending = c.stored.export_pending || c.export_unsure || (c.can_edit && !r.version_vector().is_empty() && !c.drive_vv().is_some_and(|vv| vv.covers(r.version_vector())));
+        if c.leader {
+            // A tab counts its strokes itself. Unknown contents are not "nothing is missing".
+            let waits = c.can_edit && c.status.export_pending && c.drive_vv().is_none_or(|vv| vv.covers(r.version_vector()));
+            c.saved_dirty |= std::mem::replace(&mut c.tabs_wait, waits) != waits;
+        } else {
+            c.status.export_pending |= c.tabs_wait;
+        }
         if c.leader && std::mem::take(&mut c.saved_dirty) {
             let sealed = c.stored.sealed.iter().map(|(&a, &s)| (a, s)).collect();
-            let frame = Frame::Saved { sealed, head: c.head.clone().unwrap_or_default(), vv: c.drive_vv().cloned() };
+            let frame = Frame::Saved { sealed, head: c.head.clone().unwrap_or_default(), vv: c.drive_vv().cloned(), waits: c.tabs_wait };
             c.send(Dest::Tabs, &frame);
         }
         c.status.peers_connected = self.views.iter().filter(|v| v.link == ihn_core::doc::PeerLink::Connected).count() as u32;

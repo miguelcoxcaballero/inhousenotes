@@ -12,7 +12,7 @@ import { test, expect, seedSession, addScene, ANA, BEN, CHO } from '../mock/fixt
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 }, launchOptions: { ...(process.env.IHN_CHROMIUM ? { executablePath: process.env.IHN_CHROMIUM } : {}), args: ['--disable-features=WebRtcHideLocalIpsWithMdns'] } });
 test.describe.configure({ timeout: 120_000 });
 
-const ASSET = '6a'.repeat(32);
+const ASSET = 'c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77'; // SHA-256 of the image below, `session::FIXTURE_ASSET`
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 /** A PDF with `/Keywords` and embedded files: the v6 container of ARCHITECTURE §8.2. */

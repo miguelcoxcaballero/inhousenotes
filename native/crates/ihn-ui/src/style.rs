@@ -89,6 +89,9 @@ impl Effect {
 
 type CacheKey = (Vec<u32>, *const Styled, u8, u32, Vec<(Atom, Rc<str>)>);
 
+/// Entries per generation of the style cache. The largest screen needs a few hundred: equal siblings share one.
+const GENERATION: usize = 768;
+
 pub struct Styler {
     rules: Vec<Rule>,
     /// Sort key of each rule: origin, specificity, order.
@@ -102,9 +105,11 @@ pub struct Styler {
     effects: Map<Feature, Effect>,
     pub(crate) sheets: Sheets,
     slots: Vec<Slot>,
-    cache: Map<CacheKey, Rc<Styled>>,
-    /// Parents of cached styles, so that their addresses stay unique.
-    keep: Vec<Rc<Styled>>,
+    /// Computed styles, each with its parent: as long as the entry lives, the address in its key stays that parent's.
+    cache: Map<CacheKey, (Rc<Styled>, Rc<Styled>)>,
+    /// The entries before the last [`GENERATION`]. One that is used again moves to `cache`; the others go when the next
+    /// generation is full, so the styles of a screen that was left are not held for ever.
+    older: Map<CacheKey, (Rc<Styled>, Rc<Styled>)>,
     pub vp: Viewport,
     pub mq: Media,
     rem: f32,
@@ -135,7 +140,7 @@ impl Styler {
         let order = rules.iter().enumerate().map(|(i, r)| ((i >= ua) as u64) << 60 | (r.sel.spec as u64) << 24 | i as u64).collect();
         let mut s = Styler {
             order, on: vec![], by_id: Map::default(), by_class: Map::default(), by_tag: Map::default(), any: vec![], effects: Map::default(), sheets, slots: vec![],
-            cache: Map::default(), keep: vec![], vp, mq, rem: 16.0, root: Styled::initial(), containers: HashMap::new(), everything: false, computed: 0, media, rules,
+            cache: Map::default(), older: Map::default(), vp, mq, rem: 16.0, root: Styled::initial(), containers: HashMap::new(), everything: false, computed: 0, media, rules,
         };
         for i in 0..s.rules.len() {
             let c = &s.rules[i].sel.complex.parts[0].1;
@@ -293,7 +298,7 @@ impl Styler {
         self.forget();
         self.need(t, Id::DOCUMENT, need::SUBTREE);
     }
-    fn forget(&mut self) { self.cache.clear(); self.keep.clear() }
+    fn forget(&mut self) { self.cache.clear(); self.older.clear() }
 
     /// Everything is computed again, without anything remembered.
     pub fn all(&mut self, t: &mut Tree) { self.forget(); self.need(t, Id::HTML, need::SUBTREE | need::SELF) }
@@ -344,7 +349,14 @@ impl Styler {
         let root = own && t[id].parent == Id::DOCUMENT;
         let plain = inline.is_empty() && extra.is_empty() && over.is_empty();
         let k: CacheKey = (m.to_vec(), Rc::as_ptr(&a.parent), pseudo << 2 | (block as u8) << 1 | root as u8, a.cq.map_or(0, f32::to_bits), pres);
-        if plain { if let Some(s) = self.cache.get(&k) { return s.clone() } }
+        if plain {
+            if let Some(s) = self.cache.get(&k) { return s.0.clone() }
+            if let Some(s) = self.older.remove(&k) {
+                let found = s.0.clone();
+                self.remember(k, s);
+                return found;
+            }
+        }
         self.computed += 1;
         let hints: Vec<Decl> = k.4.iter().filter_map(|(n, v)| {
             let v: String = if matches!(n.as_str(), "width" | "height") && v.bytes().all(|c| c.is_ascii_digit() || c == b'.') { format!("{v}px") } else { v.to_string() };
@@ -394,11 +406,13 @@ impl Styler {
         if p.c.underline && matches!(c.display, Display::Inline | Display::Block) && !matches!(c.position, crate::computed::Position::Absolute | crate::computed::Position::Fixed) { c.underline = true }
         let s = Rc::new(Styled { c: Rc::new(c), x: Rc::new(x), vars, inherits });
         if plain {
-            if self.cache.len() > 8192 { self.forget() }
-            self.keep.push(a.parent.clone());
-            self.cache.insert(k, s.clone());
+            self.remember(k, (s.clone(), a.parent.clone()));
         }
         s
+    }
+    fn remember(&mut self, k: CacheKey, s: (Rc<Styled>, Rc<Styled>)) {
+        if self.cache.len() >= GENERATION { self.older = std::mem::take(&mut self.cache) }
+        self.cache.insert(k, s);
     }
     fn vars(&self, parent: &Rc<Vars>, list: &[&Decl], animated: usize, over: &[(Atom, Var)]) -> Rc<Vars> {
         let mut own: Vec<(Atom, Option<Var>, Option<&Decl>)> = vec![];

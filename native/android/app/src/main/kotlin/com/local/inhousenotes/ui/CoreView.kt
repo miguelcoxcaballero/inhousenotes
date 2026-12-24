@@ -59,10 +59,10 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
 
     // ------------------------------------------------------------------------------------------- picture
     override fun onDraw(canvas: Canvas) {
-        val from = System.nanoTime()
+        val from = System.nanoTime(); val cpu = Lab.cpu()
         presenter.draw(canvas)
         presenter.frameDrawn()
-        Lab.drew(System.nanoTime() - from)
+        Lab.drew(System.nanoTime() - from, Lab.cpu() - cpu)
         Lab.ink()
         if (presenter.tree.root != 0) onFirstFrame?.let { onFirstFrame = null; it() }
     }

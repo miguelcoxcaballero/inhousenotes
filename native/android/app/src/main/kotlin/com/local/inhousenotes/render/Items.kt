@@ -335,7 +335,34 @@ internal class TextItem(private val x: Float, private val y: Float, private val 
 }
 
 internal class PathItem(private val m: Matrix?, private val paths: List<Path>, private val fill: Paint?, private val stroke: Paint?) : Item() {
+    // Handwriting: many short strokes of one colour are drawn once, in software, and then cost one picture per frame.
+    private val once = paths.size >= MANY && m == null && fill == null && stroke != null
+    private var mask: Bitmap? = null
+    private var maskX = 0f
+    private var maskY = 0f
+    private val tint = if (once) Paint(Paint.FILTER_BITMAP_FLAG).apply { color = stroke!!.color } else null
+
+    /** False when the strokes cover too much for one picture. */
+    private fun masked(c: Canvas): Boolean {
+        if (!once) return false
+        val b = mask ?: run {
+            val r = Bounds().also(::bounds).rect().apply { roundOut(this) }
+            if (r.isEmpty || r.width() > SIDE || r.height() > SIDE) return false
+            maskX = r.left; maskY = r.top
+            val ink = Paint(stroke!!).apply { alpha = 255 }
+            Bitmap.createBitmap(r.width().toInt(), r.height().toInt(), Bitmap.Config.ALPHA_8).also { b ->
+                val on = Canvas(b).apply { translate(-r.left, -r.top) }
+                for (p in paths) on.drawPath(p, ink)
+                mask = b
+            }
+        }
+        c.drawBitmap(b, maskX, maskY, tint)
+        return true
+    }
+    private fun roundOut(r: RectF) = r.set(floor(r.left), floor(r.top), ceil(r.right), ceil(r.bottom))
+
     override fun draw(c: Canvas, h: ItemHost) {
+        if (masked(c)) return
         val s = if (m != null) c.save().also { c.concat(m) } else 0
         fill?.let { for (p in paths) c.drawPath(p, it) }
         stroke?.let { for (p in paths) c.drawPath(p, it) }
@@ -353,6 +380,7 @@ internal class PathItem(private val m: Matrix?, private val paths: List<Path>, p
         m?.mapRect(r)
         out.add(r, 1f)
     }
+    private companion object { const val MANY = 12; const val SIDE = 2048f }
 }
 
 internal class ImageItem(val image: Int, val dst: RRect, private val src: RectF, opacity: Float) : Item() {

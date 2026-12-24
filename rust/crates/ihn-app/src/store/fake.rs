@@ -67,6 +67,8 @@ pub struct MemDb {
     part_ops: u32,
     /// Transactions that arrived in `TX_PART` pieces.
     pub split_transactions: u32,
+    /// Transactions that asked for `durability: 'strict'`.
+    pub strict_transactions: u32,
     /// Completions collected from the store's test inbox: `(request, status, data)`.
     pub done: Vec<(u32, i32, Vec<u8>)>,
     /// The request ids of `done` with a non-negative status, in completion order.
@@ -389,6 +391,7 @@ impl MemDb {
             }
             fx::TX => {
                 let (conn, flags, mut ops) = (p.u32().unwrap(), p.u8().unwrap(), p.u32().unwrap());
+                self.strict_transactions += (flags >> 1 & 1) as u32;
                 let parts = std::mem::take(&mut self.parts);
                 let joined = if flags & 4 != 0 {
                     ops += std::mem::take(&mut self.part_ops);

@@ -26,7 +26,6 @@ _ZN3ihn3outE
 _ZN3ihn4textE
 _ZN43_$LT$bool$u20$as$u20$core..fmt..Display$GT$3fmtE
 _ZN44_$LT$$RF$T$u20$as$u20$core..fmt..Display$GT$3fmtE
-_ZN48_$LT$A$u20$as$u20$core..slice..cmp..SliceOrd$GT$7compareE
 _ZN49_$LT$ihn..Wasm$u20$as$u20$ihn_app..host..Host$GT$2ls28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN49_$LT$ihn..Wasm$u20$as$u20$ihn_app..host..Host$GT$2lsE
 _ZN49_$LT$ihn..Wasm$u20$as$u20$ihn_app..host..Host$GT$3nowE
@@ -97,6 +96,7 @@ _ZN4core3ptr70drop_in_place$LT$core..option..Option$LT$ihn_app..migrate..Cur$GT$
 _ZN4core3ptr71drop_in_place$LT$core..option..Option$LT$ihn_app..auth..Profile$GT$$GT$E
 _ZN4core3ptr73drop_in_place$LT$core..option..Option$LT$ihn_core..catalog..Entry$GT$$GT$E
 _ZN4core3ptr74drop_in_place$LT$core..option..Option$LT$ihn_app..doc..links..Link$GT$$GT$E
+_ZN4core3ptr75drop_in_place$LT$core..option..Option$LT$ihn_app..doc..unsent..Line$GT$$GT$E
 _ZN4core3ptr75drop_in_place$LT$core..option..Option$LT$ihn_app..drive..queue..Run$GT$$GT$E
 _ZN4core3ptr76drop_in_place$LT$core..option..Option$LT$ihn_app..drive..home..Crawl$GT$$GT$E
 _ZN4core3ptr79drop_in_place$LT$alloc..vec..Vec$LT$$LP$u32$C$alloc..string..String$RP$$GT$$GT$E
@@ -151,8 +151,10 @@ _ZN4core6option15Option$LT$T$GT$8as_derefE
 _ZN4core6result19Result$LT$T$C$E$GT$2okE
 _ZN52_$LT$char$u20$as$u20$core..str..pattern..Pattern$GT$13into_searcherE
 _ZN53_$LT$F$u20$as$u20$core..str..pattern..MultiCharEq$GT$7matchesE
+_ZN53_$LT$T$u20$as$u20$core..slice..cmp..SliceContains$GT$14slice_containsE
 _ZN55_$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$15is_contained_inE
 _ZN55_$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$15strip_suffix_ofE
+_ZN56_$LT$alloc..string..String$u20$as$u20$core..cmp..Ord$GT$3cmpE
 _ZN58_$LT$alloc..string..String$u20$as$u20$core..fmt..Write$GT$9write_strE
 _ZN5alloc11collections5btree3set21BTreeSet$LT$T$C$A$GT$6insertE
 _ZN5alloc11collections5btree4node115NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$16push_with_handleE
@@ -209,7 +211,6 @@ _ZN70_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$4drop
 _ZN70_$LT$core..option..Option$LT$T$GT$$u20$as$u20$core..cmp..PartialEq$GT$2eqE
 _ZN70_$LT$ihn_app..home..badges..Sync$u20$as$u20$core..default..Default$GT$7defaultE
 _ZN73_$LT$$u5b$A$u5d$$u20$as$u20$core..slice..cmp..SlicePartialEq$LT$B$GT$$GT$5equalE
-_ZN77_$LT$$u5b$char$u3b$$u20$N$u5d$$u20$as$u20$core..str..pattern..MultiCharEq$GT$7matchesE
 _ZN77_$LT$alloc..raw_vec..RawVec$LT$T$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$4dropE
 _ZN77_$LT$alloc..string..String$u20$as$u20$core..cmp..PartialEq$LT$$RF$str$GT$$GT$2eqE
 _ZN7ihn_app3abi6OutBuf11obj_releaseE
@@ -243,6 +244,8 @@ _ZN7ihn_app3doc6public12stop_pollingE
 _ZN7ihn_app3doc6public13clear_previewE
 _ZN7ihn_app3doc6public4initE
 _ZN7ihn_app3doc6public5eventE
+_ZN7ihn_app3doc6unsent4docsE
+_ZN7ihn_app3doc6unsent4readE
 _ZN7ihn_app3doc6v5open5eventE
 _ZN7ihn_app3doc7session5eventE
 _ZN7ihn_app3doc8versions5eventE

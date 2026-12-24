@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -30,9 +30,9 @@ jobs:
         env:
           IHN_CHAOS_KEEP: 1
           IHN_JOBS: 4
-          IHN_SEEDS: 12000
+          IHN_SEEDS: 6000
         run: |
-          export IHN_SEED=$((1000000 + GITHUB_RUN_NUMBER * 100000 + ${{ matrix.shard }} * 12000))
+          export IHN_SEED=$((1000000 + GITHUB_RUN_NUMBER * 100000 + ${{ matrix.shard }} * 6000))
           echo "seeds $IHN_SEED to $((IHN_SEED + IHN_SEEDS - 1))"
           timeout 40m cargo +1.90.0 test --manifest-path rust/Cargo.toml -p ihn-sync --release chaos_tests::random 2>/dev/null > chaos.log || true
           grep -E '^[0-9]+: |seeds failed|test result' chaos.log | cut -c1-300 | tee -a "$GITHUB_STEP_SUMMARY" | tail -40

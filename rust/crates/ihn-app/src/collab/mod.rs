@@ -669,6 +669,8 @@ fn after(app: &mut App, host: &mut dyn Host) {
             if st.relay_pending || st.export_pending {
                 crate::export::headless::left_pending(app, host);
             }
+            // Home showed the state at the moment of leaving.
+            crate::home::doc_left(app, host, &run.account, &run.doc);
         }
         return;
     }

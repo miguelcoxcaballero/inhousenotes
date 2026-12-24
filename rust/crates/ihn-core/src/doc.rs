@@ -1022,6 +1022,8 @@ pub trait Replica {
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle);
     /// Serve `AssetWant` / relay asset uploads.
     fn asset(&self, h: &Hash) -> Option<BlobHandle>;
+    /// What a PDF built here now would carry: images shown on the pages, and the snapshots of the version history.
+    fn held_attached(&self) -> Vec<Hash> { self.held_assets() }
     /// Every asset stored on this device for the document.
     fn held_assets(&self) -> Vec<Hash> { Vec::new() }
     /// Assets the user added here (never one that came out of a PDF): only

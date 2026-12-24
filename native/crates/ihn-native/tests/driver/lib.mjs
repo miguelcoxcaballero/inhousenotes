@@ -5,7 +5,8 @@ export { FOLDER } from '../../../../../tests/v6/mock/drive.mjs';
 import { fixtures, ANA } from '../../../../../tests/v6/mock/fixtures.mjs';
 import { FOLDER } from '../../../../../tests/v6/mock/drive.mjs';
 
-export const ASSET = '6a'.repeat(32);
+/** SHA-256 of the image below. */
+export const ASSET = 'c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77';
 /** A 1×1 PNG: the bytes of the photo asset. */
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
@@ -43,6 +44,15 @@ export function container(mock, snapshot, { id = 'v6-doc', permissions = [] } = 
   mock.drive.addFile({ id, name: 'Fixture.pdf', owner: ANA, data, permissions, modifiedTime: '2026-10-29T09:00:00.000Z' });
 }
 
+/** A second revision of the same PDF whose picture was replaced by other bytes under its name. */
+export function impostor(mock, id = 'v6-doc') {
+  const at = mock.drive.content(id), key = at.indexOf(PNG);
+  const data = Buffer.from(at);
+  data.fill(0x5a, key + 8, key + PNG.length);
+  mock.drive.handle({ method: 'PATCH', url: `https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`,
+    headers: { authorization: `Bearer ${mock.drive.issueToken(ANA)}`, 'content-type': 'application/pdf' }, body: data });
+}
+
 /** The library plus sync files as SYNC §6 creates them: none of them is ever listed. */
 export function library(mock) {
   fixtures.library(mock);
@@ -54,4 +64,24 @@ export function library(mock) {
 
 /** Requests for lists (not the enumeration, the probe or `about`), as `q`. */
 export const lists = mock => mock.calls.filter(c => c.host === 'www.googleapis.com' && c.path === '/drive/v3/files' && /[?&]orderBy=/.test(c.url)).map(c => new URL(c.url).searchParams.get('q'));
+/** Whether the current revision of the file has the whole picture. */
+export const picture = (mock, id = 'v6-doc') => mock.drive.content(id).includes(PNG);
 export const perms = (mock, id) => mock.drive.file(id).permissions.map(p => `${p.type}:${p.role}:${p.emailAddress || ''}`);
+
+/** A `w × h` PNG of one colour. */
+export function png(w, h, rgb) {
+  const chunk = (type, data) => {
+    const b = Buffer.alloc(12 + data.length);
+    b.writeUInt32BE(data.length, 0);
+    b.write(type, 4, 'latin1');
+    data.copy(b, 8);
+    b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length);
+    return b;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array(w).fill(Buffer.from(rgb)))]);
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(Buffer.concat(Array(h).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
+}

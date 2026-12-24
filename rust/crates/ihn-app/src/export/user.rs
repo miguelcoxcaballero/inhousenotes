@@ -222,7 +222,7 @@ fn checked(app: &mut App, host: &mut dyn Host, io: &Io) {
     }
     let Some((doc, key, writable)) = session::get(app).map(|s| (s.doc_id.clone(), s.record.drive_meta.get("resourceKey").text(), s.writable())) else { return fail(app, host, "PDF export failed") };
     let req = if writable && !revision.is_empty() {
-        revisions::download_revision(app, host, Mod::ExportUser, &doc, &revision)
+        revisions::download_revision(app, host, Mod::ExportUser, &doc, &revision, &[])
     } else {
         revisions::download(app, host, Mod::ExportUser, &doc, &key)
     };
