@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        specs: ['08-save 10-exit', '09-offline 03b-home', '11-two internal-peer', '12-open 13-migrate', '17-sync internal-store', '06-images 03-docs internal-doc 07-share', '01-signin 02-home 16-timeline']
+        specs: ['08-save 10-exit', '09-offline 03b-home', '11-two internal-peer', '12-open 13-migrate', '17-sync internal-store', '06-images 03-docs internal-doc 07-share', '01-signin 02-home 16-timeline', '18-mixed']
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -44,6 +44,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: build, path: build }
       - run: npx playwright install --with-deps chromium
+      - name: Build the last release, for the devices that have not updated yet
+        if: matrix.specs == '18-mixed'
+        run: |
+          git fetch --depth 1 origin main
+          git worktree add --detach "$RUNNER_TEMP/old" FETCH_HEAD
+          rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+          cp -r node_modules "$RUNNER_TEMP/old/node_modules"
+          (cd "$RUNNER_TEMP/old" && IHN_SIZE_REPORT_ONLY=1 npm run build 2>&1 | tail -5)
+          echo "IHN_OLD_ROOT=$RUNNER_TEMP/old" >> "$GITHUB_ENV"
       - name: Specs
         shell: bash -eo pipefail {0}
         run: npx playwright test ${{ matrix.specs }} --workers=2 --trace off --reporter=line 2>&1 | tail -150 | tee -a "$GITHUB_STEP_SUMMARY"

@@ -80,6 +80,21 @@ pub fn download(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, reso
     client::request(app, host, owner, Req { blob: true, timeout_ms: 120_000.0, ..Req::get(&url) })
 }
 
+/// What a download of the file has to be: `size` and `headRevisionId` ([`Head::parse`]).
+pub fn head(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, resource_key: &str) -> u32 {
+    let mut url = format!("{API}/{}?fields=size,headRevisionId", fx::url_encode(file));
+    if !resource_key.is_empty() {
+        url.push_str(&format!("&resourceKey={}", fx::url_encode(resource_key)));
+    }
+    client::request(app, host, owner, Req::get(&url))
+}
+
+/// The bytes of exactly this revision (needs write access, like everything under `revisions`).
+pub fn download_revision(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, revision: &str) -> u32 {
+    let url = format!("{API}/{}/revisions/{}?alt=media", fx::url_encode(file), fx::url_encode(revision));
+    client::request(app, host, owner, Req { blob: true, timeout_ms: 120_000.0, ..Req::get(&url) })
+}
+
 /// `PATCH name` (SYNC §14.7: an export pushes the name when the `DocName` register is newer than the Drive name).
 pub fn rename(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, name: &str) -> u32 {
     let req = Req {

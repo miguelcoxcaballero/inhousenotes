@@ -215,6 +215,7 @@ pub struct State {
     disconnected: bool,
     reachable: bool,
     epoch: u32,
+    drops: u32,
     ping: u32,
     ping_epoch: u32,
     probe_delay: f64,
@@ -541,6 +542,9 @@ pub fn network_available(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// How often the system said that the connection is gone.
+pub fn drops(app: &App) -> u32 { app.st.shell.drops }
+
 // ---- shared links (routing only) --------------------------------------------------------------------------------
 
 pub fn pending_share(app: &App) -> Option<PendingShare> { app.st.shell.pending_share }
@@ -780,6 +784,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
             life::OFFLINE => {
                 app.st.shell.epoch += 1;
+                app.st.shell.drops += 1;
                 connectivity(app, host, false);
             }
             life::ONLINE => {

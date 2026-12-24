@@ -71,6 +71,8 @@ struct Pending {
     started: f64,
     retried: bool,
     fetching: bool,
+    /// [`shell::drops`] when it was sent: an answer from before the connection went away says nothing about now.
+    drops: u32,
 }
 
 #[derive(Default)]
@@ -85,7 +87,7 @@ pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 pub fn request(app: &mut App, host: &mut dyn Host, owner: Mod, req: Req) -> u32 {
     let (id, key) = (app.req(owner), app.req(Mod::DriveClient));
     app.sched.timer(host.out(), key, req.timeout_ms);
-    app.st.drive_client.pending.push(Pending { id, key, req, started: host.now(), retried: false, fetching: false });
+    app.st.drive_client.pending.push(Pending { id, key, req, started: host.now(), retried: false, fetching: false, drops: 0 });
     acquire(app, host, key);
     id
 }
@@ -115,9 +117,10 @@ fn acquire(app: &mut App, host: &mut dyn Host, key: u32) {
 }
 
 fn send(app: &mut App, host: &mut dyn Host, key: u32, token: &str) {
-    let now = host.now();
+    let (now, drops) = (host.now(), shell::drops(app));
     let Some(p) = app.st.drive_client.pending.iter_mut().find(|p| p.key == key) else { return };
     p.fetching = true;
+    p.drops = drops;
     let r = &p.req;
     let remaining = (r.timeout_ms - (now - p.started)).max(1.0);
     let headers = format!("{}Authorization: Bearer {token}\n", r.headers);
@@ -182,7 +185,7 @@ fn completed(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
             _ => fail(app, host, key, err::AUTH, &String::from_utf8_lossy(io.data)),
         };
     }
-    let (blob, retried, accepted) = (p.req.blob, p.retried, p.req.accept.contains(&io.status));
+    let (blob, retried, accepted, drops) = (p.req.blob, p.retried, p.req.accept.contains(&io.status), p.drops);
     if io.status < 0 {
         let message = match io.status {
             fx::status::TIMEOUT => "Drive request timed out".into(),
@@ -193,7 +196,9 @@ fn completed(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
         let status = if io.status == fx::status::FAILED { err::NETWORK } else { err::TIMEOUT };
         return fail(app, host, key, status, &message);
     }
-    shell::network_available(app, host);
+    if drops == shell::drops(app) {
+        shell::network_available(app, host);
+    }
     if io.status == 401 && !retried {
         host.out().obj_release(io.obj);
         if auth::signed_out(app) {
@@ -331,6 +336,23 @@ mod flow_tests {
         io(&mut app, &mut host, key, 403, &response("", "Insufficient authentication scopes"));
         assert_eq!(results(&mut app)[0].0, -403);
         assert!(auth::reconnecting(&app));
+    }
+
+    #[test]
+    fn an_answer_from_before_the_connection_went_away_does_not_bring_it_back() {
+        let (mut app, mut host) = signed_in();
+        request(&mut app, &mut host, Mod::Shell, Req::get("https://www.googleapis.com/drive/v3/files"));
+        let late = req_of(&out(&mut host), "fetch");
+        life(&mut app, &mut host, crate::abi::life::OFFLINE, 0.0);
+        out(&mut host);
+        io(&mut app, &mut host, late, 200, &response("", "{}"));
+        assert!(shell::offline(&app));
+        assert_eq!(results(&mut app)[0].0, 200);
+        // One that was sent afterwards does.
+        request(&mut app, &mut host, Mod::Shell, Req::get("https://www.googleapis.com/drive/v3/files"));
+        let key = req_of(&out(&mut host), "fetch");
+        io(&mut app, &mut host, key, 200, &response("", "{}"));
+        assert!(!shell::offline(&app));
     }
 
     #[test]

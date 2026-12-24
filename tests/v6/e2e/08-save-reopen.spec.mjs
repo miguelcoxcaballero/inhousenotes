@@ -25,8 +25,8 @@ async function boot(page, url) {
 const session = page => cmd(page, 'doc.session.state');
 const collab = page => cmd(page, 'collab.state');
 
-async function device(browser, mock, { app = false, init } = {}) {
-  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+async function device(browser, mock, { app = false, init, serviceWorkers = 'block' } = {}) {
+  const context = await browser.newContext({ serviceWorkers, viewport: { width: 1280, height: 800 }, acceptDownloads: true });
   await mock.install(context);
   await seedSession(context, mock, ANA);
   if (init) await context.addInitScript(init);
@@ -187,6 +187,97 @@ test('412 with an unchanged head re-sends the same bytes; 412 with a new head me
   await expect.poll(async () => (await container(mock.drive.content(id))).keywords.startsWith('STROKES_Z:!;IHN6:'), { timeout: 30_000 }).toBe(true);
   expect([...A.problems, ...problems]).toEqual([]);
   await A.context.close();
+});
+
+test('an old or cut answer of Drive is never handed over as the exported PDF', async ({ browser, mock, problems }) => {
+  addScene(mock, 'inline-images');
+  const id = sceneId('inline-images'), old = Buffer.from(mock.drive.content(id));
+  const A = await device(browser, mock);
+  await openDoc(A.page, id);
+  await stroke(A.page, line(120, 600));
+  const media = req => req.method === 'GET' && req.url.pathname.startsWith(`/drive/v3/files/${id}`) && req.url.searchParams.get('alt') === 'media';
+  const answer = (body, times, when = media) => mock.inject({ times, when, respond: () => ({ status: 200, headers: { 'Content-Type': 'application/pdf' }, body: body() }) });
+  const log = async () => (await cmd(A.page, 'export.user.state')).log;
+  const files = [];
+  A.page.on('download', file => files.push(file.path().then(p => fs.readFileSync(p))));
+
+  // A cache that still has the previous file: the revision that was just saved is asked for by its id.
+  answer(() => old, Infinity, req => media(req) && !req.url.pathname.includes('/revisions/'));
+  await cmd(A.page, 'export.user.export', { name: 'one' });
+  await expect.poll(log, { timeout: 60_000 }).toEqual(['download:one.pdf']);
+  await expect.poll(() => files.length).toBe(1);
+  expect(Buffer.compare(await files[0], mock.drive.content(id))).toBe(0);
+  expect(Buffer.compare(await files[0], old)).not.toBe(0);
+
+  // One cut answer: asked again. Only cut answers: an error and no file.
+  mock.clearInjections();
+  const cut = answer(() => mock.drive.content(id).subarray(0, 64), 1);
+  await cmd(A.page, 'export.user.export', { name: 'two' });
+  await expect.poll(async () => (await log()).at(-1), { timeout: 60_000 }).toBe('download:two.pdf');
+  await expect.poll(() => files.length).toBe(2);
+  expect(cut.hits).toBe(1);
+  expect(Buffer.compare(await files[1], mock.drive.content(id))).toBe(0);
+  answer(() => mock.drive.content(id).subarray(0, 64), Infinity);
+  await cmd(A.page, 'export.user.export', { name: 'three' });
+  await expect.poll(async () => (await log()).at(-1), { timeout: 60_000 }).toBe('error:Drive returned an incomplete PDF. Try again.');
+  expect(files.length).toBe(2);
+  expect([...A.problems, ...problems]).toEqual([]);
+  await A.context.close();
+});
+
+test('without a connection the device itself writes the exported PDF, with the last stroke', async ({ browser, mock, problems }) => {
+  addScene(mock, 'inline-images');
+  const id = sceneId('inline-images');
+  // The service worker has the app, as on every device that opened it once.
+  const A = await device(browser, mock, { serviceWorkers: 'allow' });
+  await A.page.goto('/?e2e=1');
+  await A.page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await A.page.waitForFunction(() => !!navigator.serviceWorker.controller);
+  await openDoc(A.page, id);
+  mock.offline = true;
+  await A.context.setOffline(true);
+  await stroke(A.page, line(120, 600));
+  const before = Buffer.from(mock.drive.content(id)), mine = await session(A.page);
+  const download = A.page.waitForEvent('download', { timeout: 30_000 });
+  await cmd(A.page, 'export.user.export', { name: mine.name });
+  await expect.poll(async () => (await cmd(A.page, 'export.user.state')).log, { timeout: 25_000 }).toEqual([`download:${mine.name}.pdf`]);
+  const bytes = fs.readFileSync(await (await download).path());
+  expect(Buffer.compare(mock.drive.content(id), before)).toBe(0);
+  await A.context.close();
+  // Opened as a file of its own, it is the same document.
+  mock.offline = false;
+  const copy = mock.drive.addFile({ name: 'copy.pdf', owner: ANA, data: bytes });
+  const B = await device(browser, mock);
+  await openDoc(B.page, copy.id, { edit: false });
+  await expect.poll(async () => (await session(B.page)).live, { timeout: 20_000 }).toBe(mine.live);
+  expect([...A.problems, ...B.problems, ...problems].filter(p => !/ERR_INTERNET_DISCONNECTED|Failed to fetch/.test(p))).toEqual([]);
+  await B.context.close();
+});
+
+test('a deleted sync folder is found again: the file still gets its strokes, relay and record', async ({ browser, mock, problems }) => {
+  addScene(mock, 'inline-images');
+  const id = sceneId('inline-images');
+  const A = await device(browser, mock);
+  await openDoc(A.page, id);
+  await stroke(A.page, line(120, 600));
+  const relays = () => [...mock.drive.files.values()].filter(f => f.appProperties.ihn6Kind === 'relay');
+  const folders = () => [...mock.drive.files.values()].filter(f => f.appProperties.ihn6Kind === 'sync-folder');
+  await expect.poll(() => relays().length, { timeout: 30_000 }).toBeGreaterThan(0);
+  const first = folders()[0].id;
+  // Its owner empties it out of Drive for ever, with everything in it.
+  for (const f of [...relays(), ...folders()]) mock.drive.files.delete(f.id);
+  await stroke(A.page, line(120, 450));
+  await expect.poll(() => relays().length, { timeout: 60_000 }).toBeGreaterThan(0);
+  expect(folders().map(f => f.id)).not.toContain(first);
+  expect(folders()).toHaveLength(1);
+  await expect(A.page.locator('#save-indicator')).toHaveClass(/saved/, { timeout: 60_000 });
+  const mine = await session(A.page);
+  await A.context.close();
+  const B = await device(browser, mock);
+  await openDoc(B.page, id, { edit: false });
+  await expect.poll(async () => (await session(B.page)).snapshot, { timeout: 20_000 }).toBe(mine.snapshot);
+  expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
+  await B.context.close();
 });
 
 test('export to the user: web download, Android bridge v2 and navigator.share', async ({ browser, mock, problems }) => {
@@ -663,6 +754,16 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
   });
 }
 
+/** Drive's current PDF of `id` is `body`: its size, and its bytes by file and by revision. An export takes nothing else. */
+async function servePdf(page, id, body) {
+  const file = url => url.pathname.endsWith('/files/' + id), media = url => url.searchParams.get('alt') === 'media';
+  await page.unrouteAll();
+  await page.route(url => file(url) && url.searchParams.get('fields') === 'size,headRevisionId',
+    route => route.fulfill({ json: { size: String(body.length), headRevisionId: 'served' } }));
+  await page.route(url => (file(url) || url.pathname.includes('/files/' + id + '/revisions/')) && media(url),
+    route => route.fulfill({ contentType: 'application/pdf', body }));
+}
+
 test('Android receives exact PDF slices without copying payloads into main wasm', async ({ browser, mock }) => {
   addScene(mock, 'template');
   const id = sceneId('template');
@@ -699,8 +800,7 @@ test('Android receives exact PDF slices without copying payloads into main wasm'
   for (const [i, size] of sizes.entries()) {
     const body = Buffer.alloc(size);
     for (let j = 0; j < size; j++) body[j] = (j * 179 + i) % 251;
-    await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
-      route => route.fulfill({ contentType: 'application/pdf', body }), { times: 1 });
+    await servePdf(page, id, body);
     const name = 'Copy' + i;
     await cmd(page, 'export.user.export', { name });
     await expect.poll(async () => (await cmd(page, 'export.user.state')).log, { timeout: 30_000 }).toContain('native:' + name + '.pdf');
@@ -727,8 +827,7 @@ test('Android receives exact PDF slices without copying payloads into main wasm'
     };
     window.InhouseNative.cancelPdfExport = () => { window.bridge.cancelled = true; };
   });
-  await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
-    route => route.fulfill({ contentType: 'application/pdf', body: Buffer.alloc(360000) }), { times: 1 });
+  await servePdf(page, id, Buffer.alloc(360000));
   await cmd(page, 'export.user.export', { name: 'Interrupted read' });
   await expect.poll(() => page.evaluate(() => window.bridge.cancelled), { timeout: 15_000 }).toBe(true);
   expect(await page.evaluate(() => [window.bridge.chunks.length, 'elapsed' in window.bridge])).toEqual([1, false]);
@@ -764,8 +863,7 @@ test('Android binary export waits for every write, ignores stale replies and nev
   await openDoc(page, id, { app: true });
   const body = Buffer.alloc(360003);
   for (let i = 0; i < body.length; i++) body[i] = i % 251;
-  await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
-    route => route.fulfill({ contentType: 'application/pdf', body }));
+  await servePdf(page, id, body);
   const state = () => cmd(page, 'export.user.state');
   const frame = async n => {
     await page.waitForFunction(count => window.framesReceived.length >= count || window.legacy, n, { timeout: 15_000 });
