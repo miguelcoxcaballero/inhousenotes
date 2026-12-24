@@ -56,13 +56,35 @@ class SignedInTest {
         i.uiAutomation.injectInputEvent(e, true); e.recycle()
     }
 
+    /** Edit mode: the switch right of the green dot near the lower edge. */
+    private fun edit(b: Bitmap): Pair<Float, Float> {
+        for (y in b.height - 1 downTo b.height * 4 / 5) for (x in b.width / 4 until b.width / 2) {
+            val c = b.getPixel(x, y)
+            if (Color.green(c) > 170 && Color.red(c) < 90 && Color.blue(c) < 130) return x + 74 * v.density to y - 3 * v.density
+        }
+        throw AssertionError("no mode switch")
+    }
+    private fun tap(x: Float, y: Float) {
+        val t = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val e = MotionEvent.obtain(t, SystemClock.uptimeMillis(), action, x, y, 0)
+            e.source = InputDevice.SOURCE_TOUCHSCREEN
+            i.uiAutomation.injectInputEvent(e, true); e.recycle(); SystemClock.sleep(60)
+        }
+    }
+
     @Test fun a_homeOpenWrite() {
         open(null)
         SystemClock.sleep(6000)
         shot("home")
-        i.runOnMainSync { i.callActivityOnNewIntent(a, Intent(Intent.ACTION_VIEW, Uri.parse("https://inhousenotes.com/?drive=$DOC"))) }
+        // A link reaches the running app and opens in a new window.
+        val next = i.addMonitor(MainActivity::class.java.name, null, false)
+        i.targetContext.startActivity(Intent(i.targetContext, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse("https://inhousenotes.com/?drive=$DOC")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         SystemClock.sleep(9000)
-        val before = shot("document")
+        next.lastActivity?.let { a = it as MainActivity }
+        edit(shot("document")).let { (x, y) -> tap(x, y) }
+        SystemClock.sleep(1500)
+        val before = shot("edit-mode")
         val sha = file(DOC)
         val w = v.width.toFloat(); val h = v.height.toFloat(); val t = SystemClock.uptimeMillis()
         pen(MotionEvent.ACTION_DOWN, t, w * .3f, h * .5f)
