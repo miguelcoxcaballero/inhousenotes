@@ -4,6 +4,7 @@ import com.local.inhousenotes.demo.Box
 import com.local.inhousenotes.demo.Stream
 import com.local.inhousenotes.render.TextItem
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -101,6 +102,51 @@ class RenderTest {
             s.props(10 + 2 * i, 15f + 130f * (i % 3), 20f + 170f * (i / 3))
             s.layer(11 + 2 * i, 110f, 60f) { rect(Box(0f, 0f, 110f, 60f), c(0x59ffffff)) }
             s.props(11 + 2 * i, 0f, 90f, clip = Box(0f, 0f, 110f, 60f), glass = 6f)
+        }
+    }
+    /** The system keeps a surface and filters it for every blurred node, on screen or not: 120 cards had 120 of them. */
+    @Test fun blursOnlyNearTheScreen() {
+        val stage = Stage(800, 1200, 2f, true)
+        stage.play(Stream().also { s ->
+            s.root(1, c(0xfff5f5f0))
+            s.layer(1, 400f, 600f) { child(2) }
+            s.layer(2, 400f, 600f) { for (i in 0 until 120) child(10 + i) }
+            s.props(2, 0f, 0f, clip = Box(0f, 0f, 400f, 600f))
+            for (i in 0 until 120) { s.layer(10 + i, 60f, 32f) { rect(Box(0f, 0f, 60f, 32f), c(0xff3366cc)) }; s.props(10 + i, 20f, 20f + 100f * i, blur = 1f) }
+        }.bytes())
+        stage.picture()
+        val tree = stage.presenter.tree
+        assertTrue("${tree.blursOn} filters", tree.blursOn in 6..13)
+        // Scrolled far down: the filters go with the screen, and the first cards give theirs back.
+        stage.play(Stream().also { it.props(2, 0f, 0f, clip = Box(0f, 0f, 400f, 600f), scrollY = 6000f) }.bytes())
+        val got = stage.picture()
+        assertTrue("${tree.blursOn} filters", tree.blursOn in 6..20)
+        // The edge of a card on the screen is soft.
+        val edge = got.getPixel(2 * 50, 2 * 20); val inside = got.getPixel(2 * 50, 2 * 36)
+        assertTrue("%x %x".format(edge, inside), android.graphics.Color.red(edge) in android.graphics.Color.red(inside) + 20..0xf0)
+    }
+    /** `mask-image` and `clip-path` shape the whole element, its blurred backdrop included. */
+    @Test fun masksShapeTheGlassToo() {
+        for (nodes in listOf(true, false)) {
+            val stage = Stage(400, 400, 2f, nodes)
+            stage.play(Stream().also { s ->
+                s.root(1, c(0xffffffff))
+                s.layer(1, 200f, 200f) { rect(Box(0f, 0f, 100f, 200f), c(0xff0000ff)); rect(Box(100f, 0f, 100f, 200f), c(0xffffff00)); child(2); child(3) }
+                s.layer(2, 180f, 80f) { clip(Box(0f, 0f, 180f, 70f)) { mask(Box(0f, 0f, 180f, 80f), 0f, 0f, 0f, 60f, 0f to 0, 1f to c(0xff000000)) { rect(Box(0f, 0f, 180f, 80f), c(0x80ff0000)) } } }
+                s.props(2, 10f, 10f, glass = 6f)
+                s.layer(3, 180f, 60f) { rect(Box(0f, 0f, 10f, 10f), c(0x01ff0000)) }
+                s.props(3, 10f, 130f, glass = 6f)
+            }.bytes())
+            val got = stage.picture()
+            Stage.save("glass-mask-${if (nodes) "hw" else "sw"}", got)
+            // 3 px left of the edge between blue and yellow: green comes only from the blur.
+            fun green(y: Float) = android.graphics.Color.green(got.getPixel(2 * 97, (2 * y).toInt()))
+            assertTrue("no mask ${green(160f)}", green(160f) > 50)
+            assertTrue("upper edge ${green(11f)}", green(11f) < 8)
+            assertTrue("clipped ${green(85f)}", green(85f) == 0)
+            // The sheet of half a red is masked once, not twice: a quarter half way down.
+            fun red(y: Float) = android.graphics.Color.red(got.getPixel(2 * 40, (2 * y).toInt()))
+            assertEquals(128f, red(75f).toFloat(), 4f); assertEquals(64f, red(40f).toFloat(), 4f)
         }
     }
     /** Every glass used to draw every glass before it again, and so on: 2^n. A long library never finished its first frame. */

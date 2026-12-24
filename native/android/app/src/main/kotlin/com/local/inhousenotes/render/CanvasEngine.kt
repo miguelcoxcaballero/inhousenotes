@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Path
 import android.os.Build
+import android.os.Looper
 import android.util.Log
 import com.local.inhousenotes.core.Writer
 import java.io.ByteArrayOutputStream
@@ -19,11 +20,14 @@ import kotlin.math.min
 
 /** Threads that paint canvases, decode and encode images. One pool per process. */
 internal object Raster : Context2D.Helpers {
+    private const val UI_PARTS = 12
     val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 4)
     val pool = ThreadPoolExecutor(threads, threads, 5, TimeUnit.SECONDS, LinkedBlockingQueue()) { r -> Thread(r, "ihn-raster") }.apply { allowCoreThreadTimeOut(true) }
 
     override fun run(n: Int, part: (Int) -> Unit) {
-        if (n <= 2) { for (i in 0 until n) part(i); return }
+        // The UI thread only paints small batches, a pen stroke: a few squares of 0.1 ms. Waiting for a helper that the
+        // system has put aside with one of them in hand costs a frame.
+        if (n <= 2 || (n <= UI_PARTS && Looper.myLooper() == Looper.getMainLooper())) { for (i in 0 until n) part(i); return }
         val next = AtomicInteger(); val left = CountDownLatch(n)
         var failed: Throwable? = null
         val work = Runnable {
