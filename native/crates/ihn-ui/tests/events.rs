@@ -570,3 +570,15 @@ fn a_button_released_outside_the_window_is_released() {
     t.mouse(Action::Hover, -30.0, 10.0);
     assert!(!t.log().contains("pmove"));
 }
+#[test]
+fn a_tap_that_waited_in_the_queue_is_a_tap() {
+    let mut t = T::new(TWO);
+    let pressed = t.t;
+    // The app was busy; a frame comes before the events of the tap.
+    t.frames(40);
+    t.log();
+    t.t = pressed;
+    t.tap(10.0, 10.0);
+    let l = t.log();
+    assert!(l.contains("click#a") && !l.contains("contextmenu"), "{l}");
+}

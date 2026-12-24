@@ -397,7 +397,8 @@ impl Ui {
             self.input.release_at = None;
             let mut tracker = Tracker::default();
             tracker.add(s.t, at.0, at.1);
-            self.input.gesture = Some(Gesture { id: p.id, target, start: at, t: s.t, last: at, tracker, moved: stop, page: stop, scroll: None, pressed: false, long: false, caught });
+            // Its presses count from now: the events may have waited while the app was busy.
+            self.input.gesture = Some(Gesture { id: p.id, target, start: at, t: self.now, last: at, tracker, moved: stop, page: stop, scroll: None, pressed: false, long: false, caught });
         } else if let Some(g) = &mut self.input.gesture {
             // A second finger: no tap any more. A scroll goes on with the first one.
             if g.scroll.is_none() { g.moved = true; g.page = true }
