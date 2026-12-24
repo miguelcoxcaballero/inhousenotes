@@ -2,16 +2,16 @@
  "a11y.named": {
   "value": 1,
   "command": "node tests/scorers/a11y.mjs",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
-  "scope": "web only; 944 controls, 56 layouts"
+  "scope": "web only; 946 controls, 56 layouts"
  },
  "a11y.targets": {
   "value": 0.916,
   "command": "node tests/scorers/a11y.mjs",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
-  "scope": "web only; 944 controls, 56 layouts"
+  "scope": "web only; 946 controls, 56 layouts"
  },
  "apk.capacitorRefs": {
   "value": 0,
@@ -126,86 +126,93 @@
   "scope": "96000 new seeds, simulated Drive; 1 to 5 devices and tabs, refused, lost, repeated, stale and cut answers, crashes, offline periods"
  },
  "web.desktopFrames": {
-  "value": 0.9977,
+  "value": 0.9968,
   "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
  },
  "web.desktopHome": {
-  "value": 236.7,
+  "value": 193.4,
   "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
  },
  "web.desktopOpen": {
-  "value": 1185.5,
+  "value": 777.8,
   "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
  },
  "web.desktopPenP95": {
   "value": 2.9,
   "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
  },
  "web.desktopZoomP95": {
-  "value": 2,
+  "value": 2.4,
   "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
  },
+ "web.idleWakeups": {
+  "value": 13,
+  "command": "node tests/scorers/idle-web.mjs --seconds 60",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
+  "date": "2026-12-24",
+  "scope": "per minute, the worse of Home {\"timeout\":0,\"interval\":2,\"frame\":2,\"fetch\":6} and an open document {\"timeout\":10,\"interval\":0,\"frame\":0,\"fetch\":3}, 15 s after loading, alone in the document"
+ },
  "web.memoryMb": {
-  "value": 3.9,
+  "value": 3.4,
   "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
  },
  "web.mobileFrames": {
-  "value": 0.9848,
+  "value": 0.9854,
   "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
  },
  "web.mobileHome": {
-  "value": 720.6,
+  "value": 598.4,
   "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
  },
  "web.mobileOpen": {
-  "value": 2408.3,
+  "value": 1679.2,
   "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
  },
  "web.mobilePenP95": {
-  "value": 12.6,
+  "value": 12.5,
   "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
  },
  "web.responsive": {
   "value": 1,
   "command": "node tests/scorers/a11y.mjs",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
-  "scope": "web only; 944 controls, 56 layouts"
+  "scope": "web only; 946 controls, 56 layouts"
  },
  "web.slowFirst": {
-  "value": 8.2,
+  "value": 3.8,
   "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
-  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
   "date": "2026-12-24",
   "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
  }

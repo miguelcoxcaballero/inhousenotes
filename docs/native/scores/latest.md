@@ -4,17 +4,17 @@
 |---|---|---:|---:|
 | 1 | Android 100 % native | **45.0** | 55 |
 | 2 | Shared architecture and parity | **32.7** | 60 |
-| 3 | 120 FPS | **30.1** | 65 |
+| 3 | 120 FPS | **30.2** | 65 |
 | 4 | Pen latency and accuracy | **25.0** | 60 |
 | 5 | Multi-device sync and Drive saving | **10.0** | 65 |
 | 6 | Local persistence, integrity, offline | **45.0** | 55 |
-| 7 | Energy and memory | **19.3** | 65 |
+| 7 | Energy and memory | **27.4** | 55 |
 | 8 | Design and motion | **30.8** | 65 |
 | 9 | Code quality and stability | **0.0** | 90 |
-| 10a | Mobile web | **88.1** | 0 |
-| 10b | Desktop web | **93.1** | 0 |
+| 10a | Mobile web | **95.2** | 0 |
+| 10b | Desktop web | **97.2** | 0 |
 
-Mean: **38.1**. Target: every category ≥ 95, mean ≥ 97.
+Mean: **39.9**. Target: every category ≥ 95, mean ≥ 97.
 
 ## 1. Android 100 % native
 
@@ -43,8 +43,8 @@ Mean: **38.1**. Target: every category ≥ 95, mean ≥ 97.
 |---|---:|---|---|---|
 | ≥ 99 % of frames within 8.33 ms on a named 120 Hz phone: scroll, zoom, pen, transitions (>= 0.99) | 40 | — | NOT VERIFIED | none |
 | P99 UI-thread work per frame (ms) on the CI emulator across scroll, pan, zoom, pen on a dense page (<= 8.33) | 25 | — | NOT VERIFIED | none |
-| Web desktop: share of frames within 8.33 ms of main-thread work, no throttle (>= 0.99) | 15 | 0.9977 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock |
-| Web mobile (4× CPU slowdown): share of frames within 16.7 ms of main-thread work (>= 0.99) | 10 | 0.9848 | partial 94 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
+| Web desktop: share of frames within 8.33 ms of main-thread work, no throttle (>= 0.99) | 15 | 0.9968 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock |
+| Web mobile (4× CPU slowdown): share of frames within 16.7 ms of main-thread work (>= 0.99) | 10 | 0.9854 | partial 95 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
 | 100,000 strokes / 300 pages: no frame over 50 ms while scrolling (<= 50) | 10 | 114.554798 | partial 57 % | `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- scroll 300` @e7a81f1; Linux host native Rust UI and SQLite, offline. Wheel, pump, frame, display list. Target 120 Hz, no Android GPU or compositor. Includes stream parsing. Sampling and pacing excluded. Cold scroll, canvas encoding unavailable. Check content coverage separately. |
 
 ## 4. Pen latency and accuracy
@@ -84,7 +84,7 @@ Mean: **38.1**. Target: every category ≥ 95, mean ≥ 97.
 |---|---:|---|---|---|
 | Measured power while writing, reading and idle on a named device, no regression (true) | 35 | — | NOT VERIFIED | none |
 | Timers, frames and wakeups in 60 s of idle, native (<= 1) | 20 | 3 | partial 97 % | `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60` @0c1cb44; Native Rust UI, cached account on offline Home, Linux host. Platform.wake callbacks including the engine alarm, plus requested vsync frames. No polling, input, or test queries during measurement. Excludes Kotlin/OS background services and timer callbacks coalesced inside one pump. |
-| The same on the web (<= 2) | 10 | — | NOT VERIFIED | none |
+| The same on the web (<= 2) | 10 | 13 | partial 81 % | `node tests/scorers/idle-web.mjs --seconds 60` @0284e2f; per minute, the worse of Home {"timeout":0,"interval":2,"frame":2,"fetch":6} and an open document {"timeout":10,"interval":0,"frame":0,"fetch":3}, 15 s after loading, alone in the document |
 | PSS with a dense 20-page document open (MB), native (<= 150) | 20 | — | NOT VERIFIED | none |
 | Memory growth after 100 open/close cycles (%) (<= 5) | 15 | 80.76795212765957 | partial 0 % | `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100` @e7a81f1; Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded. |
 
@@ -94,8 +94,8 @@ Mean: **38.1**. Target: every category ≥ 95, mean ≥ 97.
 |---|---:|---|---|---|
 | Independent visual review of every screen, light and dark, phone/tablet/desktop: defects (= 0) | 25 | — | NOT VERIFIED | none |
 | Animations that drop no frame of work over budget and match the web timing (>= 1) | 25 | — | NOT VERIFIED | none |
-| Controls reachable and named by the screen reader, both platforms (>= 1) | 20 | 1 | pass | `node tests/scorers/a11y.mjs` @6171b31; web only; 944 controls, 56 layouts |
-| Interactive targets of at least 40 px on touch screens (>= 1) | 15 | 0.916 | partial 72 % | `node tests/scorers/a11y.mjs` @6171b31; web only; 944 controls, 56 layouts |
+| Controls reachable and named by the screen reader, both platforms (>= 1) | 20 | 1 | pass | `node tests/scorers/a11y.mjs` @0284e2f; web only; 946 controls, 56 layouts |
+| Interactive targets of at least 40 px on touch screens (>= 1) | 15 | 0.916 | partial 72 % | `node tests/scorers/a11y.mjs` @0284e2f; web only; 946 controls, 56 layouts |
 | No flash or layout jump from launch to Home and Home to document (frame diffs) (= 0) | 15 | — | NOT VERIFIED | none |
 
 ## 9. Code quality and stability
@@ -113,18 +113,18 @@ Mean: **38.1**. Target: every category ≥ 95, mean ≥ 97.
 
 | Criterion | Weight | Value | Result | Evidence |
 |---|---:|---|---|---|
-| Home interactive (ms), 4× slowdown, warm shell (<= 1000) | 20 | 720.6 | pass | `node tests/scorers/web.mjs --profile mobile --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
-| First visit on 1.6 Mbps / 150 ms (s) (<= 5) | 15 | 8.2 | partial 68 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
-| Open a dense 20-page document (ms), 4× slowdown (<= 1500) | 20 | 2408.3 | partial 86 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
-| P95 main-thread work per pen move (ms), 4× slowdown, dense page (<= 8.33) | 25 | 12.6 | partial 83 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
-| Memory with the dense document (MB, JS + wasm + buffers) (<= 40) | 20 | 3.9 | pass | `node tests/scorers/web.mjs --profile mobile --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
+| Home interactive (ms), 4× slowdown, warm shell (<= 1000) | 20 | 598.4 | pass | `node tests/scorers/web.mjs --profile mobile --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
+| First visit on 1.6 Mbps / 150 ms (s) (<= 5) | 15 | 3.8 | pass | `node tests/scorers/web.mjs --profile mobile --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
+| Open a dense 20-page document (ms), 4× slowdown (<= 1500) | 20 | 1679.2 | partial 97 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
+| P95 main-thread work per pen move (ms), 4× slowdown, dense page (<= 8.33) | 25 | 12.5 | partial 83 % | `node tests/scorers/web.mjs --profile mobile --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
+| Memory with the dense document (MB, JS + wasm + buffers) (<= 40) | 20 | 3.4 | pass | `node tests/scorers/web.mjs --profile mobile --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown |
 
 ## 10b. Desktop web
 
 | Criterion | Weight | Value | Result | Evidence |
 |---|---:|---|---|---|
-| Home interactive (ms), warm shell (<= 300) | 20 | 236.7 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock |
-| Open a dense 20-page document (ms) (<= 500) | 25 | 1185.5 | partial 73 % | `node tests/scorers/web.mjs --profile desktop --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock |
-| P95 main-thread work per pen move (ms), dense page (<= 4) | 25 | 2.9 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock |
-| P95 frame work while zooming and scrolling (ms), dense page (<= 8.33) | 15 | 2 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @6171b31; GitHub ubuntu runner, headless Chromium, Drive mock |
-| Responsive states from 320 to 2560 px without overlap or overflow (>= 1) | 15 | 1 | pass | `node tests/scorers/a11y.mjs` @6171b31; web only; 944 controls, 56 layouts |
+| Home interactive (ms), warm shell (<= 300) | 20 | 193.4 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock |
+| Open a dense 20-page document (ms) (<= 500) | 25 | 777.8 | partial 89 % | `node tests/scorers/web.mjs --profile desktop --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock |
+| P95 main-thread work per pen move (ms), dense page (<= 4) | 25 | 2.9 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock |
+| P95 frame work while zooming and scrolling (ms), dense page (<= 8.33) | 15 | 2.4 | pass | `node tests/scorers/web.mjs --profile desktop --runs 5` @0284e2f; GitHub ubuntu runner, headless Chromium, Drive mock |
+| Responsive states from 320 to 2560 px without overlap or overflow (>= 1) | 15 | 1 | pass | `node tests/scorers/a11y.mjs` @0284e2f; web only; 946 controls, 56 layouts |
