@@ -551,3 +551,19 @@ fn images() {
     assert_eq!(t.log(), "");
     assert!(!t.ui.wants_frame());
 }
+
+#[test]
+fn a_button_released_outside_the_window_is_released() {
+    let mut t = T::with(TWO, Media { hover: true, fine_pointer: true, ..Media::default() });
+    t.mouse(Action::Hover, 10.0, 10.0);
+    t.mouse(Action::Down, 10.0, 10.0);
+    t.log();
+    t.mouse(Action::Move, -20.0, 10.0);
+    t.mouse(Action::Up, -20.0, 10.0);
+    let l = t.log();
+    assert!(l.contains("pup#html") && l.contains("mouseup#html"), "{l}");
+    assert!(!l.contains("click#a"), "{l}");
+    // And without a button nothing is under it.
+    t.mouse(Action::Hover, -30.0, 10.0);
+    assert!(!t.log().contains("pmove"));
+}
