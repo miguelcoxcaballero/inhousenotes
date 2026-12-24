@@ -155,3 +155,38 @@ fn previews_have_the_ink_of_a_dense_page_and_follow_the_pen_and_undo() {
     p.until("the one before", |p| count(p) == n + 3 && shown(p) != second);
     assert!(last(&p) == one, "undo gives the exact ink");
 }
+
+/// Left in the middle and larger, a notebook opens there: from Home and after the app was closed.
+#[test]
+fn a_notebook_opens_where_it_was_left() {
+    let (net, a) = (Net::new(), Dir::new("last-view"));
+    let mut p = open(&net, &a, 1.0, 800.0, "fixture");
+    for _ in 0..4 {
+        p.wheel((640.0, 400.0), 0.0, -100.0, ev::CTRL);
+    }
+    for _ in 0..12 {
+        p.wheel((640.0, 400.0), 0.0, 100.0, 0);
+    }
+    let place = |p: &mut Phone| {
+        let v = p.state("editor.viewport");
+        [&v["zoom"], &v["panX"], &v["panY"]].map(|n| n.as_f64().unwrap())
+    };
+    let same = |p: &mut Phone, want: [f64; 3]| {
+        p.run(600);
+        let is = place(p);
+        assert!(is.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.5), "{is:?} instead of {want:?}");
+    };
+    p.run(600);
+    let left = place(&mut p);
+    assert!(left[0] > 1.1 && left[2] < -900.0, "{left:?}");
+    p.leave();
+    assert_eq!(p.cmd("doc.open.open", json!({"id": "v6-doc", "name": "Fixture.pdf"})), true);
+    p.opened("v6-doc");
+    same(&mut p, left);
+    drop(p);
+    let mut p = Phone::of(&net, &a, Options { viewport: Viewport { w: 1280.0, h: 800.0, dpr: 1.0, safe: [0.0; 4] }, ..Options::default() }, ANA);
+    assert_eq!(p.cmd("doc.open.open", json!({"id": "v6-doc", "name": "Fixture.pdf"})), true);
+    p.opened("v6-doc");
+    same(&mut p, left);
+    p.no_errors();
+}

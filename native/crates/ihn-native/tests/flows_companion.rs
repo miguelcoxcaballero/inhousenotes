@@ -199,8 +199,9 @@ fn the_eraser_rubs_a_phrase_out_and_an_empty_answer_keeps_the_rest() {
     let first = n(&agent(&mut p)["ghosts"]);
     let [l, t, _, h] = p.e.rect(".agent-ink").unwrap();
     p.click("#btn-eraser");
-    let y = t + h / 2.0;
-    p.drag(PEN, &(0..12).map(|i| (l - 10.0 + 6.0 * i as f64, y)).collect::<Vec<_>>(), 1);
+    // To and fro over the first word, wherever in the height of the ink it was put.
+    let way: Vec<P> = (0..=(h / 8.0) as usize).flat_map(|i| [(l - 10.0, t + 8.0 * i as f64), (l + 50.0, t + 8.0 * i as f64)]).collect();
+    p.drag(PEN, &way, 2);
     p.until("a phrase goes", |p| n(&agent(p)["ghosts"]) < first);
     let left = n(&agent(&mut p)["ghosts"]);
     assert!(left > 0);
