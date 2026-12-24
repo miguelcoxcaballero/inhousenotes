@@ -3,6 +3,8 @@ name: Web scores
 # Evidence for the web scorers (tests/scorers): one dedicated runner per profile, nothing else running on it.
 on:
   workflow_dispatch:
+  push:
+    branches: [work/release]
 
 permissions:
   contents: read
@@ -26,7 +28,11 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: node tests/scorers/web.mjs --profile ${{ matrix.profile }} --runs 5 --out test-results/scores/${{ matrix.profile }}.json
+      - name: Accessibility and responsive layouts
+        if: matrix.profile == 'desktop'
+        run: node tests/scorers/a11y.mjs --verbose --out test-results/scores/a11y.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: scores-${{ matrix.profile }}
           path: test-results/scores
