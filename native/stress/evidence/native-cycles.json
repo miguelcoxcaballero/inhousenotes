@@ -1,9 +1,9 @@
 {
   "native.leakPct": {
-    "value": 80.76795212765957,
+    "value": 64.70696872691455,
     "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100",
-    "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
-    "date": "2026-12-24T01:08:44Z",
+    "commit": "e47150aa1f70b178d4264dfcbeb284e3082ad5d5",
+    "date": "2026-12-24T02:00:42Z",
     "scope": "Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded.",
     "dirty": false,
     "arch": "x86_64",
@@ -12,53 +12,53 @@
       "closedSessions": 100,
       "pages": 20,
       "strokes": 16000,
-      "firstOpenPssKiB": 48128,
+      "firstOpenPssKiB": 48728,
       "initialAllocator": {
-        "inUseBytes": 30157888,
-        "arenaBytes": 46919680,
+        "inUseBytes": 30274832,
+        "arenaBytes": 46981120,
         "mmappedBytes": 2973696,
-        "freeInArenaBytes": 19735488
+        "freeInArenaBytes": 19679984
       },
       "finalAllocator": {
-        "inUseBytes": 37388752,
-        "arenaBytes": 90640384,
+        "inUseBytes": 40736128,
+        "arenaBytes": 83853312,
         "mmappedBytes": 2973696,
-        "freeInArenaBytes": 56225328
+        "freeInArenaBytes": 46090880
       },
-      "baselineHomePssKiB": 48128,
-      "finalHomePssKiB": 87000,
+      "baselineHomePssKiB": 48732,
+      "finalHomePssKiB": 80265,
       "homePssKiB": {
         "samples": 100,
-        "p50": 86924.0,
-        "p95": 87000.0,
-        "p99": 87000.0,
-        "max": 87000.0
+        "p50": 76952.0,
+        "p95": 84488.0,
+        "p99": 84680.0,
+        "max": 84680.0
       },
       "pssAfterEveryTenCyclesKiB": [
-        72028.0,
-        75920.0,
-        79408.0,
-        85644.0,
-        86924.0,
-        86924.0,
-        86924.0,
-        86924.0,
-        87000.0,
-        87000.0
+        72636.0,
+        76860.0,
+        80248.0,
+        79860.0,
+        77252.0,
+        75409.0,
+        78480.0,
+        84488.0,
+        71948.0,
+        80265.0
       ],
       "openMs": {
         "samples": 100,
-        "p50": 37.256678,
-        "p95": 70.58591,
-        "p99": 145.309399,
-        "max": 186.434808
+        "p50": 40.102472,
+        "p95": 53.120450999999996,
+        "p99": 164.718891,
+        "max": 244.130614
       },
       "backMs": {
         "samples": 100,
-        "p50": 3.127662,
-        "p95": 6.148508,
-        "p99": 7.254563,
-        "max": 7.2988
+        "p50": 3.900812,
+        "p95": 6.749746,
+        "p99": 13.963678,
+        "max": 18.393224
       }
     }
   }

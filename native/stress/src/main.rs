@@ -15,6 +15,8 @@ mod recovery;
 mod restart;
 mod samples;
 #[cfg(test)]
+mod selective;
+#[cfg(test)]
 mod upgrade;
 mod writing;
 
