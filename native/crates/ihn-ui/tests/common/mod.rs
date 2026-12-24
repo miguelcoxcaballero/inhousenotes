@@ -17,7 +17,7 @@ pub fn css() -> String { gunzip(&dir().join("app.css.gz")) }
 /// Names of the recorded states (`IHN_ONLY=a,b` keeps those that contain one of the parts).
 pub fn names() -> Vec<String> {
     let only = std::env::var("IHN_ONLY").unwrap_or_default();
-    let mut v: Vec<String> = std::fs::read_dir(dir()).unwrap().filter_map(|e| e.unwrap().file_name().into_string().unwrap().strip_suffix(".json.gz").map(String::from)).collect();
+    let mut v: Vec<String> = std::fs::read_dir(dir()).unwrap().filter_map(|e| e.unwrap().file_name().into_string().unwrap().strip_suffix(".json.gz").filter(|n| *n != "computed" /* cascade.rs */).map(String::from)).collect();
     v.retain(|n| only.is_empty() || only.split(',').any(|o| n.contains(o)));
     v.sort();
     v
