@@ -384,6 +384,54 @@ fn builds_an_export_and_rebuilds_its_source() {
     }
 }
 
+/// Sources that are themselves exports: a call left without its form goes, a form that is there is kept.
+#[test]
+fn ink_of_earlier_exports_is_not_drawn_twice_nor_lost() {
+    let export = |from: &[u8], content: &str| {
+        let (mut src, mut out) = (from, Vec::new());
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        let mut b = Builder::new(&mut out, 1);
+        b.copy(&mut pdf, &[Use { slot: 0, page: 0, inked: true }], None).unwrap();
+        b.ink(0, CALL, "IHN6Ink", &Form { content, size: (100.0, 200.0), images: &[] }, Placement::Media);
+        b.finish(&info("", b""));
+        out
+    };
+    let rebuild = |from: &[u8]| {
+        let (mut src, mut out) = (from, Vec::new());
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        let mut b = Builder::new(&mut out, 1);
+        b.copy(&mut pdf, &[Use { slot: 0, page: 0, inked: false }], Some(StripInk { call: CALL, name: "IHN6Ink" })).unwrap();
+        b.finish(&info("", b""));
+        out
+    };
+    let calls = |d: &[u8]| {
+        let mut src = d;
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        let text = String::from_utf8(pdf.content(0).unwrap()).unwrap();
+        text.lines().filter(|l| l.contains("/IHN6Ink")).map(str::to_string).collect::<Vec<_>>()
+    };
+    // What a rebuild with pdf-lib left: `q`, the content, the call without its form, `Q`.
+    let mut h = Hand::new();
+    h.obj(1, "<</Type/Catalog/Pages 2 0 R>>");
+    h.obj(2, "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 200]>>");
+    h.obj(3, "<</Type/Page/Parent 2 0 R/Contents[4 0 R 5 0 R 6 0 R 7 0 R]>>");
+    h.stream(4, "", b"q");
+    h.stream(5, "", b"0 0 9 9 re f");
+    h.stream(6, "", CALL.as_bytes());
+    h.stream(7, "", b"Q");
+    h.table("/Root 1 0 R", 0);
+    let first = export(&h.out, "1 1 5 5 re f");
+    assert_eq!(calls(&first), [CALL]);
+    assert_eq!(calls(&rebuild(&first)), [""; 0]);
+    assert_eq!(calls(&rebuild(&h.out)), [""; 0]);
+    // An exported page used as the source of another document.
+    let second = export(&first, "2 2 5 5 re f");
+    assert_eq!(calls(&second), ["q /IHN6Ink0 Do Q", CALL]);
+    let source = rebuild(&second);
+    assert_eq!(calls(&source), ["q /IHN6Ink0 Do Q"]);
+    assert_eq!(calls(&export(&export(&source, "f"), "f")), ["q /IHN6Ink0 Do Q", "q /IHN6Ink1 Do Q", CALL]);
+}
+
 #[test]
 fn strips_overlays_and_keeps_the_rest() {
     for shape in SHAPES {
@@ -687,4 +735,30 @@ fn the_visible_box_can_carry_the_ink() {
     assert_eq!([corner(0, (0.0, 0.0)), corner(0, (100.0, 0.0)), corner(0, (0.0, 200.0))], [(300.0, 0.0), (300.0, 400.0), (0.0, 0.0)]);
     // 270°: the crop box's top left corner.
     assert_eq!([corner(1, (0.0, 0.0)), corner(1, (100.0, 0.0)), corner(1, (0.0, 200.0))], [(20.0, 110.0), (20.0, 30.0), (210.0, 110.0)]);
+}
+
+#[test]
+fn hidden_layers_stay_hidden() {
+    for (state, hidden) in [("/OFF[5 0 R 6 0 R]", 1), ("/BaseState/OFF/ON[4 0 R]", 1), ("/BaseState/OFF", 2), ("/OFF[]", 0)] {
+        let mut h = Hand::new();
+        h.obj(1, &format!("<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[4 0 R 5 0 R 6 0 R]/D<<{state}/AS[<</Event/Print/Category[/Print]/OCGs[6 0 R 5 0 R]>>]>>>>>>"));
+        h.obj(2, "<</Type/Pages/Kids[3 0 R]>>");
+        h.obj(3, "<</Type/Page/Resources<</Properties<</A 4 0 R/B 5 0 R>>>>>>");
+        for i in 4..7 {
+            h.obj(i, &format!("<</Type/OCG/Name({i})>>"));
+        }
+        h.table("/Root 1 0 R", 0);
+        let mut out = Vec::new();
+        let mut b = Builder::new(&mut out, 1);
+        b.copy(&mut Pdf::open(&mut &h.out[..]).unwrap(), &[Use { slot: 0, page: 0, inked: false }], None).unwrap();
+        b.finish(&info("", b""));
+        let mut src = &out[..];
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        let root = pdf.resolve(&pdf.trailer().get("Root").clone()).unwrap();
+        let all = root.dict().unwrap().get("OCProperties").as_dict().unwrap().clone();
+        let d = all.get("D").as_dict().unwrap();
+        // Layer 6 is not on the page.
+        assert_eq!((all.get("OCGs").as_array().unwrap().len(), d.get("OFF").as_array().unwrap().len()), (2, hidden), "{state}");
+        assert_eq!(d.get("AS").as_array().unwrap()[0].as_dict().unwrap().get("OCGs").as_array().unwrap().len(), 1);
+    }
 }

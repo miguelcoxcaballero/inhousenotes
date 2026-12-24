@@ -1,5 +1,7 @@
 //! PDF objects: the value tree, a tolerant parser over a window of the file, and the serialiser.
 
+use crate::util::order;
+
 use crate::filter::hex_value;
 
 /// An indirect reference.
@@ -81,13 +83,13 @@ impl Dict {
         if n < 2 {
             return;
         }
-        // Sorted positions by key, latest first: every later one of an equal run is stale.
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_unstable_by(|&a, &b| self.0[a].0.cmp(&self.0[b].0).then(b.cmp(&a)));
-        let stale: Vec<usize> = order.windows(2).filter(|w| self.0[w[0]].0 == self.0[w[1]].0).map(|w| w[1]).collect();
-        if !stale.is_empty() {
+        // Every earlier one of a run of equal keys is stale.
+        let sorted = order(n, &mut |a, b| self.0[a].0.cmp(&self.0[b].0));
+        if sorted.windows(2).any(|w| self.0[w[0] as usize].0 == self.0[w[1] as usize].0) {
             let mut keep = vec![true; n];
-            stale.iter().for_each(|&i| keep[i] = false);
+            for w in sorted.windows(2) {
+                keep[w[0] as usize] = self.0[w[0] as usize].0 != self.0[w[1] as usize].0;
+            }
             let mut it = keep.iter();
             self.0.retain(|_| *it.next().unwrap_or(&true));
         }
@@ -475,6 +477,7 @@ impl Parser<'_> {
 }
 
 /// Parses one value from complete data.
+#[cfg(test)]
 pub fn parse(d: &[u8]) -> Option<Obj> { Parser { d, p: 0, eof: true }.value().ok() }
 
 // ---- output ---------------------------------------------------------------------------------------------------------

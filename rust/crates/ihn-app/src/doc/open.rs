@@ -24,7 +24,8 @@ use ihn_core::id::Hash;
 use ihn_core::snapshot::EncodedSnapshot;
 use ihn_core::stamp::VersionVector;
 
-/// Effect family 3.4 (executed by `host/pdf.js`).
+/// Effect family 3.4 (executed by `host/pdf.js`: `doc::pdfread` in a worker, pdf.js to draw pages and for the files
+/// that reader leaves to it).
 pub mod pdf {
     use super::*;
     pub const LOAD: u8 = 0x50;
@@ -43,8 +44,9 @@ pub mod pdf {
         out.w.u32(b);
         m
     }
-    /// Loads pdf.js ahead of the first open.
-    pub fn load(out: &mut OutBuf, req: u32) { out.fx_id(LOAD, req); }
+    /// Gets ready while a file is still on its way: the reader worker that answers opens, or pdf.js, which only
+    /// [`render`] needs.
+    pub fn prepare(out: &mut OutBuf, render: bool) { out.fx_id(LOAD, render as u32); }
     /// security-core-v5.js `assertSafePdfBlob` (size 1..=64 MiB, the type when there is one) and
     /// `hardenPdfDocumentParams` / `loadPdfDocument` (pdf.js `maxImageSize`, 1..=2000 pages), with the refusals.
     const TYPES: &str = r"^(application/pdf|application/octet-stream)(?:\s*;.*)?$";
@@ -504,6 +506,7 @@ fn download(app: &mut App, host: &mut dyn Host) {
         url.push_str(&format!("&resourceKey={}", fx::url_encode(key)));
     }
     let req = client::request(app, host, Mod::DocOpen, Req { blob: true, timeout_ms: 120_000.0, ..Req::get(&url) });
+    pdf::prepare(host.out(), false);
     if let Some(j) = job(app) {
         j.media_req = req;
     }

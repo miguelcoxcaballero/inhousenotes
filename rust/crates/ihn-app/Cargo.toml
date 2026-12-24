@@ -10,6 +10,7 @@ doctest = false
 
 [dependencies]
 ihn-core = { path = "../ihn-core" }
+ihn-pdf = { path = "../ihn-pdf" }
 ihn-sync = { path = "../ihn-sync" }
 
 [features]

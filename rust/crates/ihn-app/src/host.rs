@@ -121,6 +121,10 @@ pub trait Host {
     fn intl(&mut self, op: IntlOp, input: &str) -> String;
     /// `console.debug/info/warn/error` (`level` 0..=3). Not part of the §3.4 sketch; maps to the `host_log` import.
     fn log(&mut self, level: u32, msg: &str);
+    /// Bytes `at..at + buf.len()` of the Blob the running worker message calls `key`, and its size; negative: no such
+    /// Blob, or it cannot be read. Only where blocking reads exist: the export worker (`FileReaderSync`), native code,
+    /// and the calls of `host/pdf.js` that hand over loaded bytes.
+    fn blob(&mut self, _key: u32, _at: f64, _buf: &mut [u8]) -> f64 { -1.0 }
     /// The text answer to a platform question (implies flush); empty when the host cannot answer.
     fn ask(&mut self, q: Ask, input: &str) -> String;
 
@@ -156,6 +160,8 @@ pub struct FakeHost {
     pub session: std::collections::BTreeMap<String, String>,
     pub flushes: u32,
     pub logs: Vec<(u32, String)>,
+    /// What [`Host::blob`] serves.
+    pub blobs: std::collections::BTreeMap<u32, Vec<u8>>,
     rng: ihn_core::testutil::Rng,
 }
 
@@ -173,6 +179,7 @@ impl Default for FakeHost {
             session: Default::default(),
             flushes: 0,
             logs: Vec::new(),
+            blobs: Default::default(),
             rng: ihn_core::testutil::Rng::new(6),
         }
     }
@@ -232,6 +239,11 @@ impl Host for FakeHost {
         }
     }
     fn log(&mut self, level: u32, msg: &str) { self.logs.push((level, msg.into())); }
+    fn blob(&mut self, key: u32, at: f64, buf: &mut [u8]) -> f64 {
+        let Some(b) = self.blobs.get(&key) else { return -1.0 };
+        buf.copy_from_slice(&b[at as usize..at as usize + buf.len()]);
+        b.len() as f64
+    }
     fn ask(&mut self, q: Ask, input: &str) -> String {
         self.flushes += 1;
         self.answers.get(&(q, input.to_string())).cloned().unwrap_or_default()

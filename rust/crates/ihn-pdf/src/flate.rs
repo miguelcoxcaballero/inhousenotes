@@ -1,6 +1,8 @@
 //! DEFLATE (RFC 1951) and zlib (RFC 1950), both directions, streaming. Input and output go through callbacks, so a
 //! 40 MB image never needs a 40 MB buffer: the decoder keeps 96 KiB, the encoder about 400 KiB.
 
+use crate::util::order;
+
 /// Why a stream stopped early. What was decoded until then has already been handed out.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum FlateError {
@@ -695,7 +697,7 @@ fn code_lengths(freq: &[u32], max: usize) -> Vec<u8> {
         out[syms.first().map_or(0, |s| s.1)] = 1;
         return out;
     }
-    syms.sort_unstable();
+    syms = order(syms.len(), &mut |a, b| syms[a].0.cmp(&syms[b].0)).iter().map(|i| syms[*i as usize]).collect();
     // Two queues: leaves in order of frequency, then inner nodes, which are made in that order too.
     let n = syms.len();
     let mut weight: Vec<u64> = syms.iter().map(|s| s.0 as u64).collect();
