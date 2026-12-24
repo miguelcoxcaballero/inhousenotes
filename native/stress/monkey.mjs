@@ -101,6 +101,8 @@ function watch(args, consume) {
 async function run() {
   const env = process.env;
   const args = argumentsFor(env.IHN_MONKEY_SEED);
+  const returning = env.IHN_MONKEY_PROFILE === '1';
+  if (returning) assert.ok(software, 'only a disposable software emulator may provision a mock session');
   assert.match(env.IHN_SOURCE_RUN, /^[1-9]\d{0,18}$/);
   const out = path.join(env.RUNNER_TEMP, 'ihn-monkey');
   const apk = env.IHN_BENCHMARK_APK;
@@ -121,12 +123,13 @@ async function run() {
     return false;
   }), false, 'use a fresh evidence directory');
   const base = {
-    command: (software ? 'IHN_SOFTWARE_AVD=1 ' : '') +
+    command: (returning ? 'IHN_MONKEY_PROFILE=1 ' : '') + (software ? 'IHN_SOFTWARE_AVD=1 ' : '') +
       (commit !== verifierCommit ? 'IHN_APK_COMMIT=' + commit + ' ' : '') + 'IHN_SOURCE_RUN=' + env.IHN_SOURCE_RUN + ' IHN_MONKEY_SEED=' + env.IHN_MONKEY_SEED +
       ' node native/stress/monkey.mjs',
-    commit, verifierCommit, software, date: new Date().toISOString(), dirty: false,
+    commit, verifierCommit, software, returning, date: new Date().toISOString(), dirty: false,
     device: 'Android emulator API ' + await shell('getprop', 'ro.build.version.sdk') + ' ' + await shell('getprop', 'ro.product.cpu.abi'),
-    scope: 'Native Android benchmark artifact on a fresh emulator. Random events restricted to Notes, synthetic Google account. Full run and logcat required.',
+    scope: (returning ? 'Synthetic returning account via fresh offline local storage. Provider login excluded. ' : '') +
+      'Native Android benchmark artifact on a fresh emulator. Random events restricted to Notes, synthetic Google account. Full run and logcat required.',
     details: { artifactRun: env.IHN_SOURCE_RUN, sha256: createHash('sha256').update(await fs.readFile(apk)).digest('hex'),
       invocation: 'adb ' + args.join(' '), events, seed: Number(env.IHN_MONKEY_SEED) }
   };
@@ -138,6 +141,11 @@ async function run() {
   try {
     console.log('Installing benchmark APK');
     assert.match(await adb('install', '-t', apk), /Success/);
+    if (returning) {
+      console.log('Preparing synthetic returning account on the fresh installation');
+      const { provision } = await import('./monkey-session.mjs');
+      await provision({ adb, shell, mock, pkg, out });
+    }
     await adb('logcat', '-b', 'all', '-c');
     logger = watch(['logcat', '-b', 'events', '-b', 'crash', '-b', 'main', '-b', 'system', '-v', 'brief',
       'am_anr:I', 'am_crash:I', 'ActivityManager:E', 'AndroidRuntime:E', 'DEBUG:F', 'libc:F', 'ihn:E', '*:S'], observation.logcat);
