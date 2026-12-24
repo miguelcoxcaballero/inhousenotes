@@ -49,8 +49,26 @@ function part(bytes) {
   held = 0;
 }
 
+// Every read of a Blob is a round trip to the browser process: streams that follow each other in a source, page after
+// page of images, come from one read of a piece.
+let ahead = { blob: null, at: 0, bytes: new Uint8Array(0) }, last = { blob: null, end: 0 };
+const NEAR = 64 << 10;
+
 function copy(blob, at, len) {
-  for (let p = at; p < at + len; p += PIECE) part(files.readAsArrayBuffer(blob.slice(p, Math.min(at + len, p + PIECE))));
+  const next = last.blob === blob && at >= last.end && at - last.end < NEAR;
+  last = { blob, end: at + len };
+  for (let p = at; p < at + len;) {
+    let from = p - ahead.at;
+    if (ahead.blob !== blob || from < 0 || from >= ahead.bytes.length) {
+      const end = next ? p + PIECE : Math.min(at + len, p + PIECE);
+      ahead = { blob, at: p, bytes: new Uint8Array(files.readAsArrayBuffer(blob.slice(p, end))) };
+      from = 0;
+      if (!ahead.bytes.length) throw new Error('The file could not be read');
+    }
+    const piece = ahead.bytes.subarray(from, from + at + len - p);
+    part(piece);
+    p += piece.length;
+  }
 }
 
 function read(r) {
@@ -104,6 +122,8 @@ function call(fn, bytes) {
   try { fn(ptr, bytes.length); } finally { ex.ihn_free(ptr, bytes.length); }
   flush();
   [parts, pending, held] = [[], [], 0];
+  ahead = { blob: null, at: 0, bytes: new Uint8Array(0) };
+  last = { blob: null, end: 0 };
 }
 
 const env = {
