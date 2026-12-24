@@ -1,19 +1,23 @@
 # Status: Claude (lead, integration, releases)
 
-Updated 2026-12-24 09:32 UTC.
+Updated 2026-12-24 10:25 UTC.
 
 ## Live
-- Web **6.2.136** (`main` d30f1e57). Android A: 1.0.29 (WebView). Nothing native is published yet.
+- Web **6.3.0** (`main` 0284e2f9, live files compared 10:22 UTC). Android A: 1.0.29 (WebView). Nothing native is published yet.
 
 ## In flight
-- **Web 6.3.0** = `work/r63` = `work/d1` (PDF engine, faster boot, export and folder fixes) + `work/s1` (one sync protocol).
-  Order: new boot profile (`Wasm split profile` run) -> production checks, `Sync browser tests` and `Sync chaos` on that exact
-  tree -> release tree. `work/d1` alone is not released: a file closed with something pending waits at Home for a reconnect
-  there; `work/s1` retries it.
+- **6.3.0 was published with one check not green**: Sync chaos 51561002333, seed 1945388 of 96,000. A reader takes the
+  content of the previous revision for the current one when both have the same strokes, and then lacks an image that is in
+  Drive until the next revision. 6.2.137 has no protection there at all, so it is not a regression.
+- **6.3.1** (S1, `work/s1`): that seed, snapshots of versions that never reach Drive from the device that does not write the
+  PDF, the second copy of unsent edits. Needs a new boot profile.
+- **`work/ink`**: live ink and its repaint are the same pixels. Not released before its pen time is compared with 6.3.0 in
+  repeated runs: one run gave a mobile p95 of 14.7 ms against 11.3.
 - Fixed since the last note: an export right after a stroke lacked that stroke, short or old downloads, export without a
   connection, a deleted sync folder, answers from before a disconnect, a file that Drive refuses no longer blocks the queue
   (`--denied-pdf`), images with a wrong hash (`--corrupt-image`, `--open-damage`), the style cache that grew with every open.
 - Known and left open: a lost answer to the copy of a foreign PDF makes a second copy (`--foreign-ack`): nothing is lost.
+- **Native blocker**: the emulator ends in Files with 120 documents, three runs of three (N5). No APK before that is explained.
 - **Native app** = `work/unified`: emulator green on 188a390e (sign-in, Home, open, write, reopen, PDF in Drive).
   Import blockers fixed in 949c7d23. Open: damaged local image (N4), an intermittent empty page after the background and the
   release variant on the emulator (N5), then Astra's list below.
