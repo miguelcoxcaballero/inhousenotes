@@ -1,0 +1,106 @@
+{
+  "variant": "--home-open-coeditor-switched",
+  "commit": "db2b0125205176042c1a1656869cbb10339aa9f5",
+  "dirty": false,
+  "elapsed": 3954,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "scope": "Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.",
+  "isolation": {
+    "shared": true,
+    "home": {
+      "observedOtherProfile": true,
+      "ranWithOldProfile": false,
+      "heldMs": 0,
+      "delivered": true,
+      "elapsedMs": 1263
+    },
+    "editor": {
+      "reader": false,
+      "before": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pending": true,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true,
+        "live": 8,
+        "snapshot": "8004522fc8daeb4d799bb3f5a53f96f3"
+      },
+      "after": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pending": true,
+        "pendingPdf": true,
+        "pendingInk": false,
+        "created": true,
+        "live": 8,
+        "snapshot": "8004522fc8daeb4d799bb3f5a53f96f3"
+      },
+      "opened": 339,
+      "firstLocal": 31,
+      "visibleLocal": true,
+      "writableLocal": true,
+      "otherAccount": true,
+      "last": {
+        "exact": true,
+        "visible": true,
+        "account": true,
+        "live": 8,
+        "writable": true,
+        "canEdit": true
+      },
+      "restored": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pending": true,
+        "pendingPdf": true,
+        "pendingInk": false,
+        "created": true,
+        "live": 8,
+        "snapshot": "8004522fc8daeb4d799bb3f5a53f96f3"
+      },
+      "ownerCompleted": false,
+      "cloudUnchanged": true
+    },
+    "ms": 3313,
+    "first": [],
+    "intact": true,
+    "calls": 20,
+    "documentRequests": 5,
+    "writes": 3,
+    "firstWrite": {
+      "identity": "other",
+      "method": "POST",
+      "status": 409,
+      "write": true,
+      "document": false,
+      "payload": "PDF",
+      "bodyBytes": 17886
+    },
+    "firstUnexpected": {
+      "identity": "other",
+      "method": "POST",
+      "status": 409,
+      "write": true,
+      "document": false,
+      "payload": "PDF",
+      "bodyBytes": 17886
+    },
+    "revisions": []
+  },
+  "uploaded": {
+    "scene-template": {
+      "pages": 3,
+      "bytes": 44078,
+      "darkPixels": 797,
+      "assets": 2,
+      "added": 4,
+      "live": 22
+    }
+  }
+}

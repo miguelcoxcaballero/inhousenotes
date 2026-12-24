@@ -1,8 +1,8 @@
 {
   "variant": "--home-now-coeditor-switched",
-  "commit": "06ab821673ace21b99b84838ac3df61feed3d7d8",
+  "commit": "db2b0125205176042c1a1656869cbb10339aa9f5",
   "dirty": false,
-  "elapsed": 13215,
+  "elapsed": 2233,
   "android": {
     "mode": "online",
     "sourceRun": "51488761532",
@@ -17,9 +17,9 @@
       "ranWithOldProfile": false,
       "heldMs": 0,
       "delivered": true,
-      "elapsedMs": 1247
+      "elapsedMs": 1298
     },
-    "ms": 12390,
+    "ms": 1415,
     "first": [],
     "intact": true,
     "calls": 10,
