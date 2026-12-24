@@ -4,6 +4,7 @@
 
 use crate::drive::client::{self, Body, Req};
 use crate::shell::fx;
+use crate::shell::json::Json;
 use crate::testapi::json_str;
 use crate::{App, Event, Host, Mod};
 
@@ -11,7 +12,7 @@ const API: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const BOUNDARY: &str = "ihn6-export-boundary";
 /// The create answers these itself: 409 = the reserved id exists (a lost response, ARCHITECTURE §8.3).
-const ACCEPT: &[i32] = &[400, 403, 404, 409];
+pub const ACCEPT: &[i32] = &[400, 403, 404, 409];
 pub const CREATE_FIELDS: &str = "id,headRevisionId,modifiedTime,name";
 
 fn parents_json(parents: &[String]) -> String { parents.iter().map(|p| json_str(p)).collect::<Vec<_>>().join(",") }
@@ -90,9 +91,26 @@ pub fn head(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, resource
 }
 
 /// The bytes of exactly this revision (needs write access, like everything under `revisions`).
-pub fn download_revision(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, revision: &str) -> u32 {
+pub fn download_revision(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, revision: &str, accept: &'static [i32]) -> u32 {
     let url = format!("{API}/{}/revisions/{}?alt=media", fx::url_encode(file), fx::url_encode(revision));
-    client::request(app, host, owner, Req { blob: true, timeout_ms: 120_000.0, ..Req::get(&url) })
+    client::request(app, host, owner, Req { blob: true, timeout_ms: 120_000.0, accept, ..Req::get(&url) })
+}
+
+/// The revisions of the file, oldest first: [`before`].
+pub fn list(app: &mut App, host: &mut dyn Host, owner: Mod, file: &str, resource_key: &str) -> u32 {
+    let mut url = format!("{API}/{}/revisions?fields=revisions(id)&pageSize=1000", fx::url_encode(file));
+    if !resource_key.is_empty() {
+        url.push_str(&format!("&resourceKey={}", fx::url_encode(resource_key)));
+    }
+    client::request(app, host, owner, Req { accept: ACCEPT, ..Req::get(&url) })
+}
+
+/// The revision before `head` in the answer of [`list`].
+pub fn before(text: &str, head: &str) -> Option<String> {
+    let list = Json::parse(text)?;
+    let ids: Vec<&str> = list.get("revisions")?.items().iter().map(|r| r.text("id")).collect();
+    let at = ids.iter().position(|id| *id == head)?.checked_sub(1)?;
+    Some(ids[at].to_string())
 }
 
 /// `PATCH name` (SYNC §14.7: an export pushes the name when the `DocName` register is newer than the Drive name).

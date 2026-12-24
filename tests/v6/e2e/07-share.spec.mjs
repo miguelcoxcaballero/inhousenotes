@@ -48,7 +48,7 @@ const status = page => page.locator('#save-indicator');
 let snapshot;
 async function container(page, extraPages = 0) {
   snapshot ??= Buffer.from(await cmd(page, 'doc.session.fixture'), 'base64');
-  return containerPdf({ keywords: `STROKES_Z:!;IHN6:${zlib.deflateSync(snapshot).toString('base64')}`, attachments: [{ name: `IHN6-${'6a'.repeat(32)}`, data: PNG }], pages: 3 + extraPages });
+  return containerPdf({ keywords: `STROKES_Z:!;IHN6:${zlib.deflateSync(snapshot).toString('base64')}`, attachments: [{ name: 'IHN6-c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77', data: PNG }], pages: 3 + extraPages });
 }
 const noApiKey = mock => expect(mock.calls.filter(c => /[?&]key=/.test(c.url)).map(c => c.url)).toEqual([]);
 const perms = (mock, id) => mock.drive.file(id).permissions.map(p => `${p.type}:${p.role}:${p.emailAddress || ''}`);

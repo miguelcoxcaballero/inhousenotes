@@ -95,6 +95,21 @@ fn a_salvaged_document_takes_the_file_in_drive_before_it_writes_one() {
     q.until("four strokes from Drive", |q| q.live() == 4);
 }
 
+/// Another program replaced the picture in the PDF, under its name. The revision before still has it.
+#[test]
+fn a_picture_damaged_in_drive_is_taken_from_the_revision_before() {
+    let (net, a) = (Net::new(), Dir::new("a"));
+    let mut p = Phone::signed_in(&net, &a);
+    let snapshot = p.cmd("doc.session.fixture", json!([]));
+    net.eval(&format!("lib.container(mock, {snapshot}); lib.impostor(mock); return 1"));
+    assert_eq!(net.eval("return lib.picture(mock)"), false);
+    p.open("v6-doc");
+    p.until("the picture", |p| p.state("doc.session")["missing"] == 0);
+    p.stroke();
+    p.saved();
+    assert_eq!(net.eval("return lib.picture(mock)"), true, "the published PDF");
+}
+
 /// An engine with nothing to do sleeps (REVIEW-native.md C4).
 #[test]
 fn a_tap_costs_a_few_frames() {

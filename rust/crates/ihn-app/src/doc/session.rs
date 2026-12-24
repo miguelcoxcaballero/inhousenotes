@@ -1738,8 +1738,11 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
 
 fn pen(xy: &[f64]) -> Body { Body::Stroke { tool: ihn_core::op::Tool::Pen, color: ihn_core::op::Color::Hex(0x1a1a1a), width: 2.0, xy: xy.to_vec(), p: None } }
 
-/// Hash of the fixture's photo asset (the bytes are the e2e spec's; the model only names them).
-pub const FIXTURE_ASSET: Hash = [0x6a; 32];
+/// SHA-256 of the 1×1 PNG that the e2e specs attach as the photo of the fixture.
+pub const FIXTURE_ASSET: Hash = [
+    0xc4, 0x14, 0xcd, 0x0e, 0x20, 0x4d, 0xe9, 0x74, 0xf7, 0x37, 0x53, 0xc7, 0xe2, 0x8d, 0x76, 0x38,
+    0xe7, 0xb3, 0x69, 0x1b, 0xb8, 0xb1, 0xa2, 0xba, 0xb6, 0xb2, 0x5b, 0xb7, 0xfe, 0xd7, 0xce, 0x77,
+];
 
 /// The deterministic document of `doc.session.fixture`.
 pub fn fixture() -> Doc { fixture_with_lines(0) }

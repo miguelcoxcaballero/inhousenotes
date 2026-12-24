@@ -122,8 +122,6 @@ pub struct State {
     rebuilt_heads: Vec<(String, u8)>,
     /// Images of the open document whose blob has the bytes of its hash.
     whole: Vec<(Hash, u32)>,
-    /// Those that did not: what Drive has instead is used as it is.
-    replaced: Vec<Hash>,
     /// Test: `(purpose, ok, size)` of the finished builds.
     log: Vec<(String, bool, usize)>,
 }
@@ -220,7 +218,7 @@ fn check(app: &mut App, host: &mut dyn Host, purpose: Purpose) -> bool {
     let new: Vec<(Hash, u32)> = attached(&s.doc)
         .into_iter()
         .filter_map(|h| Some((h, s.asset_blob(&h)?)))
-        .filter(|a| !st.whole.contains(a) && !st.replaced.contains(&a.0))
+        .filter(|a| !st.whole.contains(a))
         .collect();
     if new.is_empty() {
         return false;
@@ -253,7 +251,6 @@ fn checked(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
         begin(app, host, j.purpose);
         return true;
     }
-    st.replaced.extend(&j.damaged);
     for &h in &j.damaged {
         host.log(2, &format!("export: the stored bytes of image {} are damaged", hex(&h)));
         session::asset_damaged(app, host, h);
@@ -774,7 +771,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Msg(m) if m.chan == session::sig::STATE || m.chan == session::sig::CHANGED => rebuild(app, host, Vec::new()),
         Event::Msg(m) if m.chan == session::sig::CLOSED => {
             let st = &mut app.st.export_pdf;
-            (st.rebuilt_heads, st.whole, st.replaced) = Default::default();
+            (st.rebuilt_heads, st.whole) = Default::default();
             if let Some(rb) = app.st.export_pdf.rebuild.take() {
                 end_rebuild(host, rb);
             }

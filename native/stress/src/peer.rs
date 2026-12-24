@@ -308,7 +308,7 @@ pub fn run() {
             } else if name == "store.upgraded" {
                 assert!(init["identity"] == true && init["upgrade"] == true);
                 assert!(e.flush(Duration::from_secs(10)));
-                let (record, doc) = generate::read_with_record(&d.0, "scene-inline-images");
+                let (record, doc) = generate::read_owned(&d.0, "scene-inline-images", "ana@example.test");
                 results.push(json!({
                     "firstAccount":record.account=="ana@example.test",
                     "secondAccount":record.account=="ben@example.test",

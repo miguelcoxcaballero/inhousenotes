@@ -98,6 +98,22 @@ pub fn read(dir: &Path) -> Doc {
     doc
 }
 
+/// The copy of `account`, which waits under a key of its own while another account uses the file.
+pub fn read_owned(dir: &Path, id: &str, account: &str) -> (DocRecord, Doc) {
+    let parked = Tx::parked_key(id, account);
+    let mut t = Tx::new();
+    t.doc_get(&parked);
+    let data = submit(&open(dir), job(t, vec![]));
+    let io = Io {
+        req: 0,
+        status: 0,
+        obj: 0,
+        data: &data.data,
+    };
+    let waits = Reply::new(&io).doc().is_some();
+    read_with_record(dir, if waits { &parked } else { id })
+}
+
 pub fn read_with_record(dir: &Path, id: &str) -> (DocRecord, Doc) {
     let s = open(dir);
     let mut t = Tx::new();

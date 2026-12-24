@@ -8,6 +8,7 @@ import android.graphics.RenderNode
 import android.os.Build
 import android.os.SystemClock
 import com.local.inhousenotes.core.Reader
+import com.local.inhousenotes.lab.Lab
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -77,7 +78,7 @@ class Presenter(
             val family = b.get().toInt(); val op = b.get().toInt(); val n = b.int
             require(n in 0..b.remaining()) { "ihn: record $family/$op of $n bytes" }
             val at = b.position()
-            if (family == 2 && op == 1) { val bytes = ByteArray(n); b.get(bytes); engine.batch(bytes) }
+            if (family == 2 && op == 1) { val t = System.nanoTime(); val bytes = ByteArray(n); b.get(bytes); engine.batch(bytes); Lab.part(Lab.CANVAS, System.nanoTime() - t) }
             else if (family == 5) when (op) {
                 PROPS -> { records = true; moves += at }
                 IMAGE_REQ -> body(b, at, n).let { requestImage(it.i32(), it.str()) }
@@ -112,8 +113,9 @@ class Presenter(
             held += h
             host.later(check, HOLD_MS + 1)
         }
-        if (changed) { host.invalidate(); ink?.moved() }
+        if (changed) { host.invalidate(); moved() }
     }
+    private fun moved() { val t = System.nanoTime(); ink?.moved(); Lab.part(Lab.FRONT, System.nanoTime() - t) }
     private val moves = ArrayList<Int>()
     private fun body(b: ByteBuffer, at: Int, n: Int) = Reader(b.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply { limit(at + n); position(at) })
 
@@ -130,12 +132,13 @@ class Presenter(
         }
         val it = late.iterator()
         while (it.hasNext()) { val c = it.next(); if (c.ready) { it.remove(); if (c.apply()) { shown(c.surface); changed = true } } }
-        if (changed) { host.invalidate(); ink?.moved() }
+        if (changed) { host.invalidate(); moved() }
     }
     val waiting: Boolean get() = held.isNotEmpty() || late.isNotEmpty()
 
     private fun show(b: ByteBuffer, commits: List<CanvasEngine.Commit>, seq: Int, d: Float): Boolean {
-        var changed = false
+        val t = System.nanoTime()
+        var changed = false; var layers = 0
         for (c in commits) if (c.apply()) { shown(c.surface); changed = true }
         var structure = false
         while (b.remaining() >= 6) {
@@ -145,7 +148,7 @@ class Presenter(
                 val r = body(b, at, n)
                 changed = true
                 when (op) {
-                    LAYER -> { tree.layer(r.i32(), r); structure = true }
+                    LAYER -> { tree.layer(r.i32(), r); structure = true; layers++ }
                     PROPS -> tree.props(r.i32(), Props.decode(r, d), seq)
                     FREE -> { tree.free(r.i32()); structure = true }
                     ROOT -> tree.root(r.i32(), r.i32())
@@ -155,6 +158,7 @@ class Presenter(
             b.position(at + n)
         }
         if (structure) { engine.sweep(tree::shows); prune() }
+        Lab.part(Lab.LAYERS, System.nanoTime() - t); Lab.layers(layers)
         return changed
     }
 

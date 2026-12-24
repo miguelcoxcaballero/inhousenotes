@@ -45,6 +45,7 @@ if [ -n "$APK" ]; then
     sleep 3
   done
   cat "$OUT/start.txt"
+  sleep 5
   adb exec-out screencap -p > "$OUT/benchmark-start.png"
   # Frames are measured signed in, on Home and on a page of 20 dense pages.
   M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4460"
@@ -101,12 +102,14 @@ if [ -n "$APK" ]; then
   grep -q "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" && { echo "crash in the benchmark build"; grep -A25 "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" | head -60; status=1; }
 fi
 
-# The release APK itself (R8, no test hook), signed here with the debug key: starts, draws, takes a tap, survives a restart.
+# The release APK itself (R8, no test hook), signed here with a throwaway key: starts, draws, takes a tap, survives a restart.
 APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
 if [ -n "$APK" ]; then
   tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-  "$tools/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android --out "$OUT/release.apk" "$APK" || exit 1
-  adb uninstall $P >/dev/null; adb logcat -c; adb install -r "$OUT/release.apk" || exit 1; rm "$OUT/release.apk"
+  # A key for this run only; the published key never comes here.
+  keytool -genkeypair -keystore "$OUT/test.keystore" -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=test 2>/dev/null || exit 1
+  "$tools/apksigner" sign --ks "$OUT/test.keystore" --ks-pass pass:android --key-pass pass:android --out "$OUT/release.apk" "$APK" || exit 1
+  adb uninstall $P >/dev/null; adb logcat -c; adb install -r "$OUT/release.apk" || exit 1; rm "$OUT/release.apk" "$OUT/test.keystore"
   shot() { adb exec-out screencap -p > "$OUT/release-$1.png"; }
   adb shell am start -W -n $P/.MainActivity; sleep 8; shot start
   size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${size%x*}; H=${size#*x}
