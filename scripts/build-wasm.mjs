@@ -27,8 +27,9 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.2: `wasm` is the first part of ihn.wasm (what boots the app and shows Home), `wasm2` the second one, fetched
 // after boot: measured at 6.2.0 (571,242 / 260,990 and 818,156 / 365,833 bytes gzip -9) plus 5 %.
 // The PDF engine (ihn-pdf) moved into `wasm2`: it replaces pdf-lib (525,099 / 206,660 bytes gzip -9), and pdf.js
-// (1,407,216 / 378,955) is only loaded to draw a PDF page. PROVISIONAL until measured on the release build.
-const LIMITS = { wasm: 640000, wasmGzip: 295000, wasm2: 1100000, wasm2Gzip: 490000, js: 127382 };
+// (1,407,216 / 378,955) is only loaded to draw a PDF page. 6.3.0 measured:
+// 639,267 / 287,504 and 1,056,562 / 470,817 bytes gzip -9, plus 5 %.
+const LIMITS = { wasm: 671000, wasmGzip: 302000, wasm2: 1110000, wasm2Gzip: 495000, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set
