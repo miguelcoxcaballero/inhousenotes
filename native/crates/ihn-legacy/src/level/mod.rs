@@ -161,6 +161,10 @@ pub(super) fn read(dir: &std::path::Path, issues: &mut Vec<Error>) -> Result<Ent
         }
     }
     let mut entries = Entries::default();
+    let newest_log = files
+        .keys()
+        .rev()
+        .find_map(|&(table, id)| (!table).then_some(id));
     for ((is_table, id), path) in files {
         if let Some(m) = &live {
             if is_table {
@@ -180,7 +184,12 @@ pub(super) fn read(dir: &std::path::Path, issues: &mut Vec<Error>) -> Result<Ent
                     issues,
                 )
             } else {
-                log::records(file, issues, |data| log::apply(data, &mut entries))
+                let tail = if newest_log == Some(id) {
+                    log::Tail::Writable
+                } else {
+                    log::Tail::Sealed
+                };
+                log::records(file, tail, issues, |data| log::apply(data, &mut entries))
             }
         });
         if let Err(e) = result {
@@ -302,6 +311,32 @@ mod file_tests {
             let entries = read(dir, &mut issues).unwrap();
             assert!(!issues.is_empty());
             assert_eq!(entries.rows.len(), 1);
+        });
+    }
+
+    #[test]
+    fn current_manifest_and_wal_keep_the_last_complete_record() {
+        test_dir("interrupted", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            let name = dir.join("MANIFEST-000002");
+            let mut manifest = fs::read(&name).unwrap();
+            let mut edit = physical(1, b"\x02\x09");
+            edit.pop();
+            manifest.extend(edit);
+            fs::write(&name, manifest).unwrap();
+            let mut data = item(5, APP, "key", Some("saved"));
+            let mut tail = item(6, APP, "key", Some("in progress"));
+            tail.pop();
+            data.extend(tail);
+            fs::write(dir.join("000004.log"), &data).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete(), "{:?}", p.issues);
+            assert_eq!(&p.local_storage[APP]["key"], "saved");
+            fs::write(dir.join("000005.log"), item(7, APP, "other", Some("safe"))).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(!p.is_complete());
+            assert_eq!(&p.local_storage[APP]["other"], "safe");
         });
     }
 
