@@ -1,0 +1,181 @@
+{
+  "native.e2ePassRate": {
+    "value": 0.9897959183673469,
+    "command": "node native/tools/flows.mjs",
+    "commit": "57534700c7979093b8230f8ddf138f10ae11caf2",
+    "date": "2026-12-24T16:35:30Z",
+    "scope": "Web e2e tests of tests/v6/e2e that apply to Android and whose native tests, named in docs/native/FLOWS.md, exist and pass / all that apply. The native tests drive the real engine and the real UI runtime on this machine with a scripted platform and the Drive mock of the web suite; Kotlin tests run in Robolectric. No phone.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "webTests": 233,
+      "applicable": 196,
+      "withTwin": 194,
+      "passing": 194,
+      "shareOfAllWebTests": 0.8326180257510729,
+      "lastWebRelease": "6.3.1",
+      "passedAtTheSecondTry": [],
+      "failing": [],
+      "missing": [
+        {
+          "web": "11-two-devices.spec.mjs | (a) two devices over P2P: live ink, concurrent strokes and erases converge, presence connected",
+          "why": "WebRTC is on work/webrtc and comes after the first native APK; meanwhile everything goes through Drive (rows below)"
+        },
+        {
+          "web": "internal-peer.spec.mjs | peer.selftest: loopback RTC connection through the executor",
+          "why": "as 11 (a)"
+        }
+      ],
+      "notApplicable": [
+        {
+          "web": "00-boot.spec.mjs | the test API exists only on localhost with ?e2e=1",
+          "why": "the test API is not compiled into the APK (Cargo feature `testapi`)"
+        },
+        {
+          "web": "00-boot.spec.mjs | touch startup › Home initialises pull-to-refresh without a synchronous editor request",
+          "why": "the editor is a separate wasm file on the web; on Android it is one library"
+        },
+        {
+          "web": "01-signin.spec.mjs | web: Google Identity Services loading late is picked up",
+          "why": "no script of Google: sign-in is a page of the browser and an answer to the app"
+        },
+        {
+          "web": "02-home.spec.mjs | touch › signed-in Home paints recent files while the editor download is held",
+          "why": "there is no editor download to wait for"
+        },
+        {
+          "web": "03b-home-actions.spec.mjs | retention keeps a lagging PDF and concurrent edits using getAll",
+          "why": "the fallback for an old browser without `getAllRecords`; the native store is SQLite"
+        },
+        {
+          "web": "04d-pen-pressure.spec.mjs | live pressure ink stays under the pen across tile boundaries and commits on lift (no transfer API)",
+          "why": "a fallback for browsers without `transferToImageBitmap`"
+        },
+        {
+          "web": "04d-pen-pressure.spec.mjs | live pressure ink stays under the pen across tile boundaries and commits on lift (context loss)",
+          "why": "a browser can lose a canvas context; the native canvases are bitmaps of the app"
+        },
+        {
+          "web": "04d-pen-pressure.spec.mjs | coalesced pen moves never retrace raw points with a shared timestamp",
+          "why": "`pointerrawupdate` does not exist: a MotionEvent brings each sample once, and its history in order"
+        },
+        {
+          "web": "04d-pen-pressure.spec.mjs | resampled move positions stay out of pen previews and saved ink",
+          "why": "Android resamples touch, not the stylus, and the app reads the history"
+        },
+        {
+          "web": "04d-pen-pressure.spec.mjs | replaying the same pen path with different pressure, tilt, target or summary position adds no chord",
+          "why": "as above: there are no raw events that a later event repeats"
+        },
+        {
+          "web": "08-save-reopen.spec.mjs | PDF paper is encoded off the pen thread, with the same JPEG on worker failure",
+          "why": "a fallback for a browser whose worker cannot encode; on Android the platform encodes"
+        },
+        {
+          "web": "08-save-reopen.spec.mjs | a PDF crosses the UI as one immutable Blob and survives an ETag retry",
+          "why": "about copies between JavaScript and wasm; the native file is written once to the disk"
+        },
+        {
+          "web": "08-save-reopen.spec.mjs | Android receives exact PDF slices without copying payloads into main wasm",
+          "why": "the bridge of the WebView is gone; what the user gets is `flows_sync::the_user_gets_the_pdf_that_is_in_drive`"
+        },
+        {
+          "web": "08-save-reopen.spec.mjs | Android binary export waits for every write, ignores stale replies and never retries a failed file as base64",
+          "why": "as above"
+        },
+        {
+          "web": "10-exit-upload.spec.mjs | installed Android sync entry › the original worker URL gets the lean shell and leaves Home intact offline",
+          "why": "an address of the service worker; the native worker has no page"
+        },
+        {
+          "web": "12-open-v5.spec.mjs | large Keywords are parsed in the export worker; the main instance does not hold the legacy JSON",
+          "why": "the memory of a wasm instance never shrinks; a native thread gives it back"
+        },
+        {
+          "web": "13-migrate.spec.mjs | a 5.x page still open keeps writing: its strokes are migrated before the 5.x data is deleted",
+          "why": "Android ends the old app before it installs the new one"
+        },
+        {
+          "web": "13-migrate.spec.mjs | a deletion blocked by an open 5.x connection is retried at the next boot",
+          "why": "as above: no page of the old app can hold the database"
+        },
+        {
+          "web": "14-updater.spec.mjs | web: no updater, no settings entry, the APP button stays",
+          "why": "about the web without the app"
+        },
+        {
+          "web": "14-updater.spec.mjs | release watcher: a newer published version reloads exactly once",
+          "why": "the web looks for a new version of the page; the app updates as an APK"
+        },
+        {
+          "web": "14-updater.spec.mjs | release watcher: the running version and an open editor never reload",
+          "why": "the web looks for a new version of the page; the app updates as an APK"
+        },
+        {
+          "web": "14-updater.spec.mjs | release check yields when a document opens during a worker update",
+          "why": "the web looks for a new version of the page; the app updates as an APK"
+        },
+        {
+          "web": "14b-sw-upgrade.spec.mjs | an open 5.19.0 page with its service worker upgrades into v6",
+          "why": "service worker; the update of the app itself is 13-migrate and 18"
+        },
+        {
+          "web": "14c-shell-launch.spec.mjs | installed Home and Android sync start locally while explicit reload still checks the network",
+          "why": "service worker"
+        },
+        {
+          "web": "14d-shell-delta.spec.mjs | a shell upgrade reuses only verified assets and keeps the previous shell on a mixed deployment",
+          "why": "service worker"
+        },
+        {
+          "web": "17-open-pdf.spec.mjs | a document opens and is drawn when the reader worker cannot run",
+          "why": "a browser can fail to load the worker; the native reader is a thread of the app"
+        },
+        {
+          "web": "17-open-pdf.spec.mjs | a document opens and is drawn when the reader worker never answers",
+          "why": "as above"
+        },
+        {
+          "web": "17-sync-audit.spec.mjs | both tabs of a browser turn green, and a visible tab syncs while the first one is hidden",
+          "why": "a hidden tab beside a visible one; Android has one window of the app (`singleTask`)"
+        },
+        {
+          "web": "18-mixed-versions.spec.mjs | two tabs of one browser, one still on the last release",
+          "why": "one process: the two versions of the app never run at once"
+        },
+        {
+          "web": "18-mixed-versions.spec.mjs | unsent strokes of this release are kept and sent by the other version",
+          "why": "Android does not install an older version over a newer one"
+        },
+        {
+          "web": "internal-store.spec.mjs | read-only document scans enqueue one batch and preserve result order on older WebViews",
+          "why": "the fallback for an old browser; the native store is SQLite"
+        },
+        {
+          "web": "internal-store.spec.mjs | an open blocked for 1.5 s or longer than the timeout is the degraded signal; reopen recovers",
+          "why": "another page can hold IndexedDB; SQLite belongs to one process, and a damaged file is `store::tests`"
+        },
+        {
+          "web": "zz-split-profile.spec.mjs | signed out: Welcome",
+          "why": "records which functions the start needs, to split the wasm"
+        },
+        {
+          "web": "zz-split-profile.spec.mjs | signed in: Home with a library, its tabs, then idle",
+          "why": "records which functions the start needs, to split the wasm"
+        },
+        {
+          "web": "zz-split-profile.spec.mjs | production build, signed out: Welcome",
+          "why": "records which functions the start needs, to split the wasm"
+        },
+        {
+          "web": "zz-split-profile.spec.mjs | production build, signed in: Home with a library, then idle",
+          "why": "records which functions the start needs, to split the wasm"
+        },
+        {
+          "web": "zz-split-profile.spec.mjs | touch startup › production Home and first refresh",
+          "why": "records which functions the start needs, to split the wasm"
+        }
+      ]
+    }
+  }
+}
