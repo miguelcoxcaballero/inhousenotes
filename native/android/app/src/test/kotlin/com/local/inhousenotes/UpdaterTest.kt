@@ -176,11 +176,11 @@ class UpdaterTest {
     private fun pairs(size: String) {
         val r = release("1.0.30", 31, "Inhouse Notes 6.").put("apkSizeBytes", 6815744)
         answer = { catalog(if ("/A.json" in it) "A" else "B", r) }
-        fun pair(name: String) {
+        fun pair(name: String, file: String = "test-results/ihn-ui-shots/$name.$size.png") {
             idle()
             val v = a.window.decorView
             val got = Stage.hardware(v.width, v.height) { v.draw(it) }
-            val want = Stage.load(File(System.getProperty("ihn.repo")!!, "test-results/ihn-ui-shots/$name.$size.png")) ?: return
+            val want = Stage.load(File(System.getProperty("ihn.repo")!!, file)) ?: return
             val both = android.graphics.Bitmap.createBitmap(got.width + want.width + 8, maxOf(got.height, want.height), android.graphics.Bitmap.Config.ARGB_8888)
             android.graphics.Canvas(both).apply { drawBitmap(got, 0f, 0f, null); drawBitmap(want, got.width + 8f, 0f, null) }
             Stage.save("web-$name.$size", both)
@@ -196,5 +196,17 @@ class UpdaterTest {
         if (find("Change") != null) tap("Change")
         pair("updater-channels-settings")
         tap("Version A"); pair("updater-channels-version-a-warning")
+        // From src/test/chrome/updater.mjs.
+        fun state(name: String) = pair("updater-$name", "native/android/app/build/chrome/updater/$name.$size.png")
+        tap("I understand"); state("slide")
+        dock(::state)
+    }
+    private fun dock(state: (String) -> Unit) {
+        assertTrue(u.dismiss()); idle(); fresh(); u.open(); idle(); tap("Update"); state("started")
+        listener!!.progress(3407872, 6815744); state("half")
+        installer!!.success("permission_required"); state("permission"); tap("Continue")
+        installer!!.error("update_failed", "Broken", null); state("error"); tap("Try again")
+        installer!!.success("ready"); state("ready")
+        code = 31; u.resume(); state("installed")
     }
 }

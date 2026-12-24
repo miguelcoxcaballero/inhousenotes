@@ -280,7 +280,8 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
             enabled(it, !busy, true)
             it.text = when (state) { Install.OPEN -> "Open installer"; Install.CONTINUE -> "Continue"; Install.RETRY -> "Try again"; else -> it.text }
         }
-        recoveryView?.visibility = if (busy) View.GONE else View.VISIBLE
+        // Asking for the permission leaves the link as it was: hidden by the tap on Update.
+        if (state != Install.CONTINUE) recoveryView?.visibility = if (busy) View.GONE else View.VISIBLE
     }
 
     // ------------------------------------------------------------------------------------------ parts
