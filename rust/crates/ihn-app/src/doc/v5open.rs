@@ -69,6 +69,8 @@ struct Job {
     source: Option<(Source, Hash)>,
     /// The downloaded blob became an asset (not released at the end).
     blob_kept: bool,
+    /// Only the images and the source PDF this device lacks are taken ([`import_assets`]).
+    assets_only: bool,
     /// Import batches received so far, and what `supersede` needs of them.
     encoded: Vec<EncodedBatch>,
     skeletons: Vec<Batch>,
@@ -117,6 +119,19 @@ pub fn import(app: &mut App, host: &mut dyn Host, f: Foreign, notify: u32) {
     begin(app, host, f, notify);
 }
 
+/// Takes the images and the source PDF that this device lacks out of a 5.x revision whose pages and strokes the
+/// document already has. `notify` as in [`import`]. `f` comes back while another import is running.
+pub fn import_assets(app: &mut App, host: &mut dyn Host, f: Foreign, notify: u32) -> Result<(), Foreign> {
+    if app.st.doc_v5open.job.is_some() {
+        return Err(f);
+    }
+    begin(app, host, f, notify);
+    if let Some(j) = job(app) {
+        j.assets_only = true;
+    }
+    Ok(())
+}
+
 fn begin(app: &mut App, host: &mut dyn Host, f: Foreign, notify: u32) {
     app.st.doc_v5open.notify = notify;
     if f.kind == Kind::Plain && session::get(app).is_some_and(|s| s.doc.order().iter().any(|p| s.doc.pages.get(p).is_some_and(|p| !p.deleted.v))) {
@@ -141,7 +156,7 @@ fn begin(app: &mut App, host: &mut dyn Host, f: Foreign, notify: u32) {
     let out = host.out();
     pdf::pages(out, pages_req, f.pdf, 1, f.opened.pages);
     sfx::digest(out, digest_req, Src::blob(f.blob));
-    app.st.doc_v5open.job = Some(Job { f, pages_req, digest_req, wait: 0, sizes: None, sha: None, facts: PdfFacts::default(), source: None, blob_kept: false, encoded: Vec::new(), skeletons: Vec::new() });
+    app.st.doc_v5open.job = Some(Job { f, pages_req, digest_req, wait: 0, sizes: None, sha: None, facts: PdfFacts::default(), source: None, blob_kept: false, assets_only: false, encoded: Vec::new(), skeletons: Vec::new() });
 }
 
 // v5: openDriveFile — `file.name.replace(/\.pdf$/i, '')`.
@@ -368,13 +383,16 @@ fn skeleton(b: &Batch) -> Batch {
 
 /// One import batch, kept encoded until the import is complete.
 fn add_batch(app: &mut App, b: &Batch, encoded: EncodedBatch) {
-    if let Some(j) = job(app) {
+    if let Some(j) = job(app).filter(|j| !j.assets_only) {
         j.skeletons.push(skeleton(b));
         j.encoded.push(encoded);
     }
 }
 
 fn add_asset(app: &mut App, host: &mut dyn Host, hash: Hash, mime: &str, bytes: &[u8]) {
+    if job(app).is_some_and(|j| j.assets_only) && session::get(app).is_none_or(|s| s.asset_blob(&hash).is_some()) {
+        return;
+    }
     let obj = sfx::new_obj(app);
     sfx::blob_new(host.out(), obj, mime, bytes);
     session::put_asset(app, host, hash, obj, mime, bytes.len() as f64);
@@ -408,6 +426,11 @@ fn imported(app: &mut App, host: &mut dyn Host, r: Result<(Option<(Source, Hash)
             return close(app, host, j.f);
         }
     };
+    if j.assets_only {
+        log(app, &id, "assets".into());
+        app.st.doc_v5open.job = Some(Job { source, ..j });
+        return store_source(app, host);
+    }
     // This installation's migration actor holds 5.x data no revision has seen: never deleted by one (SYNC §15.4).
     let sup = session::get(app).and_then(|s| {
         let keep: Vec<ActorId> = s.author.iter().map(|a| ActorId::import(&migration_source(a.actor.inst(), &s.doc_id))).collect();

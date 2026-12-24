@@ -68,6 +68,8 @@ struct Merge {
     attach: Vec<(Hash, String)>,
     attach_req: u32,
     attaching: Option<Hash>,
+    /// Images of a 5.x revision (`v5open::import_assets`).
+    v5_req: u32,
     copy_req: u32,
 }
 
@@ -363,7 +365,7 @@ fn start_merge(app: &mut App, host: &mut dyn Host, gen: u32, job: u32) {
     };
     let req = app.req(Mod::ExportUpload);
     pdfjs::open(host.out(), req, blob);
-    app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, copy_req: 0 });
+    app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, v5_req: 0, copy_req: 0 });
 }
 
 fn end_merge(host: &mut dyn Host, m: Merge) {
@@ -409,9 +411,13 @@ fn run_merge(app: &mut App, host: &mut dyn Host, step: MergeStep) {
             let (kind, payload) = open::classify(&opened.keywords);
             app.st.export_upload.log.push(format!("merge:{kind:?}"));
             if kind != Kind::V6 {
-                // Read again for an image or an old version of ours. This revision was imported before and has none.
+                // Read again for an image or an old version of ours: this revision was imported before. A 5.x PDF can
+                // have the image; a plain one has none of ours.
                 let known = collab::with_sync(app, |s| s.core.export.merge.as_ref().and_then(|m| s.core.known(&m.1).cloned())).flatten();
                 if known.is_some() {
+                    if kind == Kind::V5 && !session::complete(app) {
+                        return v5_assets(app, host, opened, known);
+                    }
                     return merged(app, host, known);
                 }
             }
@@ -484,6 +490,11 @@ fn merge_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             session::put_asset(app, host, hash, io.obj, "", size);
         }
         next_attachment(app, host);
+    } else if io.req == m.v5_req {
+        m.v5_req = 0;
+        // It was read before: a failure now passes, and "it has no such image" would be a guess.
+        let vv = m.vv.take().filter(|_| io.status >= 0);
+        merged(app, host, vv);
     } else if io.req == m.copy_req {
         m.copy_req = 0;
         let ok = (200..300).contains(&io.status);
@@ -509,6 +520,22 @@ fn next_attachment(app: &mut App, host: &mut dyn Host) {
     let req = app.req(Mod::ExportUpload);
     app.st.export_upload.merge.as_mut().unwrap().attach_req = req;
     pdfjs::attachment(host.out(), req, pdf, &name);
+}
+
+/// Reads the images this device lacks out of the 5.x revision that is open, then answers with `vv`.
+fn v5_assets(app: &mut App, host: &mut dyn Host, opened: pdfjs::Opened, vv: Option<VersionVector>) {
+    let req = app.req(Mod::ExportUpload);
+    let id = session::doc_id(app).to_string();
+    let Some(m) = app.st.export_upload.merge.as_mut() else { return };
+    (m.v5_req, m.vv) = (req, vv);
+    let (blob, pdf) = (std::mem::take(&mut m.blob), std::mem::take(&mut m.pdf));
+    let f = open::Foreign { file: open::File { id, ..Default::default() }, kind: Kind::V5, blob, size: -1.0, pdf, opened, meta: Default::default() };
+    if let Err(f) = v5open::import_assets(app, host, f, req) {
+        if let Some(m) = app.st.export_upload.merge.as_mut() {
+            (m.blob, m.pdf) = (f.blob, f.pdf);
+        }
+        merged(app, host, None);
+    }
 }
 
 /// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
