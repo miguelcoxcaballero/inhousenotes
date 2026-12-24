@@ -67,11 +67,11 @@ class SignedInTest {
         val w = v.width.toFloat(); val h = v.height.toFloat(); val t = SystemClock.uptimeMillis()
         pen(MotionEvent.ACTION_DOWN, t, w * .3f, h * .5f)
         for (k in 1..90) pen(MotionEvent.ACTION_MOVE, t, w * (.3f + .4f * k / 90), h * .5f + 30 * Math.sin(k / 6.0).toFloat())
-        shot("stroke-down")
+        val during = shot("stroke-down")
         pen(MotionEvent.ACTION_UP, t, w * .7f, h * .5f)
         SystemClock.sleep(400)
         val after = shot("stroke-up")
-        println("ink ${ink(before)} -> ${ink(after)}")
+        assertTrue("the stroke is visible while it is written: ${ink(before)} -> ${ink(during)}", ink(during) > ink(before) + 200)
         assertTrue("the stroke is on the page: ${ink(before)} -> ${ink(after)}", ink(after) > ink(before) + 200)
         val end = SystemClock.uptimeMillis() + 60_000
         while (file(DOC) == sha && SystemClock.uptimeMillis() < end) SystemClock.sleep(500)
