@@ -28,6 +28,7 @@ cargo run --manifest-path native/stress/Cargo.toml --release --locked -- scroll
 A separate process creates actual editable pen strokes using the app's document model. It stores the header and page chunks with the native store, reopens and compares a full snapshot fingerprint. Using a different process keeps generator memory out of the editor's PSS. Each probe starts the native engine with the production Rust UI, an offline test account, and a platform that collects display lists without drawing to Android. It verifies the open session against the original snapshot.
 
 - `cycles` opens a dense 20-page document with 800 strokes per page, returns by the Android Back entry point and repeats in the same engine. The first open and return establish a baseline. Each reopen must release the previous session. The count of actual session-close events must equal the requested cycles. PSS includes the process allocator's caches and e2e logs. Growth alone does not establish a leak.
+- `cycles-settled 100` keeps dispatching callbacks at the first and final Home for two seconds each so delayed allocator work can run. Both immediate and settled PSS are reported. This diagnostic uses a separate key and does not replace the rapid-cycle score.
 - `scroll` opens a 300-page document with 100,000 strokes. Each target vsync delivers a wheel event to the native viewport, pumps messages, runs a Rust UI frame and collects display commands. The test checks page activation, distance traversed, display output, final page drawing and snapshot stability. The 120 Hz pacing target is an input to the test. Frame times stop before Android playback and composition. Neither host result is an on-device score.
 
 `native/stress/evidence/` holds individual reports in the scorer's JSON format. Only the lead combines eligible measurements into the official evidence file.
@@ -87,6 +88,8 @@ node native/stress/cross.mjs --conflict
 ```
 
 All four require automatic Google Drive upload. The auto case waits for both editors to report saved and for the merged PDF. The home case closes both editors offline and looks for a successful headless upload on each device. The restart case also tears down the native engine, reopens its SQLite store offline and reconnects from Home. These two cases check the complete original strokes and distinct new pen paths in the remote PDF without reopening the document. The conflict case returns HTTP 412 once on a real conditional update and verifies recovery. The mock records whether the fault actually fired.
+
+Test native PDF creation in isolation with `IHN_STRESS_DEBUG=1 node native/stress/cross.mjs --native` or `--native-home`. Only the native client opens Notes. It edits offline, reconnects in the editor or on Home, and must update the remote PDF automatically. A Chromium process is started solely to validate that PDF after a successful upload. This catches a broken native exporter even when another device could upload on its behalf.
 
 Android bitmap encoding and settings have no platform implementation in this test. The native result may omit the raster template. The ink and editable snapshot checks still apply. The test measures convergence via the simulated network, not real internet latency or visual parity.
 

@@ -15,8 +15,8 @@ import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-assert.ok(['--export', '--auto', '--home', '--restart', '--conflict'].includes(variant));
-const home = ['--home', '--restart'].includes(variant);
+assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home'].includes(variant));
+const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const overlay = process.env.IHN_TEST_BUILD || path.join(root, 'build');
@@ -120,6 +120,12 @@ async function seed() {
   return data;
 }
 
+async function startNative() {
+  await wait('native ready', async () => { await native(); return ready; });
+  await wait('signed in', async () => (await native([['auth.state', []]]))[0]?.signedIn);
+  assert.equal((await native([['doc.open.open', { id, name }]]))[0], true);
+}
+
 async function boot() {
   browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
@@ -133,9 +139,7 @@ async function boot() {
   page.on('pageerror', e => problems.push(e.message));
   await page.goto(web.url + '/?drive=' + id + '&e2e=1');
   await page.waitForFunction(() => window.__IHN_TEST_API__?.ready());
-  await wait('native ready', async () => { await native(); return ready; });
-  await wait('signed in', async () => (await native([['auth.state', []]]))[0]?.signedIn);
-  assert.equal((await native([['doc.open.open', { id, name }]]))[0], true);
+  await startNative();
   await wait('both copies open', async () => (await state()).every(s => s?.docId === id && s.live === 2 && s.writable));
   assert.equal(last[0].snapshot, last[1].snapshot);
   await wait('collaboration active', async () => {
@@ -233,7 +237,7 @@ async function exportBoth() {
   return [nativePdf, webPdf];
 }
 
-async function verify(reader, data, expected) {
+async function verify(reader, data, expected, withBrowser = true) {
   const result = await reader.evaluate(async b64 => {
     const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
     const pdf = await window.pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
@@ -258,14 +262,79 @@ async function verify(reader, data, expected) {
   const raw = zlib.inflateSync(Buffer.from(encoded,'base64'));
   const [reopened] = await native([['read.snapshot', raw.toString('base64')]]);
   assert.equal(reopened.pages, 1);
-  assert.deepEqual(reopened.strokes, [2, 1, 1], 'PDF must include both originals, native line and browser pen');
-  assert.equal(reopened.items, 4, 'expected both original and both offline strokes');
+  assert.deepEqual(reopened.strokes, [2, 1, Number(withBrowser)], 'PDF must include both originals and each new pen path');
+  assert.equal(reopened.items, withBrowser ? 4 : 3, 'lost or duplicated an offline stroke');
   if (expected) assert.equal(reopened.fingerprint, expected, 'embedded PDF revision differs from editor');
   return { bytes: data.length, darkPixels: result.dark, pages: result.pages, liveItems: reopened.items };
 }
 
+async function pdfReader() {
+  const reader = await browser.newPage();
+  await reader.route(web.url + '/reader', r => r.fulfill({ contentType:'text/html', body:'<!doctype html>' }));
+  await reader.goto(web.url + '/reader');
+  await reader.addScriptTag({ url: web.url + '/vendor/pdfjs/pdf.min.js' });
+  await reader.evaluate(() => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; });
+  return reader;
+}
+
+// An open browser can build the merged PDF on the native client's behalf.
+// In this test PDF.js starts only after the native client reports success.
+async function nativeOnly(original) {
+  await startNative();
+  await wait('native copy open', async () => {
+    const [s] = await native([['doc.session.state', []]]);
+    return s?.docId === id && s.live === 2 && s.writable;
+  });
+  mock.offline = true;
+  await native([], false);
+  await native([['editor.view.edit', []]]);
+  assert.equal((await native([['doc.session.stroke', []]]))[0], true);
+  await wait('local durability', async () => {
+    const [s] = await native([['doc.session.state', []]]);
+    return s.live === 3 && !s.uncommitted && !s.failed;
+  }, 6000);
+  assert.notEqual((await native([['doc.save_state.state', []]]))[0].phase, 'saved');
+  if (home) {
+    assert.equal((await native([['android.back', []]]))[0], true);
+    await wait('native Home offline', async () => {
+      const [s] = await native([['shell.state', []]]);
+      return s.view === 'home' && s.offline;
+    });
+  }
+  mock.offline = false;
+  await native([], true);
+  const started = Date.now();
+  let expected;
+  await wait('native automatic PDF upload', async () => {
+    const [upload, s, save] = await native([
+      ['export.headless.state', []], ['doc.session.state', []], ['doc.save_state.state', []]
+    ]);
+    if (home) {
+      if (upload.errors.length) throw Error(upload.errors.join(', '));
+      if (upload.running || !upload.done.includes(id)) return false;
+    } else {
+      if (save.phase !== 'saved') return false;
+      assert.equal(s.live, 3);
+      expected = s.snapshot;
+    }
+    assert.ok(!Buffer.from(mock.drive.content(id)).equals(original),
+      'reported success while Drive still contains the original PDF');
+    return true;
+  }, 80_000);
+  const elapsed = Date.now() - started;
+  assert.equal(nativePdf, undefined, 'no manual download permitted');
+  assert.ok(mock.calls.some(c => c.method === 'PATCH' && c.path === '/upload/drive/v3/files/' + id && c.status === 200));
+  const remote = Buffer.from(mock.drive.content(id));
+  browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+  const reader = await pdfReader();
+  const uploaded = await verify(reader, remote, expected, false);
+  console.log(JSON.stringify({ variant, commit, dirty, elapsed, uploaded,
+    revisions: mock.drive.file(id).revisions.length }, null, 2));
+}
+
 async function test() {
   const original = await seed();
+  if (variant.startsWith('--native')) return nativeOnly(original);
   const ctx = await boot();
   const latency = await editSeparately(ctx);
   // Only the export test may accept a forced upload. The other modes require automatic publication.
@@ -284,11 +353,7 @@ async function test() {
       return true;
     }, 90_000);
   }
-  const reader = await browser.newPage();
-  await reader.route(web.url + '/reader', r => r.fulfill({ contentType:'text/html', body:'<!doctype html>' }));
-  await reader.goto(web.url + '/reader');
-  await reader.addScriptTag({ url: web.url + '/vendor/pdfjs/pdf.min.js' });
-  await reader.evaluate(() => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; });
+  const reader = await pdfReader();
   if (variant !== '--export') {
     if (conflict) assert.equal(conflict.hits, 1, 'precondition fault must hit a real upload');
     assert.equal(nativePdf, undefined, 'a manual export was requested');
