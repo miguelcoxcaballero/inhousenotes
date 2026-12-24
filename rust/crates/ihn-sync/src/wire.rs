@@ -5,7 +5,7 @@
 
 use ihn_core::codec::{Reader, Writer};
 use ihn_core::doc::{PresenceMode, PresenceState};
-use ihn_core::id::{Hash, Id};
+use ihn_core::id::{ActorId, Hash, Id};
 use ihn_core::op::{Body, Color, Tool};
 use ihn_core::snapshot::{
     get_body, get_bytes, get_color, get_hash, get_id, get_str, put_body, put_bytes, put_color, put_hash, put_id, put_str,
@@ -120,6 +120,10 @@ pub enum Frame {
     Ping(u32),
     Pong(u32),
     Bye(u8),
+    /// Tabs only: what the network leader has confirmed in Drive. The other
+    /// tabs of the browser never poll, so without it their own edits would
+    /// look unsaved until they are reopened. Tabs older than 6.2.133 ignore it.
+    Saved { sealed: Vec<(ActorId, u32)>, head: String, vv: Option<VersionVector> },
 }
 
 fn u32v(r: &mut Reader) -> Option<u32> { u32::try_from(r.leb()?).ok() }
@@ -273,6 +277,17 @@ impl Frame {
                 w.u8(0x22);
                 w.u8(*reason);
             }
+            Frame::Saved { sealed, head, vv } => {
+                w.u8(0x1a);
+                w.leb(sealed.len() as u64);
+                for (actor, seq) in sealed {
+                    w.u64(actor.0);
+                    w.leb(*seq as u64);
+                }
+                put_str(w, head);
+                w.u8(vv.is_some() as u8);
+                vv.iter().for_each(|vv| vv.encode(w));
+            }
         }
     }
 
@@ -380,6 +395,12 @@ impl Frame {
             0x20 => Frame::Ping(r.u32()?),
             0x21 => Frame::Pong(r.u32()?),
             0x22 => Frame::Bye(r.u8()?),
+            0x1a => {
+                let n = count(r, 9)?;
+                let sealed = (0..n).map(|_| Some((ActorId(r.u64()?), u32v(r)?))).collect::<Option<Vec<_>>>()?;
+                let head = get_str(r)?.to_string();
+                Frame::Saved { sealed, head, vv: if flag(r)? { Some(VersionVector::decode(r)?) } else { None } }
+            }
             _ => return None,
         })
     }
@@ -532,7 +553,7 @@ pub(crate) mod tests {
     fn bytes(rng: &mut Rng, max: u64) -> Vec<u8> { (0..rng.below(max + 1)).map(|_| rng.next() as u8).collect() }
 
     pub fn frame(rng: &mut Rng) -> Frame {
-        match rng.below(19) {
+        match rng.below(20) {
             0 => Frame::Hello { doc_id: text(rng, 44), inst: rng.next(), vv: vv(rng), profile: profile(rng), presence: presence(rng) },
             1 => Frame::Have(vv(rng)),
             2 => Frame::Batches((0..rng.below(5)).map(|_| batch(rng)).collect()),
@@ -567,6 +588,7 @@ pub(crate) mod tests {
             15 => Frame::ExportDone { head: text(rng, 60), vv: vv(rng) },
             16 => Frame::Ping(rng.next() as u32),
             17 => Frame::Pong(rng.next() as u32),
+            18 => Frame::Saved { sealed: (0..rng.below(4)).map(|_| (ActorId(rng.next()), rng.next() as u32)).collect(), head: text(rng, 60), vv: rng.chance(0.5).then(|| vv(rng)) },
             _ => Frame::Bye(rng.next() as u8),
         }
     }

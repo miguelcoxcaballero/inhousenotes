@@ -577,7 +577,8 @@ fn compacted_only_beyond_the_journal() {
     let actor = sim.devs[a].replica.author.actor;
     let all = sim.devs[a].replica.doc.vv.clone();
     let core = &mut sim.sync(a).core;
-    core.persist(SyncRecord::KnownExport { head: "rev-1".into(), vv: all.clone() });
+    let head = core.head.clone().unwrap();
+    core.persist(SyncRecord::KnownExport { head: head.clone(), vv: all.clone() });
     core.persist(SyncRecord::RelaySealed { sealed: vec![(actor, 3)], archives: Vec::new(), assets: Vec::new(), perm: 0 });
     // A short loss of the channel: B's VV still holds A's journal; the reconnect sends batches, not a snapshot.
     sim.run(11_000.0);
@@ -598,7 +599,7 @@ fn compacted_only_beyond_the_journal() {
     }
     let all = sim.devs[a].replica.doc.vv.clone();
     let core = &mut sim.sync(a).core;
-    core.persist(SyncRecord::KnownExport { head: "rev-2".into(), vv: all.clone() });
+    core.persist(SyncRecord::KnownExport { head, vv: all.clone() });
     core.persist(SyncRecord::RelaySealed { sealed: vec![(actor, all.get(actor))], archives: Vec::new(), assets: Vec::new(), perm: 0 });
     sim.run(VOUCH_MS + 60_000.0);
     assert!(!sim.core(a).peer_vv.contains_key(&PeerRef::Peer(ib)));
