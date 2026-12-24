@@ -514,3 +514,34 @@ fn b27_a_goodbye_that_was_not_sent_dies_when_the_tab_is_visible_again() {
         assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0)));
     }
 }
+
+/// B28: a new relay file is planned while the list of old files is on its way: the file our record in Drive still
+/// names must stay until the record names the new one.
+#[test]
+fn b28_the_file_a_record_names_is_never_swept() {
+    let (mut sim, doc) = world(20, false);
+    sim.page_clock = true;
+    sim.open(0, &doc);
+    let key = rec_key(sim.devs[0].inst);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| s.sync(0).status().unsealed_local == 0));
+    for day in 0..40 {
+        // The next day's file is planned around the time of the sweep, and the record cannot be written for a while.
+        go(&mut sim, 6_000.0 + day as f64 * 100.0);
+        sim.devs[0].skew += 86_400_000.0;
+        sim.drive.inject(|r| matches!(r, HttpReq::Props { .. }), 503, "backendError", 3);
+        sim.edit(0);
+        for i in 0.. {
+            go(&mut sim, 50.0);
+            let file = Record::parse(&sim.drive.files[&doc].props[&key]).unwrap().file_id;
+            assert!(sim.drive.files.contains_key(&file), "day {day}: the record names a deleted file");
+            if sim.sync(0).status().unsealed_local == 0 {
+                break;
+            }
+            assert!(i < 2_000);
+        }
+    }
+    go(&mut sim, 30_000.0);
+    let relays = sim.drive.files.values().filter(|f| f.app.get("ihn6Kind").is_some_and(|k| k == "relay")).count();
+    assert_eq!(relays, 1, "old files stay");
+}

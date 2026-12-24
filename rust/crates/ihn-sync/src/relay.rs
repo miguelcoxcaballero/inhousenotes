@@ -498,6 +498,9 @@ impl Relay {
         cx.meta.as_ref()?.0.props.iter().find(|(k, _)| *k == key).and_then(|(_, v)| Record::parse(v))
     }
 
+    /// Whether the last known record of this installation names the relay file in use.
+    fn record_is_current(&self, cx: &Core) -> bool { Self::own_record(cx).is_none_or(|o| o.file_id == cx.stored.relay_file) }
+
     fn may_write(&self, cx: &Core) -> bool {
         cx.networking() && cx.can_edit && cx.mode != Mode::Viewer && !self.demoted && cx.polled && self.reads.get(&cx.inst).is_none_or(|j| j.slow > 0)
     }
@@ -534,7 +537,11 @@ impl Relay {
             }
         }
         if let Some(at) = self.sweep_at.filter(|_| self.sweep_req.is_none() && self.w.is_none() && cx.stored.relay_folder.is_some()) {
-            if now >= at {
+            if now >= at && !self.record_is_current(cx) {
+                // Until the poll shows our last record, the one in Drive may still name an old file.
+                self.sweep_at = Some(now + OLD_FILE_DELETE_MS);
+                cx.wake(now + OLD_FILE_DELETE_MS);
+            } else if now >= at {
                 self.sweep_at = None;
                 self.sweep_req = Some(cx.http(HttpReq::OwnFiles { doc: cx.doc_id.clone(), inst: inst13(cx.inst) }));
             } else {
@@ -547,6 +554,11 @@ impl Relay {
     /// the account's own sync folder returned: ids in records and relay files are written by any editor of the
     /// document, and must never name what gets deleted.
     fn sweep(&mut self, cx: &mut Core, listed: &[u8]) {
+        if self.w.is_some() || !self.record_is_current(cx) {
+            // A new file is on its way: the record in Drive may name an old one until that write ends.
+            let at = *self.sweep_at.get_or_insert(cx.now + OLD_FILE_DELETE_MS);
+            return cx.wake(at);
+        }
         let current = |id: &str| id == cx.stored.relay_file || id == cx.doc_id || cx.stored.archives.iter().any(|a| a.file_id == id)
             || self.w.as_ref().is_some_and(|w| w.file_id == id || w.arch_id == id || w.archives.iter().any(|a| a.file_id == id));
         let old: Vec<String> = String::from_utf8_lossy(listed).lines().filter(|id| valid_file_id(id) && !current(id)).map(String::from).collect();
