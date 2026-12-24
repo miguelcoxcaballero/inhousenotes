@@ -132,11 +132,21 @@ pub fn run() {
         .lines()
         .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
     let init = input.next().unwrap();
+    if init["upgrade"] == true {
+        assert_eq!(init["entries"]["drive-hint-email"], "ana@example.test");
+        if let Some(copy) = std::env::var_os("IHN_DEVICE_COPY") {
+            crate::fixture::copy_native_store(&d.0, Path::new(&copy));
+        } else {
+            let fixture = std::env::var_os("IHN_DEVICE_FIXTURE").unwrap();
+            crate::fixture::import_fixture(&d.0, Path::new(&fixture));
+        }
+    }
+    let folder = (init["upgrade"] == true).then(|| crate::fixture::sync_folder(&d.0));
     let mut e = boot(&d.0, Some(&init["entries"]), q.clone());
     let mut original = generate::document(1, 2);
     // Document titles omit the file extension. Export confirmation strips it.
     original.name.v = generate::TITLE.trim_end_matches(".pdf").to_owned();
-    print_json(json!({"seed":b64_encode(&snapshot::encode(&original).0,false)}));
+    print_json(json!({"folder":folder,"seed":b64_encode(&snapshot::encode(&original).0,false)}));
     let mut pending = Outputs::new();
     let mut display = Display::default();
     for message in input {

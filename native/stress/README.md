@@ -170,3 +170,17 @@ python3 -B native/stress/idle-device.py --apk /tmp/inhouse-notes-release-v1.1.0.
 ```
 
 This checks the installed APK digest and foreground activity. A private tracefs instance records only scheduler wakeups targeting the app's main thread. A 60-second slice between trace markers excludes the measuring command's own wakeup after the deadline. The script rejects a trace with lost events or a process restart. It leaves the global tracing configuration alone. The Android frame counters bracket the trace and may cover slightly longer. This diagnostic includes framework work and excludes other threads. Keep it separate from the engine's platform callbacks, frame submissions and physical energy measurements.
+
+## Pending uploads after migration
+
+```sh
+npm run build
+export IHN_DEVICE_FIXTURE="$(mktemp -d)/fixture"
+node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 12000
+node native/stress/cross.mjs --upgrade-home
+IHN_STRESS_DEBUG=1 node native/stress/cross.mjs --lost-folder
+```
+
+By default both trials import the prepared Chromium profile into a new native store. After running the Android verifier on the same fixture, set `IHN_DEVICE_COPY=/tmp/upgrade-proof/online` (or its `offline` sibling) to run with a private copy of that emulator's database and blobs. The reference digest in the verified upgrade report must match. Use only these synthetic files. All HTTP calls go to the local Drive mock.
+
+The first run restores the original synthetic Drive PDFs and their sync folder. The second keeps the local cached folder ID but removes that folder from the mock. The documents themselves are still readable and writable. Both runs require the native Home queue to finish automatically with no editor or browser running. They compare both uploaded PDF revisions, verify the SHA-256 of every attachment and the two embedded PNGs against the source, then reopen each PDF in its own empty Chromium context with reads of other Drive media blocked. A passing PDF upload alone does not count as a completed sync. The removed-folder case currently reproduces a queue timeout and intentionally exits nonzero until recovery works.

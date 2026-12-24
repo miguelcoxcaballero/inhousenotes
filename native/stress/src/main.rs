@@ -5,6 +5,7 @@ mod display;
 mod driver;
 mod editor;
 mod evidence;
+mod fixture;
 mod generate;
 mod idle;
 mod journal;

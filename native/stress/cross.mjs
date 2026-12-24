@@ -9,13 +9,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { upgraded, readPdf, scenes as upgradeScenes } from './upgrade-home.mjs';
 import { chromium } from 'playwright';
 import { startMock } from '../../tests/v6/mock/http.mjs';
 import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home'].includes(variant));
+assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder'].includes(variant));
+const fromUpgrade = variant === '--upgrade-home' || variant === '--lost-folder';
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -27,7 +29,7 @@ const id = 'stress-native-web', name = 'Synthetic notes.pdf';
 const date = new Date().toISOString();
 await fs.access(path.join(overlay, 'wasm/ihn-test.wasm'));
 const web = await startServer({ root, overlay });
-const drive = await startMock({ port: 0, host: '127.0.0.1', scenes: [] });
+const drive = await startMock({ port: 0, host: '127.0.0.1', scenes: fromUpgrade ? upgradeScenes : [] });
 const mock = drive.mock;
 const child = spawn('cargo', ['run', '--quiet', '--release', '--locked', '--manifest-path', 'native/stress/Cargo.toml', '--', '__peer'],
   { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -100,13 +102,17 @@ async function state() {
   last = [a, b];
   return last;
 }
-async function seed() {
+function session() {
   const entries = mock.session(ANA);
   const token = JSON.parse(entries['drive-token-v1']);
   entries['inhouse-notes-oauth-v1'] = JSON.stringify({
     access_token: token.token, scope: token.grantedScopes, expiresAt: token.expiry, email: ANA
   });
-  const { seed } = await send({ entries });
+  return entries;
+}
+
+async function seed() {
+  const { seed } = await send({ entries: session() });
   const realm = vm.createContext({});
   vm.runInContext(await fs.readFile(path.join(root, 'vendor/pdf-lib/pdf-lib.min.js'), 'utf8'), realm);
   const pdf = await realm.PDFLib.PDFDocument.create();
@@ -238,23 +244,7 @@ async function exportBoth() {
 }
 
 async function verify(reader, data, expected, withBrowser = true) {
-  const result = await reader.evaluate(async b64 => {
-    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-    const pdf = await window.pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
-    try {
-      const first = await pdf.getPage(1);
-      const viewport = first.getViewport({ scale: 0.75 });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const context = canvas.getContext('2d');
-      await first.render({ canvasContext: context, viewport }).promise;
-      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-      let dark = 0;
-      for (let i=0; i<pixels.length; i+=4) if (Math.max(pixels[i],pixels[i+1],pixels[i+2]) < 160) dark++;
-      return { pages: pdf.numPages, dark, keywords: (await pdf.getMetadata()).info.Keywords };
-    } finally { await pdf.destroy(); }
-  }, data.toString('base64'));
+  const result = await readPdf(reader, data);
   assert.equal(result.pages,1);
   assert.ok(result.dark > 5, 'blank rendered PDF');
   const encoded = result.keywords.split(';IHN6:')[1]?.split(';')[0];
@@ -333,6 +323,19 @@ async function nativeOnly(original) {
 }
 
 async function test() {
+  if (fromUpgrade) {
+    return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant,
+      init: async () => {
+        const { folder } = await send({ entries: session(), upgrade: true });
+        return folder;
+      },
+      openReader: async () => {
+        assert.equal(nativePdf, undefined, 'no manual download permitted');
+        browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+        return { browser, reader: await pdfReader() };
+      }
+    });
+  }
   const original = await seed();
   if (variant.startsWith('--native')) return nativeOnly(original);
   const ctx = await boot();

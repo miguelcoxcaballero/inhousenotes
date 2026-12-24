@@ -4,7 +4,6 @@ use crate::{driver::Driver, evidence::Sandbox, journal};
 use ihn_app::abi::Io;
 use ihn_app::store::{sv, Reply, Tx};
 use ihn_core::v5::sha256::sha256;
-use ihn_native::store::import::Outcome;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::fs;
@@ -135,13 +134,8 @@ fn fixture() -> (PathBuf, Value) {
 #[ignore = "generate an isolated Chromium profile with upgrade-profile.mjs first"]
 fn fixture_import() {
     let (dir, expected) = fixture();
-    let p = ihn_legacy::read_profile(&dir.join("app_webview")).unwrap();
-    assert!(p.is_complete());
     let root = Sandbox::new();
-    let store =
-        ihn_native::store::Shared::open(&root.0.join("files"), &root.0.join("cache")).unwrap();
-    assert!(matches!(store.import(p).unwrap(), Outcome::Complete(_)));
-    drop(store);
+    crate::fixture::import_fixture(&root.0, &dir);
     check(&root.0, &expected);
 }
 
@@ -151,19 +145,6 @@ fn installed_apk() {
     let (_, expected) = fixture();
     let source = PathBuf::from(std::env::var_os("IHN_DEVICE_COPY").expect("set IHN_DEVICE_COPY"));
     let root = Sandbox::new();
-    let dst = root.0.join("files/ihn");
-    fs::create_dir_all(dst.join("blobs")).unwrap();
-    for name in ["store.db", "store.db-wal"] {
-        let src = source.join(name);
-        if src.exists() {
-            assert!(src.symlink_metadata().unwrap().is_file());
-            fs::copy(src, dst.join(name)).unwrap();
-        }
-    }
-    for e in fs::read_dir(source.join("blobs")).unwrap() {
-        let e = e.unwrap();
-        assert!(e.file_type().unwrap().is_file());
-        fs::copy(e.path(), dst.join("blobs").join(e.file_name())).unwrap();
-    }
+    crate::fixture::copy_native_store(&root.0, &source);
     check(&root.0, &expected);
 }
