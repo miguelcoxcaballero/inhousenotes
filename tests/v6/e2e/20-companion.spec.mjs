@@ -229,7 +229,7 @@ const EARS = () => {
 };
 // The scroll handle at the right edge stays free, wherever it is.
 const clearOfHandle = async page => {
-  const [panel, handle] = await page.evaluate(() => ['#agent-panel', '.document-fast-scroll'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }));
+  const [panel, handle] = await page.evaluate(() => ['#agent-panel', '#document-fast-scroll'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }));
   expect(handle.width).toBeGreaterThan(20);
   expect(panel.left).toBeGreaterThanOrEqual(8);
   expect(panel.right).toBeLessThanOrEqual(handle.left);
