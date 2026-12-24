@@ -132,9 +132,19 @@ pub struct SimReplica {
     wall: u64,
 }
 
+/// Images on the pages.
+pub fn images_of(doc: &Doc) -> Vec<Hash> {
+    let mut out: Vec<Hash> = doc.items.values().filter(|i| i.is_live()).filter_map(|i| if let Body::Image { asset, .. } = i.body.v { Some(asset) } else { None }).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+/// What a PDF of the document carries: its images and the snapshots of its version history.
+pub fn attached(doc: &Doc) -> Vec<Hash> { images_of(doc).into_iter().chain(ihn_core::history::needed_assets(doc)).collect() }
+
 /// A simulated export: `IHN6:`, the attached assets, the snapshot.
 pub fn pdf_of(r: &SimReplica) -> Vec<u8> {
-    let held: Vec<Hash> = r.images().into_iter().filter(|h| r.assets.contains_key(h)).collect();
+    let held: Vec<Hash> = attached(&r.doc).into_iter().filter(|h| r.assets.contains_key(h)).collect();
     [b"IHN6:".to_vec(), vec![held.len() as u8], held.concat(), snapshot::encode(&r.doc).0].concat()
 }
 pub fn pdf_parts(bytes: &[u8]) -> Option<(Vec<Hash>, EncodedSnapshot)> {
@@ -212,12 +222,44 @@ impl SimReplica {
         self.journal.insert((batch.actor, batch.seq), bytes.clone());
         bytes
     }
+    /// Erases every image, or takes that back.
+    pub fn hide_images(&mut self, wall_ms: u64, _: &mut Rng) -> EncodedBatch { self.show(wall_ms, false) }
+    pub fn show_images(&mut self, wall_ms: u64, _: &mut Rng) -> EncodedBatch { self.show(wall_ms, true) }
+    fn show(&mut self, wall_ms: u64, on: bool) -> EncodedBatch {
+        self.wall = wall_ms;
+        let all: Vec<_> = self.doc.items.iter().filter(|(_, i)| matches!(i.body.v, Body::Image { .. })).map(|(id, _)| *id).collect();
+        let mut tx = Tx::new(&self.doc, &mut self.author, wall_ms);
+        for item in all {
+            tx.push(ihn_core::op::Op::ItemDel { item, deleted: !on });
+        }
+        let batch = tx.commit();
+        let bytes = snapshot::encode_batch(&batch);
+        self.doc.apply(&batch);
+        self.journal.insert((batch.actor, batch.seq), bytes.clone());
+        bytes
+    }
     /// Images on the pages.
     pub fn images(&self) -> Vec<Hash> {
-        let mut out: Vec<Hash> = self.doc.items.values().filter(|i| i.is_live()).filter_map(|i| if let Body::Image { asset, .. } = i.body.v { Some(asset) } else { None }).collect();
-        out.sort_unstable();
-        out.dedup();
-        out
+        images_of(&self.doc)
+    }
+    /// A version of the history is kept: its snapshot is an asset, like an image.
+    pub fn version(&mut self, wall_ms: u64, rng: &mut Rng) -> EncodedBatch {
+        self.wall = wall_ms;
+        let mut snapshot = [0; 32];
+        snapshot.iter_mut().for_each(|b| *b = rng.next() as u8);
+        self.assets.insert(snapshot, 1);
+        self.added += 1;
+        let record = ihn_core::history::Record {
+            ts: wall_ms as f64, email: String::new(), name: String::new(), photo: String::new(), device: String::new(), kind: "manual".into(),
+            milestone: true, summary: String::new(), content: 0, snapshot, base: None, depth: 0,
+        };
+        let mut tx = Tx::new(&self.doc, &mut self.author, wall_ms);
+        tx.version_add(record.encode());
+        let batch = tx.commit();
+        let bytes = snapshot::encode_batch(&batch);
+        self.doc.apply(&batch);
+        self.journal.insert((batch.actor, batch.seq), bytes.clone());
+        bytes
     }
     /// The user inserts an image.
     pub fn image(&mut self, wall_ms: u64, rng: &mut Rng) -> EncodedBatch {
@@ -280,8 +322,11 @@ impl Replica for SimReplica {
         self.received.push(from);
         ReceiveResult { applied: 1, changed_pages: changes.pages, ..Default::default() }
     }
-    fn missing_assets(&self) -> Vec<Hash> { self.images().into_iter().filter(|h| !self.assets.contains_key(h)).collect() }
-    fn held_assets(&self) -> Vec<Hash> { self.assets.keys().copied().collect() }
+    fn missing_assets(&self) -> Vec<Hash> { attached(&self.doc).into_iter().filter(|h| !self.assets.contains_key(h)).collect() }
+    fn missing_visible(&self) -> Vec<Hash> { self.images().into_iter().filter(|h| !self.assets.contains_key(h)).collect() }
+    fn missing_attached(&self) -> Vec<Hash> { self.missing_assets() }
+    fn held_assets(&self) -> Vec<Hash> { self.images().into_iter().filter(|h| self.assets.contains_key(h)).collect() }
+    fn held_attached(&self) -> Vec<Hash> { attached(&self.doc).into_iter().filter(|h| self.assets.contains_key(h)).collect() }
     fn assets_added(&self) -> u32 { self.added }
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) { self.assets.insert(h, bytes); }
     fn asset(&self, h: &Hash) -> Option<BlobHandle> { self.assets.get(h).copied() }
@@ -360,6 +405,8 @@ pub struct Drive {
     pub revs: BTreeMap<(String, String), Vec<u8>>,
     /// What a read of the current content answers (a replica that lags behind the metadata).
     pub lagging: Option<&'static [u8]>,
+    /// A device whose PDFs say nothing about what they lack (6.2.132 and older).
+    pub silent: Option<usize>,
     /// `Props` writes allowed per file per window: `(count, window ms)`; more answer 403 `rateLimitExceeded`.
     pub rate_limit: Option<(usize, f64)>,
     pub log: Vec<Logged>,
@@ -467,7 +514,7 @@ impl Drive {
         self.log.iter().filter(|l| l.dev == dev && l.kind == kind && l.at >= from && l.at < to).count()
     }
 
-    fn exec(&mut self, account: &str, req: &HttpReq, now: f64) -> Answer {
+    fn exec(&mut self, dev: usize, account: &str, req: &HttpReq, now: f64) -> Answer {
         let ok = |body: Vec<u8>| (200, String::new(), body);
         let err = |status: u16, reason: &str| (status, String::new(), reason.as_bytes().to_vec());
         match req {
@@ -575,7 +622,8 @@ impl Drive {
                             return err(412, "conditionNotMet");
                         }
                         f.bytes = bytes.clone();
-                        f.app.extend(app.iter().cloned());
+                        let silent = self.silent == Some(dev);
+                        f.app.extend(app.iter().filter(|x| !silent || ![crate::export::LACK_KEY, crate::export::HIST_KEY].contains(&&x.0[..])).cloned());
                         let was = f.head_id();
                         f.touch(now, true);
                         if self.trace {
@@ -684,7 +732,7 @@ impl Drive {
             }
             break;
         }
-        let mut answer = answer.unwrap_or_else(|| self.exec(account, req, now));
+        let mut answer = answer.unwrap_or_else(|| self.exec(dev, account, req, now));
         self.log.push(Logged { at: now - T0, dev, kind: kind(req), file: file_of(req).into(), status: answer.0, keepalive: keepalive(req) });
         if lost {
             answer = (0, String::new(), Vec::new());
@@ -719,6 +767,8 @@ pub struct Dev {
     booted: f64,
     /// PDFs built by [`serve`].
     pub builds: u32,
+    /// A PDF being built: job, when it is ready, the file and what it holds.
+    building: Option<(u32, f64, Vec<u8>, VersionVector)>,
     timer: u32,
     crash_on: Option<(Box<dyn Fn(&SyncEffect) -> bool>, bool)>,
 }
@@ -753,6 +803,9 @@ pub struct Sim {
     /// As in a browser: the engine schedules with a monotonic clock that starts at 0 when the page loads
     /// (`performance.now()`), and `Date.now()` is only `Core::wall_ms`. Off: both are the device's wall clock.
     pub page_clock: bool,
+    /// Up to this long takes a build, and the upload of a PDF (a large document, a slow line).
+    pub build_ms: f64,
+    pub upload_ms: f64,
     queue: BTreeMap<(u64, u64), Ev>,
     seq: u64,
     conns: BTreeMap<(usize, u64), Conn>,
@@ -771,6 +824,8 @@ impl Sim {
             link_ms: 20.0,
             latency_scale: 1.0,
             page_clock: false,
+            build_ms: 0.0,
+            upload_ms: 0.0,
             queue: BTreeMap::new(),
             seq: 0,
             conns: BTreeMap::new(),
@@ -808,6 +863,7 @@ impl Sim {
             boot: 0,
             booted: 0.0,
             builds: 0,
+            building: None,
             timer: 0,
             crash_on: None,
         });
@@ -830,6 +886,7 @@ impl Sim {
         let now = self.now;
         let dev = &mut self.devs[d];
         dev.boot += 1; // answers to an earlier session of this tab reach nobody
+        dev.building = None; // the app retires the build of the old session too (`export::upload::stop`)
         dev.booted = now;
         if dev.doc != doc {
             dev.replica = SimReplica::new(doc, dev.replica.author.actor);
@@ -849,6 +906,7 @@ impl Sim {
         dev.sync = None;
         dev.boot += 1;
         dev.crash_on = None;
+        (dev.building, dev.replica.added) = (None, 0);
         self.conns.retain(|&(owner, _), _| owner != d);
         self.unlock(d);
     }
@@ -920,6 +978,9 @@ impl Sim {
             _ => (300.0, 700.0),
         };
         let slow = self.drive.faults.slow;
+        if matches!(req, HttpReq::Put { .. }) && self.upload_ms > 0.0 && self.rng.chance(0.3) {
+            return self.rng.range(0.0, self.upload_ms);
+        }
         let extra = if slow > 0.0 && self.rng.chance(slow) { self.rng.range(0.0, 20_000.0) } else { 0.0 };
         self.rng.range(lo, hi) * self.latency_scale / 2.0 + extra
     }
@@ -1082,6 +1143,9 @@ impl Sim {
             Ev::Arrive { dev, boot, id, req } => {
                 let account = self.devs[dev].account.clone();
                 let (status, etag, body) = self.drive.faulty(dev, &account, &req, self.now, &mut self.rng);
+                if self.drive.trace && matches!(req, HttpReq::Pdf { .. } | HttpReq::Put { .. }) {
+                    println!("[{:9.0}] dev {dev} {} -> {status}, images {:?}", self.now - T0, match &req { HttpReq::Pdf { rev, .. } => format!("reads {rev:?}"), HttpReq::Put { app, .. } => format!("puts, {:?},", app.iter().filter(|x| x.0 != "ihn6").map(|x| format!("{} {}", &x.0[5..], x.1.chars().take(70).collect::<String>())).collect::<Vec<_>>()), _ => String::new() }, pdf_parts(&body).map(|p| p.0.len()));
+                }
                 let down = self.latency(&req);
                 self.push(down, Ev::Io { dev, boot, io: SyncIo::Http { id, status, etag, body } });
             }
@@ -1150,9 +1214,16 @@ pub fn serve(sim: &mut Sim) {
         let desk = &mut sync.core.export;
         let mut touched = false;
         if let (Some(job), None) = (desk.build, &desk.built) {
-            desk.built = Some((job, Some((crate::PdfFile::Bytes(pdf_of(rep)), rep.doc.vv.clone()))));
-            dev.builds += 1;
-            touched = true;
+            if dev.building.as_ref().is_none_or(|b| b.0 != job) {
+                let slow = sim.build_ms > 0.0 && sim.rng.chance(0.3);
+                let ready = sim.now + if slow { sim.rng.range(0.0, sim.build_ms) } else { 0.0 };
+                dev.building = Some((job, ready, pdf_of(rep), rep.doc.vv.clone()));
+            }
+            if let Some((job, _, pdf, vv)) = dev.building.take_if(|b| b.1 <= sim.now) {
+                desk.built = Some((job, Some((crate::PdfFile::Bytes(pdf), vv))));
+                dev.builds += 1;
+                touched = true;
+            }
         }
         if let (Some((job, _, _, bytes)), None) = (&desk.merge, &desk.merged) {
             let vv = if let Some((held, snap)) = pdf_parts(bytes) {
@@ -1772,7 +1843,7 @@ mod tests {
         sim.edit(a);
         assert!(sim.run_until(100.0, |s| s.converged(&[a, b, a2])));
         assert!((sim.link_ms..sim.link_ms + 11.0).contains(&(sim.now - t)));
-        assert_eq!(trace(), ["10:batch 1", "10:applied 1 from Tab", format!("20:applied 1 from Peer({ia})").as_str()]);
+        assert_eq!(trace(), ["10:batch 1", "10:applied 1 from Tab", "10:frame 0x1a from Tab", format!("20:applied 1 from Peer({ia})").as_str()]);
         assert_eq!(sim.devs[b].replica.received, [PeerRef::Peer(ia)]);
         sim.io(b, SyncIo::Tab(Frame::Batches(vec![sim.devs[a].replica.journal.values().next().unwrap().clone()]).encode()));
         assert_eq!(trace(), ["20:applied 0 from Tab"]);

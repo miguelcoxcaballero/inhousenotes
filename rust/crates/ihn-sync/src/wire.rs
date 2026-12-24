@@ -123,7 +123,7 @@ pub enum Frame {
     /// Tabs only: what the network leader has confirmed in Drive. The other
     /// tabs of the browser never poll, so without it their own edits would
     /// look unsaved until they are reopened. Tabs older than 6.2.133 ignore it.
-    Saved { sealed: Vec<(ActorId, u32)>, head: String, vv: Option<VersionVector> },
+    Saved { sealed: Vec<(ActorId, u32)>, head: String, vv: Option<VersionVector>, waits: bool },
 }
 
 fn u32v(r: &mut Reader) -> Option<u32> { u32::try_from(r.leb()?).ok() }
@@ -277,7 +277,7 @@ impl Frame {
                 w.u8(0x22);
                 w.u8(*reason);
             }
-            Frame::Saved { sealed, head, vv } => {
+            Frame::Saved { sealed, head, vv, waits } => {
                 w.u8(0x1a);
                 w.leb(sealed.len() as u64);
                 for (actor, seq) in sealed {
@@ -289,6 +289,9 @@ impl Frame {
                 if let Some(vv) = vv {
                     vv.encode(w);
                     vv.encode_extras(w); // tabs of one browser: nobody older reads it
+                }
+                if *waits {
+                    w.u8(1);
                 }
             }
         }
@@ -409,7 +412,8 @@ impl Frame {
                 } else {
                     None
                 };
-                Frame::Saved { sealed, head, vv }
+                let waits = !r.is_empty() && flag(r)?;
+                Frame::Saved { sealed, head, vv, waits }
             }
             _ => return None,
         })
@@ -598,7 +602,7 @@ pub(crate) mod tests {
             15 => Frame::ExportDone { head: text(rng, 60), vv: vv(rng) },
             16 => Frame::Ping(rng.next() as u32),
             17 => Frame::Pong(rng.next() as u32),
-            18 => Frame::Saved { sealed: (0..rng.below(4)).map(|_| (ActorId(rng.next()), rng.next() as u32)).collect(), head: text(rng, 60), vv: rng.chance(0.5).then(|| vv(rng)) },
+            18 => Frame::Saved { sealed: (0..rng.below(4)).map(|_| (ActorId(rng.next()), rng.next() as u32)).collect(), head: text(rng, 60), vv: rng.chance(0.5).then(|| vv(rng)), waits: rng.chance(0.5) },
             _ => Frame::Bye(rng.next() as u8),
         }
     }

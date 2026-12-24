@@ -17,6 +17,7 @@ fn env(name: &str, or: u64) -> u64 { std::env::var(name).ok().and_then(|v| v.par
 fn green(sim: &Sim, d: usize) -> bool {
     let Some(sync) = sim.devs[d].sync.as_ref() else { return false };
     let s = sync.status();
+    // Also offline: `save_state::derive` shows the green dot there too when nothing is pending.
     sync.core.can_edit && s.export == ExportPhase::Idle && s.unsealed_local == 0 && !s.not_created && !s.export_pending && !s.head_unknown && s.last_error.is_none()
         && !matches!(sync.phase(), Phase::Closed | Phase::CatchingUp)
 }
@@ -34,6 +35,10 @@ struct World {
     seed: u64,
     /// Heads another application replaced.
     replaced: Vec<String>,
+    /// Images and snapshots in the last PDF: the next one has them too, unless its document does not show them any more.
+    /// (An erased image whose erasure is undone later comes back from a device that still has it.)
+    had: Vec<Hash>,
+    last: String,
     gens: std::collections::BTreeMap<u64, u64>,
 }
 
@@ -52,6 +57,28 @@ impl World {
         }
     }
     fn invariants(&mut self) {
+        let f = &self.sim.drive.files[&self.doc];
+        if f.head_id() != self.last {
+            self.last = f.head_id();
+            match pdf_parts(&f.bytes).and_then(|(held, snap)| Some((held, attached(&snap.decode().ok()?)))) {
+                Some((held, wanted)) => {
+                    let gone = wanted.iter().filter(|h| self.had.contains(h) && !held.contains(h)).count();
+                    assert!(gone == 0, "seed {}: {} at {:.0} lacks {gone} images or snapshots that Drive had\n{}", self.seed, self.last, self.sim.now - T0, story(self));
+                    let app = |key: &str| f.app.get(key).and_then(|v| v.strip_prefix(&f.app["ihn6_vv"][..8])?.strip_prefix(':'));
+                    if let (Some(lack), Some(hist)) = (app(crate::export::LACK_KEY), app(crate::export::HIST_KEY)) {
+                        let doc = pdf_parts(&f.bytes).unwrap().1.decode().unwrap();
+                        let shown = images_of(&doc);
+                        for h in wanted {
+                            let said = if shown.contains(&h) { lack.split(',').any(|x| x == crate::export::lack_tag(&h)) } else { hist.as_bytes().chunks(6).any(|x| x == crate::export::hist_tag(&h).as_bytes()) };
+                            let whole = lack.split(',').count() < 5 && hist.len() < 17 * 6;
+                            assert!(said != held.contains(&h) || !said && !whole, "seed {}: {} at {:.0} says {} of an asset it {}\n{}", self.seed, self.last, self.sim.now - T0, if said { "it lacks" } else { "nothing" }, if held.contains(&h) { "has" } else { "lacks" }, story(self));
+                        }
+                    }
+                    self.had = held;
+                }
+                None => self.had.clear(), // another application's file
+            }
+        }
         let head = head_vv(&self.sim, &self.doc);
         for d in 0..self.sim.devs.len() {
             if !green(&self.sim, d) {
@@ -60,6 +87,9 @@ impl World {
             // Another application replaced the PDF: a device learns it from its next answer, not before.
             if !self.replaced.is_empty() && self.sim.core(d).head.as_ref() != Some(&self.sim.drive.files[&self.doc].head_id()) {
                 continue;
+            }
+            if !self.lost_assets(d).is_empty() && self.sim.core(d).head.as_ref() == Some(&self.sim.drive.files[&self.doc].head_id()) {
+                panic!("seed {}: device {d} is green at {:.0} but the PDF in Drive lacks an image or version it holds\n{}", self.seed, self.sim.now - T0, story(self));
             }
             let rv = &self.sim.devs[d].replica.doc.vv;
             let ok = rv.is_empty() || head.as_ref().is_some_and(|h| h.covers(rv));
@@ -72,6 +102,13 @@ impl World {
             // Two tabs may overlap while the lock moves; a single writer never writes an older generation.
             *last = (*last).max(r.gen);
         }
+    }
+    /// Images and version snapshots that device `d` holds, and the PDF's document has, but not the PDF.
+    fn lost_assets(&self, d: usize) -> Vec<Hash> {
+        let Some((held, snap)) = pdf_parts(&self.sim.drive.files[&self.doc].bytes) else { return Vec::new() };
+        let Ok(doc) = snap.decode() else { return Vec::new() };
+        let here = attached(&self.sim.devs[d].replica.doc);
+        attached(&doc).into_iter().filter(|h| !held.contains(h) && here.contains(h) && self.sim.devs[d].replica.assets.contains_key(h)).collect()
     }
     fn open(&mut self, d: usize) {
         // The document, the journal and the record are the browser's: a new tab starts from what its siblings stored.
@@ -117,11 +154,14 @@ fn run(seed: u64) {
             sim.add_dev(account, 0x1000 * (1 + rng.below(1 << 30)), skew, crate::parts);
         }
     }
+    if rng.chance(0.3) {
+        (sim.build_ms, sim.upload_ms) = (rng.unit() * 200_000.0, rng.unit() * 200_000.0);
+    }
     let hard = rng.unit() * 0.25;
     let mut f = |on: f64, max: f64| if rng.chance(on) { rng.unit() * max } else { 0.0 };
     sim.drive.faults = Faults { refuse: f(0.7, hard), lost: f(0.6, 0.15), twice: f(0.4, 0.1), cut: f(0.4, 0.1), stale: f(0.5, 0.5), stale_ms: 1.0 + f(1.0, 20_000.0), slow: f(0.4, 0.1) };
     sim.drive.trace = log;
-    let mut w = World { sim, doc, acked: Vec::new(), log, seed, replaced: Vec::new(), gens: Default::default() };
+    let mut w = World { sim, doc, acked: Vec::new(), log, seed, replaced: Vec::new(), had: Vec::new(), last: String::new(), gens: Default::default() };
     w.say(format!("seed {seed}: {n} devices {:?} {:?}", w.sim.devs.iter().map(|d| (&d.account, d.browser)).collect::<Vec<_>>(), w.sim.drive.faults));
     for d in 0..n {
         if d == 0 || rng.chance(0.7) {
@@ -140,7 +180,8 @@ fn run(seed: u64) {
             0..=59 => {
                 if w.sim.devs[d].replica.can_edit {
                     for _ in 0..1 + rng.below(4) {
-                        let b = w.sim.edit_with(d, if rng.chance(0.03) { SimReplica::image } else { SimReplica::act });
+                        let what = rng.unit();
+                        let b = w.sim.edit_with(d, if what < 0.03 { SimReplica::image } else if what < 0.05 { SimReplica::version } else { SimReplica::act });
                         let (a, s, _) = b.header().unwrap();
                         w.say(format!("edit {d} {:x}/{s}", a.0));
                         w.acked.push((d, a, s));
@@ -193,6 +234,7 @@ fn settle(w: &mut World, n: usize) {
     w.say("---- settle".into());
     w.sim.drive.faults = Faults::default();
     w.sim.drive.injected.clear();
+    (w.sim.build_ms, w.sim.upload_ms) = (0.0, 0.0);
     for d in 0..n {
         w.sim.devs[d].online = true;
         w.sim.no_crash(d);
@@ -210,7 +252,8 @@ fn settle(w: &mut World, n: usize) {
     let mut waited = 0.0;
     let done = |w: &World| {
         let head = head_vv(&w.sim, &w.doc);
-        w.sim.converged(&all) && all.iter().all(|&d| w.sim.devs[d].replica.missing_assets().is_empty()) && editors.iter().all(|&d| green(&w.sim, d) || w.sim.devs[d].replica.doc.vv.is_empty())
+        w.sim.converged(&all) && all.iter().all(|&d| w.sim.devs[d].replica.missing_visible().is_empty()) && editors.iter().all(|&d| green(&w.sim, d) || w.sim.devs[d].replica.doc.vv.is_empty())
+            && all.iter().all(|&d| w.lost_assets(d).is_empty())
             && (w.acked.is_empty() || head.is_some_and(|h| h.covers(&w.sim.devs[0].replica.doc.vv)))
     };
     while !done(w) {
@@ -236,8 +279,8 @@ fn settle(w: &mut World, n: usize) {
     let fresh = w.sim.add_dev("ann@x", 0x77_0000_0000, 0.0, crate::parts);
     w.open(fresh);
     let mut waited = 0.0;
-    while !w.sim.converged(&[0, fresh]) || !w.sim.devs[fresh].replica.missing_assets().is_empty() {
-        assert!(waited < 120_000.0, "seed {}: a fresh device does not get the document from Drive, images missing {}\n{}", w.seed, w.sim.devs[fresh].replica.missing_assets().len(), story(w));
+    while !w.sim.converged(&[0, fresh]) || !w.sim.devs[fresh].replica.missing_visible().is_empty() {
+        assert!(waited < 120_000.0, "seed {}: a fresh device does not get the document from Drive, images missing {}\n{}", w.seed, w.sim.devs[fresh].replica.missing_visible().len(), story(w));
         w.step(500.0);
         waited += 500.0;
     }
@@ -293,7 +336,9 @@ fn random_faults_lose_nothing_converge_and_never_show_green_early() {
                     }
                     if let Err(e) = std::panic::catch_unwind(|| run(seed)) {
                         let text = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                        bad.lock().unwrap().push((seed, format!("{seed}: {}", text.lines().next().unwrap_or(""))));
+                        let line = format!("{seed}: {}", text.lines().next().unwrap_or(""));
+                        println!("{line}");
+                        bad.lock().unwrap().push((seed, line));
                     }
                 });
             }

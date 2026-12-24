@@ -11,5 +11,6 @@ pub mod public;
 pub mod save_state;
 pub mod session;
 pub mod stats;
+pub mod unsent;
 pub mod v5open;
 pub mod versions;

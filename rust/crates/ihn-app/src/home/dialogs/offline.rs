@@ -195,6 +195,7 @@ fn prune(app: &mut App, host: &mut dyn Host, io: &Io) {
         let record = DocRecord::from_value(value);
         if record.account == account && record.prunable(id == open, now, days) {
             t.prune_doc(&id, value);
+            crate::doc::unsent::forget(host, &account, &id);
         }
     }
     handles.into_iter().for_each(|h| host.out().obj_release(h));

@@ -166,3 +166,12 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | W10-12 | The companion forgot the conversation when the notebook was closed. | Each notebook keeps its own (the last 30 turns, with their page, of the last 20 notebooks) on this device, outside of the document. It goes with the connection to the model or the account. | Requested. | yes |
 | W10-13 | The microphone closed after every sentence and silence, while the companion answered and when they typed. | It stays on until its button turns it off, also for the next time. It rests while the panel is closed, the notebook is out of sight or its settings are open. What is said before an answer comes goes with the question. | Requested. | yes |
 | W8-1 | On phones a document card reserves the full 40 px menu target, so "Shared plan" breaks inside a word ("Share / d plan") and dates lose their day. | The label uses 12 px of the empty side of the target and words never break inside when they fit a line. The menu target keeps its size. | Polish; same look. |  |
+
+## 8. Saving (`docs/native/SYNC-AUDIT.md`)
+
+| Id | 6.3.1 | Now | Why | Visible |
+|---|---|---|---|---|
+| S-1 | The dot turns green when Drive's PDF has all strokes and visible images. | It also waits until the PDF has the version snapshots that this device holds. | They exist nowhere else. | dot, a few seconds |
+| S-2 | A document with images or versions, reopened without a connection, can be green although nobody has checked them. | "Offline" until Drive has been asked. | Green must be confirmed. | dot |
+| S-3 | Unsent edits are only in IndexedDB. | A second copy in `localStorage` until they are sent. | A browser can drop its database. | no |
+| S-4 | A new version entry causes no upload of its own beside another device. | It can cause one more PDF upload. | S-1 | no |

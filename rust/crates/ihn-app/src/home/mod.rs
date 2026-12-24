@@ -102,6 +102,10 @@ pub struct State {
     account: String,
     catalog: Catalog,
     load_req: u32,
+    /// Rows of documents with copies of unsent batches, read before the library ([`crate::doc::unsent`]).
+    unsent: (u32, Vec<String>),
+    /// Records read again after a leaving engine ended ([`doc_left`]).
+    left: Vec<(u32, String)>,
     sync: badges::Sync,
     // Lists.
     slots: [SlotState; 7],
@@ -156,7 +160,7 @@ impl Default for State {
     fn default() -> State {
         State {
             on: false, main: Node::NONE, topbar: Node::NONE, sheet_grid: Node::NONE, view_inner: Node::NONE, tabs: [Node::NONE; 4], links: [Node::NONE; 2],
-            account: String::new(), catalog: Catalog::default(), load_req: 0, sync: badges::Sync::default(),
+            account: String::new(), catalog: Catalog::default(), load_req: 0, unsent: (0, Vec::new()), left: Vec::new(), sync: badges::Sync::default(),
             slots: Default::default(), recents: Vec::new(), starred: Vec::new(), shared: Vec::new(), folders: Vec::new(), files: Vec::new(), search: String::new(),
             reqs: Vec::new(), batches: Vec::new(), folder_jobs: Vec::new(), next_batch: 0, auto_on: false, auto_busy: false, crawled: false, opening: false,
             decodes: Vec::new(), motion_waiters: Vec::new(), next_dyn: 0,
@@ -261,6 +265,28 @@ pub fn doc_changed(app: &mut App, host: &mut dyn Host, id: &str, info: Option<Do
     crate::drive::queue::doc_changed(app, host, id);
 }
 
+/// The engine of a document that was left has ended: its card shows what the record says now.
+pub(crate) fn doc_left(app: &mut App, host: &mut dyn Host, account: &str, id: &str) {
+    if app.st.home.account != account {
+        return;
+    }
+    let mut tx = Tx::new();
+    tx.doc_get(id);
+    let req = app.req(Mod::Home);
+    app.st.home.left.push((req, id.into()));
+    store::tx(app, host, req, tx);
+}
+
+fn left_read(app: &mut App, host: &mut dyn Host, at: usize, io: &Io) {
+    let (_, id) = app.st.home.left.swap_remove(at);
+    let mut reply = Reply::new(io);
+    let Some(record) = reply.ok().then(|| reply.doc()).flatten() else { return };
+    let Some(old) = app.st.home.catalog.doc(&id).copied() else { return };
+    if record.account == app.st.home.account {
+        doc_changed(app, host, &id, Some(DocInfo { pending: record.upload_pending(), ..old }));
+    }
+}
+
 /// A document that Drive does not have yet was renamed.
 pub(crate) fn made_here_named(app: &mut App, host: &mut dyn Host, id: &str, name: &str) {
     // Its creation in Drive may be another session's.
@@ -318,6 +344,13 @@ fn load(app: &mut App, host: &mut dyn Host) {
     }
     // Its queued changes are read first, so that the first paint has them.
     crate::drive::queue::load(app, host, &account);
+    // Unsent edits that the browser's database lost come back first.
+    let req = app.req(Mod::Home);
+    let docs = crate::doc::session::ask_unsent(app, host, &account, req);
+    if !docs.is_empty() {
+        app.st.home.unsent = (req, docs);
+        return;
+    }
     read_library(app, host);
 }
 
@@ -723,6 +756,16 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Timer(T_PULL_HOLD) => pull::finish(app, host),
         Event::Timer(T_PREPARE) => folders::prepare_scene(app, host),
         Event::Timer(T_SETTLE) => folders::settle(app, host),
+        Event::Io(io) if app.st.home.left.iter().any(|l| l.0 == io.req) => {
+            let at = app.st.home.left.iter().position(|l| l.0 == io.req).unwrap();
+            left_read(app, host, at, &io);
+        }
+        Event::Io(io) if io.req != 0 && io.req == app.st.home.unsent.0 => {
+            let (_, docs) = std::mem::take(&mut app.st.home.unsent);
+            let account = app.st.home.account.clone();
+            crate::doc::session::restore_unsent(app, host, &account, &docs, &io);
+            read_library(app, host);
+        }
         Event::Io(io) if io.req == app.st.home.load_req && io.req != 0 => {
             app.st.home.load_req = 0;
             loaded(app, host, &io);

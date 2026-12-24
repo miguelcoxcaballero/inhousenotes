@@ -233,3 +233,78 @@ test('an image that is lost on the device does not keep the strokes out of a PDF
   expect((await inDrive(browser, mock, id)).live).toBe(live);
   await a.close();
 });
+
+test('edits made offline survive a browser that drops its database', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock);
+  let page = await open(a, id);
+  await stroke(page);
+  await green(page);
+  await a.setOffline(true);
+  for (let i = 0; i < 3; i++) await stroke(page);
+  const live = (await session(page)).live;
+  await expect.poll(() => page.evaluate(() => (localStorage.getItem('ihn-unsent') || '').length), { timeout: 15_000 }).toBeGreaterThan(0);
+  await a.setOffline(false);
+  await a.route('**/*googleapis.com/**', r => r.abort());
+  await page.close();
+  // What Chromium does when a kill damaged one of its files.
+  const tool = await a.newPage();
+  await tool.goto('/icons/inhouse-notes-32.png');
+  await tool.evaluate(() => new Promise((done, fail) => {
+    const r = indexedDB.deleteDatabase('inhouse-notes-v6');
+    r.onsuccess = () => done();
+    r.onerror = () => fail(r.error);
+  }));
+  await tool.close();
+  await a.unroute('**/*googleapis.com/**');
+  // Home alone is enough: nobody opens the document.
+  page = await a.newPage();
+  await page.goto('/?e2e=1');
+  await expect.poll(async () => { try { return (await inDrive(browser, mock, id)).live; } catch { return 0; } }, { timeout: 200_000, intervals: [5_000] }).toBe(live);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('ihn-unsent')), { timeout: 60_000 }).toBeNull();
+  await page.close();
+  page = await open(a, id, { edit: false });
+  await expect.poll(async () => (await session(page)).live, { timeout: 30_000 }).toBe(live);
+  await green(page, 150_000);
+  await a.close();
+});
+
+for (const sealed of [false, true]) test(`the card of a document that was left while ${sealed ? 'its PDF' : 'it'} was being saved stops waiting once Drive has it`, async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock);
+  const page = await open(a, id);
+  await stroke(page);
+  await green(page);
+  await stroke(page);
+  if (sealed) await expect.poll(() => cmd(page, 'collab.state').then(s => s.unsealed), { timeout: 20_000, intervals: [50] }).toBe(0);
+  await page.click('#btn-drive-home svg');
+  await expect(page.locator('#drive-home')).toBeVisible();
+  await expect.poll(() => cmd(page, 'collab.state').then(s => s.active), { timeout: 60_000 }).toBe(false);
+  await expect(page.locator('#drive-home .document-sync-status')).toHaveCount(0, { timeout: 40_000 });
+  await a.close();
+});
+
+test('the version history of both devices is in the PDF once they are green', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock), b = await device(browser, mock);
+  const pages = [await open(a, id), await open(b, id)];
+  for (const page of pages) await stroke(page);
+  for (const page of pages) await green(page, 150_000);
+  // One of the two writes the PDF for both; each keeps a version whose snapshot only it has.
+  const kept = [];
+  for (const [i, page] of pages.entries()) {
+    await stroke(page);
+    kept.push((await cmd(page, 'doc.versions.capture', { ts: Date.now() + i * 1000, milestone: true, kind: 'manual', summary: `kept ${i}` })).id);
+  }
+  expect(kept.every(Boolean)).toBe(true);
+  for (const page of pages) await expect.poll(async () => { const all = (await cmd(page, 'doc.versions.state')).entries.map(e => e.id); return kept.every(k => all.includes(k)); }, { timeout: 60_000 }).toBe(true);
+  for (const page of pages) await green(page, 150_000);
+  const copy = `${id}-history`;
+  mock.drive.addFile({ id: copy, name: 'copy.pdf', owner: ANA, data: mock.drive.content(id) });
+  const c = await device(browser, mock), fresh = await open(c, copy, { edit: false });
+  await expect.poll(async () => (await cmd(fresh, 'doc.versions.state')).entries.filter(e => kept.includes(e.id) && e.stored).length, { timeout: 20_000 }).toBe(2);
+  for (const context of [a, b, c]) await context.close();
+});
