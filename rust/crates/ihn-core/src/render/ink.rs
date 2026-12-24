@@ -54,9 +54,34 @@ pub fn enabled() -> bool {
     true
 }
 
-/// Whether `p` carries real pen pressure (it changes along the stroke).
+/// The first samples of a stroke say whether it carries real pressure, so ink that is already on the page never
+/// changes its shape because of a later sample. No window ends before them ([`window_end`]).
+pub const DECIDE: usize = 8;
+/// A stroke is drawn in windows, each with its own fill: a window ends at the first point that is this many points
+/// or this long a way (page px) after its start. The ends depend only on the points before them, so the windows of a
+/// stroke being written and of the same stroke repainted later are the same ones and give the same pixels.
+pub const WINDOW_POINTS: usize = 16;
+pub const WINDOW_LENGTH: f64 = 24.0;
+
+/// The end of the window that starts at point `from`; `None` while the points do not reach it.
+pub fn window_end(xy: &[f64], from: usize) -> Option<usize> {
+    if !enabled() {
+        return None;
+    }
+    let mut way = 0.0;
+    for i in from + 1..xy.len() / 2 {
+        let (a, b) = (pt(xy, i - 1), pt(xy, i));
+        way += ((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1)).sqrt();
+        if i >= DECIDE && (i - from >= WINDOW_POINTS || way >= WINDOW_LENGTH) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Whether `p` carries real pen pressure (it changes at the start of the stroke).
 pub fn has_pressure(p: Option<&[f32]>) -> bool {
-    let Some(p) = p else { return false };
+    let Some(p) = p.map(|p| &p[..p.len().min(DECIDE)]) else { return false };
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for &v in p.iter().filter(|v| v.is_finite()) {
         lo = lo.min(v);
@@ -122,7 +147,7 @@ impl Pressure {
         let half = s.width.max(0.0) * 0.5;
         for i in self.radii.len()..s.len() {
             let sample = p.get(i).copied().filter(|v| v.is_finite());
-            if let Some(raw) = sample {
+            if let (Some(raw), true) = (sample, i < DECIDE) {
                 self.lo = self.lo.min(raw);
                 self.hi = self.hi.max(raw);
             }

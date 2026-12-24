@@ -113,48 +113,69 @@ impl<'a> PageItems<'a> {
     }
 }
 
-/// 5.18.0 `penPathCache`: one `Path2D` per pen stroke geometry, built on first draw and reused by every repaint.
+/// Most strokes are a few windows long; one window needs no allocation.
+enum Paths {
+    One(PathId),
+    More(Box<[PathId]>),
+}
+
+impl Paths {
+    fn all(&self) -> &[PathId] {
+        match self {
+            Paths::One(p) => std::slice::from_ref(p),
+            Paths::More(p) => p,
+        }
+    }
+}
+
+/// 5.18.0 `penPathCache`: the `Path2D`s of a pen stroke's geometry, one per window ([`ink::window_end`]), built on first
+/// draw and reused by every repaint.
 #[derive(Default)]
 pub struct PathCache {
-    map: IdMap<(Stamp, PathId)>,
+    map: IdMap<(Stamp, Paths)>,
 }
 
 impl PathCache {
     pub fn len(&self) -> usize { self.map.len() }
     pub fn is_empty(&self) -> bool { self.map.is_empty() }
-    /// The path of `s`, building it when the cache has none for this geometry. `.1`: drop it after use.
-    fn path(&mut self, c: &mut Cmds, s: &StrokeRef) -> (PathId, bool) {
-        // Pen ink is a filled outline (`ink.rs`); the area eraser of 5.x data still strokes its centreline.
-        let build = |c: &mut Cmds| {
-            let p = c.path_begin();
-            if pen::fills(s) {
-                ink::stroke(c, s.xy, s.width, s.p);
-            } else {
-                pen::path(c, s.xy);
+    /// Calls `draw` with the paths of `s` in order, building them when the cache has none for this geometry.
+    fn each(&mut self, c: &mut Cmds, s: &StrokeRef, draw: impl Fn(&mut Cmds, PathId)) {
+        if let Some((id, at)) = s.key {
+            match self.map.get(&id) {
+                Some((have, paths)) if *have == at => return paths.all().iter().for_each(|p| draw(c, *p)),
+                Some(_) => self.forget(c, id),
+                None => {}
             }
-            c.path_end();
-            p
-        };
-        let Some((id, at)) = s.key else { return (build(c), true) };
-        if let Some((have, p)) = self.map.get(&id).copied() {
-            if have == at {
-                return (p, false);
-            }
-            c.path_drop(p);
         }
-        let p = build(c);
-        self.map.insert(id, (at, p));
-        (p, false)
+        // Pen ink is a filled outline (`ink.rs`); the area eraser of 5.x data still strokes its centreline.
+        let radii = pen::fills(s).then(|| ink::radii(s.width, s.len(), s.p));
+        let whole = s.tool == Tool::LegacyEraseArea;
+        let (mut from, last, mut built) = (0, s.len() - 1, Vec::new());
+        while from < last {
+            let to = if whole { last } else { ink::window_end(s.xy, from).unwrap_or(last) };
+            let p = c.path_begin();
+            pen::window(c, s.xy, radii.as_deref(), from, to);
+            c.path_end();
+            draw(c, p);
+            match s.key {
+                Some(_) => built.push(p),
+                None => c.path_drop(p),
+            }
+            from = to;
+        }
+        if let Some((id, at)) = s.key {
+            self.map.insert(id, (at, if let [p] = built[..] { Paths::One(p) } else { Paths::More(built.into()) }));
+        }
     }
     /// Call when an item is deleted or leaves memory.
     pub fn forget(&mut self, c: &mut Cmds, id: Id) {
-        if let Some((_, p)) = self.map.remove(&id) {
-            c.path_drop(p);
+        if let Some((_, paths)) = self.map.remove(&id) {
+            paths.all().iter().for_each(|p| c.path_drop(*p));
         }
     }
     pub fn clear(&mut self, c: &mut Cmds) {
-        for (_, (_, p)) in self.map.drain() {
-            c.path_drop(p);
+        for (_, (_, paths)) in self.map.drain() {
+            paths.all().iter().for_each(|p| c.path_drop(*p));
         }
     }
 }
