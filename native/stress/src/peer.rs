@@ -140,6 +140,9 @@ pub fn run() {
             let fixture = std::env::var_os("IHN_DEVICE_FIXTURE").unwrap();
             crate::fixture::import_fixture(&d.0, Path::new(&fixture));
         }
+        if let Some(damage) = init["damage"].as_str() {
+            crate::fixture::damage_image(&d, damage);
+        }
     }
     let folder = (init["upgrade"] == true).then(|| crate::fixture::sync_folder(&d.0));
     let mut e = boot(&d.0, Some(&init["entries"]), q.clone());

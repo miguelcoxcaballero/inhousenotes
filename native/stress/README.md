@@ -259,3 +259,15 @@ done
 ```
 
 The mock accepts the first Home PDF but withholds the HTTP reply. Open that notebook or its neighbor, add a pen stroke and wait for local durability. Release the stale response only after the new edit. The green dot requires a newer PDF already in Drive, the unsealed count at zero, and exact snapshot agreement. The close case leaves the editor immediately after the local commit, waits for both Home uploads and restarts the engine offline before checking the local revision. In all three cases verify version-vector coverage, content-addressed PNG attachments for the image notebook, and a fresh web reader with all other downloads blocked.
+
+## Image damage before a Home upload
+
+Use the same synthetic `IHN_DEVICE_FIXTURE` as in Pending uploads after migration. Only the new per-run private store is changed. Each command starts over.
+
+```sh
+node native/stress/cross.mjs --corrupt-image
+node native/stress/cross.mjs --missing-image
+node native/stress/cross.mjs --orphan-image
+```
+
+The first probe substitutes another PNG padded to the same size without changing the address. SQLite's structural check still succeeds. The second removes the backing blob while leaving the reference. The third removes an entire asset with the normal transaction API. The verifier checks the actual uploaded attachments, not just the snapshot or HTTP status. It accepts a restored file only after comparison against the original fixture and a new web client. If the job reports an error instead, it must leave the original cloud file untouched, never claim success, and complete the other upload. The report distinguishes that refusal from successful recovery. The mismatched PNG currently reproduces a false success and deliberately exits nonzero.

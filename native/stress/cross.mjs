@@ -19,7 +19,8 @@ import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
-const fromUpgrade = handoff || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
+const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
+const fromUpgrade = handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
 assert.ok(fromUpgrade || ['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
@@ -349,7 +350,7 @@ async function test() {
         await native([], false, true);
       },
       init: async () => {
-        const { folder } = await send({ entries: session(), upgrade: true });
+        const { folder } = await send({ entries: session(), upgrade: true, damage });
         return folder;
       },
       openReader: async () => {

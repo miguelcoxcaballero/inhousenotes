@@ -1,0 +1,38 @@
+{
+  "variant": "--denied-pdf",
+  "commit": "6b48ffba21329c44bca5b3f70ffed1c056f45480",
+  "dirty": false,
+  "elapsed": 91341,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "scope": "Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.",
+  "observations": {
+    "healthyMs": 90845,
+    "denials": 6,
+    "firstErrors": [
+      "scene-inline-images: timed out"
+    ]
+  },
+  "uploaded": {
+    "scene-template": {
+      "pages": 3,
+      "bytes": 44078,
+      "darkPixels": 797,
+      "assets": 2,
+      "added": 4,
+      "live": 22
+    },
+    "scene-inline-images": {
+      "pages": 2,
+      "bytes": 17567,
+      "darkPixels": 79,
+      "assets": 4,
+      "added": 4,
+      "live": 8
+    }
+  }
+}

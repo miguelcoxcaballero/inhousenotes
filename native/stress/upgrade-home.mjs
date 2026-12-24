@@ -131,6 +131,8 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
       blockedId, healthyId, spec, original, started });
   }
   const done = new Set();
+  const mediaFault = variant.endsWith('-image');
+  let refused = false;
   const observations = {};
   let restarted = false;
   const restart = async () => {
@@ -191,7 +193,16 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
         previous = current;
       }
     }
-    if (jobs.errors.length) {
+    if (mediaFault && jobs.errors.length && jobs.errors.every(e => e.startsWith(blockedId + ':'))) {
+      // A refused export protects the cloud copy. The pending item must
+      // not be marked complete or prevent the other document from saving.
+      assert.ok(!jobs.done.includes(blockedId), 'damaged document marked successful');
+      assert.ok(!mock.calls.some(c => c.method === 'PATCH' &&
+        c.path === '/upload/drive/v3/files/' + blockedId && c.status === 200), 'damaged PDF overwritten before error');
+      assert.ok(original.get(blockedId).equals(Buffer.from(mock.drive.content(blockedId))));
+      observations.errors = jobs.errors;
+      refused = true;
+    } else if (jobs.errors.length) {
       const dropped = mock.calls.filter(c => c.method === 'POST' && c.path === '/upload/drive/v3/files' && c.status === 404).length;
       throw Error(jobs.errors.join(', ') + ' (failed file creations with 404: ' + dropped + ')');
     }
@@ -200,12 +211,13 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
       assert.ok(!Buffer.from(mock.drive.content(id)).equals(original.get(id)), 'false saved state on ' + id);
       done.add(id);
     }
-    return done.size === ids.length && !jobs.running;
+    return !jobs.running && (refused ? done.has(healthyId) : done.size === ids.length);
   }, 105_000);
   if (variant === '--home-restart-ack' || denial) assert.equal(restarted, true);
   const elapsed = Date.now() - started;
   const published = new Map();
-  for (const id of ids) {
+  const completed = spec.documents.filter(doc => done.has(doc.docId));
+  for (const id of done) {
     assert.ok(mock.calls.some(c => c.method === 'PATCH' && c.path === '/upload/drive/v3/files/' + id && c.status === 200));
     assert.equal(mock.drive.file(id).appProperties.ihn6, '1');
     published.set(id, Buffer.from(mock.drive.content(id)));
@@ -213,10 +225,12 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
   const { browser, reader } = await openReader();
   const output = {};
   const images = [];
-  for (const doc of spec.documents) {
+  for (const doc of completed) {
     const pdf = await inspect(reader, published.get(doc.docId), doc, native);
     for (const image of pdf.assets) {
-      assert.equal(image.name, 'IHN6-' + image.hash);
+      assert.equal(image.name, 'IHN6-' + image.hash,
+        'Drive upload marked complete with mismatched attachment in ' + doc.docId +
+        ' (' + image.name + ' contains SHA-256 ' + image.hash + ')');
       // Version history entries are also content-addressed attachments.
       if (image.isPng) images.push({ size: image.size, hash: image.hash });
     }
@@ -224,11 +238,13 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
       assets: pdf.assets.length, added: doc.added, live: doc.live };
   }
   const ordered = (a, b) => a.hash.localeCompare(b.hash);
-  assert.deepEqual(images.sort(ordered), spec.assets.map(a => ({ hash: a.sha256, size: a.size })).sort(ordered));
-  for (const doc of spec.documents) await freshWeb(browser, mock, url, doc);
+  const expected = refused ? [] : spec.assets.map(a => ({ hash: a.sha256, size: a.size }));
+  assert.deepEqual(images.sort(ordered), expected.sort(ordered));
+  for (const doc of completed) await freshWeb(browser, mock, url, doc);
   console.log(JSON.stringify({ variant, commit, dirty, elapsed, android: spec.android || null,
     scope: 'Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.',
-    ...(restarted ? { observations } : {}), uploaded: output }, null, 2));
+    ...(mediaFault ? { disposition: refused ? 'refused' : 'recovered' } : {}),
+    ...(restarted || refused ? { observations } : {}), uploaded: output }, null, 2));
 }
 
 // Android users can take over a document with its background PDF reply still

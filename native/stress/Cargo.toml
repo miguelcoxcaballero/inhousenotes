@@ -17,6 +17,4 @@ ihn-ui = { path = "../crates/ihn-ui" }
 libc = "0.2"
 serde_json = "1"
 ihn-legacy = { path = "../crates/ihn-legacy" }
-
-[dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
