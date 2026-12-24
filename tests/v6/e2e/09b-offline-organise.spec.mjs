@@ -17,7 +17,7 @@ const WAITING = '.document-sync-status';
 
 async function loaded(page) {
   await page.waitForFunction(() => window.__IHN_TEST_API__);
-  await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
+  await expect.poll(async () => { const h = await home(page); return [h.library, h.entries > 0]; }).toEqual([true, true]);
   await expect.poll(async () => (await home(page)).requests).toBe(0);
 }
 
@@ -66,7 +66,8 @@ async function newFolder(page, button, name) {
   await expect(page.locator('#modal-new-folder')).not.toHaveClass(/visible/);
 }
 async function menu(page, grid, id, action) {
-  await page.locator(`${grid} ${card(id)} .drive-card-more`).click();
+  // `force`: a card without a copy on this device is greyed out (aria-disabled); its menu works.
+  await page.locator(`${grid} ${card(id)} .drive-card-more`).click({ force: true });
   await page.locator(`body > .drive-card-dropdown:not(.hidden) button[data-action="${action}"]`).click();
 }
 async function enter(page, grid, id) {

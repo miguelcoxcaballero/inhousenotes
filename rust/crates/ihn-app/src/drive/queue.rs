@@ -29,6 +29,7 @@ use ihn_core::outbox::{self, Act, Answer, Edit, Known, Note, Op, Row, Step, LOCA
 const T_RETRY: u32 = tag(Mod::DriveQueue, 1);
 const T_SETTLED: u32 = tag(Mod::DriveQueue, 2);
 const T_IDS: u32 = tag(Mod::DriveQueue, 3);
+const T_REFUSED: u32 = tag(Mod::DriveQueue, 4);
 const ROWS: &str = schema::kv::QUEUE;
 const IDS: &str = schema::kv::QUEUE_IDS;
 const BYTES: &str = "upload:";
@@ -38,6 +39,8 @@ const SETTLE_MS: f64 = 10_000.0;
 const IDS_DELAY_MS: f64 = 8_000.0;
 const IDS_LOW: usize = 25;
 const IDS_COUNT: usize = 50;
+/// A refused creation is tried again after 1, 2, 4 … 64 minutes: an upload sends the whole file every time.
+const REFUSED_MS: f64 = 60_000.0;
 
 /// A creation that needs an id first.
 enum Want {
@@ -93,6 +96,10 @@ pub struct State {
     retry_armed: bool,
     /// Everything left waits for a document: only news about it starts another run.
     parked: bool,
+    /// Creations Drive refused, `(id, attempts, not before)`: they wait on their own while the rest goes on.
+    refused: Vec<(String, u32, f64)>,
+    /// Device files whose rows are being written: said once they are safe.
+    saving: Vec<(u32, String)>,
     wants: Vec<Want>,
     ask: Option<(u32, Ask)>,
     candidate: String,
@@ -145,8 +152,8 @@ pub fn doc_changed(app: &mut App, host: &mut dyn Host, id: &str) {
     }
 }
 
-/// The queue cannot make progress although Drive is reachable (badges).
-pub fn failing(app: &App) -> bool { app.st.drive_queue.retry_armed }
+/// This item's changes cannot be sent although Drive is reachable (badges).
+pub fn failing(app: &App, id: &str) -> bool { app.st.drive_queue.retry_armed || app.st.drive_queue.refused.iter().any(|r| r.0 == id) }
 
 /// The library of `account` is being opened: its queue comes first.
 pub(crate) fn load(app: &mut App, host: &mut dyn Host, account: &str) {
@@ -191,7 +198,7 @@ pub(crate) fn reset(app: &mut App, host: &mut dyn Host) {
         }
     }
     let out = host.out();
-    [T_RETRY, T_SETTLED, T_IDS].into_iter().for_each(|t| app.sched.clear(out, t));
+    [T_RETRY, T_SETTLED, T_IDS, T_REFUSED].into_iter().for_each(|t| app.sched.clear(out, t));
 }
 
 // ---- rows -------------------------------------------------------------------------------------------------------
@@ -411,9 +418,16 @@ fn give(app: &mut App, host: &mut dyn Host, id: Option<String>) {
             Op::Create { name, parent, mime, size, at }
         }
     };
+    let file = match &op {
+        Op::Create { name, mime, .. } if mime != manage::FOLDER => Some(name.clone()),
+        _ => None,
+    };
     let row = make(app, host, &id, op);
     tx.kv_put(&account, &row.key, &value(&row));
     add(app, host, row, tx);
+    if let (Some(name), Some(req)) = (file, app.st.drive_queue.unsaved.last().map(|u| u.0)) {
+        st(app).saving.push((req, name));
+    }
 }
 
 /// `new Date(ms).toISOString()`.
@@ -545,6 +559,9 @@ fn advance(app: &mut App, host: &mut dyn Host) {
     if app.st.drive_queue.rows.iter().any(|r| matches!(r.op, Op::Bin | Op::Restore(_))) {
         st(app).known.tree = home::catalog(app).tree();
     }
+    let now = host.now();
+    let s = st(app);
+    s.known.put_off = s.refused.iter().filter(|r| r.2 > now).map(|r| r.0.clone()).collect();
     let s = &app.st.drive_queue;
     let Some(step) = outbox::next(&s.rows, &s.known) else {
         let spent = outbox::spent_aliases(&s.rows);
@@ -643,7 +660,7 @@ fn answered(app: &mut App, host: &mut dyn Host, io: &Io) {
                 a = Answer::NoFolder; // the file was there a moment ago
             }
             let id = body().map(|b| b.text("id").to_string()).unwrap_or_default();
-            answer(app, host, a, &id);
+            answer(app, host, refusal(&step, a, io), &id);
         }
         Phase::Parents => {
             let Act::Parent { id, folder } = &step.act else { return };
@@ -692,7 +709,8 @@ fn answered(app: &mut App, host: &mut dyn Host, io: &Io) {
             let session = if io.status >= 0 { Response::parse(io.data).header("location").unwrap_or("").to_string() } else { String::new() };
             if session.is_empty() {
                 host.out().obj_release(obj);
-                let a = meaning(io);
+                let a = refusal(&step, meaning(io), io);
+                full(app, host, io);
                 return answer(app, host, if a == Answer::Done { Answer::Later } else { a }, "");
             }
             let Act::Upload { size, .. } = &step.act else { return };
@@ -703,8 +721,24 @@ fn answered(app: &mut App, host: &mut dyn Host, io: &Io) {
             host.out().obj_release(obj);
             let id = body().map(|b| b.text("id").to_string()).unwrap_or_default();
             let a = meaning(io);
-            answer(app, host, if a == Answer::Done || a == Answer::Exists { a } else { Answer::Later }, &id);
+            full(app, host, io);
+            // Whatever it was, sending the file again at once would not be better.
+            answer(app, host, if a == Answer::Done || a == Answer::Exists { a } else { Answer::Refused }, &id);
         }
+    }
+}
+
+/// Drive read this creation and does not want it (403 with a quota or rate, 4xx): not a reason to hold the rest back.
+fn refusal(step: &Step, a: Answer, io: &Io) -> Answer {
+    let creation = matches!(step.act, Act::Folder { .. } | Act::Upload { .. });
+    if creation && a == Answer::Later && matches!(io.status, -499..=-400) && !matches!(io.status, -429 | -408) { Answer::Refused } else { a }
+}
+
+/// Says once that there is no room in Drive.
+fn full(app: &mut App, host: &mut dyn Host, io: &Io) {
+    let text = String::from_utf8_lossy(io.data);
+    if io.status == -403 && (text.contains("storageQuota") || text.contains("storage quota")) && app.st.drive_queue.refused.is_empty() {
+        home::notice(app, host, "Google Drive storage is full. Your local copy is safe.");
     }
 }
 
@@ -736,6 +770,19 @@ fn answer(app: &mut App, host: &mut dyn Host, a: Answer, real: &str) {
     if out.retry {
         return finish(app, host, true);
     }
+    if app.st.drive_queue.known.put_off.contains(&step.id) {
+        let now = host.now();
+        let s = st(app);
+        let n = s.refused.iter().find(|r| r.0 == step.id).map_or(0, |r| r.1);
+        s.refused.retain(|r| r.0 != step.id);
+        let wait = REFUSED_MS * f64::from(1u32 << n.min(6));
+        s.refused.push((step.id.clone(), n + 1, now + wait));
+        let first = s.refused.iter().map(|r| r.2).filter(|t| *t > now).fold(now + wait, f64::min);
+        app.sched.timer(host.out(), T_REFUSED, first - now + 1.0);
+        home::badges::refresh(app, host);
+        return advance(app, host);
+    }
+    st(app).refused.retain(|r| r.0 != step.id);
     st(app).fails = 0;
     if !out.delete.is_empty() {
         let account = app.st.drive_queue.account.clone();
@@ -793,6 +840,7 @@ fn tell(app: &mut App, host: &mut dyn Host, note: Note, step: &Step, name: &str)
     }
     let name = if name.is_empty() { "This item" } else { name.strip_suffix(".pdf").unwrap_or(name) };
     let text = match note {
+        Note::InMyDrive if matches!(step.act, Act::Parent { .. }) => format!("{name} was moved to My Drive: its folder is not available."),
         Note::InMyDrive => format!("{name} was saved in My Drive: its folder is not available."),
         Note::NotMoved => format!("{name} was not moved: the folder is not available."),
         Note::Gone if matches!(step.act, Act::Upload { .. }) => format!("{name} could not be uploaded. Choose the file again."),
@@ -812,6 +860,14 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_RETRY) => {
             st(app).retry_armed = false;
+            kick(app, host);
+        }
+        Event::Timer(T_REFUSED) => {
+            let now = host.now();
+            if let Some(next) = app.st.drive_queue.refused.iter().map(|r| r.2 - now).filter(|t| *t > 0.0).reduce(f64::min) {
+                app.sched.timer(host.out(), T_REFUSED, next + 1.0);
+            }
+            st(app).parked = false;
             kick(app, host);
         }
         Event::Timer(T_SETTLED) => {
@@ -847,6 +903,11 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         }
         Event::Io(io) if app.st.drive_queue.run.as_ref().is_some_and(|r| r.req == io.req) => answered(app, host, &io),
         Event::Io(io) => {
+            if let Some(at) = app.st.drive_queue.saving.iter().position(|s| s.0 == io.req) {
+                let name = st(app).saving.remove(at).1;
+                let text = if io.status >= 0 { format!("Saved on this device: {name}") } else { format!("{name} could not be saved on this device.") };
+                home::notice(app, host, &text);
+            }
             // A row that could not be stored lives as long as this page.
             if io.status >= 0 {
                 st(app).unsaved.retain(|u| u.0 != io.req);
@@ -864,6 +925,14 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         }
         // A tab that was closed may have left changes behind.
         Event::Life(l) if l.code == crate::abi::life::VISIBILITY && l.a == 0.0 => reload(app, host),
+        // "Waiting to upload" was pressed.
+        Event::Msg(m) if m.chan == home::sig::RETRY_SYNC => {
+            let s = st(app);
+            s.refused.iter_mut().for_each(|r| r.2 = 0.0);
+            (s.retry_armed, s.parked) = (false, false);
+            app.sched.clear(host.out(), T_RETRY);
+            kick(app, host);
+        }
         Event::Msg(m) if m.chan == shell::sig::ACCOUNT || m.chan == shell::sig::AUTH => kick(app, host),
         _ => {}
     }

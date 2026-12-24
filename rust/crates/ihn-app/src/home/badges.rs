@@ -106,7 +106,7 @@ pub fn deco(app: &App, id: &str) -> Deco {
     let error = st.sync.errors.iter().find(|e| e.id.is_empty() || e.id == id);
     let mut out = Deco { available: doc.available, pinned: doc.pinned, unavailable, badge: None, active, error: false };
     // A queued change of the item is sent at once while Drive answers: only a waiting one shows.
-    let queued = st.catalog.queued(id) && (offline || crate::drive::queue::failing(app));
+    let queued = st.catalog.queued(id) && (offline || crate::drive::queue::failing(app, id));
     if !doc.pending && !active && !queued {
         return out;
     }

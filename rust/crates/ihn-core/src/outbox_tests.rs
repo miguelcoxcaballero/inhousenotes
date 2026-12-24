@@ -89,6 +89,9 @@ struct File {
     mark: String,
     /// Creation attempts that made it (must stay 1).
     made: u32,
+    /// Somebody else moved it where it is; put it in the bin.
+    moved: bool,
+    binned: bool,
 }
 
 #[derive(Clone, Default)]
@@ -173,10 +176,10 @@ impl Drive {
         let f = self.files.get_mut(id).unwrap();
         match act {
             Act::Name { name, .. } => f.name = name.clone(),
-            Act::Parent { folder, .. } => f.parent = folder.clone(),
+            Act::Parent { folder, .. } => (f.parent, f.moved) = (folder.clone(), false),
             Act::Star { on, .. } => f.starred = *on,
             Act::Color { color, .. } => f.color = color.clone(),
-            Act::Bin { .. } => f.trashed = true,
+            Act::Bin { .. } => (f.trashed, f.binned) = (true, false),
             Act::Restore { .. } => f.trashed = false,
             _ => unreachable!(),
         }
@@ -196,6 +199,9 @@ struct Device {
     docs: Vec<String>,
     notes: u32,
     trace: bool,
+    seed: u64,
+    /// The folder the last request put in the bin.
+    last_bin: Option<String>,
 }
 
 fn seen(d: &Device, id: &str) -> String { alias(&d.rows, id).to_string() }
@@ -207,22 +213,25 @@ impl Device {
         self.rows.push(Row { key: format!("{:06}", self.n), id: id.into(), op, offline: rng.chance(0.7) });
     }
     fn inside(&self, id: &str, folder: &str) -> bool {
-        let mut at = folder.to_string();
-        while let Some(f) = self.want.get(&at) {
+        // (A refused move can leave a ring until the next one is refused too.)
+        let (mut at, mut hops) = (folder.to_string(), 0);
+        while let Some(f) = self.want.get(&at).filter(|_| hops < 50) {
             if at == id {
                 return true;
             }
             at = f.parent.clone();
+            hops += 1;
         }
         false
     }
     fn binned(&self, id: &str) -> bool {
-        let mut at = id.to_string();
-        while let Some(f) = self.want.get(&at) {
+        let (mut at, mut hops) = (id.to_string(), 0);
+        while let Some(f) = self.want.get(&at).filter(|_| hops < 50) {
             if f.trashed {
                 return true;
             }
             at = f.parent.clone();
+            hops += 1;
         }
         false
     }
@@ -285,21 +294,31 @@ impl Device {
     fn step(&mut self, rng: &mut Rng, drive: &mut Drive, trouble: bool) -> bool {
         self.known.waiting = self.docs.clone();
         self.known.tree = drive.files.iter().filter(|f| f.1.folder).map(|(id, f)| (id.clone(), f.parent.clone())).collect();
-        let Some(step) = next(&self.rows, &self.known) else { return false };
+        let Some(step) = next(&self.rows, &self.known) else {
+            // The time of what was refused has come.
+            return !std::mem::take(&mut self.known.put_off).is_empty();
+        };
         let crash = if trouble { rng.below(12) } else { 99 };
         if crash == 0 {
             self.known = Known::default();
             return true;
         }
         let (answer, real) = drive.run(&step.act);
+        if let (Act::Bin { id }, Answer::Done) = (&step.act, answer) {
+            self.last_bin = Some(id.clone());
+        }
         if crash == 1 || crash == 2 {
             if crash == 1 {
                 self.known = Known::default();
             }
             return true; // applied, and the answer never arrived
         }
-        let answer = if crash == 3 { Answer::Later } else { answer };
+        // Refused, or applied although the answer says otherwise (a PUT that timed out at its end).
+        let creation = matches!(step.act, Act::Folder { .. } | Act::Upload { .. });
+        let answer = if crash == 3 { Answer::Later } else if creation && crash < 6 { Answer::Refused } else { answer };
         let out = settle(&step, answer, &mut self.known);
+        let before: Vec<(String, bool)> = self.rows.iter().map(|r| (r.key.clone(), r.op == Op::Bin)).collect();
+        let bins: BTreeMap<String, String> = self.rows.iter().map(|r| (r.key.clone(), seen(self, &r.id))).collect();
         // The rows and the alias are written in one transaction.
         self.rows.retain(|r| !out.delete.contains(&r.key));
         if out.commit && step.id.starts_with(LOCAL) {
@@ -308,7 +327,60 @@ impl Device {
         }
         if self.trace { println!("{step:?} {answer:?} {out:?}"); }
         self.notes += out.note.is_some() as u32;
+        // The user is told, and the library shows where Drive has it.
+        if let Some(note) = out.note {
+            let id = self.want.keys().find(|w| seen(self, w) == seen(self, &step.id)).cloned().unwrap();
+            let real = drive.files.get(&seen(self, &id)).map(|f| f.parent.clone());
+            let shown = |p: &String| self.want.keys().find(|w| seen(self, w) == *p).cloned().unwrap_or(p.clone());
+            let parent = if note == Note::InMyDrive { Some("root".to_string()) } else { real.as_ref().map(shown) };
+            let was = self.binned(&id);
+            if let (Some(parent), true) = (parent, matches!(step.act, Act::Parent { .. } | Act::Drop | Act::Folder { .. } | Act::Upload { .. })) {
+                self.want.get_mut(&id).unwrap().parent = parent;
+                // Where it stays must not be on its way into the bin.
+                let mut at = seen(self, &id);
+                while let Some(f) = drive.files.get(&at).filter(|_| !was) {
+                    let bin = self.rows.iter().rev().find(|r| seen(self, &r.id) == at && r.op.field() == 5).is_some_and(|r| r.op == Op::Bin);
+                    assert!(!bin || at == seen(self, &id), "seed {}: {id} was left in {at}: {step:?}", self.seed);
+                    if f.moved {
+                        break;
+                    }
+                    at = f.parent.clone();
+                }
+            }
+            if let (Act::Restore { .. }, Some(f)) = (&step.act, drive.files.get(&seen(self, &id))) {
+                self.want.get_mut(&id).unwrap().trashed = f.trashed; // refused: it is listed in the bin again
+            }
+            for key in &out.delete {
+                if let Some((bin, _)) = before.iter().find(|r| r.0 == *key && r.1) {
+                    let bin = bins[bin].clone();
+                    if let Some(w) = self.want.keys().find(|w| seen(self, w) == bin).cloned() {
+                        self.want.get_mut(&w).unwrap().trashed = drive.files.get(&bin).is_none_or(|f| f.trashed);
+                    }
+                }
+            }
+        }
         true
+    }
+    /// Nothing the user did not delete is in a folder that this device put in the bin.
+    /// Checked for every folder the moment it goes there, and for all of them once the queue is empty.
+    fn check(&mut self, drive: &Drive, seed: u64) {
+        let bin = self.last_bin.take();
+        if bin.is_none() && !self.rows.iter().all(|r| matches!(r.op, Op::Alias(_))) {
+            return;
+        }
+        for id in self.want.keys().filter(|id| !self.binned(id)) {
+            let mut at = seen(self, id);
+            while let Some(f) = drive.files.get(&at) {
+                // (The user put it back already: that is on its way.)
+                let returning = self.rows.iter().any(|r| seen(self, &r.id) == at && matches!(r.op, Op::Restore(_)));
+                let other = bin.as_ref().is_some_and(|b| *b != at);
+                assert!(!f.trashed || f.binned || returning || other, "seed {seed}: {id} is in the bin with {at}: {:?}", self.rows);
+                if f.moved || f.trashed {
+                    break; // what others did
+                }
+                at = f.parent.clone();
+            }
+        }
     }
     fn upload(&mut self, rng: &mut Rng, drive: &mut Drive) {
         if !self.docs.is_empty() {
@@ -385,13 +457,17 @@ fn nothing_is_lost_while_others_change_the_same_items() {
                     drive.files.remove(&id);
                     deleted.push(id);
                 }
-                1 => drive.files.get_mut(&id).unwrap().trashed ^= true,
+                1 => {
+                    let f = drive.files.get_mut(&id).unwrap();
+                    (f.trashed, f.binned) = (!f.trashed, !f.trashed);
+                }
                 2 => drive.files.get_mut(&id).unwrap().readonly ^= true,
                 3 => drive.files.get_mut(&id).unwrap().name = "remote".into(),
                 _ => {
                     let to = rng.pick(&ids).clone();
                     if drive.files[&to].folder && !drive.inside(&id, &to) {
-                        drive.files.get_mut(&id).unwrap().parent = to;
+                        let f = drive.files.get_mut(&id).unwrap();
+                        (f.parent, f.moved) = (to, true);
                     }
                 }
             }
@@ -415,6 +491,76 @@ fn nothing_is_lost_while_others_change_the_same_items() {
             assert!(got.is_none_or(|f| f.made == 1), "seed {seed}");
         }
         assert!(drive.files.len() <= dev.want.len(), "seed {seed}: duplicates");
+    }
+}
+
+#[test]
+fn what_the_user_moved_out_of_a_binned_folder_never_goes_with_it() {
+    for seed in 0..std::env::var("OUTBOX_BIN_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8_000u64) {
+        let mut rng = Rng::new(seed ^ 0x51ab);
+        let (mut drive, mut dev) = (Drive::default(), Device { seed, trace: std::env::var("OUTBOX_BIN_SEED").is_ok_and(|s| s == seed.to_string()), ..Device::default() });
+        // Six folders, nested at random, with six documents in them.
+        for n in 0..12 {
+            let parent = if n == 0 || rng.chance(0.2) { "root".to_string() } else { format!("s{}", rng.below(n.min(6))) };
+            let f = File { name: format!("s{n}"), parent, folder: n < 6, made: 1, ..File::default() };
+            drive.files.insert(format!("s{n:}"), f.clone());
+            dev.want.insert(format!("s{n:}"), f);
+        }
+        let (mut online, mut notes) = (rng.chance(0.3), 0);
+        for _ in 0..rng.below(40) + 6 {
+            if rng.chance(0.1) {
+                online = !online;
+            }
+            let shown: Vec<String> = dev.want.keys().filter(|id| !dev.binned(id)).cloned().collect();
+            match rng.below(10) {
+                0..=3 if !shown.is_empty() => {
+                    let id = rng.pick(&shown).clone();
+                    let to = shown.iter().filter(|f| dev.want[*f].folder && !dev.inside(&id, f)).cloned().chain(["root".to_string()]).collect::<Vec<_>>();
+                    let to = rng.pick(&to).clone();
+                    dev.want.get_mut(&id).unwrap().parent = to.clone();
+                    dev.push(&mut rng, &id, Op::Parent(to));
+                }
+                4 | 5 => {
+                    let folders: Vec<&String> = shown.iter().filter(|f| dev.want[*f].folder).collect();
+                    if !folders.is_empty() {
+                        let id = (*rng.pick(&folders)).clone();
+                        dev.want.get_mut(&id).unwrap().trashed = true;
+                        dev.push(&mut rng, &id, Op::Bin);
+                    }
+                }
+                6 if rng.chance(0.6) => dev.user(&mut rng, &drive),
+                7 => {
+                    // Another device deletes, bins or locks something.
+                    let ids: Vec<String> = drive.files.keys().cloned().collect();
+                    let id = rng.pick(&ids).clone();
+                    let f = drive.files.get_mut(&id).unwrap();
+                    match rng.below(4) {
+                        0 | 1 => { drive.files.remove(&id); }
+                        2 => (f.trashed, f.binned) = (true, true),
+                        _ => f.readonly ^= true,
+                    }
+                    if dev.trace { println!("elsewhere {id}: {:?}", drive.files.get(&id)); }
+                }
+                _ if online => { dev.step(&mut rng, &mut drive, true); }
+                _ => {}
+            }
+            if rng.chance(0.1) {
+                dev.upload(&mut rng, &mut drive);
+            }
+            dev.check(&drive, seed);
+            if drive.files.is_empty() {
+                break;
+            }
+        }
+        while !dev.rows.iter().all(|r| matches!(r.op, Op::Alias(_))) {
+            if !dev.step(&mut rng, &mut drive, notes < 500) {
+                assert!(!dev.docs.is_empty(), "stuck: seed {seed} {:?}", dev.rows);
+                dev.upload(&mut rng, &mut drive);
+            }
+            notes += 1;
+            assert!(notes < 2000, "never ends: seed {seed} {:?}", dev.rows);
+            dev.check(&drive, seed);
+        }
     }
 }
 
