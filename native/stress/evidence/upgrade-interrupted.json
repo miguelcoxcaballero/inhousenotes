@@ -1,0 +1,29 @@
+{
+  "command": "python3 native/stress/upgrade.py --fixture <fixture> --old <v1.0.29> --new <signed> --output <new> --kill",
+  "sourceRun": "51488761532",
+  "verifierCommit": "188a390e324b2f59c478b1e0fbae1207cb69f1a7",
+  "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+  "priorSha256": "11263a277e03941cb884cea8a1e079b42a4d94a3fc98cbe11de3c25bad30efcc",
+  "referenceSha256": "4a6d090cf67afb1b24716e0aa2c8faa6a3614622a65cee863dc848c55d674bcd",
+  "chromium": "156.0.8078.79",
+  "androidApi": "34",
+  "scope": "Real install -r over v1.0.29. Prepared synthetic Chromium data. Reopen offline and online. No real account or Drive upload.",
+  "uidPreserved": true,
+  "sourceUnchanged": true,
+  "sourceFiles": 17,
+  "checkedAfter": [
+    "offline",
+    "online"
+  ],
+  "interrupted": true,
+  "unitsCommittedBeforeKill": 3500,
+  "documents": 2,
+  "addedStrokes": 8,
+  "distinctImages": 2,
+  "batchKeys": 12000,
+  "verifierDirty": true,
+  "candidateCommit": "10769abe4e5b8532ed7800a2119f51c3a36f79a7",
+  "fixtureCommit": "e47150aa1f70b178d4264dfcbeb284e3082ad5d5",
+  "fixtureCommand": "npm run build && node native/stress/upgrade-profile.mjs <fixture> 12000",
+  "invocation": "Install and verify stages executed separately on the same AVD."
+}

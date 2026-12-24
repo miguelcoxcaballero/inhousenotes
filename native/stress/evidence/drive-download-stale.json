@@ -1,0 +1,78 @@
+{
+  "variant": "--download-stale",
+  "commit": "8821473a0f61fb285f54411f182754b3afa7893c",
+  "dirty": false,
+  "date": "2026-12-24T05:49:11.239Z",
+  "uploaded": {
+    "bytes": 7188,
+    "darkPixels": 142,
+    "pages": 1,
+    "liveItems": 3
+  },
+  "shape": "stale",
+  "android": {
+    "outcome": "native",
+    "triggered": 1,
+    "ms": 23,
+    "bytes": 4517,
+    "inputBytes": 4517,
+    "sameAsCurrent": false,
+    "sameAsPrior": true,
+    "sameAsShort": false,
+    "decoded": {
+      "dark": 0,
+      "pages": 1,
+      "live": 2,
+      "coverage": [
+        false
+      ],
+      "strokes": [
+        2,
+        0,
+        0
+      ],
+      "fingerprint": "1e725483f272cc2ebe230bb0c141c035"
+    },
+    "protected": false,
+    "correct": false
+  },
+  "web": {
+    "outcome": "download",
+    "triggered": 1,
+    "ms": 44,
+    "bytes": 4517,
+    "inputBytes": 4517,
+    "sameAsCurrent": false,
+    "sameAsPrior": true,
+    "sameAsShort": false,
+    "decoded": {
+      "dark": 0,
+      "pages": 1,
+      "live": 2,
+      "coverage": [
+        false
+      ],
+      "strokes": [
+        2,
+        0,
+        0
+      ],
+      "fingerprint": "1e725483f272cc2ebe230bb0c141c035"
+    },
+    "protected": false,
+    "correct": false
+  },
+  "final": {
+    "dark": 142,
+    "pages": 1,
+    "live": 3,
+    "coverage": [],
+    "strokes": [
+      2,
+      1,
+      0
+    ],
+    "fingerprint": "018ecae696400f4d0d51ae5f8b6ca1da"
+  },
+  "scope": "One response on local Drive after a confirmed automatic save. Rust Android export bridge and isolated Chromium browser, synthetic data."
+}

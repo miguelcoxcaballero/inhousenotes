@@ -473,6 +473,12 @@ pub fn arm_clean_swap(app: &mut App, host: &mut dyn Host, clean: bool, refine: b
     app.sched.timer(host.out(), T_CLEAN_SWAP, 1800.0);
 }
 
+/// Images that were missing on this device are there now.
+pub fn images_arrived(app: &mut App, host: &mut dyn Host) {
+    app.st.editor_pages.rows.iter_mut().for_each(|r| r.needs_redraw = true);
+    schedule_visible(app, host, true);
+}
+
 fn clean_swap(app: &mut App, host: &mut dyn Host) {
     if app.st.editor_pages.rows.is_empty() {
         return;

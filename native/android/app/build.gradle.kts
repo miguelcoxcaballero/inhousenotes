@@ -1,5 +1,6 @@
 import com.android.build.api.variant.BuildConfigField
 import java.security.MessageDigest
+import java.time.Duration
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -54,8 +55,7 @@ android {
             matchingFallbacks += "release"
         }
     }
-    sourceSets.getByName("benchmark").kotlin.srcDir("src/demo/kotlin")
-    sourceSets.getByName("debug").kotlin.srcDir("src/demo/kotlin")
+    for (name in listOf("debug", "benchmark")) sourceSets.getByName(name) { kotlin.srcDir("src/demo/kotlin"); res.srcDir("src/demo/res") }
     buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -74,9 +74,14 @@ android {
             test.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
             test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             test.systemProperty("ihn.repo", repo.path)
+            (findProperty("ihn.states") as String?)?.let { test.systemProperty("ihn.states", it) }
             test.systemProperty("ihn.shots", layout.buildDirectory.dir("shots").get().asFile.path)
             // `native/build-android.sh --host`, then `-Pihn.host=true --tests '*RealCoreTest'`: the real core in these tests.
-            if ((findProperty("ihn.host") as String?) == "true") test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
+            if ((findProperty("ihn.host") as String?) == "true") {
+                test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
+                test.inputs.dir(layout.buildDirectory.dir("host"))
+                test.timeout.set(Duration.ofMinutes(6))
+            }
             test.jvmArgs("-XX:+EnableDynamicAgentLoading", "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED")
             test.testLogging {
                 events("failed")
@@ -171,7 +176,7 @@ abstract class CargoBuild : DefaultTask() {
                 workingDir = workspace.get().asFile
                 environment("CARGO_TARGET_DIR", target.get().asFile.path)
                 environment("CARGO_TARGET_${key.uppercase()}_LINKER", clang)
-                environment("CARGO_TARGET_${key.uppercase()}_RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--strip-debug")
+                environment("CARGO_TARGET_${key.uppercase()}_RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--strip-all")
                 environment("CC_$key", clang)
                 environment("CARGO_PROFILE_RELEASE_PANIC", "unwind") // the engine contains its panics
                 environment("AR_$key", bin.resolve("llvm-ar").path)

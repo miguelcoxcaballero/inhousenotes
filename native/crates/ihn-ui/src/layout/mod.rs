@@ -8,6 +8,7 @@
 //! Boxes keep their measurements between updates; a change clears only the boxes between it and the root (or the
 //! nearest out-of-flow box), so the cost of an update follows the size of the change.
 mod flow;
+pub(crate) use flow::unit;
 pub(crate) mod inline;
 mod positioned;
 
@@ -159,7 +160,7 @@ impl Layout {
         for (id, bits) in t.take_dirty() {
             if !t[id].connected { continue }
             let mut p = 0;
-            if bits & (dirty::PAINT | dirty::TEXT_PAINT) != 0 { p |= moved::PAINT }
+            if bits & (dirty::PAINT | dirty::TEXT_PAINT | dirty::CHILDREN) != 0 { p |= moved::PAINT }
             if bits & dirty::PROPS != 0 { p |= moved::PROPS }
             if bits & dirty::STACK != 0 { p |= moved::STACK }
             if bits & dirty::SCROLL != 0 { p |= moved::SCROLL }
@@ -188,7 +189,7 @@ impl Layout {
             for id in fresh { if id != Id::HTML { self.of[id.0 as usize] = 0 } }
             owners.sort_unstable();
             owners.dedup();
-            for b in owners { if self.bx[b as usize].live { self.invalidate(b); self.rebuild(t, b); self.stats.rebuilt += 1 } }
+            for b in owners { if self.current(b) { self.invalidate(b); self.rebuild(t, b); self.stats.rebuilt += 1 } }
             self.sweep(t);
         }
         if !layout && gone.is_empty() { return }
@@ -226,6 +227,30 @@ impl Layout {
         ifc.nearest(row, x - g.border.left - g.padding.left + t[id].scroll.0).min(text.len())
     }
 
+    // ---- what paint asks -------------------------------------------------------------------------------------------
+    /// Nodes of the out-of-flow boxes.
+    pub(crate) fn out_nodes(&self) -> impl Iterator<Item = Id> + '_ { self.outs.iter().map(|b| self.bx[*b as usize].node) }
+    /// `None`: no box of its own (text, inline boxes); `true`: on a line; `false`: a block, flex or grid box.
+    pub(crate) fn box_kind(&self, id: Id) -> Option<bool> {
+        let b = *self.of.get(id.0 as usize)? as usize;
+        let x = &self.bx[b];
+        if b == 0 || x.node != id || x.anon { return None }
+        let p = &self.bx[x.parent as usize];
+        Some(x.parent != 0 && p.what == What::Lines && x.out == 0)
+    }
+    /// The box whose lines hold `id`, and its origin from the border box of `geom(id).container`.
+    pub(crate) fn line_box(&self, id: Id) -> Option<(B, f32, f32)> {
+        let b = *self.of.get(id.0 as usize)?;
+        let x = &self.bx[b as usize];
+        x.ifc.as_ref()?;
+        Some(if x.anon { (b, x.x, x.y) } else { (b, 0.0, 0.0) })
+    }
+    pub(crate) fn take_lines(&mut self, b: B) -> Option<Box<Ifc>> { self.bx[b as usize].ifc.take() }
+    pub(crate) fn put_lines(&mut self, b: B, i: Box<Ifc>) { self.bx[b as usize].ifc = Some(i) }
+    pub(crate) fn first_baseline(&self, id: Id) -> Option<f32> { self.bx[*self.of.get(id.0 as usize)? as usize].base.0 }
+    /// Width of an ellipsis.
+    pub(crate) fn dots(&mut self, c: &Computed) -> f32 { let mut v = vec![]; self.fonts.advance(&FontKey::of(c), inline::ELLIPSIS, c.letter_spacing != 0.0, &mut v); v.iter().sum() }
+
     // ---- box tree --------------------------------------------------------------------------------------------------
     pub(crate) fn touch(&mut self, id: Id, bits: u8) {
         if bits == 0 { return }
@@ -250,6 +275,14 @@ impl Layout {
             if id == Id::HTML { return None }
             id = t[id].parent;
         }
+    }
+    /// Whether `b` is still the box of its node. A node that changed its part got another one, and with it the boxes of
+    /// its children: rebuilding the old box would take them back and leave them under a slot that is about to be freed.
+    fn current(&self, b: B) -> bool {
+        let x = &self.bx[b as usize];
+        if !x.live || x.node.is_none() { return false }
+        let o = self.of[x.node.0 as usize];
+        o == b || self.bx[o as usize].anon && self.bx[o as usize].parent == b
     }
     fn alloc(&mut self, node: Id) -> B {
         match self.free.pop() {
@@ -456,11 +489,12 @@ impl Layout {
         }
         // Document order: in-flow and out-of-flow children interleaved is not needed, only ancestors first.
         let kids = std::mem::take(&mut self.bx[i].kids);
-        for &k in &kids { self.mark(t, k, abs, fixed) }
+        for &k in &kids { debug_assert_eq!(self.bx[k as usize].parent, b); self.mark(t, k, abs, fixed) }
         self.bx[i].kids = kids;
         if let Some(ifc) = self.bx[i].ifc.take() {
             for (k, cb) in ifc.boxes_with_inline_cb(t) {
                 let abs = if cb.is_none() { abs } else if self.bx[i].anon { self.bx[i].parent } else { b };
+                debug_assert_eq!(self.bx[k as usize].parent, b);
                 self.mark(t, k, abs, fixed);
             }
             self.bx[i].ifc = Some(ifc);
@@ -627,7 +661,8 @@ pub(crate) fn replaced(t: &Tree, id: Id) -> Option<Rep> {
         "textarea" => Rep::Area,
         "select" => Rep::Select,
         "input" => match e.form.as_ref().map_or(InputType::Text, |f| f.ty) {
-            InputType::Checkbox | InputType::Radio => Rep::Check,
+            // Without the native look it is an ordinary box, with its `::before` and `::after`.
+            InputType::Checkbox | InputType::Radio => if t.style(id).appearance_none { return None } else { Rep::Check },
             InputType::Range => Rep::Range,
             _ => Rep::Field,
         },

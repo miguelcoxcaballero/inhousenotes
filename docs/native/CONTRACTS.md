@@ -85,7 +85,7 @@ Display list items (`u8` code):
 | 7 `IMAGE` | `u32 image, rect dst, radii8, rect src (0..1), f32 opacity` |
 | 8 `CANVAS` | `u32 key, rect dst, radii8` |
 | 9 `CHILD` | `u32 layer` — draw that layer here |
-| 10 `SAVE_CLIP` | `rect, radii8` · 11 `SAVE_CLIP_PATH` (path) · 12 `SAVE_OPACITY f32` · 13 `SAVE_MATRIX [f32;6]` · 14 `SAVE_MASK rect, paint` (multiplies by the alpha of the paint) · 15 `RESTORE` |
+| 10 `SAVE_CLIP` | `rect, radii8` · 11 `SAVE_CLIP_PATH` (path) · 12 `SAVE_OPACITY f32` · 13 `SAVE_MATRIX [f32;6]` · 14 `SAVE_MASK rect, paint` (multiplies by the alpha of the paint) · 15 `RESTORE` · 16 `SAVE_COLOUR [f32;20]` (what follows goes through a colour matrix: rows r, g, b, a × 5 columns, colours 0..1 not premultiplied, so Android's offsets are column 5 × 255) |
 
 `rect` = 4×f32 x,y,w,h. `paint` = `u8 kind`: 0 `u32 argb`; 1 linear gradient `f32 x0,y0,x1,y1, u8 repeat, u8 n, n×(f32 offset, u32 argb)`;
 2 image pattern `u32 image, rect tile`. A stream captured in Rust must replay identically on a hardware canvas
@@ -94,12 +94,13 @@ Display list items (`u8` code):
 ## 3. JNI (`com.local.inhousenotes.core.NativeCore`, library `ihn`)
 
 ```kotlin
+external fun prepare(filesDir: String, cacheDir: String): String?   // null, or why the store does not open
 external fun create(config: ByteArray, filesDir: String, cacheDir: String, platform: Platform): Long
 external fun destroy(core: Long)
 external fun frame(core: Long, timeMs: Double): Int        // bit0 wants another frame, bit1 stream has records
 external fun stream(core: Long): ByteBuffer?               // direct; valid until the next call into the core
 external fun pointer(core: Long, buf: ByteBuffer, len: Int): Int   // §3.1
-external fun key(core: Long, down: Boolean, key: String, code: String, meta: Int): Int
+external fun key(core: Long, down: Boolean, key: String, code: String, meta: Int): Int   // meta: abi::ev bits (modifiers, REPEAT 32)
 external fun textEdit(core: Long, key: Int, value: String, selStart: Int, selEnd: Int, action: Int): Int  // 0 change, 1 enter, 2 blur
 external fun wheel(core: Long, x: Float, y: Float, dx: Float, dy: Float, meta: Int): Int
 external fun lifecycle(core: Long, code: Int, a: Double, b: Double, c: Double, s: String)
@@ -159,7 +160,8 @@ the request; the engine owns and deletes them.
 | 16 `PDF_CLOSE` | `str path` | *no answer.* The engine will delete `path`: close its renderer |
 | 17 `CANVAS_ENCODE` | `bytes batch` | the encoded image. `batch` is a self-contained family-2 command batch that ends in one `TO_BLOB`; replay it on private software surfaces (its own handle tables) off the UI thread, ignore the request id inside |
 | 18 `CANCEL` | `u32 req` | *no answer.* Abort that request |
-| 19 `EXIT` | `u8 action (0 finish / move the task to the back, 1 recreate the engine)` | *no answer* |
+| 19 `EXIT` | `u8 action (0 finish / move the task to the back, 1 recreate the engine), str url` | *no answer*. `url`: where the new engine starts (its `create` config); empty = Home |
+| 20 `SELECT` | `f32 x, y, w, h (CSS px of the field), i32 selected, u32 n, n × (str label, u8 disabled)` | `i32 index`; `-3` when dismissed. The list of a `<select>` |
 
 `HTTP` arguments: `str method, str url, str headers ("Name: value\n" lines), u32 flags (1 no-store, 2 head only: complete
 after the headers and close the connection), f64 idle_ms (0 none), u32 n_parts, n × part, str out_path`. A part is
@@ -209,7 +211,12 @@ str text, u32 n, n × (as PICK_FILES)`, `0x82` memory pressure `u8 level` (`onTr
   Returns 0 when the engine could not start (the reason went to `log(3, …)`).
 - **`filesDir`** holds the durable store in `<filesDir>/ihn/`, **`cacheDir`** temporary blobs in `<cacheDir>/ihn/`. All
   engines of the app must live in one process (declare no `android:process`): Web Locks, BroadcastChannel and the writer
-  are shared in-process. A second process still opens the store safely, but only sees locks through files.
+  are shared in-process. The store belongs to one process: `create` of a second one waits a moment for the first to end
+  and then returns 0.
+- **`prepare(filesDir, cacheDir)`** (any thread, optional, before `create`): opens the store, which can take a while on a
+  cold device, and keeps it for `create`. Null, or why it failed; `create` then tries again.
+- **Start.** `create` only opens the store and calls `wake()`. The app starts in the first `frame(core, -1.0)`: the
+  import of the WebView data and the first layout happen there.
 - **`lifecycle(core, code, a, b, c, s)`**: `abi::life` codes: `1` visibility (`a` = 1 hidden: `onStop`; 0: `onStart`),
   `2` pagehide (`onDestroy` and before the process may be killed), `4` online, `5` offline, `7` fullscreen, `9` blur,
   `10` focus, `13` resume. Send visibility *after* cancelling the active pointer. Native codes: `64` a new deep link
@@ -222,7 +229,9 @@ str text, u32 n, n × (as PICK_FILES)`, `0x82` memory pressure `u8 level` (`onTr
   or the Blob), or status 1 without data; the pixels are those at that point of the stream. `IMAGE_URL` → status 0, data =
   `f64 width, f64 height`, or status 1. The engine rewrites the stream so that Kotlin never sees a Blob handle:
   `IMAGE_BLOB` arrives as `IMAGE_URL` with a `file://` URL, `icons/*.svg` never arrives (drawn as paths), so `IMAGE_URL`
-  urls are `file://`, `data:` or `https://`. `BIND`'s second field is the `key` of the `CANVAS` items.
+  urls are `file://`, `data:` or `https://`. `BIND`'s second field is the `key` of the `CANVAS` items, with bit 31 set
+  in both for elements with `data-live-ink`. Behind a `BIND` come `WIDTH` and `HEIGHT` with the bitmap size the
+  element has from its markup; like any other they clear the bitmap.
 - **`IMAGE_REQ`** urls are `file://` (blob URLs are files here), `data:`, `https://` or a path relative to the site root
   (`icons/…`: read the APK asset of that name). `file://` images may disappear after `IMAGE_FREE`.
 - **Headless engine**: no layers and no input, but `stream()` can carry family-2 records (page rasters for the export):

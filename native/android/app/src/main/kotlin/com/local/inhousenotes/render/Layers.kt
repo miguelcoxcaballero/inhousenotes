@@ -63,6 +63,17 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         val nodes = if (useNodes && Build.VERSION.SDK_INT >= 29) Nodes("l$id") else null
         var contentDirty = true
         var glass: Glass? = null
+
+        /** What its own items paint and its children, in content coordinates; both follow from [list]. */
+        val own = Bounds()
+        val kids = ArrayList<Pair<Int, Matrix?>>()
+        /** [version] of the last change of content or properties. */
+        var stamp = 0
+        // What the whole subtree paints, its last change and whether it shows a canvas; valid for version [at].
+        var at = -1
+        val box = RectF()
+        var last = 0
+        var canvas = false
     }
 
     @RequiresApi(29)
@@ -104,14 +115,20 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         l.list = DisplayList.decode(r, density, fonts)
         for (c in l.list.children) parents[c] = l.id
         l.contentDirty = true
-        version++
+        l.stamp = ++version
+        l.own.reset(); l.own.add(0f, 0f, l.w, l.h); l.kids.clear()
+        transformed(l.list.items, l.list.items.size) { i, m ->
+            if (i is ChildItem) l.kids += i.layer to m?.let(::Matrix)
+            else if (m == null) i.bounds(l.own)
+            else Bounds().also(i::bounds).let { if (!it.empty) l.own.add(it.rect().also(m::mapRect)) }
+        }
         for (i in l.list.items) if (i is TextItem && i.bundled && abs(i.drift) > abs(worstDrift)) { worstDrift = i.drift; worstDriftText = i.text }
     }
     fun props(id: Int, p: Props, seq: Int) {
         val l = layers.getOrPut(id) { Layer(id) }
         if (l.propsSeq > seq) return
         l.propsSeq = seq
-        version++
+        l.stamp = ++version
         val old = l.props
         l.props = p
         if (p.glass) glassLayers += l else glassLayers -= l
@@ -127,10 +144,11 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
     fun root(id: Int, argb: Int) { root = id; background = argb; version++ }
     fun image(id: Int, b: Bitmap?) {
         if (b == null) images.remove(id) else images[id] = b
-        for (l in layers.values) if (id in l.list.images) { l.contentDirty = true; imageVersion++; version++ }
+        for (l in layers.values) if (id in l.list.images) { l.contentDirty = true; imageVersion++; l.stamp = ++version }
     }
     private var imageVersion = 0
-    fun surfaceChanged() { version++ }
+    fun surfaceChanged() { surfaceStamp = ++version }
+    private var surfaceStamp = 0
     override fun image(id: Int): Bitmap? = images[id]
     fun shows(canvas: Int) = layers.values.any { canvas in it.list.canvases }
     /** The layer that shows canvas `key`. */
@@ -192,9 +210,13 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         }
     }
 
+    /** How often a layer was drawn or recorded into another one. */
+    var references = 0
+        private set
     override fun child(canvas: Canvas, layer: Int) {
         val l = layers[layer] ?: return
         val n = l.nodes
+        references++
         if (n != null && Build.VERSION.SDK_INT >= 29 && !soft) canvas.drawRenderNode(n.outer) else soft(canvas, l)
     }
     override fun surface(canvas: Canvas, key: Int, dst: RectF) = surfaces(canvas, key, dst)
@@ -225,7 +247,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         c.translate(p.x, p.y)
         p.matrix?.let(c::concat)
         if (p.glass) (l.glass as? SoftGlass)?.draw(c, l)
-        val b = if (p.opacity < 1f || p.blur > 0) bounds(l) else null
+        val b = if (p.opacity < 1f || p.blur > 0) RectF(bounds(l)) else null
         if (p.blur > 0.5f) softBlur(c, l, b!!)
         else {
             if (b != null) {
@@ -258,20 +280,46 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         c.drawBitmap(small, null, b, Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = (l.props.opacity * 255 + 0.5f).toInt() })
     }
 
-    /** What the layer's own content may paint, in content coordinates; children count with their whole box. */
-    fun bounds(l: Layer): RectF {
-        val b = Bounds()
-        b.add(0f, 0f, l.w, l.h)
-        for (i in l.list.items) i.bounds(b)
-        for (c in l.list.children) layers[c]?.let { child ->
-            val r = bounds(child)
-            r.offset(-child.props.scrollX, -child.props.scrollY)
-            child.props.clip?.let { if (!r.intersect(it.rect)) r.setEmpty() }
-            child.props.matrix?.mapRect(r)
-            r.offset(child.props.x, child.props.y)
-            b.add(r)
+    /** Calls `f` with the first `n` items and the matrix the open [MatrixItem]s give them. */
+    private inline fun transformed(items: Array<Item>, n: Int, f: (Item, Matrix?) -> Unit) {
+        var m: Matrix? = null
+        var stack: ArrayList<Matrix?>? = null
+        for (k in 0 until n) {
+            val i = items[k]
+            if (i.opens) { (stack ?: ArrayList<Matrix?>().also { stack = it }) += m; if (i is MatrixItem) m = Matrix(m).apply { preConcat(i.m) } }
+            else if (i is RestoreItem) m = stack!!.removeAt(stack!!.lastIndex)
+            f(i, m)
         }
-        return b.rect()
+    }
+
+    /** What the layer may paint with its children, in content coordinates. Do not keep or change the result. */
+    fun bounds(l: Layer): RectF {
+        if (l.at == version) return l.box
+        l.at = version
+        val b = Bounds().apply { add(l.own.rect()) }
+        l.last = l.stamp
+        l.canvas = l.list.canvases.isNotEmpty()
+        for ((c, m) in l.kids) layers[c]?.let { child ->
+            val r = placed(child, m)
+            if (!r.isEmpty) b.add(r)
+            l.last = max(l.last, child.last)
+            l.canvas = l.canvas || child.canvas
+        }
+        l.box.set(b.rect())
+        return l.box
+    }
+
+    /** What a child paints, in the content coordinates of its parent. */
+    private fun placed(l: Layer, m: Matrix?): RectF {
+        val r = RectF(bounds(l))
+        r.offset(-l.props.scrollX, -l.props.scrollY)
+        l.props.clip?.let { if (!r.intersect(it.rect)) r.setEmpty() }
+        if (l.props.glass && l.props.clip == null) r.union(0f, 0f, l.w, l.h)
+        if (l.props.blur > 0f) r.inset(-l.props.blur * 3, -l.props.blur * 3)
+        l.props.matrix?.mapRect(r)
+        r.offset(l.props.x, l.props.y)
+        m?.mapRect(r)
+        return r
     }
 
     // ---------------------------------------------------------------------------------------------- glass
@@ -282,12 +330,13 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
     inner class NodeGlass : Glass {
         val node = RenderNode("glass")
         var key: List<Any?> = emptyList()
-        /** The path of layers from the root to this one and, per ancestor, how many items precede the way down. */
-        var chain: List<Layer> = emptyList()
+        /** [version] it was last compared with. */
+        var at = -1
     }
     /** Below API 31: a small software picture of what lies below, blurred. */
     inner class SoftGlass(val bitmap: Bitmap, val area: RectF) : Glass {
-        var version = 0
+        var key: List<Any?> = emptyList()
+        var stamp = 0
         var time = 0L
         private val p = Paint(Paint.FILTER_BITMAP_FLAG)
         fun draw(c: Canvas, l: Layer) {
@@ -344,90 +393,229 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         return RectF(item.dst.rect).also { m.mapRect(it) }
     }
 
-    /** Everything painted before `chain.last()`, in view coordinates. Children are drawn live (or replayed when [soft]). */
-    private fun below(c: Canvas, chain: List<Layer>) {
-        c.drawColor(background)
-        for (i in 0 until chain.size - 1) {
-            val l = chain[i]
-            val next = chain[i + 1].id
-            c.translate(l.props.x, l.props.y)
-            l.props.matrix?.let(c::concat)
-            l.props.clip?.clip(c)
-            c.translate(-l.props.scrollX, -l.props.scrollY)
-            for (item in l.list.items) {
-                if (item is ChildItem && item.layer == next) break
-                item.draw(c, this)
+    fun visible(key: Int, at: RectF): Pair<RectF, List<RectF>>? {
+        val chain = chain(holder(key) ?: return null) ?: return null
+        val clip = RectF(at)
+        val covers = ArrayList<RectF>()
+        val m = Matrix()
+        for ((i, l) in chain.withIndex()) {
+            m.preTranslate(l.props.x, l.props.y)
+            l.props.matrix?.let(m::preConcat)
+            l.props.clip?.let { c -> val r = RectF(c.rect); m.mapRect(r); if (!clip.intersect(r)) return null }
+            m.preTranslate(-l.props.scrollX, -l.props.scrollY)
+            val items = l.list.items
+            val from = items.indexOfFirst { if (i < chain.size - 1) it is ChildItem && it.layer == chain[i + 1].id else it is CanvasItem && it.key == key }
+            for (k in from + 1 until items.size) cover(items[k], m, clip, covers)
+        }
+        return clip to covers
+    }
+    /** Other canvases are transparent where the pen writes; everything else counts with its box. */
+    private fun cover(item: Item, m: Matrix, clip: RectF, out: ArrayList<RectF>) {
+        if (item is CanvasItem || out.size > 48) return
+        if (item is ChildItem) {
+            val l = layers[item.layer] ?: return
+            if (l.props.opacity <= 0f) return
+            val n = Matrix(m).apply { preTranslate(l.props.x, l.props.y); l.props.matrix?.let(::preConcat) }
+            var inner = clip
+            l.props.clip?.let { c -> val r = RectF(c.rect); n.mapRect(r); if (!r.intersect(clip)) return; inner = r }
+            n.preTranslate(-l.props.scrollX, -l.props.scrollY)
+            for (i in l.list.items) cover(i, n, inner, out)
+            return
+        }
+        val b = Bounds().also(item::bounds).rect()
+        if (b.isEmpty) return
+        m.mapRect(b)
+        if (b.intersect(clip)) out += b
+    }
+
+    /**
+     * What a glass layer shows: the items painted before `chain.last()` that touch its box, per ancestor from the level
+     * [from] on. Below that level everything is hidden by something opaque. Without this choice a glass would draw every
+     * glass painted before it again, and each of those the ones before it: twice the work for every further card.
+     */
+    private inner class Under(val chain: List<Layer>) {
+        var from = 0
+        /** Content of level [from] → the glass layer's own box. */
+        val back = Matrix()
+        val picks = ArrayList<IntArray>()
+        /** Last change of anything drawn. */
+        var stamp = 0
+
+        /** False when the box cannot be shown. */
+        fun choose(): Boolean {
+            val l = chain.last()
+            val box = RectF(0f, 0f, l.w, l.h)
+            val m = Matrix()
+            step(m, l, false)
+            for (i in chain.size - 2 downTo 0) {
+                val a = chain[i]
+                val r = RectF(box).also(m::mapRect)
+                from = i
+                val hidden = pick(a, chain[i + 1].id, r)
+                stamp = max(stamp, a.stamp)
+                if (hidden || i == 0) break
+                val up = Matrix()
+                step(up, a, true)
+                m.postConcat(up)
+            }
+            picks.reverse()
+            return m.invert(back)
+        }
+        /** Adds the way from `l`'s parent into `l`. */
+        private fun step(m: Matrix, l: Layer, scroll: Boolean) {
+            m.preTranslate(l.props.x, l.props.y)
+            l.props.matrix?.let(m::preConcat)
+            if (scroll) m.preTranslate(-l.props.scrollX, -l.props.scrollY)
+        }
+        /** Chooses the items of one level before the child `next`; true when one of them hides everything below the box. */
+        private fun pick(a: Layer, next: Int, r: RectF): Boolean {
+            val items = a.list.items
+            val end = items.indexOfFirst { it is ChildItem && it.layer == next }
+            val out = ArrayList<Int>()
+            val open = ArrayList<Int>()
+            var hidden = false
+            var k = 0
+            transformed(items, max(0, end)) { i, m ->
+                when {
+                    i.opens -> { open += out.size; out += k }
+                    // Nothing was drawn since its opener: both go.
+                    i is RestoreItem -> { val at = open.removeAt(open.lastIndex); if (at == out.size - 1) out.removeAt(at) else out += k }
+                    else -> {
+                        val b = if (i is ChildItem) layers[i.layer]?.let { placed(it, m) } else Bounds().also(i::bounds).rect().also { m?.mapRect(it) }
+                        if (b != null && RectF.intersects(b, r)) {
+                            if (m == null && open.all { o -> (items[out[o]] as? ClipItem)?.contains(r) == true } && opaque(i, r)) { hidden = true; val clips = open.map { o -> out[o] }; out.clear(); out += clips; for (o in open.indices) open[o] = o }
+                            out += k
+                            if (i is ChildItem) layers[i.layer]!!.let { stamp = max(stamp, max(it.last, if (it.canvas) surfaceStamp else 0)) }
+                            if (i is CanvasItem) stamp = max(stamp, surfaceStamp)
+                        }
+                    }
+                }
+                k++
+            }
+            picks += out.toIntArray()
+            return hidden
+        }
+        fun draw(c: Canvas) {
+            c.concat(back)
+            c.drawColor(background)
+            for (i in from until chain.size - 1) {
+                val l = chain[i]
+                if (i > from) {
+                    c.translate(l.props.x, l.props.y)
+                    l.props.matrix?.let(c::concat)
+                    l.props.clip?.clip(c)
+                    c.translate(-l.props.scrollX, -l.props.scrollY)
+                }
+                for (k in picks[i - from]) l.list.items[k].draw(c, this@LayerTree)
             }
         }
+        /** Equal keys draw the same nodes at the same places. Scrolling moves the glass with what lies below it. */
+        fun key(): List<Any?> {
+            val key = ArrayList<Any?>(chain.size * 7)
+            key += background; key += imageVersion
+            for (i in from until chain.size) {
+                val a = chain[i]
+                if (i > from) { key += a.props.x; key += a.props.y; key += a.props.matrix }
+                if (i < chain.size - 1) {
+                    key += a.list; key.add(picks[i - from].asList())
+                    if (i > from) { key += a.props.scrollX; key += a.props.scrollY; key += a.props.clip?.rect }
+                } else { key += a.props.backdropBlur; key += a.props.backdropSaturate; key += a.w; key += a.h }
+            }
+            return key
+        }
+    }
+
+    /** Whether an item paints every pixel of `r` without letting anything through. Corners are taken as filled. */
+    private fun opaque(i: Item, r: RectF): Boolean = when (i) {
+        is RectItem -> i.fill.solid && i.shape.holds(r)
+        is ImageItem -> i.solid && i.dst.holds(r) && images[i.image]?.hasAlpha() == false
+        is ChildItem -> layers[i.layer]?.let { l ->
+            val p = l.props
+            if (p.opacity < 1f || p.blur > 0f || p.matrix != null) false
+            else {
+                val q = RectF(r).apply { offset(-p.x, -p.y) }
+                if (p.clip?.holds(q) == false) false
+                else { q.offset(p.scrollX, p.scrollY); var depth = 0; l.list.items.any { if (it.opens) depth++ else if (it is RestoreItem) depth--; depth == 0 && opaque(it, q) } }
+            }
+        } == true
+        else -> false
     }
 
     /** True when a glass snapshot is older than what it shows; draw again after [GLASS_MS]. */
     var glassStale = false
         private set
 
+    /** Where the box of a glass layer is: 1 on the screen, 0 near it, -1 far away or invisible. */
+    private fun near(chain: List<Layer>): Int {
+        if (chain.any { it.props.opacity <= 0f }) return -1
+        val l = chain.last()
+        val at = RectF(0f, 0f, l.w, l.h).also(place(chain)::mapRect)
+        val v = layers[root]!!
+        if (at.intersects(0f, 0f, v.w, v.h)) return 1
+        return if (at.intersects(-v.w, -v.h, 2 * v.w, 2 * v.h)) 0 else -1
+    }
+
     @RequiresApi(29)
     private fun updateGlass() {
         glassStale = false
+        var dirty = false
         for (l in glassLayers) {
-            if (l.props.opacity <= 0f) continue
+            val old = l.glass
+            if (old is NodeGlass && Build.VERSION.SDK_INT >= 31 && old.at == version && old.node.hasDisplayList()) continue
             val chain = chain(l) ?: continue
+            val near = near(chain)
+            if (near < 1) {
+                // Its texture is given back.
+                if (near < 0 && old != null) { l.glass = null; l.nodes!!.outerDirty = true; dirty = true; if (Build.VERSION.SDK_INT >= 31) (old as? NodeGlass)?.node?.discardDisplayList() }
+                continue
+            }
+            val under = Under(chain)
+            if (!under.choose()) continue
             if (Build.VERSION.SDK_INT >= 31) {
-                val g = l.glass as? NodeGlass ?: NodeGlass().also { l.glass = it; l.nodes!!.outerDirty = true }
-                // Children below are live nodes: record again only when an ancestor's own list or geometry changed.
-                val key = ArrayList<Any?>(chain.size * 6)
-                key += background; key += imageVersion
-                for (a in chain) { key += a.list; key += a.props.x; key += a.props.y; key += a.props.scrollX; key += a.props.scrollY; key += a.props.matrix; key += a.props.clip?.rect }
-                key += l.props.backdropBlur; key += l.props.backdropSaturate; key += l.w; key += l.h
+                val g = old as? NodeGlass ?: NodeGlass().also { l.glass = it; l.nodes!!.outerDirty = true; dirty = true }
+                g.at = version
+                // Children below are live nodes: record again only when an ancestor's own list or the choice changed.
+                val key = under.key()
                 if (key != g.key || !g.node.hasDisplayList()) {
                     g.key = key
-                    val back = Matrix()
-                    if (!place(chain).invert(back)) continue
                     g.node.setPosition(0, 0, ceil(l.w).toInt(), ceil(l.h).toInt())
                     val c = g.node.beginRecording()
-                    try {
-                        c.concat(back)
-                        below(c, chain)
-                    } finally { g.node.endRecording() }
+                    try { under.draw(c) } finally { g.node.endRecording() }
                     // Chrome mirrors the backdrop at the edges of the element.
                     val blur = ShadowItem.sigmaRadius(l.props.backdropBlur)?.let { RenderEffect.createBlurEffect(it, it, Shader.TileMode.MIRROR) }
                     val sat = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(Css.saturation(l.props.backdropSaturate)))
                     g.node.setRenderEffect(if (blur != null) RenderEffect.createChainEffect(sat, blur) else sat)
                 }
-                if (l.nodes!!.outerDirty) record()
-            } else if (refresh(l, chain)) {
-                l.nodes!!.outerDirty = true
-                record()
-            }
+            } else if (refresh(l, under)) { l.nodes!!.outerDirty = true; dirty = true }
         }
+        if (dirty) record()
     }
 
     /** Takes a new snapshot when something changed below, but not more often than [GLASS_MS]. */
-    private fun refresh(l: Layer, chain: List<Layer>): Boolean {
+    private fun refresh(l: Layer, under: Under): Boolean {
         val g = l.glass as? SoftGlass
         val now = android.os.SystemClock.uptimeMillis()
+        val key = under.key()
         if (g != null) {
-            if (g.version == version) return false
+            if (g.stamp == under.stamp && g.key == key) return false
             if (now - g.time < GLASS_MS) { glassStale = true; return false }
         }
-        softGlass(l, chain)
-        (l.glass as? SoftGlass)?.let { it.version = version; it.time = now }
+        softGlass(l, under)
+        (l.glass as? SoftGlass)?.let { it.stamp = under.stamp; it.key = key; it.time = now }
         return true
     }
 
-    private fun softGlass(l: Layer, chain: List<Layer>) {
+    private fun softGlass(l: Layer, under: Under) {
         val r = l.props.backdropBlur
         val k = SoftBlur.scale(r)
         val area = RectF(0f, 0f, l.w, l.h)
         val b = SoftBlur.canvas(area, k) ?: return
-        val back = Matrix()
-        if (!place(chain).invert(back)) return
         val c = Canvas(b)
-        c.scale(k, k)
-        c.translate(-area.left, -area.top)
-        c.concat(back)
+        // Whole pixels, so that nothing beyond the box gets into the blur.
+        c.scale(b.width / l.w, b.height / l.h)
         val was = soft
         soft = true
-        try { below(c, chain) } finally { soft = was }
+        try { under.draw(c) } finally { soft = was }
         SoftBlur.blur(b, r * k)
         if (abs(l.props.backdropSaturate - 1f) > 0.001f) {
             val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
@@ -438,7 +626,11 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
 
     private fun prepareSoft() {
         glassStale = false
-        for (l in glassLayers) if (l.props.opacity > 0f) chain(l)?.let { refresh(l, it) }
+        for (l in glassLayers) {
+            val chain = chain(l) ?: continue
+            val near = near(chain)
+            if (near > 0) Under(chain).let { if (it.choose()) refresh(l, it) } else if (near < 0) l.glass = null
+        }
     }
 
     companion object { const val GLASS_MS = 120L }

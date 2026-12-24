@@ -199,6 +199,8 @@ class Presenter(
 
     /** Where canvas `key` is on the view, px; null when it is not on a visible, unrotated path. */
     internal fun locate(key: Int): RectF? = tree.locate(key)
+    /** What of `at` is not cut off, and the boxes painted over it. */
+    internal fun visible(key: Int, at: RectF): Pair<RectF, List<RectF>>? = tree.visible(key, at)
 
     fun draw(c: Canvas) {
         if (Build.VERSION.SDK_INT >= 29) for ((s, n) in nodes) if (!(n as CanvasNode).alive) n.record(s.front)

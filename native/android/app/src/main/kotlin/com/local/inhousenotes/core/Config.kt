@@ -35,7 +35,8 @@ object Cores {
     /** Any thread but the UI's, before [create]. null, or what to tell the user. */
     fun prepare(context: Context): String? {
         if (!NativeCore.available) return null
-        return NativeCore.prepare(context.filesDir.apply { mkdirs() }.path, context.cacheDir.apply { mkdirs() }.path)
+        return try { NativeCore.prepare(context.filesDir.apply { mkdirs() }.path, context.cacheDir.apply { mkdirs() }.path) }
+        catch (_: UnsatisfiedLinkError) { null } // `create` opens the store itself then
     }
 
     fun create(context: Context, config: Config, platform: Platform): Core? {

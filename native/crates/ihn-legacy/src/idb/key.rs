@@ -103,6 +103,20 @@ fn item(r: &mut Cursor<'_>, depth: u8, budget: &mut usize) -> Result<Value> {
     }
 }
 
+/// The encoded length is not an allocation bound. Empty arrays are
+/// particularly cheap on disk, but every child occupies a Value in memory.
+pub(super) fn heap_bytes(key: &Value) -> usize {
+    match key {
+        Value::Str(s) => s.capacity(),
+        Value::Typed(_, bytes) => bytes.capacity(),
+        Value::Arr(items) => items.iter().map(heap_bytes).fold(
+            items.capacity() * std::mem::size_of::<Value>(),
+            usize::saturating_add,
+        ),
+        _ => 0,
+    }
+}
+
 fn rank(key: &Value) -> u8 {
     match key {
         Value::Num(_) => 0,

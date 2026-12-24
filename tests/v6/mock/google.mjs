@@ -153,7 +153,7 @@ function matches(rule, req) {
   return true;
 }
 
-async function serve(mock, route) {
+export async function serve(mock, route) {
   const request = route.request();
   const req = { method: request.method(), url: new URL(request.url()), headers: request.headers(), body: request.postDataBuffer() || Buffer.alloc(0) };
   const call = { method: req.method, url: request.url(), host: req.url.hostname, path: req.url.pathname, status: 0, bytes: 0, at: Date.now() };

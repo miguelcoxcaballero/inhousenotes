@@ -2,7 +2,7 @@
 //! every byte with host/idb.js. No browser profile or user data is committed.
 //! npm ci && npm run build
 //! cargo test --manifest-path native/Cargo.toml -p ihn-legacy --test chromium -- --ignored --nocapture
-use ihn_legacy::{read_profile, Blob, KeyPath, Profile, Value, APP, SHELL};
+use ihn_legacy::{read_profile, KeyPath, Profile, Value, APP, SHELL};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    fn create() -> Self {
+    fn create(sqlite: bool) -> Self {
         let path = std::env::temp_dir().join(format!(
             "ihn-legacy-{}-{}",
             std::process::id(),
@@ -36,6 +36,7 @@ impl Fixture {
         assert!(Command::new("node")
             .arg("tests/chromium.mjs")
             .arg(&f.0)
+            .arg(if sqlite { "--sqlite" } else { "--leveldb" })
             .status()
             .unwrap()
             .success());
@@ -75,14 +76,15 @@ fn array(items: impl IntoIterator<Item = Value>) -> Value {
     Value::Arr(items.into_iter().collect())
 }
 
-fn relocate(v: &mut Value, files: &[Blob], bodies: &mut Vec<Value>) {
+fn relocate(v: &mut Value, files: &Profile, bodies: &mut Vec<Value>) {
     match v {
         Value::Blob { obj, size, mime } => {
-            let blob = &files[*obj as usize];
+            let blob = &files.blobs[*obj as usize];
             let bytes = blob
                 .path
                 .as_ref()
                 .map(|p| fs::read(p).unwrap())
+                .or_else(|| files.inline_blobs.get(&(*obj as usize)).cloned())
                 .unwrap_or_default();
             assert_eq!(bytes.len() as u64, blob.size);
             assert_eq!(*size, blob.size as f64);
@@ -149,7 +151,7 @@ fn encode(p: &Profile, origin: &str) -> Vec<u8> {
     }));
     let mut root = array([string(origin), local, databases]);
     let mut files = vec![];
-    relocate(&mut root, &p.blobs, &mut files);
+    relocate(&mut root, p, &mut files);
     let mut bytes = root.encode();
     bytes.extend(array(files).encode());
     bytes
@@ -158,7 +160,12 @@ fn encode(p: &Profile, origin: &str) -> Vec<u8> {
 fn compare(dir: &Path, profile: &Path) {
     let before = snapshot(profile);
     let p = read_profile(profile).unwrap();
-    assert!(p.is_complete(), "unexpected issues: {:?}", p.issues);
+    assert!(
+        p.is_complete(),
+        "unexpected issues: {:?}, {} unread records",
+        p.issues,
+        p.unread.len()
+    );
     let notes = p
         .databases
         .iter()
@@ -194,10 +201,51 @@ fn compare(dir: &Path, profile: &Path) {
     assert!(snapshot(profile) == before, "source profile changed");
 }
 
+// Copy only the test stores, never move the original profile. An empty
+// nested profile must not cause the top-level databases to disappear.
+fn compare_flat(fixture: &Path) {
+    let source = fixture.join("profile/Default");
+    let flat = fixture.join("flat");
+    for name in ["Local Storage", "IndexedDB"] {
+        fs::create_dir_all(flat.join("Default").join(name)).unwrap();
+        for (path, (_, data)) in snapshot(&source.join(name)) {
+            let dest = flat.join(path.strip_prefix(&source).unwrap());
+            if path.is_file() {
+                fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                fs::write(dest, data).unwrap();
+            }
+        }
+    }
+    // Android can create a directory tree before opening any database.
+    // These are empty placeholders, not an initialized nested session.
+    fs::create_dir_all(flat.join("Default/Local Storage/leveldb")).unwrap();
+    fs::create_dir_all(flat.join("Default/IndexedDB/https_inhousenotes.com_0.indexeddb.leveldb"))
+        .unwrap();
+    fs::create_dir_all(flat.join("Default/IndexedDB/https_localhost_0")).unwrap();
+    compare(fixture, &flat);
+}
+
+#[test]
+#[ignore = "requires npm ci, npm run build and a Chromium supporting IdbSqliteBackingStore"]
+fn sqlite_notes_match_web_host() {
+    let fixture = Fixture::create(true);
+    let profile = fixture.0.join("profile");
+    assert!(profile.join("Default/IndexedDB/https_localhost_0").is_dir());
+    compare(&fixture.0, &profile);
+    compare_flat(&fixture.0);
+    compare(&fixture.0, &fixture.0.join("pending"));
+    let p = read_profile(&profile).unwrap();
+    assert!(!p.inline_blobs.is_empty(), "fixture needs embedded media");
+    assert!(p
+        .inline_blobs
+        .iter()
+        .all(|(i, b)| p.blobs[*i].size == b.len() as u64 && p.blobs[*i].path.is_none()));
+}
+
 #[test]
 #[ignore = "requires npm ci, npm run build and Playwright Chromium or IHN_CHROMIUM"]
 fn offline_notes_match_web_host() {
-    let fixture = Fixture::create();
+    let fixture = Fixture::create(false);
     let dir = &fixture.0;
     let profile = dir.join("profile");
     let table_dir = profile.join("Default/IndexedDB/https_localhost_0.indexeddb.leveldb");
@@ -210,16 +258,39 @@ fn offline_notes_match_web_host() {
         "fixture never exercised LevelDB tables"
     );
     compare(dir, &profile);
+    compare_flat(dir);
     compare(dir, &dir.join("pending"));
     compare(dir, &profile.join("Default"));
     // Damage an external file in the disposable test fixture. It must not
     // be silently substituted by an empty blob, or cost unrelated records.
     let p = read_profile(&profile).unwrap();
-    let path = p.blobs.iter().find_map(|b| b.path.as_ref()).unwrap();
+    let db = p
+        .databases
+        .iter()
+        .find(|d| d.origin == APP && d.name == "Astra-ñ🌵")
+        .unwrap();
+    let store = db.stores.iter().find(|s| s.name == "compound").unwrap();
+    let record = store
+        .records
+        .iter()
+        .find(|r| matches!(r.value.get("blob"), Value::Blob { .. }))
+        .unwrap();
+    let Value::Blob { obj, .. } = record.value.get("blob") else {
+        unreachable!()
+    };
+    let path = p.blobs[*obj as usize].path.as_ref().unwrap();
     fs::remove_file(path).unwrap();
     let before = snapshot(&profile);
     let partial = read_profile(&profile).unwrap();
     assert!(!partial.is_complete());
+    assert!(partial.issues.is_empty());
+    assert_eq!(partial.unread.len(), 1);
+    let unread = &partial.unread[0];
+    assert_eq!(unread.origin, db.origin);
+    assert_eq!(unread.database, db.name);
+    assert_eq!(unread.store.as_ref(), Some(&store.name));
+    assert_eq!(unread.key.as_ref(), Some(&record.key));
+    assert!(encode(&partial, SHELL) == encode(&p, SHELL));
     assert!(partial
         .databases
         .iter()

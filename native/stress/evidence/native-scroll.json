@@ -1,0 +1,52 @@
+{
+  "native.stressWorst": {
+    "value": 123.175062,
+    "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- scroll 300",
+    "commit": "e47150aa1f70b178d4264dfcbeb284e3082ad5d5",
+    "date": "2026-12-24T02:00:50Z",
+    "scope": "Linux host native Rust UI and SQLite, offline. Wheel, pump, frame, display list. Target 120 Hz, no Android GPU or compositor. Includes stream parsing. Sampling and pacing excluded. Cold scroll, canvas encoding unavailable. Check content coverage separately.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "pages": 300,
+      "strokes": 100000,
+      "targetHz": 120,
+      "openMs": 357.766571,
+      "scrollMs": 30416.779557,
+      "frameMs": {
+        "samples": 3447,
+        "p50": 1.0459390000000002,
+        "p95": 2.7550830000000004,
+        "p99": 10.212251,
+        "max": 123.175062
+      },
+      "overBudget": 46,
+      "over50Ms": 11,
+      "streamBytes": {
+        "samples": 3447,
+        "p50": 216.0,
+        "p95": 290792.0,
+        "p99": 291736.0,
+        "max": 292161.0
+      },
+      "activePagesSampled": 3,
+      "drawnPagesSampled": 1,
+      "panY": [
+        20.0,
+        -344680.0
+      ],
+      "lastDrawnAfterStopMs": 1122.759924,
+      "centerSamples": 562,
+      "withoutDrawingOrPreview": 561,
+      "canvasRequestsInMotion": 827,
+      "unavailableCanvasRequests": 832,
+      "pssKiB": {
+        "samples": 31,
+        "p50": 143731.0,
+        "p95": 163388.0,
+        "p99": 205884.0,
+        "max": 205884.0
+      }
+    }
+  }
+}

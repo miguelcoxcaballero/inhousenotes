@@ -44,17 +44,20 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
             else -> error("ihn: paint $kind")
         }
 
-        private fun verbs(scale: Float): Path {
-            val p = Path()
+        /** The path; with [parts] every contour is also added to it as a path of its own. */
+        private fun verbs(scale: Float, parts: ArrayList<Path>? = null): Path {
+            val all = Path()
+            var p = all
             for (i in 0 until r.i32()) when (val v = r.u8()) {
-                0 -> p.moveTo(r.f32() * scale, r.f32() * scale)
+                0 -> { if (parts != null) p = Path().also(parts::add); p.moveTo(r.f32() * scale, r.f32() * scale) }
                 1 -> p.lineTo(r.f32() * scale, r.f32() * scale)
                 2 -> p.quadTo(r.f32() * scale, r.f32() * scale, r.f32() * scale, r.f32() * scale)
                 3 -> p.cubicTo(r.f32() * scale, r.f32() * scale, r.f32() * scale, r.f32() * scale, r.f32() * scale, r.f32() * scale)
                 4 -> p.close()
                 else -> error("ihn: verb $v")
             }
-            return p
+            parts?.forEach(all::addPath)
+            return all
         }
 
         /** A CSS px matrix `a b c d e f` acting on device px. */
@@ -64,13 +67,22 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
             return Matrix().apply { setValues(floatArrayOf(a * k, c * k, x, b * k, e * k, y, 0f, 0f, 1f)) }
         }
 
+        /** The scale of a matrix that only moves, turns and scales evenly; 0 for any other. */
+        private fun similarity(m: Matrix): Float {
+            val v = FloatArray(9).also(m::getValues)
+            val a = v[0]; val b = v[3]; val c = v[1]; val e = v[4]
+            val k = Math.hypot(a.toDouble(), b.toDouble()).toFloat()
+            return if (k > 0f && Math.abs(a - e) <= k * 1e-4f && Math.abs(b + c) <= k * 1e-4f) k else 0f
+        }
+
         private fun path(): Item {
             val m = matrix(scaled = true)
             val flags = r.u8()
             val fill = r.i32(); val stroke = r.i32()
             val width = r.f32(); val cap = r.u8(); val join = r.u8()
             val dash = FloatArray(r.u16()) { r.f32() }
-            val path = verbs(1f)
+            val parts = ArrayList<Path>()
+            val path = verbs(1f, parts)
             if (flags and 4 != 0) path.fillType = Path.FillType.EVEN_ODD
             val f = if (flags and 1 != 0 && fill ushr 24 != 0) Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill } else null
             val s = if (flags and 2 != 0 && stroke ushr 24 != 0 && width > 0) Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -81,7 +93,16 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
                 strokeJoin = JOINS[join]
                 if (dash.size >= 2 && dash.any { it > 0 }) pathEffect = DashPathEffect(if (dash.size % 2 == 0) dash else dash + dash, 0f)
             } else null
-            return PathItem(m, path, f, s)
+            // The GPU draws one big path of many contours (the handwriting of the Welcome pages) without antialiasing, and
+            // small ones with it: an opaque stroke is drawn contour by contour, in device px.
+            val k = similarity(m)
+            if (k > 0f && (dash.isEmpty() || dash.none { it > 0 })) {
+                s?.strokeWidth = width * k
+                val list = if (f == null && stroke ushr 24 == 255) parts else listOf(path)
+                list.forEach { it.transform(m) }
+                return PathItem(null, list, f, s)
+            }
+            return PathItem(m, listOf(path), f, s)
         }
 
         private fun text(): Item {
@@ -121,6 +142,7 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
                     13 -> { saves += null; MatrixItem(matrix(scaled = false)) }
                     14 -> MaskItem(rect(), fill()).also { saves += it }
                     15 -> RestoreItem(saves.removeAt(saves.size - 1))
+                    16 -> { saves += null; ColourItem(FloatArray(20) { i -> r.f32() * if (i % 5 == 4) 255f else 1f }) }
                     else -> error("ihn: display item $code at ${r.pos}")
                 }
                 items += item

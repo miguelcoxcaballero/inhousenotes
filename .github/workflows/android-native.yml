@@ -88,10 +88,10 @@ jobs:
           rustup toolchain install 1.90.0 --profile minimal --target x86_64-linux-android
           rustup default 1.90.0
       - name: Build
-        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleBenchmark -Pihn.abis=x86_64 --console=plain
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleBenchmark :app:assembleRelease -Pihn.abis=x86_64 --console=plain
         working-directory: native/android
       - name: No web runtime in the APK
-        run: python3 ci/check_apk.py "$(ls app/build/outputs/apk/benchmark/*.apk | head -1)" --sdk "$ANDROID_HOME"
+        run: python3 ci/check_apk.py "$(ls app/build/outputs/apk/release/*.apk | head -1)" --sdk "$ANDROID_HOME" && cd ../.. && node tests/scorers/apk.mjs native/android/app/build/outputs/apk/release/*.apk
         working-directory: native/android
       - run: npm ci --no-audit --no-fund # the Google mock
         env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }

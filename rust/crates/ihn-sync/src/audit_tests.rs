@@ -481,3 +481,303 @@ fn b24_an_export_never_replaces_strokes_it_does_not_have() {
         green(s, 1)
     }), "{:?}", sim.sync(1).status());
 }
+
+/// B27: hidden for a minute without a connection, then visible again. The goodbye that was never sent must not be
+/// sent now: it told the others we had left and stopped our relay file for the rest of the session.
+#[test]
+fn b27_a_goodbye_that_was_not_sent_dies_when_the_tab_is_visible_again() {
+    for offline in [true, false] {
+        let (mut sim, doc) = world(19, true);
+        sim.block_all_p2p();
+        sim.open(0, &doc);
+        sim.open(1, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && s.converged(&[0, 1])));
+        sim.io(0, SyncIo::Lifecycle(Lifecycle::Hidden));
+        go(&mut sim, 30_000.0);
+        if offline {
+            sim.set_online(0, false);
+        }
+        // Without `offline`: visible again while the goodbye is being written.
+        let suspended = |s: &mut Sim| s.phase(0) == Phase::Suspended;
+        assert!(offline || until(&mut sim, 60_000.0, suspended));
+        go(&mut sim, if offline { 60_000.0 } else { 100.0 });
+        sim.set_online(0, true);
+        sim.io(0, SyncIo::Lifecycle(Lifecycle::Visible));
+        go(&mut sim, 5_000.0);
+        for _ in 0..3 {
+            sim.edit(0);
+            assert!(until(&mut sim, 60_000.0, |s| s.sync(0).status().unsealed_local == 0), "offline {offline}: the strokes stay out of the relay");
+        }
+        let flags = Record::parse(&sim.drive.files[&doc].props[&record_key(sim.devs[0].inst)]).unwrap().flags;
+        assert!(!flags.contains('l'), "offline {offline}: {flags}");
+        assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0)));
+    }
+}
+
+/// B29: Drive does not know the new revision yet, and its lagging replica would serve the old content instead. What the
+/// old one holds must not be taken for what the new one holds: the dot would be green over somebody else's file.
+#[test]
+fn b29_old_content_is_not_recorded_as_a_new_revision() {
+    let (mut sim, doc) = world(21, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let old = sim.drive.files[&doc].bytes.clone();
+    sim.drive.overwrite(&doc, b"%PDF-other app", sim.now);
+    let head = sim.drive.files[&doc].head_id();
+    sim.drive.inject(|r| matches!(r, HttpReq::Pdf { rev, .. } if !rev.is_empty()), 404, "revisionNotFound", 2);
+    let body: &'static [u8] = Box::leak(old.into_boxed_slice());
+    sim.drive.lagging = Some(body);
+    for _ in 0..200 {
+        go(&mut sim, 500.0);
+        let now = &sim.drive.files[&doc];
+        assert!(now.head_id() != head || !green(&sim, 0) || sim.core(0).head.as_ref() != Some(&head), "green over a file without our strokes");
+        if now.head_id() != head {
+            break;
+        }
+    }
+    assert_ne!(sim.drive.files[&doc].head_id(), head, "our strokes are written again");
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+}
+
+/// B28: a new relay file is planned while the list of old files is on its way: the file our record in Drive still
+/// names must stay until the record names the new one.
+#[test]
+fn b28_the_file_a_record_names_is_never_swept() {
+    let (mut sim, doc) = world(20, false);
+    sim.page_clock = true;
+    sim.open(0, &doc);
+    let key = rec_key(sim.devs[0].inst);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| s.sync(0).status().unsealed_local == 0));
+    for day in 0..40 {
+        // The next day's file is planned around the time of the sweep, and the record cannot be written for a while.
+        go(&mut sim, 6_000.0 + day as f64 * 100.0);
+        sim.devs[0].skew += 86_400_000.0;
+        sim.drive.inject(|r| matches!(r, HttpReq::Props { .. }), 503, "backendError", 3);
+        sim.edit(0);
+        for i in 0.. {
+            go(&mut sim, 50.0);
+            let file = Record::parse(&sim.drive.files[&doc].props[&key]).unwrap().file_id;
+            assert!(sim.drive.files.contains_key(&file), "day {day}: the record names a deleted file");
+            if sim.sync(0).status().unsealed_local == 0 {
+                break;
+            }
+            assert!(i < 2_000);
+        }
+    }
+    go(&mut sim, 30_000.0);
+    let relays = sim.drive.files.values().filter(|f| f.app.get("ihn6Kind").is_some_and(|k| k == "relay")).count();
+    assert_eq!(relays, 1, "old files stay");
+}
+
+/// B30: what a sibling tab writes after our last relay write is relayed too (its batches do not pass `local_batch`).
+#[test]
+fn b30_a_later_edit_of_a_sibling_tab_is_sealed() {
+    let (mut sim, doc) = world(22, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    sim.open(tab, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && s.sync(0).status().unsealed_local == 0));
+    go(&mut sim, 60_000.0);
+    // A finished PDF would write the relay file by itself.
+    sim.drive.inject(|r| matches!(r, HttpReq::Put { .. }), 503, "backendError", 1_000_000);
+    for _ in 0..3 {
+        sim.edit(tab);
+        assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, tab]) && s.sync(0).status().unsealed_local == 0), "the sibling's strokes stay out of the relay");
+        go(&mut sim, 60_000.0);
+    }
+}
+
+/// B31: the relay state is lost and the journal no longer has the batches the PDF covers: they are in Drive, so they
+/// do not count as unsealed for ever, and the relay file is not written again and again.
+#[test]
+fn b31_batches_only_the_pdf_has_are_sealed() {
+    let (mut sim, doc) = world(23, false);
+    sim.open(0, &doc);
+    for _ in 0..4 {
+        sim.edit(0);
+    }
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && s.sync(0).status().unsealed_local == 0));
+    sim.crash(0);
+    sim.devs[0].replica.journal.clear();
+    sim.devs[0].stored.sealed.clear();
+    sim.open(0, &doc);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let t = sim.now - T0;
+    go(&mut sim, 600_000.0);
+    assert_eq!(sim.drive.log.iter().filter(|l| l.at >= t && matches!(l.kind, "update" | "create" | "props")).count(), 0, "the relay file is written for nothing");
+}
+
+/// B25: a number of this installation is gone for good (its row was lost, or its tab died before a sibling had it).
+/// What follows it is relayed once, not for as long as the document is open. (In company the file is refreshed every
+/// half minute anyway. Found by review R2.)
+#[test]
+fn b25_a_lost_number_does_not_keep_the_relay_writing() {
+    for two in [false, true] {
+        let (mut sim, doc) = world(11, true);
+        sim.open(0, &doc);
+        if two {
+            sim.open(1, &doc);
+        }
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        let mut other = SimReplica::new(&doc, ActorId::tab(0x1000, 7));
+        other.load_snapshot(&sim.devs[0].replica.snapshot().unwrap(), PeerRef::Tab);
+        let mut rng = Rng::new(1);
+        let (_lost, kept) = (other.edit(sim.now as u64, &mut rng), other.edit(sim.now as u64, &mut rng));
+        sim.io(0, SyncIo::Tab(Frame::Batches(vec![kept]).encode()));
+        go(&mut sim, 120_000.0);
+        let at = sim.now - T0;
+        go(&mut sim, 600_000.0);
+        let writes: usize = ["update", "create", "put"].iter().map(|k| sim.drive.count(0, k, at, f64::MAX)).sum();
+        assert!(green(&sim, 0) && writes <= 20, "two {two}: {writes} writes in 10 quiet minutes");
+        assert!(!two || sim.converged(&[0, 1]));
+    }
+}
+
+/// B33: a reader gets the content of a lagging replica for the newest revision. It is read again: readers have no other
+/// way to notice that strokes are missing.
+#[test]
+fn b33_a_reader_is_not_left_with_an_older_revision() {
+    for first in [false, true] {
+        let (mut sim, doc) = world(25, false);
+        let original: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
+        sim.drive.share(&doc, "eve@x", false);
+        let eve = sim.add_dev("eve@x", 0x9000, 0.0, crate::parts);
+        sim.open(0, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        let old: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        // The writer's relay file is gone, only the PDF is left.
+        sim.crash(0);
+        sim.drive.files.get_mut(&doc).unwrap().props.clear();
+        sim.drive.lagging = Some(if first { original } else { old });
+        sim.open(eve, &doc);
+        go(&mut sim, 5_000.0);
+        sim.drive.lagging = None;
+        assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, eve])), "the reader keeps the old state for ever");
+    }
+}
+
+/// B32: the PDF has batches above a gap, which a description on the wire cannot say. Nobody may replace it believing to
+/// have everything.
+#[test]
+fn b32_a_revision_with_a_gap_is_read_before_it_is_replaced() {
+    let (mut sim, doc) = world(26, true);
+    sim.block_all_p2p();
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(1);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    sim.crash(1);
+    // Device 0 has the third batch of device 1 but not its second (which waits on that device).
+    let batches: Vec<EncodedBatch> = (0..2).map(|_| { let mut rng = Rng::new(3); sim.devs[1].replica.edit(T0 as u64 + 90_000, &mut rng) }).collect();
+    sim.devs[0].replica.receive(&batches[1..], PeerRef::Relay(9));
+    let actor = batches[1].header().unwrap().0;
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let holds = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(holds(&sim).contains(actor, 3) && !holds(&sim).contains(actor, 2));
+    // Another device has neither and writes while device 0 is there to describe that revision.
+    let other = sim.add_dev("bob@x", 0x7000, 0.0, crate::parts);
+    sim.open(other, &doc);
+    sim.edit(other);
+    assert!(until(&mut sim, 120_000.0, |s| {
+        assert!(holds(s).contains(actor, 3), "the PDF lost a stroke");
+        green(s, other)
+    }));
+}
+
+/// B34 (review R2): a gap in a browser with two tabs. Both turn green.
+#[test]
+fn b34_a_gap_leaves_every_tab_green() {
+    let (mut sim, doc) = world(31, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    go(&mut sim, 1000.0);
+    sim.open(tab, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, tab)));
+    let mut other = SimReplica::new(&doc, ActorId::tab(0x1000, 7));
+    other.load_snapshot(&sim.devs[0].replica.snapshot().unwrap(), PeerRef::Tab);
+    let mut rng = Rng::new(1);
+    let (_lost, kept) = (other.edit(sim.now as u64, &mut rng), other.edit(sim.now as u64, &mut rng));
+    for d in [0, tab] {
+        sim.io(d, SyncIo::Tab(Frame::Batches(vec![kept.clone()]).encode()));
+    }
+    go(&mut sim, 120_000.0);
+    sim.edit(tab);
+    go(&mut sim, 120_000.0);
+    assert!(green(&sim, 0), "leader");
+    assert!(green(&sim, tab), "sibling");
+}
+
+/// B35 (review N3): the other device died a moment ago, so its record still counts as present. Leaving then has to write
+/// the PDF: nobody else will.
+#[test]
+fn b35_leaving_beside_a_dead_device_writes_the_pdf() {
+    let (mut sim, doc) = world(35, true);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    sim.crash(0);
+    sim.open(1, &doc);
+    go(&mut sim, 8_000.0);
+    assert!(sim.sync(1).core.mode == Mode::Company, "the test needs the dead device to count as present");
+    sim.edit(1);
+    go(&mut sim, 300.0);
+    sim.io(1, SyncIo::Lifecycle(Lifecycle::Leave));
+    go(&mut sim, 30_000.0);
+    let vv = pdf_parts(&sim.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(vv.covers(sim.devs[1].replica.version_vector()), "Drive's PDF stays old");
+}
+
+/// Beside a device that is connected, leaving costs no upload of its own.
+#[test]
+fn b35_leaving_beside_a_connected_device_leaves_the_pdf_to_it() {
+    let (mut sim, doc) = world(36, true);
+    sim.allow_p2p();
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    assert!(until(&mut sim, 60_000.0, |s| !s.sync(1).core.open_peers().is_empty()));
+    let at = sim.now - T0;
+    sim.edit(1);
+    go(&mut sim, 1_000.0);
+    sim.io(1, SyncIo::Lifecycle(Lifecycle::Leave));
+    let holds = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(until(&mut sim, 60_000.0, |s| holds(s).covers(s.devs[1].replica.version_vector())));
+    assert_eq!(sim.drive.count(1, "put", at, f64::MAX), 0);
+}
+
+/// B36: a tab hands the connection over while its relay write is on the way. The late answer must not undo what the tab
+/// that took over has told it since (chaos seed 1516873: that tab stayed unsaved for ever).
+#[test]
+fn b36_a_late_relay_answer_does_not_unsave_a_follower() {
+    for seed in 0..12 {
+        let (mut sim, doc) = world(400 + seed, false);
+        let tab = sim.add_sibling(0);
+        sim.open(0, &doc);
+        go(&mut sim, 1_000.0);
+        sim.open(tab, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, tab)));
+        sim.edit(0);
+        sim.drive.faults.slow = 1.0;
+        go(&mut sim, 2_500.0);
+        sim.drive.faults.slow = 0.0;
+        sim.io(0, SyncIo::Locks(LockEvent::Net { held: false }));
+        sim.io(tab, SyncIo::Locks(LockEvent::Net { held: true }));
+        sim.edit(0);
+        sim.edit(tab);
+        go(&mut sim, 60_000.0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, tab)));
+        assert!(green(&sim, 0), "seed {seed}: the tab that handed over looks unsaved");
+    }
+}

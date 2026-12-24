@@ -17,7 +17,7 @@ fn env(name: &str, or: u64) -> u64 { std::env::var(name).ok().and_then(|v| v.par
 fn green(sim: &Sim, d: usize) -> bool {
     let Some(sync) = sim.devs[d].sync.as_ref() else { return false };
     let s = sync.status();
-    sync.core.can_edit && s.export == ExportPhase::Idle && s.unsealed_local == 0 && !s.not_created && !s.export_pending && s.last_error.is_none()
+    sync.core.can_edit && s.export == ExportPhase::Idle && s.unsealed_local == 0 && !s.not_created && !s.export_pending && !s.head_unknown && s.last_error.is_none()
         && !matches!(sync.phase(), Phase::Closed | Phase::CatchingUp)
 }
 
@@ -63,7 +63,7 @@ impl World {
             }
             let rv = &self.sim.devs[d].replica.doc.vv;
             let ok = rv.is_empty() || head.as_ref().is_some_and(|h| h.covers(rv));
-            assert!(ok, "seed {}: device {d} is green at {:.0} but the PDF in Drive lacks its edits\n pdf {head:?}\n dev {rv:?}", self.seed, self.sim.now - T0);
+            assert!(ok, "seed {}: device {d} is green at {:.0} but the PDF in Drive lacks its edits\n pdf {head:?}\n dev {rv:?}\n{}", self.seed, self.sim.now - T0, story(self));
         }
         // A generation never goes back.
         for (k, v) in &self.sim.drive.files[&self.doc].props {
@@ -260,6 +260,7 @@ fn story(w: &World) -> String {
             dev.account, dev.browser, dev.inst, s.phase(), s.core.mode, s.core.leader, green(&w.sim, d), st.unsealed_local, st.export, st.export_pending, st.last_error, s.core.need_export, s.core.presence.remotes.len(),
             dev.replica.assets.len(), dev.replica.missing_assets().len(), dev.replica.doc.vv, s.core.stored.exports, s.core.stored.sealed
         );
+        out += &format!("   now {:.0} head {:?} polled {} online {} visible {}\n{}", s.core.now, s.core.head, s.core.polled, s.core.online, s.core.visible, s.debug());
     }
     for (k, v) in &w.sim.drive.files[&w.doc].props {
         let r = Record::parse(v);

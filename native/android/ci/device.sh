@@ -2,7 +2,7 @@
 # Runs on the emulator: instrumentation suite, then start-up time and frame statistics of the optimised APK.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OUT=${1:-build/device}
+OUT=${1:-$PWD/build/device}
 P=com.local.inhousenotes
 mkdir -p "$OUT"
 adb logcat -c
@@ -13,6 +13,23 @@ adb install -r -t app/build/outputs/apk/debug/app-debug.apk || exit 1
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
 adb shell am instrument -w $P.test/androidx.test.runner.AndroidJUnitRunner | tee "$OUT/instrumentation.txt"
 grep -q '^OK (' "$OUT/instrumentation.txt" || status=1
+adb pull "/sdcard/Android/data/$P/files/shots" "$OUT/" || true
+# The Google mock on this machine: signed in, open, write, "Drive" has it, kill, reopen.
+( cd ../.. && exec node tests/v6/mock/http.mjs --port 4460 --scene library --scene dense-20 ) > "$OUT/mock.txt" 2>&1 &
+MOCK=$!
+trap 'kill $MOCK 2>/dev/null' EXIT
+sleep 3
+signed() { # <test> <file>
+  adb shell am instrument -w -e class $P.SignedInTest#$1 -e ihn.mock http://10.0.2.2:4460 $P.test/androidx.test.runner.AndroidJUnitRunner | tee "$OUT/$1.txt"
+  grep -q '^OK (' "$OUT/$1.txt" || status=1
+}
+curl -s http://127.0.0.1:4460/__mock/files > "$OUT/files-before.json"
+signed a_homeOpenWrite
+adb shell am force-stop $P; sleep 1
+signed b_reopened
+curl -s http://127.0.0.1:4460/__mock/files > "$OUT/files-after.json"
+curl -s http://127.0.0.1:4460/__mock/calls > "$OUT/calls.json"
+curl -s "http://127.0.0.1:4460/__mock/content?id=lib-doc-ideas" > "$OUT/ideas.pdf"
 adb pull "/sdcard/Android/data/$P/files/shots" "$OUT/" || true
 adb logcat -d > "$OUT/logcat-tests.txt"
 grep -E 'ihn|FATAL|AndroidRuntime|DEBUG  *:' "$OUT/logcat-tests.txt" | tail -120 > "$OUT/logcat-ihn.txt"
@@ -29,6 +46,12 @@ if [ -n "$APK" ]; then
   done
   cat "$OUT/start.txt"
   adb exec-out screencap -p > "$OUT/benchmark-start.png"
+  # Frames are measured signed in, on Home and on a page of 20 dense pages.
+  M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4460"
+  report() { adb shell am start -n $P/.MainActivity --es ihn.frames "$1" >/dev/null; sleep 1; }
+  adb shell am start $M >/dev/null; sleep 1; adb shell am force-stop $P; adb shell am start $M >/dev/null; sleep 10
+  adb exec-out screencap -p > "$OUT/benchmark-home.png"
+  report before
   size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${size%x*}; H=${size#*x}
   adb shell dumpsys gfxinfo $P reset >/dev/null
   for n in $(seq 1 12); do
@@ -36,14 +59,64 @@ if [ -n "$APK" ]; then
     adb shell input swipe $((W/2)) $((H*2/10)) $((W/2)) $((H*8/10)) 250
   done
   adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-scroll.txt"
+  report scroll-home; sleep 3; report idle-home
+  adb shell am start $M -a android.intent.action.VIEW -d 'https://inhousenotes.com/?drive=scene-dense-20' >/dev/null; sleep 12
+  adb exec-out screencap -p > "$OUT/benchmark-document.png"
+  report open-document
+  # Edit mode: the switch near the lower edge.
+  adb shell input tap $((W*575/1000)) $((H*941/1000)); sleep 3; report edit
+  adb exec-out screencap -p > "$OUT/benchmark-edit.png"
   adb shell dumpsys gfxinfo $P reset >/dev/null
   for n in $(seq 1 20); do adb shell input stylus swipe $((W/5)) $((H*4/10 + n*12)) $((W*4/5)) $((H*4/10 + n*12)) 200; done
   adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-pen.txt"
+  report pen
+  for n in $(seq 1 6); do adb shell input swipe $((W/2)) $((H*8/10)) $((W/2)) $((H*2/10)) 250; done
+  report scroll-document; sleep 3; report idle-document
   adb exec-out screencap -p > "$OUT/benchmark-pen.png"
   adb shell dumpsys meminfo $P > "$OUT/meminfo.txt"
-  for f in scroll pen; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
+  # A library of 120 documents: every card has a blurred label.
+  ( cd ../.. && exec node tests/v6/mock/http.mjs --port 4461 --scene long ) > "$OUT/mock-long.txt" 2>&1 &
+  LONG=$!
+  adb shell pm clear $P >/dev/null; M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4461"
+  adb shell am start $M >/dev/null; sleep 3; adb shell am force-stop $P; adb shell am start $M >/dev/null; sleep 15
+  adb exec-out screencap -p > "$OUT/benchmark-long.png"
+  # Files, the last tab, shows all of them.
+  adb shell input tap $((W*851/1000)) $((H*930/1000)); sleep 5
+  adb exec-out screencap -p > "$OUT/benchmark-long-files.png"
+  report before-long
+  adb shell dumpsys gfxinfo $P reset >/dev/null
+  for n in $(seq 1 8); do adb shell input swipe $((W/2)) $((H*8/10)) $((W/2)) $((H*2/10)) 250; done
+  adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-long.txt"
+  report scroll-long
+  adb exec-out screencap -p > "$OUT/benchmark-long-end.png"
+  adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
+  kill $LONG 2>/dev/null
+  n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
+  [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
+  for f in scroll pen long; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
+  adb logcat -d -s ihn-frames ihn-start | grep -oE "ihn-(frames|start).*" | tee -a "$OUT/frames.txt"
+  cat "$OUT/meminfo-long.txt" >> "$OUT/frames.txt"
   grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Graphics' "$OUT/meminfo.txt" | head -6 | tee -a "$OUT/frames.txt"
   adb logcat -d > "$OUT/logcat-benchmark.txt"
   grep -q "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" && { echo "crash in the benchmark build"; grep -A25 "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" | head -60; status=1; }
+fi
+
+# The release APK itself (R8, no test hook), signed here with the debug key: starts, draws, takes a tap, survives a restart.
+APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
+if [ -n "$APK" ]; then
+  tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+  "$tools/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android --out "$OUT/release.apk" "$APK" || exit 1
+  adb uninstall $P >/dev/null; adb logcat -c; adb install -r "$OUT/release.apk" || exit 1; rm "$OUT/release.apk"
+  shot() { adb exec-out screencap -p > "$OUT/release-$1.png"; }
+  adb shell am start -W -n $P/.MainActivity; sleep 8; shot start
+  size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${size%x*}; H=${size#*x}
+  adb shell input tap $((W/2)) $((H*909/1000)); sleep 2; shot sheet
+  adb shell input keyevent BACK; sleep 1; adb shell am force-stop $P; adb shell am start -W -n $P/.MainActivity; sleep 5; shot again
+  adb logcat -d > "$OUT/logcat-release.txt"
+  grep -E 'ihn|AndroidRuntime' "$OUT/logcat-release.txt" | tail -40
+  adb shell pidof $P >/dev/null || { echo "the release app is not running"; status=1; }
+  grep -A25 "FATAL EXCEPTION\|Fatal signal\|UnsatisfiedLinkError\|NoSuchMethodError" "$OUT/logcat-release.txt" | grep -q "$P" && { echo "the release app crashed"; status=1; }
+  cmp -s "$OUT/release-start.png" "$OUT/release-sheet.png" && { echo "the release app ignored a tap"; status=1; }
+  [ "$(adb logcat -d -s ihn-start | grep -c drawn)" -ge 2 ] || { echo "the release app did not draw"; status=1; }
 fi
 exit $status

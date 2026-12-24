@@ -1,0 +1,66 @@
+{
+  "variant": "--late-list-repeat",
+  "commit": "fbfd60261535f2f4e3945eef87c2371298e51fdf",
+  "dirty": false,
+  "date": "2026-12-24T04:59:36.865Z",
+  "held": 5,
+  "offlineThroughout": false,
+  "checkpoints": [
+    {
+      "label": "disconnected",
+      "ms": 1,
+      "view": "editor",
+      "offline": true,
+      "pending": 0,
+      "jobs": 0
+    },
+    {
+      "label": "after successful listing",
+      "ms": 19,
+      "view": "editor",
+      "offline": false,
+      "pending": 0,
+      "jobs": 0
+    },
+    {
+      "label": "Home",
+      "ms": 51,
+      "view": "home",
+      "offline": false,
+      "pending": 1,
+      "jobs": 0
+    },
+    {
+      "label": "second offline event",
+      "ms": 52,
+      "view": "home",
+      "offline": true,
+      "pending": 1,
+      "jobs": 0
+    },
+    {
+      "label": "before reconnect",
+      "ms": 3209,
+      "view": "home",
+      "offline": true,
+      "pending": 1,
+      "jobs": 0
+    },
+    {
+      "label": "uploaded",
+      "ms": 3708,
+      "view": "home",
+      "offline": false,
+      "pending": 0,
+      "jobs": 1
+    }
+  ],
+  "reconnectedMs": 492,
+  "uploaded": {
+    "bytes": 7189,
+    "darkPixels": 142,
+    "pages": 1,
+    "liveItems": 3
+  },
+  "scope": "Rust Android lifecycle and Drive mock. A successful list response straddles the loss of network. Cold PDF.js read after automatic upload."
+}

@@ -87,4 +87,45 @@ class RenderTest {
 
     @Test fun hardware() = check("hw", true)
     @Test fun software() = check("sw", false)
+
+    /** A list of cards, each with a blurred label over its own sheet and one bar over all of them. */
+    private fun cards(s: Stream, n: Int, scroll: Float) {
+        s.root(1, c(0xfff5f5f0))
+        s.layer(1, 400f, 600f) { rect(Box(0f, 0f, 400f, 600f), c(0xfff5f5f0)); child(2); child(3) }
+        s.layer(2, 400f, 600f) { for (i in 0 until n) child(10 + 2 * i) }
+        s.props(2, 0f, 0f, clip = Box(0f, 0f, 400f, 600f), scrollY = scroll)
+        s.layer(3, 360f, 60f) { rrect(Box(0f, 0f, 360f, 60f, 20f), c(0x80ffffff)) }
+        s.props(3, 20f, 520f, clip = Box(0f, 0f, 360f, 60f, 20f), glass = 8f)
+        for (i in 0 until n) {
+            s.layer(10 + 2 * i, 110f, 150f) { rect(Box(0f, 0f, 110f, 150f), c(0xff3366cc)); rect(Box(0f, 70f, 110f, 30f), c(0xffffcc00)); child(11 + 2 * i) }
+            s.props(10 + 2 * i, 15f + 130f * (i % 3), 20f + 170f * (i / 3))
+            s.layer(11 + 2 * i, 110f, 60f) { rect(Box(0f, 0f, 110f, 60f), c(0x59ffffff)) }
+            s.props(11 + 2 * i, 0f, 90f, clip = Box(0f, 0f, 110f, 60f), glass = 6f)
+        }
+    }
+    /** Every glass used to draw every glass before it again, and so on: 2^n. A long library never finished its first frame. */
+    @Test fun glassDrawsOnlyWhatItCovers() {
+        for (nodes in listOf(true, false)) {
+            val n = 120
+            val stage = Stage(800, 1200, 2f, nodes)
+            stage.play(Stream().also { cards(it, n, 0f) }.bytes())
+            val got = stage.picture()
+            Stage.save("glass-${if (nodes) "hw" else "sw"}", got)
+            val tree = stage.presenter.tree
+            // The tree itself, and for the bar the list below it: the label of a card starts at its opaque sheet.
+            assertTrue("${tree.references} references", tree.references <= (if (nodes) 1 else 2) * tree.layers.size + 10)
+            // Yellow of the stripe shines through the upper edge of the label, blue of the sheet through its middle.
+            val up = got.getPixel(2 * 70, 2 * 112); val mid = got.getPixel(2 * 70, 2 * 145)
+            assertTrue("%x %x".format(up, mid), android.graphics.Color.red(up) > android.graphics.Color.red(mid) + 20 && android.graphics.Color.blue(mid) > 200)
+            if (!nodes) continue
+            // Scrolling by a little moves the labels with their cards: no list is recorded but the bar's.
+            // (Recorded only: a renderer that ends takes the display lists with it.)
+            fun record() = android.graphics.RenderNode("test").run { setPosition(0, 0, 800, 1200); try { stage.presenter.draw(beginRecording()) } finally { endRecording() } }
+            record()
+            val before = tree.references
+            stage.play(Stream().also { it.props(2, 0f, 0f, clip = Box(0f, 0f, 400f, 600f), scrollY = 4f) }.bytes())
+            record()
+            assertTrue("${tree.references - before} references for a scroll", tree.references - before <= 3)
+        }
+    }
 }

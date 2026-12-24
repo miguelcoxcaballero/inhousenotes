@@ -393,6 +393,8 @@ impl Tx {
         self.put_with(Store::Ops, Put::Add, Key::Op(doc, actor, seq), |w| w.bytes(batch));
         self.patch_seq(doc, actor, seq, true);
     }
+    /// Raises the last issued seq of an actor.
+    pub fn seq_put(&mut self, doc: &str, actor: u64, seq: u32) { self.patch_seq(doc, actor, seq, true); }
     /// Stores a received batch (idempotent: a duplicate replaces identical bytes).
     pub fn ops_put(&mut self, doc: &str, actor: u64, seq: u32, batch: &[u8]) {
         self.put_with(Store::Ops, Put::Replace, Key::Op(doc, actor, seq), |w| w.bytes(batch));
@@ -430,6 +432,13 @@ impl Tx {
             w.num(size);
             w.key("refs");
             w.num(0.0);
+        });
+    }
+    /// The stored bytes are damaged: the next [`Tx::asset_put`] replaces them. The references stay.
+    pub fn asset_forget(&mut self, hash: &[u8; 32]) {
+        self.patch_with(Store::Assets, Key::Str(&sv::hex(hash)), true, 1, |w| {
+            w.path(&["blob"]);
+            w.undef();
         });
     }
     /// Adds to the reference count; with `collect` the asset is deleted when the count reaches 0. The result is

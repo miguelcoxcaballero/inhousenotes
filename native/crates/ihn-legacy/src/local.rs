@@ -11,6 +11,13 @@ fn string(bytes: &[u8]) -> Result<String> {
     }
 }
 
+pub(super) fn pre_leveldb(name: &str) -> bool {
+    crate::ORIGINS.iter().any(|(_, id)| {
+        name.strip_prefix(id)
+            .is_some_and(|ext| ext.starts_with('.'))
+    })
+}
+
 pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
     let dir = root.join("Local Storage");
     if !directory(&dir)? {
@@ -20,9 +27,7 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
     if !directory(&db)? {
         for entry in dir.read_dir()? {
             let name = entry?.file_name();
-            if name.to_str().is_some_and(|s| {
-                s.starts_with("https_inhousenotes.com_0.") || s.starts_with("https_localhost_0.")
-            }) {
+            if name.to_str().is_some_and(pre_leveldb) {
                 report(
                     &mut p.issues,
                     Error::Unsupported("pre-LevelDB localStorage"),
@@ -33,6 +38,7 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
     }
 
     let entries = level::read(&db, &mut p.issues)?;
+    let mut duplicates = std::collections::BTreeSet::new();
     for (key, (_, value)) in entries.rows {
         let Some(value) = value else { continue };
         let Some(key) = key.strip_prefix(b"_") else {
@@ -47,17 +53,28 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
         else {
             continue;
         };
-        match (string(&key[i + 1..]), string(&value)) {
-            (Ok(k), Ok(v)) => {
+        let k = string(&key[i + 1..]).ok();
+        match (k, string(&value)) {
+            (Some(k), Ok(v)) => {
+                use std::collections::btree_map::Entry;
                 let storage = p.local_storage.entry(origin.to_owned()).or_default();
-                if storage.insert(k, v).is_some() {
-                    report(
-                        &mut p.issues,
-                        Error::Invalid("duplicate localStorage string"),
-                    );
+                if duplicates.contains(&(origin, k.clone())) {
+                    p.unread_local.push((origin.to_owned(), Some(k)));
+                    continue;
+                }
+                match storage.entry(k) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(v);
+                    }
+                    Entry::Occupied(slot) => {
+                        let (key, _) = slot.remove_entry();
+                        duplicates.insert((origin, key.clone()));
+                        p.unread_local.push((origin.to_owned(), Some(key.clone())));
+                        p.unread_local.push((origin.to_owned(), Some(key)));
+                    }
                 }
             }
-            (Err(e), _) | (_, Err(e)) => report(&mut p.issues, e),
+            (key, _) => p.unread_local.push((origin.to_owned(), key)),
         }
     }
     Ok(())

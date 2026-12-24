@@ -1,0 +1,17 @@
+{
+  "variant": "--foreign",
+  "commit": "8761515594d2876aa0a2d11a359aeb277db2f43b",
+  "dirty": false,
+  "date": "2026-12-24T04:07:19.498Z",
+  "elapsed": 171,
+  "uploaded": {
+    "bytes": 7189,
+    "darkPixels": 142,
+    "pages": 1,
+    "liveItems": 3
+  },
+  "preserved": 1622,
+  "siblings": 1,
+  "denied": 0,
+  "scope": "Plain replacement in mock Drive after preflight. Verify the recovered sibling before overwrite, then the native edit."
+}

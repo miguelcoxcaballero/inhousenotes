@@ -1,0 +1,25 @@
+{
+  "variant": "--open-picture",
+  "commit": "8fbc4b67d3540eb7f3eda395b44dc05cb9a2b7a9",
+  "dirty": false,
+  "date": "2026-12-24T04:24:53.899Z",
+  "details": {
+    "expected": "3c717718592dfe9e37817636328f14611d223c5ba2f43b3fb301b3d836a6fe8c",
+    "native": {
+      "missing": 0,
+      "png": [
+        "3c717718592dfe9e37817636328f14611d223c5ba2f43b3fb301b3d836a6fe8c"
+      ]
+    },
+    "web": {
+      "missing": 0,
+      "png": [
+        {
+          "key": "3c717718592dfe9e37817636328f14611d223c5ba2f43b3fb301b3d836a6fe8c",
+          "hash": "3c717718592dfe9e37817636328f14611d223c5ba2f43b3fb301b3d836a6fe8c"
+        }
+      ]
+    }
+  },
+  "scope": "No editor in common. Independent SQLite and IndexedDB readers opened the same Drive PDF."
+}

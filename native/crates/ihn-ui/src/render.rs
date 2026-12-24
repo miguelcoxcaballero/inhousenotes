@@ -30,6 +30,7 @@ pub mod item {
     pub const SAVE_MATRIX: u8 = 13;
     pub const SAVE_MASK: u8 = 14;
     pub const RESTORE: u8 = 15;
+    pub const SAVE_COLOUR: u8 = 16;
 }
 
 /// x, y, w, h in CSS px.
@@ -137,6 +138,9 @@ impl List {
     pub fn save_matrix(&mut self, m: [f32; 6]) { self.u8(item::SAVE_MATRIX); self.fs(&m) }
     /// Multiplies what is drawn until `restore` by the gradient's alpha over `r`.
     pub fn save_mask(&mut self, r: R, p: &Paint) { self.u8(item::SAVE_MASK); self.r(r); self.paint(p) }
+    /// Puts what is drawn until `restore` through a colour matrix: 4 rows (r, g, b, a) × 5 columns, colours 0..1 and not
+    /// premultiplied.
+    pub fn save_colour(&mut self, m: &[f32; 20]) { self.u8(item::SAVE_COLOUR); self.fs(m) }
     pub fn restore(&mut self) { self.u8(item::RESTORE) }
 }
 

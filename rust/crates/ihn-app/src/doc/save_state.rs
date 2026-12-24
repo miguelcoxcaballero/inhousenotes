@@ -408,6 +408,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             if view.action == "Reconnect Drive" {
                 auth::sign_in(app, host);
             } else {
+                super::session::store_again(app, host);
                 shell::signal(app, host, SIG_SAVE_NOW, "");
             }
             refresh(app, host);
@@ -454,9 +455,11 @@ pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) ->
     (name == "state").then(|| {
         let i = inputs(app);
         let (v, badge) = (present(&i), derive(&i).1);
+        let known = crate::collab::with_sync(app, |s| (s.core.head.clone(), s.core.stored.exports.clone()));
         format!(
-            "{{\"phase\":{},\"title\":{},\"shortLabel\":{},\"local\":{},\"drive\":{},\"badge\":{},\"open\":{}}}",
-            json_str(v.phase.class()), json_str(v.title), json_str(v.short_label), json_str(v.local_label), json_str(v.drive_label), json_str(badge.map_or("", |b| b.0)), app.st.doc_save_state.open
+            "{{\"phase\":{},\"title\":{},\"shortLabel\":{},\"local\":{},\"drive\":{},\"badge\":{},\"open\":{},\"error\":{}}}",
+            json_str(v.phase.class()), json_str(v.title), json_str(v.short_label), json_str(v.local_label), json_str(v.drive_label), json_str(badge.map_or("", |b| b.0)), app.st.doc_save_state.open,
+            json_str(&format!("{:?} {:?} {} {:?}", i.status.export, i.status.last_error, i.local.failed, known))
         )
     })
 }

@@ -89,6 +89,9 @@ struct Job {
     paper_wait: Vec<(u32, u32, u32)>,
     /// The `BUILD` payload, posted once every template JPEG is in the worker.
     build: Vec<u8>,
+    /// Images whose bytes are being compared with their hash, before there is a plan: `(request, hash, blob)`.
+    checks: Vec<(u32, Hash, u32)>,
+    damaged: Vec<Hash>,
 }
 
 struct Rebuild {
@@ -117,6 +120,10 @@ pub struct State {
     rebuild: Option<Rebuild>,
     /// Heads whose rebuild already ran (a head is tried once per session).
     rebuilt_heads: Vec<(String, u8)>,
+    /// Images of the open document whose blob has the bytes of its hash.
+    whole: Vec<(Hash, u32)>,
+    /// Those that did not: what Drive has instead is used as it is.
+    replaced: Vec<Hash>,
     /// Test: `(purpose, ok, size)` of the finished builds.
     log: Vec<(String, bool, usize)>,
 }
@@ -191,7 +198,74 @@ struct Keys {
     next: u32,
 }
 
+/// The images attached to an export: those on its pages, and the newest timeline snapshots with their delta bases
+/// (SYNC §14.6). Rust does not know blob sizes, so 5.18.0's 3.5 MB `IH_VERSIONS` budget is a count here (NOTES-W6.1).
+fn attached(doc: &Doc) -> Vec<Hash> {
+    let items = doc.items.values().filter(|i| i.is_live()).filter_map(|i| if let Body::Image { asset, .. } = i.body.v { Some(asset) } else { None });
+    let papers = doc.pages.values().filter(|p| !p.deleted.v).filter_map(|p| if let Background::Custom { asset } = p.background.v { Some(asset) } else { None });
+    let mut images: Vec<Hash> = Vec::new();
+    for h in items.chain(papers).chain(ihn_core::history::needed_assets(doc).into_iter().take(VERSION_ASSETS)) {
+        if !images.contains(&h) {
+            images.push(h);
+        }
+    }
+    images
+}
+
+/// An automatic export replaces the PDF in Drive, which may have the only good copy of an image that is damaged here.
+/// True when there is something to compare first.
+fn check(app: &mut App, host: &mut dyn Host, purpose: Purpose) -> bool {
+    let (Some(s), Purpose::Desk(_)) = (session::get(app), purpose) else { return false };
+    let st = &app.st.export_pdf;
+    let new: Vec<(Hash, u32)> = attached(&s.doc)
+        .into_iter()
+        .filter_map(|h| Some((h, s.asset_blob(&h)?)))
+        .filter(|a| !st.whole.contains(a) && !st.replaced.contains(&a.0))
+        .collect();
+    if new.is_empty() {
+        return false;
+    }
+    let checks: Vec<_> = new.into_iter().map(|(h, blob)| (app.req(Mod::ExportPdf), h, blob)).collect();
+    for c in &checks {
+        sfx::digest(host.out(), c.0, Src::blob(c.2));
+    }
+    let st = &mut app.st.export_pdf;
+    st.next += 1;
+    st.job = Some(Job { id: st.next, purpose, vv: VersionVector::default(), tpl_wait: Vec::new(), paper_wait: Vec::new(), build: Vec::new(), checks, damaged: Vec::new() });
+    true
+}
+
+fn checked(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
+    let st = &mut app.st.export_pdf;
+    let Some(j) = st.job.as_mut() else { return false };
+    let Some(at) = j.checks.iter().position(|c| c.0 == io.req) else { return false };
+    let (_, hash, blob) = j.checks.swap_remove(at);
+    if io.status >= 0 && io.data == hash {
+        st.whole.push((hash, blob));
+    } else {
+        j.damaged.push(hash);
+    }
+    if !j.checks.is_empty() {
+        return true;
+    }
+    let Some(j) = st.job.take() else { return true };
+    if j.damaged.is_empty() {
+        begin(app, host, j.purpose);
+        return true;
+    }
+    st.replaced.extend(&j.damaged);
+    for &h in &j.damaged {
+        host.log(2, &format!("export: the stored bytes of image {} are damaged", hex(&h)));
+        session::asset_damaged(app, host, h);
+    }
+    finish(app, host, j.purpose, None, "an image is damaged on this device".into());
+    true
+}
+
 fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
+    if check(app, host, purpose) {
+        return;
+    }
     let Some(s) = session::get(app) else { return finish(app, host, purpose, None, String::new()) };
     let scale = if purpose == Purpose::User { SCALE_HQ } else { SCALE_STD };
     let doc = &s.doc;
@@ -250,30 +324,8 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
         plan.u32(src);
     }
     // Image assets: drawn on their pages and attached (`IHN6-<hex>`, ARCHITECTURE §8.2).
-    let mut images: Vec<Hash> = Vec::new();
-    for item in doc.items.values().filter(|i| i.is_live()) {
-        if let Body::Image { asset, .. } = item.body.v {
-            if !images.contains(&asset) {
-                images.push(asset);
-            }
-        }
-    }
-    for page in doc.pages.values().filter(|p| !p.deleted.v) {
-        if let Background::Custom { asset } = page.background.v {
-            if !images.contains(&asset) {
-                images.push(asset);
-            }
-        }
-    }
-    // Timeline snapshot assets travel with the export too (SYNC §14.6): the newest versions and their delta bases.
-    // Rust does not know blob sizes, so 5.18.0's 3.5 MB `IH_VERSIONS` budget is a count here (NOTES-W6.1).
-    for h in ihn_core::history::needed_assets(doc).into_iter().take(VERSION_ASSETS) {
-        if !images.contains(&h) {
-            images.push(h);
-        }
-    }
     let mut attach = Vec::new();
-    for h in images {
+    for h in attached(doc) {
         if let Some(k) = asset_key(&mut keys, &mut blobs, h) {
             attach.push((h, k));
         }
@@ -298,7 +350,7 @@ fn begin(app: &mut App, host: &mut dyn Host, purpose: Purpose) {
     s.write_snapshot(&mut plan);
     let st = &mut app.st.export_pdf;
     st.next = job_id;
-    st.job = Some(Job { id: job_id, purpose, vv, tpl_wait: Vec::new(), paper_wait: Vec::new(), build: plan.buf });
+    st.job = Some(Job { id: job_id, purpose, vv, tpl_wait: Vec::new(), paper_wait: Vec::new(), build: plan.buf, checks: Vec::new(), damaged: Vec::new() });
     for (key, blob) in blobs {
         send_blob(app, host, job_id, key, blob);
     }
@@ -709,7 +761,7 @@ pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Io(io) => {
-            if !template_done(app, host, &io) && !rebuild_io(app, host, &io) {
+            if !template_done(app, host, &io) && !checked(app, host, &io) && !rebuild_io(app, host, &io) {
                 host.out().obj_release(io.obj);
             }
         }
@@ -721,7 +773,8 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Timer(T_LIMIT) => worker_silent(app, host),
         Event::Msg(m) if m.chan == session::sig::STATE || m.chan == session::sig::CHANGED => rebuild(app, host, Vec::new()),
         Event::Msg(m) if m.chan == session::sig::CLOSED => {
-            app.st.export_pdf.rebuilt_heads.clear();
+            let st = &mut app.st.export_pdf;
+            (st.rebuilt_heads, st.whole, st.replaced) = Default::default();
             if let Some(rb) = app.st.export_pdf.rebuild.take() {
                 end_rebuild(host, rb);
             }
@@ -752,7 +805,7 @@ mod tests {
         let mut app = App::new(Default::default());
         let mut host = crate::host::FakeHost::default();
         let job = |purpose| Job {
-            id: 8, purpose, vv: VersionVector::default(), tpl_wait: vec![], paper_wait: vec![], build: vec![],
+            id: 8, purpose, vv: VersionVector::default(), tpl_wait: vec![], paper_wait: vec![], checks: vec![], damaged: vec![], build: vec![],
         };
         // Open a shared worker through its real message path.
         post(&mut app, &mut host, 0, &[]);

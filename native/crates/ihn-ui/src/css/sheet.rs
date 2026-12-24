@@ -1,7 +1,7 @@
 //! Stylesheets: rules, media queries, `@keyframes`, `@property`.
 use super::props::{name, Name, Short, Work, IGNORED};
 use super::selector::{parse, split, Selector, Target};
-use super::token::{string, tokenize, Tok};
+use super::token::{tokenize, Tok};
 use super::value::{Cur, Easing, Env};
 use crate::tree::{Atom, Media, Viewport};
 use std::collections::HashMap;
@@ -37,6 +37,8 @@ pub struct Sheets {
     pub keyframes: HashMap<Atom, Rc<[Keyframe]>>,
     pub registered: Vec<Registered>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Declarations read so far, by the hash of their text; only while parsing.
+    seen: crate::hash::Map<u64, (Box<str>, Box<str>, Decl)>,
 }
 
 /// A media query list: any alternative with every condition true.
@@ -80,13 +82,20 @@ impl Query {
 
 /// End of the block or statement that starts at `i`: the index of the first top-level `stop` byte.
 fn until(s: &str, mut i: usize, stops: &[u8]) -> usize {
+    /// The bytes that mean something here.
+    const SPECIAL: [bool; 256] = {
+        let (mut t, mut i, k) = ([false; 256], 0, b"\"'/(){}[]\\;,");
+        while i < k.len() { t[k[i] as usize] = true; i += 1 }
+        t
+    };
     let b = s.as_bytes();
     let mut depth = 0;
     while i < b.len() {
         let c = b[i];
+        if !SPECIAL[c as usize] { i += 1; continue }
         if depth == 0 && stops.contains(&c) { return i }
         match c {
-            b'"' | b'\'' => { i = string(s, i).1; continue }
+            b'"' | b'\'' => { i += 1; while i < b.len() && b[i] != c { i += 1 + (b[i] == b'\\') as usize } }
             b'/' if b.get(i + 1) == Some(&b'*') => { i = s[i + 2..].find("*/").map_or(b.len(), |e| i + e + 4); continue }
             // An unquoted url() may hold any of the stop characters.
             b'(' => {
@@ -138,6 +147,7 @@ impl Sheets {
     pub fn new(css: &[&str]) -> Sheets {
         let mut s = Sheets { media: vec![Query(vec![vec![]])], ..Default::default() };
         for c in css { s.block(c, 0) }
+        s.seen = Default::default();
         s
     }
     fn report(&mut self, text: String, reason: Option<&'static str>) {
@@ -202,11 +212,14 @@ impl Sheets {
         let mut out: Vec<Decl> = vec![];
         let mut bad = vec![];
         declarations(body, |k, v| {
+            // Two thirds of the declarations of the stylesheets repeat an earlier one, letter by letter.
+            let hash = { use std::hash::Hasher; let mut h = crate::hash::Fx::default(); h.write(k.as_bytes()); h.write_u8(0); h.write(v.as_bytes()); h.finish() };
+            if let Some((_, _, d)) = self.seen.get(&hash).filter(|s| &*s.0 == k && &*s.1 == v) { out.push(d.clone()); return }
             let Some(d) = decl(k, v) else { return };
             match d.name {
                 Name::Unknown => bad.push((format!("{head} {{ {k}:{v} }}"), None)),
                 Name::Ignored => bad.push((k.to_string(), IGNORED.iter().find(|i| i.0 == k).map(|i| i.1))),
-                _ => if d.sub || valid(&d) { out.push(d) } else { bad.push((format!("{head} {{ {k}:{v} }}"), None)) },
+                _ => if d.sub || valid(&d) { self.seen.insert(hash, (k.into(), v.into(), d.clone())); out.push(d) } else { bad.push((format!("{head} {{ {k}:{v} }}"), None)) },
             }
         });
         for (t, r) in bad { self.report(t, r) }
@@ -239,8 +252,12 @@ impl Sheets {
 /// Whether the value parses for its property (it holds no `var()`).
 pub fn valid(d: &Decl) -> bool {
     if matches!(d.name, Name::Custom(_)) { return true }
-    thread_local!(static BASE: (crate::computed::Computed, super::props::Extra) = Default::default());
-    BASE.with(|(c, x)| { let mut w = Work::new(c, x, Env::default()); w.early(d.name, &d.toks) && w.apply(d.name, &d.toks) })
+    // One scratch style for all of them: whether a value parses does not depend on the others.
+    thread_local!(static WORK: std::cell::RefCell<Work<'static>> = {
+        let base: &'static (crate::computed::Computed, super::props::Extra) = Box::leak(Box::default());
+        std::cell::RefCell::new(Work::new(&base.0, &base.1, Env::default()))
+    });
+    WORK.with_borrow_mut(|w| w.early(d.name, &d.toks) && w.apply(d.name, &d.toks))
 }
 /// The declarations of an inline `style` attribute.
 pub fn inline(s: &str) -> Vec<(String, Decl)> {

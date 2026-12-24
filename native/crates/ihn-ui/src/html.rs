@@ -131,7 +131,8 @@ impl Doc {
 trait FindLower { fn to_ascii_lowercase_find(&self, what: &str) -> Option<usize>; }
 impl FindLower for str {
     fn to_ascii_lowercase_find(&self, what: &str) -> Option<usize> {
-        self.as_bytes().windows(what.len()).position(|w| w.eq_ignore_ascii_case(what.as_bytes()))
+        // `what` starts with `<`, which is rare in scripts and styles.
+        self.match_indices('<').map(|m| m.0).find(|i| self.as_bytes()[*i..].get(..what.len()).is_some_and(|w| w.eq_ignore_ascii_case(what.as_bytes())))
     }
 }
 

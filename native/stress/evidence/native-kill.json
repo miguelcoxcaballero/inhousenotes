@@ -1,0 +1,39 @@
+{
+  "native.killLosses": {
+    "value": 0,
+    "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- kill 1000",
+    "commit": "3517ee4d2b52e69b44b2ea1866f3838179efeba1",
+    "date": "2026-12-24T05:47:14Z",
+    "scope": "Linux host, production native SQLite WAL. A strict transaction acknowledges a new page, stroke and external asset. SIGKILL during the next strict save. Cold store reopen after every attempt. Not a power-loss test.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "attempts": 1006,
+      "confirmedWriterKills": 1000,
+      "acknowledgedStrokesVerified": 1000,
+      "wholeInFlightSaves": 2,
+      "abortedInFlightSaves": 998,
+      "strictTxMs": {
+        "samples": 1000,
+        "p50": 2.240338,
+        "p95": 9.929695,
+        "p99": 21.810883,
+        "max": 175.981599
+      },
+      "reopenAndVerifyMs": {
+        "samples": 1000,
+        "p50": 3.719504,
+        "p95": 12.534595000000001,
+        "p99": 32.659388,
+        "max": 229.23756600000002
+      },
+      "writerPssKiB": {
+        "samples": 1000,
+        "p50": 4073.0,
+        "p95": 4247.0,
+        "p99": 4392.0,
+        "max": 6355.0
+      }
+    }
+  }
+}

@@ -48,6 +48,8 @@ struct Current {
 pub struct State {
     running: bool,
     resume_on_home: bool,
+    /// Foreground runs in a row that left something pending.
+    unfinished: u32,
     /// A single handoff per background transition (visibilitychange + pagehide).
     handed_off: bool,
     account: String,
@@ -181,6 +183,11 @@ fn stop(app: &mut App, host: &mut dyn Host) {
     } else if shell::view(app) == View::Home {
         // The cards' badges follow the flags the runner cleared.
         crate::home::refresh(app, host);
+        if app.st.export_headless.pending > 0 {
+            again(app, host);
+        } else {
+            app.st.export_headless.unfinished = 0;
+        }
     }
 }
 
@@ -313,6 +320,21 @@ fn back_online(app: &mut App, host: &mut dyn Host) {
         app.sched.timer(host.out(), T_START, FOREGROUND_DELAY_MS);
     }
 }
+
+/// Something is still pending although nothing is running: try again without waiting for a reconnect (10 s … 10 min).
+fn again(app: &mut App, host: &mut dyn Host) {
+    if headless(app) || app.st.export_headless.running { return; }
+    let st = &mut app.st.export_headless;
+    st.resume_on_home = true;
+    st.unfinished = (st.unfinished + 1).min(7);
+    if shell::view(app) == View::Home {
+        let wait = (5_000.0 * (1u32 << app.st.export_headless.unfinished) as f64).min(600_000.0);
+        app.sched.timer(host.out(), T_START, wait);
+    }
+}
+
+/// The engine of a document that was left could not finish (an upload was refused, or it took too long).
+pub fn left_pending(app: &mut App, host: &mut dyn Host) { again(app, host) }
 
 /// The native queue persists through process death. Never start another
 /// worker from the headless page itself or on each pen event.

@@ -21,7 +21,7 @@ const root = path.resolve(new URL('../..', import.meta.url).pathname);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const pct = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * p))] : null; };
 const r1 = x => x == null ? null : Math.round(x * 10) / 10;
-const server = await startServer({ root, overlay: path.join(root, 'build') });
+const server = await startServer({ root, overlay: path.join(root, 'build'), gzip: true });
 const browser = await chromium.launch({ executablePath: chromiumExecutable() });
 
 async function session({ scene, slow = false, throttle = mobile } = {}) {
