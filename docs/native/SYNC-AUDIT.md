@@ -13,6 +13,7 @@ and the mock Drive (`tests/v6/mock/drive.mjs`). **Nothing here says how the real
 | I3 | A `(actor, seq)` number names one batch for ever. A gap is never described as if it were filled. | B16, B25, B32, B34 |
 | I4 | A PDF in Drive is only replaced by one that contains all its strokes, and all its images and version snapshots that the document still shows. Exception: a foreign application overwrote it. | chaos `had`, B24, B38, B39, B41 |
 | I5 | **Green** means: every stroke, visible image and version snapshot *that this device holds* is in the PDF that Drive has now. | chaos `green` + `lost_assets`, B1, B13, B29, B40, B43, B44 |
+| I5b | What a writer says that its PDF lacks is exactly what it lacks (up to the length of the lists). | chaos, B47 |
 | I6 | "Not known" is never green: a head whose contents nobody has read, a list nobody has asked for, a tab whose leader does not know. | B13, B29, B43, B44 |
 | I7 | A file that a record in Drive names is not deleted, and a record cannot make a device write or delete another file. | B2, B21, B28 |
 | I8 | A failure is retried with backoff; nothing asks Drive in a tight loop. | B7, B8, B19, `bench_requests` |
@@ -112,9 +113,12 @@ Tests named `b<n>_…` are in `ihn-sync/src/audit_tests.rs`; "spec 17" is `tests
 | B41 | A | Beside an older writer, an image looked for in vain a few times was given up and then overwritten | `b41` |
 | B43 | A | Reopened without a connection: green on strokes alone, images and snapshots not checked | `b43` (seed 2001702) |
 | B44 | A | A leading tab that did not know the contents of the head told the others that nothing was missing | `b44` (seed 2064772) |
+| B45 | B | The late answer to an upload of a tab that had handed over put the old revision back, there and on other devices; the tab stayed unsaved | `b45` (seed 2107724) |
+| B46 | A | A revision read while an image was erased here counted as read after the erasure was undone; the next PDF went out without the image | `b46` (seed 2152026) |
+| B47 | A | The list of missing images was made before the PDF was encoded and could name one that the PDF has; the next writer dropped it. If images change meanwhile, the PDF is now built again | `b47` (seed 2110235) |
 | — | A | The browser drops its database with unsent edits in it | spec 17 "edits made offline survive…" |
 
-`b38`–`b44` were also run with their repair taken out; each fails then.
+`b38`–`b47` were also run without their repair; each fails then.
 
 ## 5. Evidence
 
@@ -131,9 +135,11 @@ long offline periods; foreign overwrites. After every 20 ms of virtual time I4 a
 | 91db0a93, 76ea2f58, e4ae79c7 | 96,000 each | clean, but without slow builds, version snapshots and I4 for images |
 | 0284e2f9 | 96,000 | one failure: B42 |
 | abbabbe8 | 96,000, all of the above | 20–37 failures in each of 8 × 12,000: B43, B44 and two errors of the check (next paragraph) |
-| 100e3627 | 96,000 | CHAOS_RESULT |
+| 100e3627 | 5 × 12,000 complete; 3 × 12,000 stopped by the time limit | 5 failures: B45, B46, B47 |
+| f44d7cce | 96,000 (seeds 2200000 to 2295999), 16 × 6,000, all complete | clean |
 
-Two demands of the check were wrong and were corrected. An erased image is not in the next PDF; when the erasure is undone
+Three errors were in the simulator or the check. A PDF being built when a document was left reached the next session (the app
+retires it: `export::upload::stop`). Two demands of the check were wrong. An erased image is not in the next PDF; when the erasure is undone
 later, the PDF lacks it until a device that has it writes. So each PDF is compared with the one before it, not with all
 earlier ones. And a device that only reads loads snapshots of old versions on demand, so a fresh device must show every
 visible image, not hold every snapshot (that the PDF has them is checked for every device that holds one). The check
