@@ -217,6 +217,14 @@ The native engine and asynchronous store stay active while a selected network re
 
 Once the engine reports saved, the verifier uses the PDF that was already on the mock at the beginning of that pump. It checks every original and new pen path, coverage of the version vector from the latest local commit, the exact confirmed snapshot including automatic history, no unsealed strokes, and rendering through PDF.js. These are individual fault regressions, separate from the randomized sync scorer.
 
+## Shared session discovery
+
+```sh
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- grant:: --include-ignored --test-threads=1 --nocapture
+```
+
+The real native engine starts with a synthetic Android provider and private storage. No credentials or external requests are used. The controls verify immediate discovery, explicit sign-out and preservation of an existing local account. The fault probes deliver a valid result just after the provider's timeout or make the first read unavailable, then resume the app with connectivity restored. They check whether the engine recovers without an interactive login. Provider callback times measure the test harness and are not device latency measurements.
+
 ## Automatic Home uploads during interruptions
 
 Using the same synthetic `IHN_DEVICE_FIXTURE` as the install-over tests, run the following from the root after the web build. Optionally point `IHN_DEVICE_COPY` at the matching `offline` or `online` proof directory.

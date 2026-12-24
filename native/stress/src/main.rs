@@ -7,6 +7,8 @@ mod editor;
 mod evidence;
 mod fixture;
 mod generate;
+#[cfg(test)]
+mod grant;
 mod idle;
 mod journal;
 mod kill;
