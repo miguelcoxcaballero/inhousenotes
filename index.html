@@ -1259,6 +1259,114 @@
             background: #121212;
         }
 
+        /* A file of Drive beside the notebook (agent/beside.rs): on the left, or below on a narrow screen. */
+        #beside {
+            display: none;
+        }
+        #editor-view.beside #canvas-viewport {
+            margin-left: 50%;
+        }
+        #editor-view.beside #beside {
+            position: absolute;
+            top: var(--beside-top, 0);
+            left: 0;
+            bottom: 0;
+            z-index: 1;
+            display: flex;
+            flex-direction: column;
+            width: 50%;
+            background: #2c2c2c;
+            border-right: 1px solid var(--border-color);
+        }
+        [data-theme="dark"] #editor-view.beside #beside {
+            background: #121212;
+        }
+        .beside-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 4px 4px 14px;
+            color: var(--text-primary);
+            background: var(--bg-secondary);
+            font-size: 13px;
+        }
+        #beside-name {
+            flex: 1;
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+        }
+        #beside-close {
+            display: grid;
+            place-items: center;
+            width: 40px;
+            height: 40px;
+            padding: 0;
+            border: 0;
+            color: inherit;
+            background: none;
+            cursor: pointer;
+        }
+        #beside-close svg {
+            width: 18px;
+            height: 18px;
+        }
+        #beside-pages {
+            flex: 1;
+            min-height: 0;
+            padding: 12px;
+            overflow: auto;
+            overscroll-behavior: contain;
+            touch-action: pan-x pan-y;
+        }
+        .beside-page {
+            position: relative;
+            width: 100%;
+            margin-bottom: 12px;
+            overflow: hidden;
+            background: #fff;
+        }
+        .beside-page img {
+            display: block;
+            width: 100%;
+        }
+        .beside-ink {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        .beside-wait {
+            margin: 40% 16px 0;
+            color: #ddd;
+            text-align: center;
+        }
+        .beside-text {
+            margin: 0;
+            padding: 16px;
+            color: #1a1a1a;
+            background: #fff;
+            font: 14px/1.5 inherit;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+        @media (max-width: 700px), (orientation: portrait) {
+            #editor-view.beside #canvas-viewport {
+                margin: 0 0 45svh;
+            }
+            #editor-view.beside #beside {
+                top: auto;
+                width: 100%;
+                height: 45svh;
+                border-right: 0;
+            }
+            #beside-pages {
+                /* The last lines can go above the Read/Edit switch. */
+                padding-bottom: 68px;
+            }
+        }
+
         #canvas-container {
             position: absolute;
             top: 0;
@@ -8691,6 +8799,16 @@
             <div id="canvas-viewport">
                 <div id="canvas-container"></div>
             </div>
+
+            <aside id="beside" aria-label="File">
+                <div class="beside-head">
+                    <span id="beside-name"></span>
+                    <button type="button" id="beside-close" aria-label="Close file">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                    </button>
+                </div>
+                <div id="beside-pages" tabindex="0"></div>
+            </aside>
 
             <div id="toolbar">
                 <div id="toolbar-handle" title="Drag to move">

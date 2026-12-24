@@ -14,6 +14,7 @@
 //!
 //! The key and the model are kept in this browser only and sent to nobody but the provider.
 
+mod beside;
 mod files;
 mod ink;
 mod live;
@@ -164,6 +165,7 @@ pub struct State {
     writing: Option<(f64, f64)>,
     pen: Option<(Color, f64)>,
     answers: u32,
+    beside: Option<beside::Beside>,
     // ---- its panel
     panel: bool,
     more: bool,
@@ -189,6 +191,11 @@ pub struct State {
     models: Vec<Model>,
     query: String,
     rows: Vec<(Node, usize)>,
+}
+
+impl State {
+    /// A file is open beside the notebook.
+    pub fn beside_open(&self) -> bool { self.beside.is_some() }
 }
 
 // ---- the connection ---------------------------------------------------------------------------------------------
@@ -399,6 +406,11 @@ fn look(app: &mut App, host: &mut dyn Host) {
         s
     });
     pages::flush(app, host);
+    let drive = app.st.agent.link.as_ref().is_some_and(|l| l.drive);
+    let seen_page = beside::current(app, host);
+    let beside = app.st.agent.beside.as_ref().filter(|_| drive);
+    let files = files::Files::with(beside.map(|b| (&b.file, b.pdf())));
+    let open = beside.map(|b| (b.file.name.clone(), b.file.id.clone(), seen_page, b.pdf().map_or(1, |p| p.1)));
     let s = session::get(app);
     let size = s.map_or(9.0, |s| ink::letter(&s.doc, page));
     let ask = Ask {
@@ -413,10 +425,11 @@ fn look(app: &mut App, host: &mut dyn Host) {
         letter: 0.97 * size * scale,
         tapped: app.st.agent.tapped,
         said: app.st.agent.said.clone(),
-        drive: app.st.agent.link.as_ref().is_some_and(|l| l.drive),
+        drive,
+        beside: open,
         memory: app.st.agent.memory.clone(),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), files: files::Files::default() });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), files });
     show_state(app, host);
 }
 
@@ -468,6 +481,9 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         }
     }
     let Some(mut a) = app.st.agent.asking.take() else { return };
+    let reply = text.as_deref().ok().and_then(talk::reply);
+    // Before what it looked up is let go: the pane keeps the open PDF.
+    let show = reply.as_ref().and_then(|r| r.show.as_ref()).and_then(|(id, page)| Some((a.files.take(id)?, *page)));
     files::close(app, host, std::mem::take(&mut a.files));
     show_state(app, host);
     let tapped = std::mem::take(&mut app.st.agent.tapped);
@@ -495,15 +511,21 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         listen(app, host);
     }
     credits(app, host);
-    let reply = talk::reply(&text).unwrap_or_else(|| {
+    let reply = reply.unwrap_or_else(|| {
         // Plain words instead of the asked form: below the writing they answer.
         let at = a.ask.fresh.map_or((a.ask.w as f64 * 0.1, a.ask.h as f64 * 0.4), |f| (f[0], f[3] + a.ask.line * 0.4));
         let plain: String = text.trim().chars().take(400).collect();
         let items = if text.contains('{') { Vec::new() } else { vec![Item::Text { text: plain, x: at.0, y: at.1 }] };
-        talk::Reply { read: String::new(), items }
+        talk::Reply { items, ..talk::Reply::default() }
     });
     let answer: Vec<&str> = reply.items.iter().map(|i| if let Item::Text { text, .. } = i { text.as_str() } else { "(a drawing)" }).collect();
-    let answer: String = answer.join(" / ").chars().take(300).collect();
+    let mut answer: String = answer.join(" / ").chars().take(300).collect();
+    if let Some(((file, _), page)) = &show {
+        answer += &format!(" (opened \"{}\" at page {page})", file.name);
+    }
+    if !reply.notes.is_empty() {
+        answer += " (notes on the file)";
+    }
     let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(300).collect::<String>()));
     let st = &mut app.st.agent;
     if !read.is_empty() || !answer.is_empty() {
@@ -512,34 +534,34 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
             st.memory.remove(0);
         }
     }
+    let there = show.is_some() || app.st.agent.beside.is_some() && !reply.notes.is_empty();
+    if there {
+        let ink = pen(app);
+        let page = show.as_ref().map(|s| s.1).or(reply.notes.first().map(|n| n.0)).unwrap_or(1);
+        let ink = (ink::tone(&ink.0), ink.1);
+        // What it wrote there is in the picture of a page whose longest side is `files::SIDE`.
+        match show {
+            Some(((file, pdf), _)) => beside::open(app, host, file, page, reply.notes, ink, pdf),
+            None => beside::annotate(app, host, page, reply.notes, ink),
+        }
+    }
     if reply.items.is_empty() {
-        if tapped {
+        if tapped && !there {
             shell::toast(app, host, "Nothing to add here.");
         }
         return;
     }
-    let point = |x: f64, y: f64| (a.x + x / a.scale, a.y + y / a.scale);
-    let items: Vec<Item> = reply.items.into_iter().map(|i| match i {
-        Item::Text { text, x, y } => {
-            let (x, y) = point(x, y);
-            Item::Text { text, x, y }
-        }
-        Item::Path { points, smooth, head } => Item::Path { points: points.into_iter().map(|p| point(p.0, p.1)).collect(), smooth, head },
-        Item::Live(mut l) => {
-            (l.x, l.y) = point(l.x, l.y);
-            (l.w, l.h) = (l.w / a.scale, l.h / a.scale);
-            Item::Live(l)
-        }
-        Item::Cover { label, text, x, y } => {
-            let (x, y) = point(x, y);
-            Item::Cover { label, text, x, y }
-        }
-        Item::Circle([x, y, rx, ry]) => {
-            let (x, y) = point(x, y);
-            Item::Circle([x, y, rx / a.scale, ry / a.scale])
-        }
-    }).collect();
+    let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
     write(app, host, a.page, &items);
+}
+
+/// The pen they wrote with last: its colour and width.
+fn pen(app: &App) -> (Color, f64) {
+    let (color, width) = app.st.agent.pen.clone().unwrap_or_else(|| {
+        let i = &app.st.editor_input;
+        if i.tool == input::Tool::Pen { (Color::parse(i.color), i.width) } else { (Color::Hex(0x002fd9), 2.0) }
+    });
+    (color, width.clamp(1.0, 3.0))
 }
 
 /// Writes an answer on `page` in place of the one before.
@@ -549,12 +571,9 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item]) {
     let mut seed = [0u8; 8];
     host.random(&mut seed);
     let Some(s) = session::get(app) else { return };
-    let (color, pen) = app.st.agent.pen.clone().unwrap_or_else(|| {
-        let i = &app.st.editor_input;
-        if i.tool == input::Tool::Pen { (Color::parse(i.color), i.width) } else { (Color::Hex(0x002fd9), 2.0) }
-    });
+    let (color, pen) = pen(app);
     let size = ink::letter(&s.doc, page);
-    let (mut ghosts, mut pieces) = ink::compose(&ink::Paper { doc: &s.doc, page, w, h, size, pen: pen.clamp(1.0, 3.0), seed: u64::from_le_bytes(seed) }, items);
+    let (mut ghosts, mut pieces) = ink::compose(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen, seed: u64::from_le_bytes(seed) }, items);
     if ghosts.is_empty() {
         return;
     }
@@ -871,6 +890,7 @@ fn rub(app: &mut App, host: &mut dyn Host, path: &[f64], r: f64, all: bool) {
 fn reset(app: &mut App, host: &mut dyn Host) {
     stop_asking(app, host);
     clear(app, host);
+    beside::close(app, host);
     close_panel(app, host);
     let st = &mut app.st.agent;
     st.fresh = None;
@@ -1259,6 +1279,7 @@ fn disconnect(app: &mut App, host: &mut dyn Host) {
     close_panel(app, host);
     stop_asking(app, host);
     clear(app, host);
+    beside::close(app, host);
     app.st.agent.link = None;
     app.st.agent.fresh = None;
     save(app, host);
@@ -1296,9 +1317,11 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         (Ui::AGENT_SEARCH, "input", L_SEARCH),
         (Ui::AGENT_MODELS, "click", L_LIST),
         (Ui::BTN_AGENT_DISCONNECT, "click", L_DISCONNECT),
+        (Ui::BESIDE_CLOSE, "click", beside::L_CLOSE),
     ] {
         out.listen(node, event, l, 0);
     }
+    out.listen(Ui::BESIDE_PAGES, "scroll", beside::L_SCROLL, crate::abi::listen::PASSIVE);
 }
 
 fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
@@ -1350,6 +1373,7 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
         L_CLEAR => {
             show_more(app, host, false);
             clear(app, host);
+            beside::wipe(app, host);
         }
         L_MODEL => open_settings(app, host),
         L_CLOSE => close_settings(app, host),
@@ -1373,6 +1397,9 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
             app.st.agent.query = d.value.into();
             fill_models(app, host);
         }
+        beside::L_CLOSE => beside::close(app, host),
+        beside::L_SCROLL => beside::show(app, host),
+        beside::L_LOADED => beside::loaded(app, host),
         L_LIST => {
             if let Some(i) = app.st.agent.rows.iter().find(|r| d.path.contains(r.0)).map(|r| r.1) {
                 choose(app, host, i);
@@ -1390,7 +1417,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     // The messages of the boot reach every module: only what concerns this one leads to its code (fetched after boot).
     let ours = match event {
         Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT || m.chan == chan::SPEECH || m.chan == view::sig::MODE && app.st.agent.panel,
-        Event::Life(l) => l.code == life::VISIBILITY && app.st.agent.ear.is_some(),
+        Event::Life(l) => l.code == life::VISIBILITY && app.st.agent.ear.is_some() || l.code == life::RESIZE && app.st.agent.beside.is_some(),
         Event::Dom(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
         _ => false,
     };
@@ -1407,11 +1434,15 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Frame(t) => {
             frame(app, host, *t);
             play(app, host, *t);
+            beside::frame(app, host, *t);
         }
         Event::Timer(T_PAUSE) => rested(app, host),
         Event::Io(io) => {
             if files::io(app, host, io) {
                 return show_state(app, host);
+            }
+            if beside::io(app, host, io) {
+                return;
             }
             let st = &mut app.st.agent;
             if st.check_req == io.req {
@@ -1440,6 +1471,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Msg(m) if m.chan == session::sig::CLOSED => reset(app, host),
         Event::Msg(m) if m.chan == chan::SPEECH => heard(app, host, m.data),
         Event::Msg(m) if m.chan == view::sig::MODE && m.data == b"read" => close_panel(app, host),
+        Event::Life(l) if l.code == life::RESIZE => beside::show(app, host),
         Event::Life(l) if l.a != 0.0 => hush(app, host),
         Event::Msg(m) if m.chan == sig::SIGNED_OUT => disconnect(app, host),
         _ => {}
@@ -1447,7 +1479,10 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
 }
 
 /// `agent.state` → `{ghosts, shown, points, color, asking, answers, page, box}`.
-pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) -> Option<String> {
+pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> Option<String> {
+    if name == "beside" {
+        return Some(beside::test_state(app, host));
+    }
     let st = &app.st.agent;
     (name == "state").then(|| {
         let b = if st.ghosts.is_empty() { [0.0; 4] } else { ink::bounds(&st.ghosts) };

@@ -53,6 +53,8 @@ pub struct State {
     sizes: Vec<Node>,
     /// The drag in progress: offsets from the toolbar's corner and the limits read at pointerdown.
     drag: Option<(f64, f64, Limits)>,
+    /// Where it was before a file opened beside the notebook.
+    before: Option<(f64, f64)>,
     /// `toolbar.classList.contains('horizontal')`.
     horizontal: bool,
     tilt: Option<&'static str>,
@@ -94,19 +96,51 @@ fn bottom_inset(app: &App, host: &mut dyn Host) -> f64 {
 
 fn window(host: &mut dyn Host) -> (f64, f64) { (host.metric(Node::WINDOW, Metric::InnerWidth), host.metric(Node::WINDOW, Metric::InnerHeight)) }
 
+/// Where a file open beside the notebook leaves room: (left edge, bottom edge, the file is below).
+fn room(app: &App, host: &mut dyn Host) -> (f64, f64, bool) {
+    let (vw, vh) = window(host);
+    if !app.st.agent.beside_open() {
+        return (0.0, vh, false);
+    }
+    let r = host.rect(Ui::BESIDE);
+    if r.w == 0.0 {
+        (0.0, vh, false)
+    } else if r.w >= vw - 1.0 {
+        (0.0, r.y, true)
+    } else {
+        (r.right(), vh, false)
+    }
+}
+
+/// The file beside the notebook opened or closed: out of its way, and back to where it was unless they moved it.
+pub fn make_room(app: &mut App, host: &mut dyn Host) {
+    if app.st.agent.beside_open() {
+        let r = host.rect(Ui::TOOLBAR);
+        app.st.editor_toolbar.before = Some((r.x, r.y));
+        clamp(app, host, if r.x < 20.5 { 20.0 } else { 10.0 }, true);
+    } else if let Some((x, y)) = app.st.editor_toolbar.before.take() {
+        update_scale(app, host, 10.0);
+        place(host, Some(x), y, None);
+    }
+}
+
 /// v5: `getToolbarLimits(getToolbarSize(), margin)`.
 fn limits(app: &App, host: &mut dyn Host, margin: f64) -> Limits {
     let r = host.rect(Ui::TOOLBAR);
     let min_top = top_offset(app, host) + margin;
-    let inset = bottom_inset(app, host);
-    let (vw, vh) = window(host);
-    Limits { min_top, max_top: min_top.max(vh - r.h - margin - inset), min_left: margin, max_left: margin.max(vw - r.w - margin) }
+    let (left, bottom, below) = room(app, host);
+    let inset = if below { 0.0 } else { bottom_inset(app, host) };
+    let (vw, _) = window(host);
+    let min_left = left + margin;
+    Limits { min_top, max_top: min_top.max(bottom - r.h - margin - inset), min_left, max_left: min_left.max(vw - r.w - margin) }
 }
 
 /// v5: `updateToolbarScale(margin)`.
 fn update_scale(app: &App, host: &mut dyn Host, margin: f64) {
-    let available_h = host.metric(Node::WINDOW, Metric::InnerHeight) - top_offset(app, host) - margin - bottom_inset(app, host);
-    let available_w = host.metric(Node::WINDOW, Metric::InnerWidth) - margin * 2.0;
+    let (left, bottom, below) = room(app, host);
+    let inset = if below { margin } else { bottom_inset(app, host) };
+    let available_h = bottom - top_offset(app, host) - margin - inset;
+    let available_w = host.metric(Node::WINDOW, Metric::InnerWidth) - left - margin * 2.0;
     let (bw, bh) = (host.metric(Ui::TOOLBAR, Metric::OffsetWidth), host.metric(Ui::TOOLBAR, Metric::OffsetHeight));
     if bw == 0.0 || bh == 0.0 {
         return;
@@ -139,10 +173,11 @@ fn clamp(app: &mut App, host: &mut dyn Host, margin: f64, rescale: bool) {
 /// v5: `snapToolbar()` at the end of a drag.
 fn snap(app: &mut App, host: &mut dyn Host) {
     const MARGIN: f64 = 15.0;
-    let (vw, vh) = window(host);
+    let (vw, _) = window(host);
     let r = host.rect(Ui::TOOLBAR);
     let was = app.st.editor_toolbar.horizontal;
-    let (dl, dr, db) = (r.x, vw - r.right(), vh - r.bottom());
+    let (left, bottom, _) = room(app, host);
+    let (dl, dr, db) = (r.x - left, vw - r.right(), bottom - r.bottom());
     let min = dl.min(dr).min(db);
     let out = host.out();
     out.class(Ui::TOOLBAR, "snapping", true);
@@ -154,11 +189,11 @@ fn snap(app: &mut App, host: &mut dyn Host) {
     let l = limits(app, host, MARGIN);
     if horizontal {
         let s = host.rect(Ui::TOOLBAR);
-        place(host, Some(l.left((vw - s.w) / 2.0)), l.top(vh - s.h - MARGIN), None);
+        place(host, Some(l.left((left + vw - s.w) / 2.0)), l.top(bottom - s.h - MARGIN), None);
     } else if min == dl && dl < SNAP_THRESHOLD {
         place(host, Some(l.min_left), l.top(r.y), None);
     } else if min == dr && dr < SNAP_THRESHOLD {
-        place(host, None, l.top(r.y), Some(l.min_left));
+        place(host, None, l.top(r.y), Some(MARGIN));
     } else {
         place(host, Some(l.left(r.x)), l.top(r.y), None);
     }
@@ -178,6 +213,7 @@ fn snap(app: &mut App, host: &mut dyn Host) {
 // ---- drag -------------------------------------------------------------------------------------------------------
 
 fn drag_down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
+    app.st.editor_toolbar.before = None;
     app.sched.clear(host.out(), T_SNAP);
     let out = host.out();
     out.class(Ui::TOOLBAR, "snapping", false);

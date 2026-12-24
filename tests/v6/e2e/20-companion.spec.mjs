@@ -460,3 +460,111 @@ test('a drawing with values moves under the pen, a finger or by itself, and a co
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live-open.png` });
   expect(await cmd(page, 'doc.session.state')).toEqual(before);
 });
+
+const beside = page => cmd(page, 'agent.beside');
+const noted = page => expect.poll(async () => { const s = await beside(page); return !!s && s.points > 0 && s.shown === s.points; }, { timeout: 15_000 }).toBe(true);
+const say = async (page, words) => { await page.fill('#agent-say', words); await page.press('#agent-say', 'Enter'); };
+const idle = page => expect.poll(async () => (await agent(page)).asking).toBe(false);
+const shot = (page, name) => process.env.IHN_SHOTS && page.screenshot({ path: `${process.env.IHN_SHOTS}/${name}.png` });
+
+test('a file of Drive opens beside the notebook, and the notes over its pages are never saved', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  mock.drive.addFile({ id: 'doc-physics', name: "Newton's laws", mimeType: 'application/vnd.google-apps.document', owner: ANA }).exported = v5Fixture('dense-20').pdf;
+  mock.drive.addFile({ id: 'txt-notes', name: 'Newton notes.txt', mimeType: 'text/plain', owner: ANA, data: Buffer.from('F = m·a <b>x</b>') });
+  mock.drive.addFile({ id: 'pic', name: 'Newton.png', mimeType: 'image/png', owner: ANA, data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAABQCAIAAADk7aCWAAABMUlEQVR42sXNYWeCAQAA4ZcRI0bEGBERMWKMGBEjYowRETEixhgjIiIixoiIMcYYESPGiBGzEWOMUUaMiP2H3b84nvt8wdsiUNCGgnFIwXhTwTisYLylYBxRMI4qGG8rGO8oGMcUjOMKxgkF46SCcUrBeFfBOK1gvKdgvK9gnFEwPlAwzioY5xSMDxWM8wrGBQXjIwXjYwXjEwXjooJxScG4rGBcUTA+VTCuKhjXFIzPFIzPFYwvFIwvFYzrCsYNBeOmgnFLwbitYNxRMO4qGF8pGF8rGPcUjPsKxgMF4xsF41sF4zsF43sF4wcF46GC8UjB+FHBeKxg/KRg/KxgPFEwflEwnioYvyoYvysYzxSMPxSMPxWMvxSMvxWM5wrGPwrGSwXjXwXjlYLxWsH4T/EPJX5Mx3kc1r0AAAAASUVORK5CYII=', 'base64') });
+  const sent = [];
+  page.on('request', r => { if (/doc-physics|txt-notes|pic\b/.test(r.url()) && /googleapis/.test(r.url())) sent.push([r.method(), r.url()]); });
+  const doc = await cmd(page, 'doc.session.state');
+  const whole = await page.locator('#canvas-viewport').boundingBox();
+  const wasSheet = await page.locator('canvas.page-canvas').first().boundingBox(), wasBar = await page.locator('#toolbar').boundingBox();
+  const play = async (words, ...steps) => {
+    const from = chats(mock).length;
+    mock.ai.answer = () => steps[chats(mock).length - from - 1];
+    await say(page, words);
+    await expect.poll(() => chats(mock).length).toBe(from + steps.length);
+    await idle(page);
+  };
+  await page.click('#btn-agent');
+  await play('ábreme las leyes de Newton por la 3 y márcame lo importante', '{"find":"Newton"}', '{"open":"doc-physics","pages":[3]}',
+    '{"show":{"id":"doc-physics","page":3},"items":[{"text":"Esto es lo que cae","x":500,"y":180,"on":3},{"circle":[400,500,180,60],"on":3},{"arrow":[[640,240],[520,440]],"on":3}]}');
+  await noted(page);
+  await expect.poll(async () => (await beside(page)).drawn).toEqual(expect.arrayContaining([2, 3, 4]));
+  expect(await beside(page)).toMatchObject({ file: "Newton's laws", page: 3, pages: 20, notes: [3] });
+  await expect(page.locator('#beside-name')).toHaveText("Newton's laws");
+  const pane = await page.locator('#beside').boundingBox(), view = await page.locator('#canvas-viewport').boundingBox();
+  expect([pane.x, Math.round(pane.width)]).toEqual([0, 640]);
+  expect([Math.round(view.x), Math.round(view.width), view.y, pane.y]).toEqual([640, 640, whole.y, whole.y]);
+  // The page and the toolbar are in the notebook's half, whole.
+  const box = s => page.locator(s).first().boundingBox();
+  const sheet = await box('canvas.page-canvas'), bar = await box('#toolbar');
+  expect(sheet.x).toBeGreaterThanOrEqual(640);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(1280);
+  expect(bar.x).toBeGreaterThan(640);
+  await shot(page, 'beside');
+  // The ink is over its page and lighter than the pen; the file was fetched once and only read.
+  expect(await page.evaluate(() => {
+    const c = document.querySelector('.beside-ink'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, seen = {};
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 250) { const k = [d[i], d[i + 1], d[i + 2]].join(); seen[k] = (seen[k] || 0) + 1; }
+    return Object.entries(seen).sort((a, b) => b[1] - a[1])[0][0];
+  })).toBe('128,151,236');
+  expect(sent.map(s => s[0])).toEqual(['GET']);
+
+  // Asked again, it knows what is open and looks at it without another download; other notes take their place.
+  await play('¿y esto?', '{"open":"doc-physics","pages":[4]}', '{"items":[{"text":"Aquí","x":300,"y":300,"on":4},{"text":"Mira la 4","x":300,"y":300}]}');
+  const asked = chats(mock).at(-1).body.messages;
+  expect(JSON.stringify(asked[1].content)).toContain('the file \\\\\\"Newton\'s laws\\\\\\" (id doc-physics) open at page 3 of 20'.replaceAll('\\\\\\"', '\\"'));
+  await noted(page); await written(page);
+  expect((await beside(page)).notes).toEqual([4]);
+  expect(sent).toHaveLength(1);
+  // Scrolled, the pages come; those far away go.
+  await page.evaluate(() => { const p = document.querySelector('#beside-pages'); p.scrollTop = p.scrollHeight; });
+  await expect.poll(async () => (await beside(page)).drawn).toEqual(expect.arrayContaining([20]));
+  expect((await beside(page)).drawn).not.toContain(3);
+
+  // "Clear" takes the notes away, not the file. Nothing of this is in the notebook.
+  await page.click('#agent-more');
+  await page.click('#agent-clear');
+  expect((await beside(page)).notes).toEqual([]);
+  await expect(page.locator('.beside-ink')).toHaveCount(0);
+  expect(await cmd(page, 'doc.session.state')).toEqual(doc);
+
+  await play('mis notas', '{"find":"notes"}', '{"show":{"id":"txt-notes"}}');
+  await expect(page.locator('.beside-text')).toHaveText('F = m·a <b>x</b>');
+  await play('la foto', '{"find":""}', '{"show":{"id":"pic"},"items":[{"text":"Hola","x":200,"y":300,"on":1}]}');
+  await noted(page);
+  expect(sent.map(s => s[0])).toEqual(['GET', 'GET', 'GET']);
+
+  await page.click('#beside-close');
+  await expect(page.locator('#beside')).toBeHidden();
+  expect(await beside(page)).toBe(null);
+  expect(await page.locator('#canvas-viewport').boundingBox()).toEqual(whole);
+  // Everything goes back to where it was.
+  const near = (a, b) => ['x', 'y', 'width'].forEach(k => expect(Math.abs(a[k] - b[k]), k).toBeLessThan(1.5));
+  near(await box('#toolbar'), wasBar);
+  expect((await box('canvas.page-canvas')).width).toBeCloseTo(wasSheet.width, 0);
+});
+
+test('on a phone the file goes below the notebook; one that cannot be read says so', async ({ page, context, mock }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  mock.drive.addFile({ id: 'exam', name: 'Examen de física del curso pasado con soluciones.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  mock.drive.addFile({ id: 'broken', name: 'Roto.pdf', owner: ANA, data: Buffer.from('no') });
+  const steps = ['{"find":""}', '{"show":{"id":"exam","page":2},"items":[{"text":"Empieza por aquí","x":100,"y":100,"on":2}]}', '{"find":""}', '{"show":{"id":"broken"},"items":[]}'];
+  mock.ai.answer = () => steps[chats(mock).length - 1];
+  await page.click('#btn-agent');
+  await say(page, 'abre el examen');
+  await noted(page);
+  await page.click('#agent-hide');
+  await expect.poll(async () => (await beside(page)).drawn).toContain(2);
+  const pane = await page.locator('#beside').boundingBox(), view = await page.locator('#canvas-viewport').boundingBox();
+  expect([pane.x, pane.width, Math.round(pane.y + pane.height)]).toEqual([0, 390, 780]);
+  expect(Math.round(view.y + view.height)).toBe(Math.round(pane.y));
+  const bar = await page.locator('#toolbar').boundingBox();
+  expect(bar.y + bar.height).toBeLessThanOrEqual(pane.y);
+  await shot(page, 'beside-phone');
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await shot(page, 'beside-phone-dark');
+  await page.click('#btn-agent');
+  await say(page, 'abre el roto');
+  await expect(page.locator('.beside-wait')).toHaveText('The file could not be opened.');
+});
