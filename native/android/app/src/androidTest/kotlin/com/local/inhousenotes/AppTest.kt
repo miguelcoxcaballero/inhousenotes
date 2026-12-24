@@ -135,21 +135,22 @@ class AppTest {
         assertFalse("allowed before anybody was asked", allowed())
         val told = CopyOnWriteArrayList<String>()
         val listen = { language: String -> told.clear(); i.runOnMainSync { activity.listen(language) { what, text -> told.add("$what $text") } } }
+        val heard = { what: String, test: () -> Boolean -> try { until(what) { test() } } catch (e: AssertionError) { throw AssertionError("$what: $told", e) } }
         listen("es-ES")
         val yes = device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_allow_(foreground_only_)?button"))), 20_000)
         assertNotNull("Android did not ask for the microphone", yes)
         yes.click()
         // It stays open: one sentence after another, and nobody is told that the recogniser starts again.
-        until("the words: $told") { told.count { it == "3 " } >= 3 }
+        heard("the words") { told.count { it == "3 " } >= 3 }
         assertEquals(listOf("0 ", "1 dos y", "1 dos y dos es-ES", "3 ", "0 "), told.take(5))
         assertFalse("it closed: $told", told.any { it.startsWith("2") })
         assertTrue(allowed())
         i.runOnMainSync { activity.hush() }
         // One that never hears anything is given up after a while, with the web's word for it.
         listen("xx")
-        until("nothing heard: $told") { told.lastOrNull() == "2 no-speech" }
+        heard("nothing heard") { told.lastOrNull() == "2 no-speech" }
         listen("en-US")
-        until("the words again: $told") { "1 dos y dos en-US" in told }
+        heard("the words again") { "1 dos y dos en-US" in told }
         i.runOnMainSync { activity.hush() }
         val quiet = told.size
         Thread.sleep(1500)

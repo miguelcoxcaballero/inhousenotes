@@ -3,6 +3,7 @@ package com.local.inhousenotes.services
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
@@ -130,6 +131,12 @@ class Speech(private val context: Context) {
                 plain = true
                 own?.let { own = null; it.destroy() }
                 return next(30)
+            }
+            // Allowed a moment ago, and the system does not know it everywhere yet.
+            if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && tries in 1..5
+                && context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                own?.let { own = null; it.destroy() }
+                return next(250)
             }
             when (val why = reason(code)) {
                 // A silence, or a recogniser that was not ready yet.
