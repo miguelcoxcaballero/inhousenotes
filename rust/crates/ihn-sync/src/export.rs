@@ -147,6 +147,8 @@ pub struct Export {
     fails: u32,
     retry_at: f64,
     leaving: bool,
+    /// Leaving, and no other editor is known to be there now: a record alone can be of a device that is gone.
+    last: bool,
     /// Local time of the latest remote batch (export interval under remote activity).
     remote_at: f64,
     /// Start of the current run of edits without a confirmed PDF.
@@ -196,6 +198,7 @@ impl Default for Export {
             fails: 0,
             retry_at: f64::NEG_INFINITY,
             leaving: false,
+            last: false,
             remote_at: f64::NEG_INFINITY,
             pending_since: None,
             last_put_at: f64::NEG_INFINITY,
@@ -461,7 +464,7 @@ impl Export {
             cx.export.force = false;
             return;
         }
-        let at = if cx.export.force || (self.leaving && needed && cx.mode == Mode::Alone) {
+        let at = if cx.export.force || (self.leaving && self.last && needed) {
             cx.now
         } else if needed && cx.visible {
             // An image added here exists nowhere else yet: only this device can put it into the PDF.
@@ -495,7 +498,7 @@ impl Export {
             let missing = r.missing_visible();
             if missing.is_empty() {
                 self.lack_since = None;
-            } else if cx.mode != Mode::Alone && !cx.export.force {
+            } else if cx.mode != Mode::Alone && !cx.export.force && !self.leaving {
                 let since = *self.lack_since.get_or_insert(cx.now);
                 if cx.now < since + LACK_WAIT_MS {
                     return cx.wake(since + LACK_WAIT_MS);
@@ -553,7 +556,7 @@ impl Part for Export {
                 // each other. Recheck ownership before every automatic PUT,
                 // including retries. The elected writer will merge the edits.
                 let overdue = cx.now >= self.takeover_at(cx);
-                if !cx.export.force && !self.writer(cx, r) && !overdue {
+                if !cx.export.force && !(self.leaving && self.last) && !self.writer(cx, r) && !overdue {
                     self.fast = 0;
                     return self.idle(cx);
                 }
@@ -631,6 +634,7 @@ impl Part for Export {
             Change::Contact if matches!(self.st, St::Build(_) | St::Check(_)) && self.why == Why::Export => self.idle(cx),
             Change::Leave | Change::Suspend => {
                 self.leaving = true;
+                self.last = cx.mode == Mode::Alone || !cx.presence.remotes.values().any(|r| r.link == crate::mode::Link::Open && !r.value.is_empty() && !r.left);
             }
             Change::PageHide if cx.mode == Mode::Alone && cx.can_edit && Self::needed(cx, r) => {
                 // `pagehide` never exports: the headless page or the next session does it (§14.5).
@@ -722,7 +726,7 @@ impl Part for Export {
                             self.seen = vv_sum(r.version_vector());
                             if self.why == Why::Export {
                                 // Merged: build again on the new head (counts as a loop, §14.2).
-                                if cx.mode != Mode::Alone && !cx.export.force && !r.missing_visible().is_empty() {
+                                if cx.mode != Mode::Alone && !cx.export.force && !self.leaving && !r.missing_visible().is_empty() {
                                     self.idle(cx); // `decide` waits for the device that has the image
                                 } else {
                                     self.build(cx, r);

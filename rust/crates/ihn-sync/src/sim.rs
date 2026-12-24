@@ -867,6 +867,7 @@ impl Sim {
         self.blocked.insert((x.min(y), x.max(y)));
     }
     pub fn block_all_p2p(&mut self) { self.all_blocked = true }
+    pub fn allow_p2p(&mut self) { self.all_blocked = false }
 
     /// A local edit on `d`: committed to its journal, then handed to sync (SYNC §7.2).
     pub fn edit(&mut self, d: usize) -> EncodedBatch { self.edit_with(d, SimReplica::edit) }

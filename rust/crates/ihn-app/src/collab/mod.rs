@@ -660,6 +660,10 @@ fn after(app: &mut App, host: &mut dyn Host) {
             host.out().w.str(&run.bc);
             host.out().w.end(m);
             app.sched.clear(host.out(), T_TICK);
+            let st = &run.sync.core.stored;
+            if st.relay_pending || st.export_pending {
+                crate::export::headless::left_pending(app, host);
+            }
         }
         return;
     }

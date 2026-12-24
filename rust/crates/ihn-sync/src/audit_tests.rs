@@ -716,3 +716,42 @@ fn b34_a_gap_leaves_every_tab_green() {
     assert!(green(&sim, 0), "leader");
     assert!(green(&sim, tab), "sibling");
 }
+
+/// B35 (review N3): the other device died a moment ago, so its record still counts as present. Leaving then has to write
+/// the PDF: nobody else will.
+#[test]
+fn b35_leaving_beside_a_dead_device_writes_the_pdf() {
+    let (mut sim, doc) = world(35, true);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    sim.crash(0);
+    sim.open(1, &doc);
+    go(&mut sim, 8_000.0);
+    assert!(sim.sync(1).core.mode == Mode::Company, "the test needs the dead device to count as present");
+    sim.edit(1);
+    go(&mut sim, 300.0);
+    sim.io(1, SyncIo::Lifecycle(Lifecycle::Leave));
+    go(&mut sim, 30_000.0);
+    let vv = pdf_parts(&sim.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(vv.covers(sim.devs[1].replica.version_vector()), "Drive's PDF stays old");
+}
+
+/// Beside a device that is connected, leaving costs no upload of its own.
+#[test]
+fn b35_leaving_beside_a_connected_device_leaves_the_pdf_to_it() {
+    let (mut sim, doc) = world(36, true);
+    sim.allow_p2p();
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    assert!(until(&mut sim, 60_000.0, |s| !s.sync(1).core.open_peers().is_empty()));
+    let at = sim.now - T0;
+    sim.edit(1);
+    go(&mut sim, 1_000.0);
+    sim.io(1, SyncIo::Lifecycle(Lifecycle::Leave));
+    let holds = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(until(&mut sim, 60_000.0, |s| holds(s).covers(s.devs[1].replica.version_vector())));
+    assert_eq!(sim.drive.count(1, "put", at, f64::MAX), 0);
+}

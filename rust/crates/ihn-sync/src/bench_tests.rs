@@ -9,7 +9,7 @@ use std::time::Instant;
 
 fn percentiles(name: &str, unit: &str, mut v: Vec<f64>) {
     v.sort_by(f64::total_cmp);
-    let at = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
+    let at = |p: f64| v[((v.len() - 1) as f64 * p + 0.5) as usize];
     println!("{name}: n {} P50 {:.1} P95 {:.1} P99 {:.1} max {:.1} {unit}", v.len(), at(0.5), at(0.95), at(0.99), v[v.len() - 1]);
 }
 fn go(sim: &mut Sim, ms: f64) {
@@ -129,7 +129,7 @@ fn bench_merge() {
         let order = a.doc.order().to_vec();
         for i in 0..strokes {
             let (mut x, mut y) = (rng.range(50.0, 700.0), rng.range(50.0, 1000.0));
-            let xy = (0..40).flat_map(|_| { (x, y) = (x + rng.range(-3.0, 5.0), y + rng.range(-3.0, 3.0)); [x, y] }).map(|v| (v * 100.0).round() / 100.0).collect();
+            let xy = (0..40).flat_map(|_| { (x, y) = (x + rng.range(-3.0, 5.0), y + rng.range(-3.0, 3.0)); [x, y] }).map(|v| (v * 4.0).floor() / 4.0).collect();
             let body = Body::Stroke { tool: Tool::Pen, color: Color::Hex(1), width: 2.0, xy, p: None };
             let t = Instant::now();
             let mut tx = ihn_core::doc::Tx::new(&a.doc, &mut a.author, T0 as u64 + i as u64);
