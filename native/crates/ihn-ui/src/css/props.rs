@@ -287,6 +287,7 @@ fn read_name(s: &str) -> Name {
         "-webkit-backface-visibility" => return long(Prop::BackfaceVisibility),
         "line-clamp" => return long(Prop::LineClamp),
         "word-wrap" => return long(Prop::BreakWord),
+        "text-align-last" => return long(Prop::TextAlign), // only of selects, whose text is one line
         "-webkit-transform" => return long(Prop::Transform),
         "inset-inline-start" => return long(Prop::Left), "inset-inline-end" => return long(Prop::Right),
         "margin-inline-start" => return long(Prop::MarginLeft), "margin-inline-end" => return long(Prop::MarginRight),
