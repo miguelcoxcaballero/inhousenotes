@@ -35,15 +35,19 @@ jobs:
       - name: Tests
         run: cargo +1.90.0 test --manifest-path ${{ matrix.workspace }}/Cargo.toml --workspace --no-fail-fast 2>&1 | tee test.log
         shell: bash -eo pipefail {0}
-      # What a person does, on the real engine against the Google mock (which imports the packages of the web suite).
+      # What a person does, on the real engine against the Google mock; the data of the old apps comes from a real Chromium.
       - uses: actions/setup-node@v4
         if: ${{ !cancelled() && matrix.workspace == 'native' }}
         with: { node-version: 22, cache: npm }
       - name: Flows
         if: ${{ !cancelled() && matrix.workspace == 'native' }}
-        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }
+        env: { IHN_SIZE_REPORT_ONLY: '1' }
         run: |
           npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium chromium-headless-shell > /dev/null
+          export IHN_CHROMIUM="$(ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell | tail -1)"
+          rustup target add wasm32-unknown-unknown --toolchain 1.90.0
+          npm run build > web.log 2>&1 || { tail -40 web.log; exit 1; }
           cargo +1.90.0 test --manifest-path native/Cargo.toml -p ihn-native --features ui,testapi --tests --no-fail-fast 2>&1 | tee -a test.log
         shell: bash -eo pipefail {0}
       - name: Failures and warnings
