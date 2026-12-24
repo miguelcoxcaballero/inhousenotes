@@ -544,7 +544,7 @@ impl<'a> Work<'a> {
             K::JustifyContent => self.c.justify_content = align(c)?, K::JustifyItems => self.c.justify_items = align(c)?, K::JustifySelf => self.c.justify_self = align(c)?,
             K::RowGap => self.c.row_gap = gap(c)?, K::ColumnGap => self.c.column_gap = gap(c)?,
             K::GridTemplateColumns => self.c.grid_columns = if c.is("none") { vec![] } else { tracks(c)? }, K::GridTemplateRows => self.c.grid_rows = if c.is("none") { vec![] } else { tracks(c)? },
-            K::GridAutoRows => self.c.grid_auto_rows = tracks(c)?,
+            K::GridAutoRows => { let v = tracks(c)?; self.c.grid_auto_rows = if v == [Track::Len(Len::Auto)] { vec![] } else { v } }
             K::GridAutoFlow => { let v = match c.ident()? { "row" => false, "column" => true, _ => return None }; self.c.grid_auto_column = v }
             K::GridColumn => self.c.grid_column = grid_lines(c)?, K::GridRow => self.c.grid_row = grid_lines(c)?,
             K::FontFamily => self.c.family = family(c)?,
@@ -837,14 +837,14 @@ fn transition_target(k: &'static str) -> Target {
     if k == "all" { return Target::All }
     match name(k) { Name::Long(p) => Target::Prop(p), Name::Short(s) => Target::Group(s), Name::Custom(a) => Target::Custom(a), _ => Target::Other }
 }
-fn line_style(c: &mut Cur) -> Option<BorderStyle> { c.attempt(|c| Some(match c.ident()? { "none" | "hidden" => BorderStyle::None, "solid" | "outset" | "inset" => BorderStyle::Solid, "dashed" => BorderStyle::Dashed, "dotted" => BorderStyle::Dotted, _ => return None })) }
+fn line_style(c: &mut Cur) -> Option<BorderStyle> { c.attempt(|c| Some(match c.ident()? { "none" | "hidden" => BorderStyle::None, "solid" | "auto" | "outset" | "inset" => BorderStyle::Solid, "dashed" => BorderStyle::Dashed, "dotted" => BorderStyle::Dotted, _ => return None })) }
 fn overflow(c: &mut Cur) -> Option<Overflow> { Some(match c.ident()? { "visible" => Overflow::Visible, "hidden" => Overflow::Hidden, "clip" => Overflow::Clip, "auto" | "overlay" => Overflow::Auto, "scroll" => Overflow::Scroll, _ => return None }) }
 fn overscroll(c: &mut Cur) -> Option<bool> { Some(match c.ident()? { "auto" => false, "contain" | "none" => true, _ => return None }) }
 fn gap(c: &mut Cur) -> Option<Len> { if c.is("normal") { Some(Len::ZERO) } else { c.len() } }
 fn align(c: &mut Cur) -> Option<Align> {
     if c.is("safe") || c.is("unsafe") {}
     Some(match c.ident()? {
-        "auto" => Align::Auto, "normal" => Align::Normal, "start" | "self-start" | "left" => Align::Start, "end" | "self-end" | "right" => Align::End, "flex-start" => Align::FlexStart, "flex-end" => Align::FlexEnd,
+        "auto" => Align::Auto, "normal" => Align::Normal, "start" | "self-start" | "left" => Align::Start, "end" | "self-end" | "right" => Align::End, "flex-start" | "flow-start" => Align::FlexStart, "flex-end" | "flow-end" => Align::FlexEnd,
         "center" => Align::Center, "stretch" => Align::Stretch, "baseline" => Align::Baseline, "space-between" => Align::SpaceBetween, "space-around" => Align::SpaceAround, "space-evenly" => Align::SpaceEvenly, _ => return None,
     })
 }

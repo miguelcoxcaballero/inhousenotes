@@ -294,6 +294,9 @@ impl Styler {
     }
     fn forget(&mut self) { self.cache.clear(); self.keep.clear() }
 
+    /// Everything is computed again, without anything remembered.
+    pub fn all(&mut self, t: &mut Tree) { self.forget(); self.need(t, Id::HTML, need::SUBTREE | need::SELF) }
+
     // --- matching -----------------------------------------------------------------------------------------------
 
     fn matched(&self, t: &Tree, id: Id) -> Matched {
@@ -325,7 +328,11 @@ impl Styler {
         if !(e.svg || e.tag == "img" || e.tag == "iframe") { return vec![] }
         // `width` and `height` are geometry attributes of shapes, dimensions only of the outer <svg>.
         let sized = !e.svg || e.tag == "svg";
-        NAMES.with(|n| e.attrs.iter().filter(|(a, _)| n.iter().position(|x| x == a).is_some_and(|i| if e.svg { i < 9 || i == 11 || sized } else { i == 9 || i == 10 })).cloned().collect())
+        let mut v: Vec<(Atom, Rc<str>)> = NAMES.with(|n| e.attrs.iter().filter(|(a, _)| n.iter().position(|x| x == a).is_some_and(|i| if e.svg { i < 9 || i == 11 || sized } else { i == 9 || i == 10 })).cloned().collect());
+        // UA rules that would be tested against every element.
+        if e.svg && e.tag != "svg" { v.push((Atom::new("transform-origin"), "0 0".into())) }
+        if e.tag == "img" { if let (Some(w), Some(h)) = (e.attr("width").and_then(|v| v.parse::<f32>().ok()), e.attr("height").and_then(|v| v.parse::<f32>().ok())) { v.push((Atom::new("aspect-ratio"), format!("{w} / {h}").into())) } }
+        v
     }
     /// The style of `id` (or of its pseudo element) from the rules `m`; `extra` are keyframe declarations and
     /// `over` animated custom properties, both above normal declarations and below important ones.
@@ -543,7 +550,9 @@ impl Styler {
         let none = s.c.display == Display::None && !self.everything;
         let e = t.element(id).unwrap();
         let (tag, modal, has_text, field) = (e.tag.as_str(), e.open_modal, e.attr("placeholder").is_some(), e.form.is_some());
-        let void = matches!(tag, "img" | "input" | "br" | "canvas" | "select" | "textarea" | "iframe");
+        // Check boxes and radio buttons have generated content (the knob of the switches is one).
+        let boxed = e.form.as_ref().is_some_and(|f| matches!(f.ty, crate::tree::InputType::Checkbox | crate::tree::InputType::Radio));
+        let void = !boxed && matches!(tag, "img" | "input" | "br" | "canvas" | "select" | "textarea" | "iframe");
         for (kind, rules) in [(Pseudo::Before, &m.before), (Pseudo::After, &m.after), (Pseudo::Backdrop, &m.backdrop), (Pseudo::Placeholder, &m.placeholder)] {
             let e = t.element(id).unwrap();
             let at = match kind { Pseudo::Before => e.before, Pseudo::After => e.after, Pseudo::Backdrop => e.backdrop, Pseudo::Placeholder => e.placeholder };
