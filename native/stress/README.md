@@ -243,10 +243,11 @@ The first probe restarts the engine offline after Drive applies the first PDF bu
 ```sh
 npm run build
 node native/stress/import-exact.mjs
+node native/stress/import-exact.mjs --sqlite
 node native/stress/cross.mjs --historical
 ```
 
-The first command after the build runs the installed-origin integration test on a clean revision and emits `native.importExact` only when the exact Chromium test ran and the byte comparisons agree. It accepts `IHN_CHROMIUM` for an installed browser.
+The first command after the build runs the installed-origin integration test on a clean revision and emits `native.importExact` only when the exact Chromium test ran and the byte comparisons agree. It compares the normal profile, a flat copy next to empty Default stores, a pending transaction and the Default directory itself. It accepts `IHN_CHROMIUM` for an installed browser. The opt-in SQLite mode also tests the flat copy and pending transaction, and emits `stress.sqliteImportExact` separately. That diagnostic covers the read-only decoder. The native destination must independently handle embedded blob storage.
 
 The historical probe discovers the complete checked-in 5.x set through `v5Fixtures()`. It compares the Rust engine with each archived import expectation, including page dimensions and order, templates, PDF sources, image counts, legacy cover strokes, stable IDs and pen order. It compares the native and fresh Chromium snapshots, then restarts the native engine and opens every file again with networking disabled. Both Drive bytes and editable state are checked. Set `IHN_FIXTURE=inline-images` to investigate one case. The cross-runtime and upgraded-store probes above cover generated 6.x PDFs separately. No historical 6.x binary corpus is assumed.
 
