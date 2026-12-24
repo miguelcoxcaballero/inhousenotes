@@ -199,3 +199,15 @@ done
 The native engine and asynchronous store stay active while a selected network request or response is held. The two block cases delay one required write, checking that the dot stays pending. The edit case changes the document while a successful PDF response for the older state is still withheld. The lost-response cases let Drive accept the write and return a network failure to the app. No manual save or second editor is present.
 
 Once the engine reports saved, the verifier uses the PDF that was already on the mock at the beginning of that pump. It checks every original and new pen path, coverage of the version vector from the latest local commit, the exact confirmed snapshot including automatic history, no unsealed strokes, and rendering through PDF.js. These are individual fault regressions, separate from the randomized sync scorer.
+
+## Installed origin and historical PDF coverage
+
+```sh
+npm run build
+node native/stress/import-exact.mjs
+node native/stress/cross.mjs --historical
+```
+
+The first command after the build runs the installed-origin integration test on a clean revision and emits `native.importExact` only when the exact Chromium test ran and the byte comparisons agree. It accepts `IHN_CHROMIUM` for an installed browser.
+
+The historical probe discovers the complete checked-in 5.x set through `v5Fixtures()`. It compares the Rust engine with each archived import expectation, including page dimensions and order, templates, PDF sources, image counts, legacy cover strokes, stable IDs and pen order. It compares the native and fresh Chromium snapshots, then restarts the native engine and opens every file again with networking disabled. Both Drive bytes and editable state are checked. Set `IHN_FIXTURE=inline-images` to investigate one case. The cross-runtime and upgraded-store probes above cover generated 6.x PDFs separately. No historical 6.x binary corpus is assumed.

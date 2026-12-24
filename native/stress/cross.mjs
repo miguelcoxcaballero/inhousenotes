@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { historical } from './historical.mjs';
 import { intercept, inFlight, faults } from './in-flight.mjs';
 import { upgraded, readPdf, scenes as upgradeScenes } from './upgrade-home.mjs';
 import { chromium } from 'playwright';
@@ -17,7 +18,7 @@ import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder', ...faults].includes(variant));
+assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder', '--historical', ...faults].includes(variant));
 const fromUpgrade = variant === '--upgrade-home' || variant === '--lost-folder';
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
@@ -325,6 +326,16 @@ async function nativeOnly(original) {
 }
 
 async function test() {
+  if (variant === '--historical') {
+    browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+    return historical({ browser, mock, url: web.url, native, wait, date, commit, dirty,
+      init: async () => {
+        await send({ entries: session() });
+        await wait('native ready', async () => { await native(); return ready; });
+        await wait('signed in', async () => (await native([['auth.state', []]]))[0]?.signedIn);
+      }
+    });
+  }
   if (fromUpgrade) {
     return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant,
       init: async () => {
