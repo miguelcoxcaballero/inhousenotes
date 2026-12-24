@@ -533,7 +533,7 @@ impl Relay {
                 self.ids_req = Some(cx.http(HttpReq::GenerateIds { count: IDS }));
             }
         }
-        if let Some(at) = self.sweep_at.filter(|_| self.sweep_req.is_none() && self.w.is_none()) {
+        if let Some(at) = self.sweep_at.filter(|_| self.sweep_req.is_none() && self.w.is_none() && cx.stored.relay_folder.is_some()) {
             if now >= at {
                 self.sweep_at = None;
                 self.sweep_req = Some(cx.http(HttpReq::OwnFiles { doc: cx.doc_id.clone(), inst: inst13(cx.inst) }));

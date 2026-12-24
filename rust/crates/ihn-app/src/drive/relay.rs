@@ -7,6 +7,7 @@
 use crate::drive::client::{self, Body, Req};
 use crate::drive::revisions;
 use crate::shell::{fx, json::Json};
+use crate::store::{self, schema::kv, sv::Value};
 use crate::testapi::json_str;
 use crate::{collab, App, Event, Host, Mod};
 use ihn_core::catalog::parse_time;
@@ -27,7 +28,10 @@ enum Step {
     Meta,
     PeerHint,
     Ids,
+    /// Ids for documents created without a connection, for this account's `kv` pool.
+    Pool(String),
     Head,
+    OwnFiles,
     FolderFind,
     FolderCreate,
     FolderShare(String),
@@ -111,7 +115,11 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
             step = Step::Meta;
             Req { url: format!("{API}/{}?fields={}", fx::url_encode(&file), fx::url_encode(META_FIELDS)), headers: "Cache-Control: no-cache\n".into(), accept: ACCEPT, timeout_ms: 30000.0, ..Req::default() }
         }
-        HttpReq::Pdf { file } | HttpReq::Media { file } => {
+        HttpReq::Pdf { file, rev } if !rev.is_empty() => {
+            step = Step::Pdf;
+            Req { url: format!("{API}/{}/revisions/{}?alt=media", fx::url_encode(&file), fx::url_encode(&rev)), accept: ACCEPT, timeout_ms: 30000.0, body_idle_ms: 30000.0, blob: true, ..Req::default() }
+        }
+        HttpReq::Pdf { file, .. } | HttpReq::Media { file } => {
             if pdf { step = Step::Pdf; }
             // Preserve the single 30 s deadline for the entire revision, including token acquisition.
             Req { url: format!("{API}/{}?alt=media", fx::url_encode(&file)), accept: ACCEPT, timeout_ms: 30000.0, body_idle_ms: 30000.0, blob: pdf, ..Req::default() }
@@ -178,6 +186,11 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
             step = Step::Ids;
             Req::get(&format!("{API}/generateIds?count={count}&space=drive&type=files"))
         }
+        HttpReq::OwnFiles { doc, inst } => {
+            step = Step::OwnFiles;
+            let q = format!("'me' in owners and {} in parents and appProperties has {{key='ihn6Doc' and value={}}} and appProperties has {{key='ihn6Inst' and value={}}} and trashed=false", quoted(folder), quoted(&doc), quoted(&inst));
+            Req::get(&format!("{API}?q={}&fields=files(id)&pageSize=1000&spaces=drive", fx::url_encode(&q)))
+        }
         HttpReq::SyncFolder => {
             step = Step::FolderFind;
             let q = "'me' in owners and mimeType='application/vnd.google-apps.folder' and appProperties has {key='ihn6Kind' and value='sync-folder'} and trashed=false";
@@ -185,6 +198,18 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
         }
     };
     send(app, host, gen, id, step, r);
+}
+
+/// A string literal of Drive's query language.
+fn quoted(s: &str) -> String { format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")) }
+
+/// Refills the pool of ids for documents created without a connection. The engine's own files never come from it.
+pub fn fill_pool(app: &mut App, host: &mut dyn Host, account: &str) {
+    if app.st.drive_relay.pending.iter().any(|p| matches!(p.step, Step::Pool(_))) {
+        return;
+    }
+    let r = Req::get(&format!("{API}/generateIds?count={}&space=drive&type=files", crate::doc::create::POOL_SIZE));
+    send(app, host, 0, INTERNAL, Step::Pool(account.into()), r);
 }
 
 fn send(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, step: Step, r: Req) {
@@ -269,6 +294,17 @@ fn done(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
             None => return collab::http_answer(app, host, p.gen, SyncIo::Http { id: p.id, status: 0, etag, body: Vec::new() }),
         },
         (Step::Ids, true) => json().map_or(String::new(), |j| j.get("ids").map_or(Vec::new(), |a| a.items().iter().filter_map(Json::as_str).collect::<Vec<_>>()).join("\n")).into_bytes(),
+        (Step::OwnFiles, true) => json().and_then(|j| j.get("files").map(|f| f.items().iter().map(|e| e.text("id").to_string()).collect::<Vec<_>>())).unwrap_or_default().join("\n").into_bytes(),
+        (Step::Pool(account), _) => {
+            let ids: Vec<Value> = json().filter(|_| ok).and_then(|j| j.get("ids").map(|a| a.items().iter().filter_map(Json::as_str).map(Value::from).collect())).unwrap_or_default();
+            if !ids.is_empty() {
+                let mut t = store::Tx::new();
+                t.kv_put(account, kv::IDPOOL, &Value::Arr(ids));
+                let req = app.req(Mod::DriveRelay);
+                store::tx(app, host, req, t);
+            }
+            return;
+        }
         (Step::Head, true) => json().map_or(String::new(), |j| j.text("headRevisionId").into()).into_bytes(),
         (Step::FolderFind, true) => {
             let mut ids: Vec<String> = json().and_then(|j| j.get("files").map(|f| f.items().iter().map(|e| e.text("id").to_string()).filter(|s| !s.is_empty()).collect())).unwrap_or_default();

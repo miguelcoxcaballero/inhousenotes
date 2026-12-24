@@ -230,11 +230,11 @@ impl Export {
         !list.is_empty() && r.held_assets().iter().any(|h| list.split(',').any(|x| x == lack_tag(h)))
     }
     /// Assets worth a download of the head: missing, not listed as absent by its writer, not looked for in vain.
-    fn wanted(&self, cx: &Core, r: &dyn Replica) -> bool {
+    fn wanted(&self, cx: &Core, missing: Vec<Hash>) -> bool {
         let said = Self::lack_said(cx);
         let lack: Vec<&str> = said.unwrap_or("").split(',').collect();
         let all = said.is_some() && lack.len() < LACK_LISTED;
-        r.missing_assets().iter().any(|h| (all || !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX)) && !lack.contains(&lack_tag(h).as_str()))
+        missing.iter().any(|h| (all || !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX)) && !lack.contains(&lack_tag(h).as_str()))
     }
     /// Of the current head only: a peer can announce a newer one than the last poll described.
     /// `None`: the writer did not say (6.2.132 and older).
@@ -404,7 +404,7 @@ impl Export {
         let said = Self::lack_said(cx).is_some();
         if let Some(h) = head.as_ref().filter(|h| (self.looked.0 != **h || (self.looked.1, self.looked.2) != (self.seen, said)) && !cx.contact && cx.known(h).is_some()) {
             self.looked = (h.clone(), self.seen, said);
-            let wanted = self.searched != *h && self.wanted(cx, r);
+            let wanted = self.searched != *h && self.wanted(cx, r.missing_visible());
             // A revision that has all our edits has the image too; an older one possibly not yet.
             let wait = if self.behind == 0 && cx.drive_vv().is_some_and(|k| k.covers(vv)) { 0.0 } else { UNWRITTEN_ASSET_MS * (1u32 << self.behind) as f64 };
             self.wanted_at = wanted.then(|| self.wanted_at.unwrap_or(f64::INFINITY).min(cx.now + wait));
@@ -458,7 +458,7 @@ impl Export {
             }
             // A PDF built without an image we lack would remove it from Drive.
             let head = Self::head(cx).unwrap_or_default();
-            if !head.is_empty() && self.searched != head && self.wanted(cx, r) {
+            if !head.is_empty() && self.searched != head && self.wanted(cx, r.missing_attached()) {
                 let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
                 return self.fetch(cx, head, modified);
             }
@@ -651,7 +651,7 @@ impl Part for Export {
                             cx.persist(SyncRecord::KnownExport { head: head.clone(), vv });
                             cx.need_export = false;
                             self.wanted_at = None;
-                            for h in r.missing_assets().into_iter().filter(|_| complete) {
+                            for h in r.missing_attached().into_iter().filter(|_| complete) {
                                 match self.absent.iter_mut().find(|a| a.0 == h) {
                                     Some(a) => a.1 = a.1.saturating_add(1),
                                     None => self.absent.push((h, 1)),

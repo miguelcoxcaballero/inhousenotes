@@ -188,7 +188,7 @@ pub fn reconcile_desk(app: &mut App, host: &mut dyn Host, wanted: Option<u32>) {
 }
 
 /// Version-snapshot assets attached to an export at most (newest first).
-const VERSION_ASSETS: usize = 48;
+pub(crate) const VERSION_ASSETS: usize = 48;
 
 /// A key per distinct blob of the plan.
 #[derive(Default)]

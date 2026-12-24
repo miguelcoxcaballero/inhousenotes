@@ -168,6 +168,8 @@ pub struct Session {
     full_compact: bool,
     assets: Vec<(Hash, BlobHandle)>,
     new_assets: Vec<(Hash, BlobHandle, String, f64)>,
+    /// Images placed by this session's own edits (`Replica::assets_added`).
+    images_added: u32,
     pending: StoreTx,
     changes: Changes,
     /// `sig::CHANGED` was sent for what `changes` holds.
@@ -259,6 +261,7 @@ impl Session {
             full_compact: false,
             assets: Vec::new(),
             new_assets: Vec::new(),
+            images_added: 0,
             pending: StoreTx::new(),
             changes: Changes::default(),
             announced: false,
@@ -361,6 +364,25 @@ impl Session {
         }
         // Timeline snapshots and their delta bases (W5.3): loaded at open, kept by the GC, wanted from peers.
         ihn_core::history::needed_assets(&self.doc).into_iter().for_each(add);
+        out
+    }
+
+    /// The images a PDF of the document carries: placed on a page or its background (`export::pdf`).
+    fn attached_images(&self) -> Vec<Hash> {
+        let mut out: Vec<Hash> = Vec::new();
+        let items = self.doc.items.values().filter(|i| i.is_live()).filter_map(|i| match i.body.v {
+            Body::Image { asset, .. } => Some(asset),
+            _ => None,
+        });
+        let papers = self.doc.pages.values().filter(|p| !p.deleted.v).filter_map(|p| match p.background.v {
+            Background::Custom { asset } => Some(asset),
+            _ => None,
+        });
+        for h in items.chain(papers) {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
         out
     }
 
@@ -607,6 +629,15 @@ impl Replica for Rep<'_> {
 
     fn missing_assets(&self) -> Vec<Hash> { self.s.referenced_assets().into_iter().filter(|h| self.s.asset_blob(h).is_none()).collect() }
 
+    fn missing_visible(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_none()).collect() }
+    fn missing_attached(&self) -> Vec<Hash> {
+        let mut out = self.missing_visible();
+        out.extend(ihn_core::history::needed_assets(&self.s.doc).into_iter().take(crate::export::pdf::VERSION_ASSETS).filter(|h| self.s.asset_blob(h).is_none()));
+        out
+    }
+    fn held_assets(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_some()).collect() }
+    fn assets_added(&self) -> u32 { self.s.images_added }
+
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) {
         if self.s.asset_add(h, bytes) {
             self.s.new_assets.push((h, bytes, String::new(), -1.0));
@@ -776,6 +807,7 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
         return None;
     }
     let batch = tx.commit();
+    s.images_added += batch.ops.iter().any(|op| matches!(op, Op::ItemPut { body: Body::Image { .. }, .. } | Op::PageNew { background: Background::Custom { .. }, .. } | Op::PageSet { prop: ihn_core::op::PageProp::Background(Background::Custom { .. }), .. })) as u32;
     let inverse = s.doc.inverse(&batch);
     // Encode the intact operations once. The journal and the upload
     // use these bytes, so the document can take the stroke buffers.
@@ -1079,6 +1111,29 @@ pub fn close(app: &mut App, host: &mut dyn Host) {
     app.sched.cancel(W_DRAIN);
     app.sched.cancel(W_MERGE);
     shell::signal(app, host, sig::CLOSED, &s.doc_id);
+}
+
+/// The network lock follows the sync engine: a hidden page gives it to a visible tab and asks again when it returns.
+pub fn hold_net(app: &mut App, host: &mut dyn Host, hold: bool) {
+    let Some(s) = get(app).filter(|s| s.persistent) else { return };
+    let name = locks::net_name(&s.account, &s.doc_id);
+    let asked = app.st.doc_session.net_req;
+    if hold == (asked != 0) {
+        return;
+    }
+    if hold {
+        let req = app.req(Mod::DocSession);
+        app.st.doc_session.net_req = req;
+        locks::request(host, req, &name, false);
+    } else {
+        // Compaction belongs to the holder: finish it while the lock is ours.
+        compact(app, host, false);
+        app.st.doc_session.net_req = 0;
+        if let Some(s) = get_mut(app) {
+            s.net_holder = false;
+        }
+        locks::release(host, asked);
+    }
 }
 
 /// Opens the session of `doc_id` from the store. `notify` (a request id of the caller's module) completes with

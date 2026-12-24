@@ -1017,6 +1017,8 @@ pub trait Replica {
     /// The missing assets a page shows now (images, backgrounds). A PDF
     /// built without them would drop them from Drive.
     fn missing_visible(&self) -> Vec<Hash> { self.missing_assets() }
+    /// The missing assets a PDF of the document would carry: [`Self::missing_visible`] and the version history's.
+    fn missing_attached(&self) -> Vec<Hash> { self.missing_visible() }
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle);
     /// Serve `AssetWant` / relay asset uploads.
     fn asset(&self, h: &Hash) -> Option<BlobHandle>;
