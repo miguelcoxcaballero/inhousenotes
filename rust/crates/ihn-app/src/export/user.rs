@@ -33,8 +33,12 @@ const FORCE_WAIT_MS: f64 = 120_000.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
+    /// The last edit is on its way to the disk; the sync engine hears of it afterwards.
+    Committing,
     /// Waiting for the forced export (`desk.force` cleared).
     Forcing,
+    /// What Drive says the file is, before its bytes are asked for.
+    Checking(u32),
     Downloading(u32),
     Building,
     /// One native write at a time. Rust tracks the next offset, the host
@@ -50,6 +54,9 @@ struct Run {
     name: String,
     blob: u32,
     stage: Stage,
+    /// The size of the revision that is being downloaded, and how many downloads were not that.
+    size: f64,
+    wrong: u32,
 }
 
 /// This module's state, stored in `App::st`.
@@ -148,8 +155,13 @@ fn export(app: &mut App, host: &mut dyn Host, name: String) {
     }
     let Some(s) = session::get(app) else { return };
     let (created, writable, doc) = (s.record.flags.created && !s.account.is_empty(), s.writable(), s.doc_id.clone());
-    app.st.export_user.run = Some(Run { name, blob: 0, stage: Stage::Building });
-    if !created {
+    app.st.export_user.run = Some(Run { name, blob: 0, stage: Stage::Building, size: 0.0, wrong: 0 });
+    // Without a connection the device writes the file itself; the upload stays pending.
+    let offline = shell::offline(app);
+    if offline && !session::complete(app) {
+        return fail(app, host, "An image of this document is not on this device yet. Connect to export it.");
+    }
+    if !created || offline {
         shell::loading(app, host, "Generando PDF...");
         return pdf::start(app, host, Purpose::User);
     }
@@ -158,19 +170,26 @@ fn export(app: &mut App, host: &mut dyn Host, name: String) {
     }
     // v5: exportDrivePdf — save the latest changes in Drive first (a forced export, SYNC §14.1).
     shell::loading(app, host, "Guardando últimos cambios en Drive...");
-    let forced = collab::with_sync(app, |s| s.core.export.force = true).is_some();
-    if !forced {
+    app.sched.timer(host.out(), T_FORCE, FORCE_WAIT_MS);
+    if session::committed(app) {
+        return force(app, host);
+    }
+    set(app, Stage::Committing);
+}
+
+fn force(app: &mut App, host: &mut dyn Host) {
+    if collab::with_sync(app, |s| s.core.export.force = true).is_none() {
         return fail(app, host, "Drive autosave is not available");
     }
-    if let Some(run) = app.st.export_user.run.as_mut() {
-        run.stage = Stage::Forcing;
-    }
-    app.sched.timer(host.out(), T_FORCE, FORCE_WAIT_MS);
+    set(app, Stage::Forcing);
     collab::kick(app, host);
 }
 
 /// After every engine call (`collab` → `export::upload::desk`): the forced export ended.
 pub fn desk(app: &mut App, host: &mut dyn Host) {
+    if app.st.export_user.run.as_ref().is_some_and(|r| r.stage == Stage::Committing) && session::committed(app) {
+        return force(app, host);
+    }
     if !app.st.export_user.run.as_ref().is_some_and(|r| r.stage == Stage::Forcing) {
         return;
     }
@@ -186,9 +205,29 @@ pub fn desk(app: &mut App, host: &mut dyn Host) {
 fn download(app: &mut App, host: &mut dyn Host, doc: &str) {
     shell::loading(app, host, "Descargando PDF de Drive...");
     let key = session::get(app).map_or(String::new(), |s| s.record.drive_meta.get("resourceKey").text());
-    let req = revisions::download(app, host, Mod::ExportUser, doc, &key);
+    let req = revisions::head(app, host, Mod::ExportUser, doc, &key);
+    set(app, Stage::Checking(req));
+}
+
+/// Drive named the head revision: its bytes. A cache in between may still answer with an older or cut file, so a writer
+/// asks for that revision by its id, and the size is compared for everybody.
+fn checked(app: &mut App, host: &mut dyn Host, io: &Io) {
+    let head = Response::parse(io.data);
+    let head = Some(head.text()).filter(|_| io.status >= 0).and_then(Json::parse);
+    let size = head.as_ref().and_then(|h| h.get("size")).and_then(|s| s.as_f64().or_else(|| s.as_str()?.parse().ok())).unwrap_or(0.0);
+    let revision = head.as_ref().map_or(String::new(), |h| h.text("headRevisionId").to_string());
+    if io.status < 0 {
+        let message = std::str::from_utf8(io.data).unwrap_or("").to_string();
+        return fail(app, host, if message.is_empty() { "PDF export failed" } else { &message });
+    }
+    let Some((doc, key, writable)) = session::get(app).map(|s| (s.doc_id.clone(), s.record.drive_meta.get("resourceKey").text(), s.writable())) else { return fail(app, host, "PDF export failed") };
+    let req = if writable && !revision.is_empty() {
+        revisions::download_revision(app, host, Mod::ExportUser, &doc, &revision)
+    } else {
+        revisions::download(app, host, Mod::ExportUser, &doc, &key)
+    };
     if let Some(run) = app.st.export_user.run.as_mut() {
-        run.stage = Stage::Downloading(req);
+        (run.size, run.stage) = (size, Stage::Downloading(req));
     }
 }
 
@@ -247,15 +286,30 @@ fn web_download(app: &mut App, host: &mut dyn Host) {
 fn io(app: &mut App, host: &mut dyn Host, io: &Io) {
     let Some(stage) = app.st.export_user.run.as_ref().map(|r| r.stage) else { return host.out().obj_release(io.obj) };
     match stage {
+        Stage::Checking(req) if req == io.req => {
+            host.out().obj_release(io.obj);
+            checked(app, host, io);
+        }
         Stage::Downloading(req) if req == io.req => {
             if io.status < 0 || io.obj == 0 {
                 host.out().obj_release(io.obj);
                 let message = std::str::from_utf8(io.data).unwrap_or("").to_string();
                 return fail(app, host, if message.is_empty() { "PDF export failed" } else { &message });
             }
-            if Response::parse(io.data).blob_size() <= 0.0 {
+            let got = Response::parse(io.data).blob_size();
+            if got <= 0.0 {
                 host.out().obj_release(io.obj);
                 return fail(app, host, "Drive returned an empty PDF");
+            }
+            let Some(run) = app.st.export_user.run.as_mut() else { return host.out().obj_release(io.obj) };
+            if run.size > 0.0 && got != run.size {
+                host.out().obj_release(io.obj);
+                run.wrong += 1;
+                if run.wrong > 2 {
+                    return fail(app, host, "Drive returned an incomplete PDF. Try again.");
+                }
+                let doc = session::doc_id(app).to_string();
+                return download(app, host, &doc);
             }
             deliver(app, host, io.obj);
         }

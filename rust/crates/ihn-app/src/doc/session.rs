@@ -282,6 +282,10 @@ pub struct Edit {
 
 pub fn get(app: &App) -> Option<&Session> { app.st.doc_session.s.as_ref() }
 pub fn get_mut(app: &mut App) -> Option<&mut Session> { app.st.doc_session.s.as_mut() }
+/// Every edit of this device is stored and handed to the sync engine.
+pub fn committed(app: &App) -> bool { get(app).is_none_or(|s| s.unstored.is_empty() && s.outbox.is_empty()) }
+/// This device has every image the pages show.
+pub fn complete(app: &App) -> bool { get(app).is_none_or(|s| s.attached_images().iter().all(|h| s.asset_blob(h).is_some())) }
 /// The open document's id, or "".
 pub fn doc_id(app: &App) -> &str { get(app).map_or("", |s| &s.doc_id) }
 pub fn local(app: &App) -> Local {
