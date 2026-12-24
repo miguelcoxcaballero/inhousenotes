@@ -6162,7 +6162,12 @@
                 overflow: visible;
             }
 
+            /* Inside the border, as when the button clipped it. */
             .drive-profile-btn > .drive-profile-avatar {
+                position: absolute;
+                inset: 0;
+                max-width: 100%;
+                max-height: 100%;
                 border-radius: 50%;
             }
 
