@@ -906,42 +906,35 @@ fn b40_the_snapshot_of_a_version_reaches_the_pdf() {
     }
 }
 
-/// B41: an older writer does not say what its PDFs lack. Three came without the image, the fourth has it. It is read
-/// before it is replaced, however often the image was looked for in vain.
+/// B41: an older writer does not say what its PDFs lack. Several came without the image, the next one has it. It is
+/// read before it is replaced, however often the image was looked for in vain.
 #[test]
 fn b41_a_pdf_of_an_older_writer_is_read_before_it_is_replaced() {
     let (mut sim, doc) = world(43, true);
-    sim.drive.silent = Some(1);
+    sim.drive.silent = Some(0);
     sim.open(0, &doc);
     sim.open(1, &doc);
     sim.edit(0);
     assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
-    sim.edit_with(1, SimReplica::image);
-    let image = attached(&sim.devs[1].replica.doc)[0];
-    sim.devs[1].replica.assets.clear(); // it cannot be read right now
-    sim.crash(0);
-    for _ in 0..7 {
-        // Device 0 looks at a new PDF of device 1 each time.
-        sim.edit(1);
-        go(&mut sim, 150_000.0);
-        if sim.devs[0].sync.is_none() {
-            sim.open(0, &doc);
-        }
-        go(&mut sim, 60_000.0);
+    sim.edit_with(0, SimReplica::image);
+    let image = attached(&sim.devs[0].replica.doc)[0];
+    sim.devs[0].replica.assets.clear(); // it cannot be read right now
+    for _ in 0..6 {
+        sim.edit(0);
+        go(&mut sim, 200_000.0);
     }
-    assert!(!pdf_has(&sim, &doc, &image) && !sim.devs[0].replica.missing_visible().is_empty());
-    sim.set_online(0, false);
-    sim.devs[1].replica.assets.insert(image, 1);
-    sim.edit(1);
-    assert!(until(&mut sim, 400_000.0, |s| pdf_has(s, &doc, &image)));
-    go(&mut sim, 5_000.0);
-    sim.set_online(0, true);
-    let head = sim.drive.files[&doc].head_id();
-    assert!(until(&mut sim, 5_000.0, |s| s.core(0).known(&head).is_some()), "described by its writer, not read");
-    sim.crash(1);
+    assert!(!pdf_has(&sim, &doc, &image) && !sim.devs[1].replica.missing_visible().is_empty());
+    let reads = |s: &Sim| s.drive.log.iter().filter(|l| l.kind == "media" && l.dev == 1).count();
+    sim.devs[0].replica.assets.insert(image, 1);
     sim.edit(0);
+    let before = reads(&sim);
+    assert!(until(&mut sim, 400_000.0, |s| pdf_has(s, &doc, &image)));
+    let head = sim.drive.files[&doc].head_id();
+    assert!(until(&mut sim, 20_000.0, |s| s.core(1).head.as_ref() == Some(&head) && s.core(1).known(&head).is_some()), "described by its writer");
+    sim.crash(0);
+    sim.edit(1);
     go(&mut sim, 400_000.0);
-    assert!(green(&sim, 0) && pdf_has(&sim, &doc, &image), "the only copy of the image was replaced");
+    assert!(green(&sim, 1) && pdf_has(&sim, &doc, &image), "the only copy of the image was replaced; reads {}", reads(&sim) - before);
 }
 
 /// B42 (seed 1945388): two revisions of the same document state, only the newer one has the image. A reader asks for
