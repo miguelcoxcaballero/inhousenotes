@@ -66,6 +66,31 @@ export function createMock(options = {}) {
     pending: 0,            // requests received and not yet answered
     activity: 0,           // total requests seen (settle detection)
     calls: [],             // {method, url, host, path, status, bytes, at} of every request that left the app's origin
+    // The notebook companion's providers: `answer(request)` returns the model's text; `fail` = {status, body}.
+    ai: {
+      key: 'sk-or-v1-good', claudeKey: 'sk-ant-good', calls: [], fail: null, delay: 0,
+      answer: () => '{"read":"","items":[]}',
+      async handle(host, req) {
+        const url = req.url, claude = host === 'api.anthropic.com', cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Content-Type': 'application/json' };
+        if (req.method === 'OPTIONS') return { status: 204, headers: cors, body: '' };
+        const send = (status, body) => ({ status, headers: cors, body: JSON.stringify(body) });
+        const text = req.body ? Buffer.from(req.body).toString('utf8') : '';
+        const call = { host, path: url.pathname, headers: req.headers, body: text ? JSON.parse(text) : null };
+        this.calls.push(call);
+        const good = claude ? req.headers['x-api-key'] === this.claudeKey : req.headers.authorization === `Bearer ${this.key}`;
+        if (url.pathname === '/api/v1/models') return send(200, { data: [
+          { id: 'acme/see-1', name: 'Acme: See 1', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: '0.0000003', completion: '0.0000025' }, supported_parameters: ['reasoning'] },
+          { id: 'acme/blind', name: 'Acme: Blind', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } },
+          { id: 'zeta/look', name: 'Zeta: Look & Learn', architecture: { input_modalities: ['image', 'text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } }] });
+        if (!good) return send(401, { error: { message: 'No auth credentials found' } });
+        if (url.pathname === '/api/v1/key') return send(200, { data: { label: 'test' } });
+        if (url.pathname === '/v1/models') return send(200, { data: [{ id: 'claude-test', display_name: 'Claude Test', capabilities: { image_input: { supported: true }, effort: { supported: true } } }] });
+        if (this.delay) await new Promise(done => setTimeout(done, this.delay));
+        if (this.fail) return send(this.fail.status, this.fail.body || {});
+        const out = this.answer(call);
+        return send(200, claude ? { stop_reason: 'end_turn', content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: out } }] });
+      }
+    },
     unexpected: [],        // requests to hosts the mock does not know (aborted)
     held: [],              // requests parked by a `hold` rule until release()
     gate: false,           // parity harness: answer nothing until the harness calls next() (deterministic I/O order)
@@ -251,6 +276,7 @@ function answer(mock, req) {
   if (host === 'fonts.googleapis.com') return { status: 200, headers: { 'Content-Type': 'text/css; charset=utf-8' }, body: '/* mock: fonts are vendored */' };
   if (host === 'fonts.gstatic.com' || host === 'unpkg.com' || host === 'cdnjs.cloudflare.com') return { status: 404, headers: { 'Content-Type': 'text/plain' }, body: '' };
   if (host === 'raw.githubusercontent.com' || host === 'api.github.com' || host === 'github.com' || host.endsWith('.githubusercontent.com')) return mock.github.handle(req);
+  if (host === 'openrouter.ai' || host === 'api.anthropic.com') return mock.ai.handle(host, req);
   mock.unexpected.push(`${req.method} ${req.url}`);
   return { status: 599, headers: { 'Content-Type': 'text/plain' }, body: 'unmocked host' };
 }

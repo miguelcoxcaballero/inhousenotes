@@ -9,6 +9,10 @@ import { stableName } from '../../../scripts/split-wasm.mjs';
 test.skip(process.env.IHN_SPLIT_PROFILE !== '1', 'profiling build only');
 test.use({ serviceWorkers: 'block' });
 
+// A connected companion reads its settings at boot.
+const COMPANION = '{"provider":"openrouter","key":"sk-or-v1-x","model":"acme/see-1","name":"Acme: See 1","effort":true,"auto":true}';
+const connected = context => context.addInitScript(link => localStorage.setItem('inhouse_agent', link), COMPANION);
+
 const marked = new Set();
 const collect = async page => { for (const i of await page.evaluate(() => window.__IHN_SPLIT_MARKS__())) marked.add(i); };
 const ready = async page => {
@@ -28,6 +32,7 @@ test('signed out: Welcome', async ({ page }) => {
 test('signed in: Home with a library, its tabs, then idle', async ({ page, context, mock }) => {
   fixtures.library(mock);
   await seedSession(context, mock);
+  await connected(context);
   await page.goto('/?e2e=1');
   await ready(page);
   await expect(page.locator('#drive-home')).toBeVisible();
@@ -67,6 +72,7 @@ test.describe('touch startup', () => {
   test('production Home and first refresh', async ({ page, context, mock }) => {
     fixtures.library(mock);
     await seedSession(context, mock);
+    await connected(context);
     await page.goto('/');
     await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
     // Profile the opposite order too. On reload IndexedDB can render a

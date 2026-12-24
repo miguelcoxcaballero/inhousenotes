@@ -119,6 +119,9 @@ export class Driver {
     });
     clockTurn = turn.catch(() => {});
     await turn;
+    // The notebook companion (BEHAVIOUR-CHANGES W10) is a button 5.19.0 does not have: without it the toolbar is compared
+    // as it was. Its own behaviour is covered by tests/v6/e2e/20-companion.spec.mjs.
+    await this.context.addInitScript(`{ const s = new CSSStyleSheet(); s.replaceSync('#btn-agent { display: none !important }'); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }`);
     if (this.traceEnabled) await this.context.addInitScript(TRACE_INIT);
     if (this.cell.mode === 'app') await this.context.addInitScript(NATIVE_STUB);
     this.page = await this.context.newPage();

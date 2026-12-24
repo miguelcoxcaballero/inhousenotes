@@ -294,6 +294,10 @@ fn publish(app: &mut App, host: &mut dyn Host) {
 
 /// One frame of the gesture: test, repaint the damage, draw the cursor, publish.
 fn paint(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.editor_eraser;
+    let (page, from, r, path) = (st.page, st.swept, st.width / 2.0, std::mem::take(&mut st.pending));
+    crate::agent::erase(app, host, page, from, &path, r);
+    app.st.editor_eraser.pending = path;
     drain_positions(app);
     repaint_damage(app);
     draw_cursor(app, host);

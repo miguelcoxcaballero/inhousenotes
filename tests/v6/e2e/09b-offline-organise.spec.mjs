@@ -49,6 +49,7 @@ const drained = page => expect.poll(async () => { const q = await queue(page); r
 
 /** A new page of the same browser that starts without Drive. */
 async function restart(page, context, mock) {
+  await expect.poll(async () => (await queue(page)).unsaved, STEP).toBe(0); // a change is durable once its row is stored
   await page.close();
   await context.setOffline(false); // the app itself comes from this device
   mock.offline = true;
@@ -162,7 +163,7 @@ test('a folder, a document in it, its name, place and star without a connection'
   await expect(page.locator(`#drive-starred ${card(doc)}`)).toBeVisible();
   await files(page);
   await enter(page, '#drive-folders', 'lib-folder-travel');
-  await expect(page.locator(card(doc)).first()).toContainText('Route');
+  await expect(page.locator(`#drive-view-files ${card(doc)}`).first()).toContainText('Route');
 
   await online(page, context, mock);
   await drained(page);

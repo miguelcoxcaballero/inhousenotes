@@ -6,6 +6,7 @@
 //! Every other file is owned by the unit named in BUILD-PLAN.md and follows the module contract of `app.rs`.
 
 pub mod abi;
+pub mod agent;
 pub mod app;
 pub mod auth;
 pub mod collab;

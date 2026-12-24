@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod codec;
 pub mod doc;
 pub mod geom;
+pub mod hand;
 pub mod history;
 pub mod id;
 pub mod jsfmt;

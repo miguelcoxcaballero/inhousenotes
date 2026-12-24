@@ -326,6 +326,9 @@ impl ToolHandler for Pen {
         }
         clear_cursor(app, host, page);
         crate::collab::wake(app, host);
+        if item != Id(0) {
+            crate::agent::stroke_done(app, host, page, item);
+        }
     }
 
     fn discard(&self, app: &mut App, host: &mut dyn Host) {
