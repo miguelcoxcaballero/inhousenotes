@@ -12,6 +12,7 @@ import { addAccounts, addScene, fixtures, ANA } from '../v6/mock/fixtures.mjs';
 
 const opt = (name, d) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? d : process.argv[i + 1]; };
 const root = path.resolve(opt('root', new URL('../..', import.meta.url).pathname)), kills = Number(opt('kills', 100));
+let said = [], before = null, beforeSaid = [];
 let seed = Number(opt('seed', 1)) >>> 0;
 const random = () => { seed = seed + 0x6d2b79f5 >>> 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -26,6 +27,7 @@ async function open() {
   await mock.install(context);
   await context.addInitScript(e => { if (!localStorage.getItem('seeded')) { localStorage.setItem('seeded', '1'); for (const [k, v] of Object.entries(e)) localStorage.setItem(k, v); } }, mock.session(ANA));
   const page = context.pages()[0] || await context.newPage();
+  page.on('console', m => said.push(`${Date.now()} ${m.type()} ${m.text()}`.slice(0, 400))); page.on('pageerror', e => said.push(`${Date.now()} pageerror ${e.message}`));
   await page.goto(`${server.url}/?drive=${file.id}&e2e=1`);
   for (let i = 0; i < 1500; i++) {
     const s = await state(page);
@@ -43,13 +45,35 @@ function kill() {
   return mine.size;
 }
 
+/** Row counts of every store, and the keys and sizes of the small ones: what the disk held. */
+const stores = page => page.evaluate(async () => {
+  const ask = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }), out = {};
+  for (const { name, version } of await indexedDB.databases()) {
+    const db = await ask(indexedDB.open(name)), row = out[`${name} v${version}`] = {};
+    for (const s of db.objectStoreNames) {
+      const st = db.transaction(s).objectStore(s), keys = await ask(st.getAllKeys());
+      row[s] = { rows: keys.length, keys: keys.slice(-200).map(k => JSON.stringify(k)) };
+      if (keys.length < 60) row[s].values = (await ask(db.transaction(s).objectStore(s).getAll())).map(v => JSON.stringify(v, (_, x) => x instanceof ArrayBuffer ? `bytes ${x.byteLength}` : ArrayBuffer.isView(x) ? `bytes ${x.byteLength}` : typeof x === 'bigint' ? String(x) : x)?.slice(0, 500));
+    }
+    db.close();
+  }
+  return { out, local: Object.fromEntries(Object.entries(localStorage).map(([k, v]) => [k, /token|session/i.test(k) ? `${v.length} chars` : v.slice(0, 300)])) };
+}).catch(e => ({ error: String(e) }));
+
+
 const result = { attempts: 0, acknowledged: 0, unacknowledgedKept: 0, losses: 0, lost: [], reopenMs: [] };
 let acked = null, sent = 0;
 for (let k = 0; k <= kills; k++) {
   const began = Date.now(), { context, page, s } = await open();
   result.reopenMs.push(Date.now() - began);
   if (acked !== null) {
-    if (s.live < acked) { result.losses += acked - s.live; result.lost.push({ kill: k, acknowledged: acked, found: s.live }); }
+    if (s.live < acked) {
+      result.losses += acked - s.live; result.lost.push({ kill: k, acknowledged: acked, found: s.live });
+      // Everything that explains it, then stop: the next session would write over the evidence.
+      result.evidence = { stateBefore: before, saidBefore: beforeSaid, state: s, said, storesAfter: await stores(page) };
+      if (opt('out')) { await context.close(); execFileSync('tar', ['czf', opt('out').replace(/json$/, 'profile.tgz'), '--exclude=*Cache*', '-C', profile, '.']); }
+      break;
+    }
     result.unacknowledgedKept += Math.max(0, s.live - acked);
     if (s.live > acked + sent) throw new Error(`strokes appeared from nowhere: ${s.live} > ${acked} + ${sent}`);
   }
@@ -61,12 +85,13 @@ for (let k = 0; k <= kills; k++) {
     for (const [type, d, buttons] of [['mousePressed', 0, 1], ['mouseMoved', 12, 1], ['mouseMoved', 28, 1], ['mouseReleased', 30, 0]])
       await cdp.send('Input.dispatchMouseEvent', { type, x: x + d, y: y + d / 3, button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
   };
-  const before = s.live, n = 1 + Math.floor(random() * 3);
+  const from = s.live, n = 1 + Math.floor(random() * 3);
   for (let i = 0; i < n; i++) await stroke();
-  let now; for (let i = 0; i < 500; i++) { now = await state(page); if (now?.live === before + n && now.uncommitted === 0) break; await sleep(4); }
-  if (now?.live !== before + n || now.uncommitted !== 0) throw new Error(`not acknowledged: ${JSON.stringify(now)}`);
+  let now; for (let i = 0; i < 500; i++) { now = await state(page); if (now?.live === from + n && now.uncommitted === 0) break; await sleep(4); }
+  if (now?.live !== from + n || now.uncommitted !== 0) throw new Error(`not acknowledged: ${JSON.stringify(now)}`);
   acked = now.live; result.acknowledged += n; sent = 2;
   // Two more strokes are on their way to the store when the browser dies.
+  before = { now, stores: await stores(page) }; beforeSaid = said; said = [];
   stroke().then(stroke).catch(() => {});
   await sleep(random() * 45);
   if (!kill()) throw new Error('no browser process found');
@@ -76,6 +101,6 @@ for (let k = 0; k <= kills; k++) {
 await server.close(); fs.rmSync(profile, { recursive: true, force: true });
 result.reopenMs.sort((a, b) => a - b); result.reopenMs = { p50: result.reopenMs[result.reopenMs.length >> 1], max: result.reopenMs.at(-1) };
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-console.log(JSON.stringify(result));
+console.log(JSON.stringify({ ...result, evidence: undefined }));
 if (opt('out')) fs.writeFileSync(opt('out'), JSON.stringify({ evidence: { 'web.killLosses': { value: result.losses, command: `node tests/scorers/kill-web.mjs --kills ${kills}`, commit, date: new Date().toISOString().slice(0, 10), scope: `${result.attempts} SIGKILLs of Chromium during saves, ${result.acknowledged} acknowledged strokes, IndexedDB` } }, detail: result }, null, 1));
 if (result.losses) process.exitCode = 1;
