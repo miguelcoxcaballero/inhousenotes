@@ -4,7 +4,7 @@ name: Kill web
 # had acknowledged may be missing afterwards.
 on:
   push:
-    branches: [work/kill]
+    branches: ['work/kill*']
   workflow_dispatch:
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -46,4 +46,4 @@ jobs:
       - run: node tests/scorers/kill-web.mjs --kills 100 --seed ${{ matrix.seed }} --out kill-${{ matrix.seed }}.json
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'kill-${{ matrix.seed }}', path: 'kill-*.json', if-no-files-found: ignore }
+        with: { name: 'kill-${{ matrix.seed }}', path: 'kill-*', if-no-files-found: ignore }
