@@ -13,12 +13,33 @@
   "date": "2026-12-24",
   "scope": "web only; 944 controls, 56 layouts"
  },
+ "arch.sharedLogicShare": {
+  "value": 0.7826,
+  "command": "node tests/scorers/arch.mjs",
+  "commit": "0d53f3b6fd440b1a336c7ceb19ec33ad052b4af8",
+  "date": "2026-12-24",
+  "scope": "code lines: shared 51431, web only 2927, Android only 11363; screen output and input left out"
+ },
+ "arch.singleMarkup": {
+  "value": true,
+  "command": "node tests/scorers/arch.mjs",
+  "commit": "0d53f3b6fd440b1a336c7ceb19ec33ad052b4af8",
+  "date": "2026-12-24",
+  "scope": "compiled in: index.html, offline-v5.css, vendor/fonts/ui.css, shared/inhouse-services-updater/updater.css; missing none; copies none"
+ },
  "native.commitP95": {
   "value": 9.000638,
   "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- write 120",
   "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
   "date": "2026-12-24T01:09:26Z",
   "scope": "Native Rust host, real editor, offline, continuous stylus. Lift to FIFO barrier after the SQLite commit. Input and display-list CPU costs exclude the Android digitizer, GPU and compositor."
+ },
+ "native.idleWakeups": {
+  "value": 3,
+  "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60",
+  "commit": "0c1cb44c11fdcb4fbc5bc248466b29a1558bba61",
+  "date": "2026-12-24T01:40:49Z",
+  "scope": "Native Rust UI, cached account on offline Home, Linux host. Platform.wake callbacks including the engine alarm, plus requested vsync frames. No polling, input, or test queries during measurement. Excludes Kotlin/OS background services and timer callbacks coalesced inside one pump."
  },
  "native.killLosses": {
   "value": 0,
@@ -35,11 +56,18 @@
   "scope": "Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded."
  },
  "native.liveFinalDelta": {
-  "value": 255,
+  "value": 102,
   "command": "native/stress/android.sh raster",
-  "commit": "d3ac5da13140db3f0406fa9304e985430ae14041",
-  "date": "2026-12-24T01:20:02Z",
+  "commit": "b3d6f68ae1c233da1bea7e35411d8800cba701df",
+  "date": "2026-12-24T01:36:50Z",
   "scope": "Robolectric API 36 native graphics, production Kotlin Presenter/CanvasEngine software draw, real Rust display lists. Max absolute RGBA channel difference across the ink area just before and after identical-position pen lift. Physical display/front buffer unmeasured."
+ },
+ "native.noPrediction": {
+  "value": true,
+  "command": "node tests/scorers/arch.mjs",
+  "commit": "0d53f3b6fd440b1a336c7ceb19ec33ad052b4af8",
+  "date": "2026-12-24",
+  "scope": "platform calls: none; unit test present: true"
  },
  "native.penSampleErrors": {
   "value": 0,
@@ -54,6 +82,13 @@
   "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
   "date": "2026-12-24T01:08:52Z",
   "scope": "Linux host native Rust UI and SQLite, offline. Wheel, pump, frame, display list. Target 120 Hz, no Android GPU or compositor. Includes stream parsing. Sampling and pacing excluded. Cold scroll, canvas encoding unavailable. Check content coverage separately."
+ },
+ "sync.nativeWeb": {
+  "value": true,
+  "command": "npm run build && node native/stress/cross.mjs",
+  "commit": "bc582d4f58bf183aadc36be5851d84b46f28391c",
+  "date": "2026-12-24T01:33:27.223Z",
+  "scope": "Production Rust native editor and Chromium wasm editor on separate stores. Local Google Drive mock. No Android bitmap encoder, real account or TURN. Each edits offline, reconnects and exports. PDF.js renders and Rust decodes both copies plus the uploaded PDF."
  },
  "web.desktopFrames": {
   "value": 0.9977,

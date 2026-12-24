@@ -31,6 +31,8 @@ jobs:
       - name: Accessibility and responsive layouts
         if: matrix.profile == 'desktop'
         run: node tests/scorers/a11y.mjs --verbose --out test-results/scores/a11y.json
+      - if: always() && matrix.profile == 'desktop'
+        run: node tests/scorers/idle-web.mjs --out test-results/scores/idle.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
