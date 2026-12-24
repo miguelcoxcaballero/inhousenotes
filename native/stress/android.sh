@@ -20,6 +20,6 @@ run=(cargo run --manifest-path native/stress/Cargo.toml --release --locked --)
 if [[ $1 == raster ]]; then "${run[@]}" __trace; fi
 (
     cd "$app"
-    ./gradlew --no-daemon :app:testDebugUnitTest --tests "$test_name" -Pihn.rust=false --console=plain
+    ./gradlew --no-daemon :app:testDebugUnitTest --rerun --tests "$test_name" -Pihn.rust=false --console=plain
 ) >&2
 "${run[@]}" "__$1"

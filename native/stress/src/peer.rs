@@ -1,0 +1,200 @@
+//! Native end of the cross-runtime test. Only synthetic session data and a new private store.
+//! Platform requests are sent to the parent test process. No network access from here.
+use crate::{display::Display, evidence::Sandbox, generate};
+use ihn_app::abi::{life, mode};
+use ihn_core::codec::{b64_decode, b64_encode, Reader, Writer};
+use ihn_core::snapshot;
+use ihn_native::clock::monotonic_ms;
+use ihn_native::engine::{Engine, Options};
+use ihn_native::platform::{op, Platform};
+use ihn_native::store::Shared;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+struct Ask(u32, u8, Vec<u8>);
+#[derive(Default)]
+struct Queue(Mutex<Vec<Ask>>);
+impl Platform for Queue {
+    fn wake(&self) {}
+    fn request(&self, req: u32, op: u8, args: &[u8]) {
+        if req != 0 {
+            self.0.lock().unwrap().push(Ask(req, op, args.to_vec()));
+        }
+    }
+    fn intl(&self, _: u32, s: &str) -> String {
+        s.to_owned()
+    }
+    fn log(&self, level: u32, text: &str) {
+        if level >= 3 {
+            eprintln!("native test engine: {text}");
+        }
+    }
+}
+
+fn owned(root: &Path, path: &str) -> PathBuf {
+    let p = PathBuf::from(path);
+    assert!(p
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .starts_with(root.canonicalize().unwrap()));
+    assert!(!p.is_symlink() && p.file_name().is_some());
+    p
+}
+
+type Outputs = BTreeMap<u32, Option<PathBuf>>;
+fn http(id: u32, args: &[u8], dir: &Path, pending: &mut Outputs) -> Value {
+    let mut r = Reader::new(args);
+    let method = r.str().unwrap();
+    let url = r.str().unwrap();
+    let head = r.str().unwrap();
+    let flags = r.u32().unwrap();
+    r.f64().unwrap();
+    let mut body = Vec::new();
+    for _ in 0..r.u32().unwrap() {
+        match r.u8().unwrap() {
+            1 => body.extend_from_slice(r.bytes().unwrap()),
+            2 => {
+                let mut file = File::open(owned(dir, r.str().unwrap())).unwrap();
+                let off = r.f64().unwrap() as u64;
+                let len = r.f64().unwrap() as u64;
+                file.seek(SeekFrom::Start(off)).unwrap();
+                assert_eq!(file.take(len).read_to_end(&mut body).unwrap() as u64, len);
+            }
+            _ => panic!("invalid HTTP part"),
+        }
+    }
+    let out = r.str().unwrap();
+    assert!(r.is_empty());
+    assert!(pending
+        .insert(id, (!out.is_empty()).then(|| owned(dir, out)))
+        .is_none());
+    json!({"id":id,"method":method,"url":url,"headers":head,"noCache":flags&1!=0,"body":b64_encode(&body,false)})
+}
+fn respond(e: &Engine, reply: &Value, pending: &mut Outputs) {
+    let id = reply["id"].as_u64().unwrap() as u32;
+    let status = reply["status"].as_i64().unwrap() as i32;
+    let path = pending.remove(&id).unwrap();
+    let mut w = Writer::default();
+    if status >= 100 {
+        w.str(reply["headers"].as_str().unwrap());
+        let body = b64_decode(reply["body"].as_str().unwrap().as_bytes()).unwrap();
+        if let Some(path) = path {
+            File::create_new(path).unwrap().write_all(&body).unwrap();
+            w.f64(body.len() as f64);
+        } else {
+            w.raw(&body);
+        }
+    }
+    e.remote().complete(id, status, w.buf);
+}
+
+fn print_json(data: Value) {
+    println!("{data}");
+    std::io::stdout().flush().unwrap();
+}
+fn boot(dir: &Path, entries: &Value, q: Arc<Queue>) -> Engine {
+    let files = dir.join("files");
+    let cache = dir.join("cache");
+    let s = Shared::open(&files, &cache).unwrap();
+    for (k, v) in entries.as_object().unwrap() {
+        s.ls.set(k, v.as_str().unwrap()).unwrap();
+    }
+    s.ls_changed();
+    assert!(s.flush(Duration::from_secs(10)));
+    let opts = Options {
+        language: "en".into(),
+        platform: "Android".into(),
+        region: "US".into(),
+        flags: mode::E2E | mode::ONLINE,
+        touch_points: 10,
+        time_zone: "UTC".into(),
+        url: "https://inhousenotes.com/?e2e=1".into(),
+        ..Default::default()
+    };
+    Engine::create(opts, &files, &cache, q).unwrap()
+}
+
+pub fn run() {
+    let d = Sandbox::new();
+    let q = Arc::new(Queue::default());
+    let mut input = std::io::stdin()
+        .lock()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
+    let init = input.next().unwrap();
+    let mut e = boot(&d.0, &init["entries"], q.clone());
+    let mut original = generate::document(1, 2);
+    // Document titles omit the file extension. Export confirmation strips it.
+    original.name.v = generate::TITLE.trim_end_matches(".pdf").to_owned();
+    print_json(json!({"seed":b64_encode(&snapshot::encode(&original).0,false)}));
+    let mut pending = Outputs::new();
+    let mut display = Display::default();
+    for message in input {
+        if message["stop"] == true {
+            break;
+        }
+        for r in message["responses"].as_array().unwrap() {
+            respond(&e, r, &mut pending);
+        }
+        if let Some(online) = message["online"].as_bool() {
+            e.lifecycle(
+                if online { life::ONLINE } else { life::OFFLINE },
+                0.,
+                0.,
+                0.,
+                "",
+            );
+        }
+        e.pump();
+        let mut results = Vec::new();
+        for cmd in message["commands"].as_array().unwrap() {
+            let name = cmd[0].as_str().unwrap();
+            if name == "read.snapshot" {
+                let bytes = b64_decode(cmd[1].as_str().unwrap().as_bytes()).unwrap();
+                let doc = snapshot::decode(&bytes).unwrap();
+                results.push(json!({"fingerprint":generate::fingerprint(&doc),"items":doc.items.len(),"pages":doc.order().len()}));
+            } else {
+                let result = e.test(name, &cmd[1].to_string());
+                results.push(serde_json::from_str(&result).unwrap_or(Value::Null));
+            }
+        }
+        e.frame(monotonic_ms());
+        let remote = e.remote();
+        display
+            .consume(e.stream(), |id| remote.complete(id, 1, vec![]))
+            .unwrap();
+        let mut outgoing = Vec::new();
+        let mut pdfs = Vec::new();
+        let mut unsupported = Vec::new();
+        let tasks = std::mem::take(&mut *q.0.lock().unwrap());
+        for Ask(id, kind, args) in tasks {
+            match kind {
+                op::HTTP => outgoing.push(http(id, &args, &d.0, &mut pending)),
+                op::SECRET => remote.complete(id, 0, vec![]),
+                op::SAVE_PDF | op::SHARE => {
+                    let mut r = Reader::new(&args);
+                    let bytes = std::fs::read(owned(&d.0, r.str().unwrap())).unwrap();
+                    pdfs.push(b64_encode(&bytes, false));
+                    remote.complete(id, 0, vec![]);
+                }
+                op::CANCEL => {}
+                _ => {
+                    unsupported.push(kind);
+                    remote.complete(id, -1, vec![]);
+                }
+            }
+        }
+        print_json(
+            json!({"ready":e.is_ready(),"results":results,"http":outgoing,"pdfs":pdfs,
+            "unsupported":unsupported,"imageRequests":display.requests}),
+        );
+    }
+    assert!(e.flush(Duration::from_secs(15)));
+}

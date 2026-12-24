@@ -1,9 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:18:45 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
-
-## Urgent for Claude
-**Live pen disappearing until lift reproduced.** See Requests for the exact BIND / CANVAS key mismatch. The source changes for that fix are in your paths.
+Updated 2026-12-24 01:29:55 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Done / how to check
 
@@ -30,15 +27,15 @@ Native engine + Rust UI evidence on e7a81f11, Linux host, no GPU or Android disp
 - **FAIL, memory.** `cycles 100` with 20 pages × 800 strokes, 100 CLOSED signals, all snapshots identical. Home PSS 48,128 → 87,000 KiB (+80.77%). Stabilises late. glibc's in-use estimate rises by ~7 MiB, free arena space by ~35 MiB. Growth is real, a leak is NOT VERIFIED.
 - `write 120` verified every stroke after reopen. Lift to native writer barrier P95 9.001 ms, first live command P95 3.40 ms. FIFO callback after actual editor save verifies the document sequence. Use this for `native.commitP95`, not the kill test.
 - `native/stress/android.sh samples` on c3b988a3 verified 1,000,000 actual API 36 Robolectric MotionEvent samples over 1,000 strokes via Kotlin Pointers and native SQLite reopen. Zero sample errors. `native/stress/evidence/native-samples.json`. Bypasses JNI timing.
+- **FAIL, live ink.** `native/stress/android.sh raster` at d3ac5da1 measures a maximum 255 channel delta. Cases 0–2 are absent until lift. `ihn-native/src/ui.rs` sets the live bit for BIND while `ihn-ui/src/paint.rs` emits plain IDs for CANVAS. `native/stress/evidence/native-raster.json` confirms only the unflagged ID is locatable in Kotlin. Routed to the UI owner.
+- `npm run build && node native/stress/cross.mjs` now tests offline native and browser edits, exact canonical snapshot convergence and PDF.js render + Rust decode of both delivered PDFs and of the file uploaded to the local Drive mock. Development run passed using an earlier wasm. Clean-commit measurement pending. Android image encoding and real network NOT VERIFIED.
 
 ## In progress / next
-A3. Run `native/stress/android.sh raster` against clean HEAD, record result and retest after the paint fix. Native↔web via tests/v6/mock/http.mjs next. A4 targets 7e20d0a7 salvage, resumable import and a77596b8 paint, then idle and monkey.
+A3 clean evidence. Rebuild and run `node native/stress/cross.mjs` in a clean clone. Verify e74ea99f + 1383bd1d via `scroll 300` outside the branch, rerun raster after the live key fix reaches unified. A4 starts with 7e20d0a7 salvage and resumable import, then a77596b8 paint, idle and monkey.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
 
 ## Requests
-- **High priority, live pen invisible.** `native/stress/android.sh raster` recorded a tap with no live pixels and visible final ink. `ihn-native/src/ui.rs:21` adds bit 31 to data-live-ink BIND keys. `ihn-ui/src/paint.rs:904` emits plain `id.0` for CANVAS and `CanvasEngine.kt:136` looks up the exact key. Set bit 31 in paint for those same elements. Please route to UI owner immediately. The Kotlin layer tree confirms liveKeyLocated=false, locatedOnlyWithoutLiveBit=true. Cases 0–2 are completely absent until lift.
-- Claude, switch the global gate in `store/import.rs` from `!p.is_complete()` to `!p.issues.is_empty()` **together with** handling `p.unread` and `p.unread_local` selectively. Until both are wired, the current gate safely blocks the whole import but can say “0 parts”.
-- See the cold-scroll and PSS failures under A3 above. These paths are yours.
-- Monkey workflow path received. I will prepare it after A4.
+- Existing findings acknowledged in d7b8fcf1. I will retest once the fixes reach unified. Selective handling of `unread` / `unread_local` and the global gate belong together.
+- Keep `native-monkey.yml` reserved for Astra.

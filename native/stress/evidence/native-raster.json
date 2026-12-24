@@ -1,0 +1,105 @@
+{
+  "native.liveFinalDelta": {
+    "value": 255,
+    "command": "native/stress/android.sh raster",
+    "commit": "d3ac5da13140db3f0406fa9304e985430ae14041",
+    "date": "2026-12-24T01:20:02Z",
+    "scope": "Robolectric API 36 native graphics, production Kotlin Presenter/CanvasEngine software draw, real Rust display lists. Max absolute RGBA channel difference across the ink area just before and after identical-position pen lift. Physical display/front buffer unmeasured.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "contacts": 12,
+      "liveBindings": 1,
+      "liveKeyLocated": false,
+      "locatedOnlyWithoutLiveBit": true,
+      "streams": 564,
+      "largestChannelDelta": 255,
+      "cases": [
+        {
+          "case": 0,
+          "max": 190,
+          "pixelsOverTwo": 8,
+          "liveInk": 0,
+          "finalInk": 8
+        },
+        {
+          "case": 1,
+          "max": 255,
+          "pixelsOverTwo": 23,
+          "liveInk": 0,
+          "finalInk": 23
+        },
+        {
+          "case": 2,
+          "max": 255,
+          "pixelsOverTwo": 260,
+          "liveInk": 0,
+          "finalInk": 249
+        },
+        {
+          "case": 3,
+          "max": 255,
+          "pixelsOverTwo": 258,
+          "liveInk": 782,
+          "finalInk": 1025
+        },
+        {
+          "case": 4,
+          "max": 255,
+          "pixelsOverTwo": 127,
+          "liveInk": 226,
+          "finalInk": 346
+        },
+        {
+          "case": 5,
+          "max": 255,
+          "pixelsOverTwo": 158,
+          "liveInk": 244,
+          "finalInk": 395
+        },
+        {
+          "case": 6,
+          "max": 255,
+          "pixelsOverTwo": 259,
+          "liveInk": 396,
+          "finalInk": 637
+        },
+        {
+          "case": 7,
+          "max": 255,
+          "pixelsOverTwo": 558,
+          "liveInk": 778,
+          "finalInk": 1315
+        },
+        {
+          "case": 8,
+          "max": 255,
+          "pixelsOverTwo": 175,
+          "liveInk": 226,
+          "finalInk": 394
+        },
+        {
+          "case": 9,
+          "max": 255,
+          "pixelsOverTwo": 211,
+          "liveInk": 243,
+          "finalInk": 441
+        },
+        {
+          "case": 10,
+          "max": 255,
+          "pixelsOverTwo": 359,
+          "liveInk": 392,
+          "finalInk": 730
+        },
+        {
+          "case": 11,
+          "max": 255,
+          "pixelsOverTwo": 726,
+          "liveInk": 774,
+          "finalInk": 1479
+        }
+      ]
+    }
+  }
+}
