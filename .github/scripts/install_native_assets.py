@@ -17,7 +17,7 @@ def install(project: Path, repo: Path) -> None:
         shutil.copyfile(source,target)
     shutil.copyfile(repo/'native-assets.json',destination/'native-assets.json')
     java=app/'java/com/local/inhousenotes'
-    for name in ('InhouseLocalAssets.java', 'InhouseBack.java', 'InhousePdfChannel.java', 'InhousePdfStream.java'):
+    for name in ('InhouseLocalAssets.java', 'InhouseBack.java', 'InhousePdfChannel.java', 'InhousePdfStream.java', 'InhouseSpeech.java'):
         shutil.copyfile(repo/'.github/android/performance'/name, java/name)
     activity=java/'MainActivity.java';text=activity.read_text()
     anchor='InhouseBackgroundSync.attach(this, webView);'
@@ -27,5 +27,14 @@ def install(project: Path, repo: Path) -> None:
         Runnable resetBack = InhouseBack.attach(this, getOnBackPressedDispatcher(), webView);
         Runnable resetPdf = InhousePdfChannel.attach(this, webView, newPdfExport(),
             new InhouseNativeBridge()::openPdfChooser);
-        InhouseLocalAssets.attach(getBridge(), () -> { resetBack.run(); resetPdf.run(); });''')
+        Runnable resetSpeech = InhouseSpeech.attach(this, webView);
+        InhouseLocalAssets.attach(getBridge(), () -> { resetBack.run(); resetPdf.run(); resetSpeech.run(); });''')
     activity.write_text(text)
+    manifest=app/'AndroidManifest.xml';text=manifest.read_text()
+    if 'android.permission.RECORD_AUDIO' not in text:
+        # Without the query, Android 11 and later says that there is no recogniser.
+        text=text.replace('</manifest>', '''    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>
+</manifest>''')
+        manifest.write_text(text)

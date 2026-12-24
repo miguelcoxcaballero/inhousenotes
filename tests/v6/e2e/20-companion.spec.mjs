@@ -10,11 +10,11 @@ const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_AP
 const agent = page => cmd(page, 'agent.state');
 const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true };
 
-async function open(page, context, mock, link = LINK) {
+async function open(page, context, mock, link = LINK, query = '') {
   await seedSession(context, mock);
   if (link) await context.addInitScript(l => { if (!localStorage.getItem('inhouse_agent')) localStorage.setItem('inhouse_agent', JSON.stringify(l)); }, link);
   addScene(mock, 'template');
-  await page.goto(`/?drive=${sceneId('template')}&e2e=1`);
+  await page.goto(`/?drive=${sceneId('template')}&e2e=1${query}`);
   await page.waitForFunction(() => window.__IHN_TEST_API__);
   await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
   await page.click('#mode-toggle-btn');
@@ -230,7 +230,10 @@ const EARS = () => {
     start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; if (!ears.mute) setTimeout(() => this.onaudiostart?.()); }
     abort() { if (ears.on === this) { ears.on = null; setTimeout(() => { this.onerror?.({ error: 'aborted' }); this.onend?.(); }); } }
   };
-  window.hear = text => ears.on.onresult({ results: [[{ transcript: text }]] });
+  // The sentences of one session stay in its results, as in a browser: `hear` changes the last one, `rest` ends it.
+  const said = (text, isFinal) => { const it = ears.on, all = it.all ||= []; if (!all.length || all.at(-1).isFinal) all.push(null); all[all.length - 1] = Object.assign([{ transcript: text ?? it.last }], { isFinal }); it.last = text ?? it.last; it.onresult({ results: all }); };
+  window.hear = text => said(text, false);
+  window.rest = () => said(null, true);
   window.quiet = error => { const it = ears.on; ears.on = null; if (error) it.onerror({ error }); it.onend(); };
 };
 // The scroll handle at the right edge stays free, wherever it is.
@@ -242,7 +245,7 @@ const clearOfHandle = async page => {
 };
 const question = mock => chats(mock).at(-1).body.messages[1].content[0].text;
 
-test('the panel at the top right listens, shows the words, answers on the page and listens again', async ({ page, context, mock }) => {
+test('the panel at the top right listens, shows the words, answers on the page and goes on listening', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   mock.ai.credits = { total_credits: 10, total_usage: 7.5 };
   mock.ai.delay = 400;
@@ -261,15 +264,16 @@ test('the panel at the top right listens, shows the words, answers on the page a
   await expect(page.locator('#agent-say')).toHaveValue('cuánto es dos más');
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/voice.png` });
   await sum(page, 560, 300); // the pen does not interrupt the voice
-  await page.evaluate(() => { hear('cuánto es dos más dos'); quiet(); });
+  await page.evaluate(() => { hear('cuánto es dos más dos'); rest(); });
   await expect(panel).toHaveClass(/thinking/);
+  await expect(panel).toHaveClass(/listening/);
   await expect(page.locator('#agent-say')).toHaveValue('');
   await sum(page, 760, 300); // nor the question on its way
   await written(page);
   expect(chats(mock)).toHaveLength(1);
   expect(question(mock)).toContain('They have just said to you: "cuánto es dos más dos"');
   await expect(panel).toHaveClass(/listening/);
-  expect(await page.evaluate(() => [ears.starts, ears.langs[0]])).toEqual([2, 'es-ES']);
+  expect(await page.evaluate(() => [ears.starts, ears.langs[0]])).toEqual([1, 'es-ES']); // the same session all along
   // The button closes the microphone, and it stays closed the next time.
   await page.click('#agent-mic');
   await expect(panel).not.toHaveClass(/listening/);
@@ -277,13 +281,74 @@ test('the panel at the top right listens, shows the words, answers on the page a
   await expect(panel).not.toHaveClass(/visible/);
   await page.click('#btn-agent');
   await page.waitForTimeout(200);
-  expect(await page.evaluate(() => ears.starts)).toBe(2);
+  expect(await page.evaluate(() => [ears.starts, ears.on])).toEqual([1, null]);
   // Read mode puts it away.
   await page.click('#agent-mic');
   await expect(panel).toHaveClass(/listening/);
   await page.click('#mode-toggle-btn');
   await expect(panel).not.toHaveClass(/visible/);
   expect(await page.evaluate(() => ears.on)).toBe(null);
+});
+
+test('the microphone stays on until they turn it off: silences, answers, typing, another tab, a lost connection', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  mock.ai.answer = () => '{"read":"-","items":[]}';
+  await open(page, context, mock, { ...LINK, auto: false });
+  const panel = page.locator('#agent-panel'), say = page.locator('#agent-say'), toast = page.locator('#soon-toast');
+  const starts = () => page.evaluate(() => ears.on ? ears.starts : 0);
+  await page.click('#btn-agent');
+  await expect(panel).toHaveClass(/listening/);
+  // Browsers stop after a silence: it opens again, and nothing is asked.
+  await page.waitForTimeout(1600);
+  await page.evaluate(() => quiet('no-speech'));
+  await expect.poll(starts).toBe(2);
+  await expect(panel).toHaveClass(/listening/);
+  // One that stops at once is not started in a frenzy.
+  const calm = await page.evaluate(async () => { const from = ears.starts; for (let i = 0; i < 40; i++) { if (ears.on) quiet('aborted'); await new Promise(go => setTimeout(go, 50)); } return ears.starts - from; });
+  expect(calm).toBeLessThan(5);
+  await expect.poll(starts, { timeout: 12_000 }).toBeGreaterThan(2);
+  expect(chats(mock)).toHaveLength(0);
+  // A recogniser that ends with its sentence, and what they add before the answer comes.
+  mock.ai.delay = 700;
+  await page.evaluate(() => { hear('qué es'); quiet(); });
+  await expect(panel).toHaveClass(/thinking/);
+  await expect.poll(starts).toBeGreaterThan(0);
+  await page.evaluate(() => { hear('un átomo'); rest(); });
+  await expect.poll(() => chats(mock).length && question(mock)).toContain('"qué es un átomo"');
+  await idle(page);
+  await expect(page.getByText('Nothing to add here.')).toHaveCount(0); // it was not for the companion: not a word
+  await expect(panel).toHaveClass(/listening/);
+  // Typing leaves it on, and the words that it hears meanwhile do not mix with the typed ones.
+  await page.fill('#agent-say', 'dibuja');
+  await page.evaluate(() => { hear('ponlo en grande'); });
+  await expect(say).toHaveValue('dibuja');
+  await page.evaluate(() => rest());
+  await expect.poll(() => question(mock)).toContain('"ponlo en grande"');
+  await expect(say).toHaveValue('dibuja');
+  await idle(page);
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(() => question(mock)).toContain('"dibuja"');
+  await expect(say).toHaveValue('');
+  await idle(page);
+  await expect(panel).toHaveClass(/listening/);
+  // In another tab nobody listens; back here, it does.
+  const seen = hidden => page.evaluate(hidden => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await seen(true);
+  await expect.poll(() => page.evaluate(() => ears.on)).toBe(null);
+  await page.waitForTimeout(700);
+  expect(await starts()).toBe(0);
+  await seen(false);
+  await expect.poll(starts).toBeGreaterThan(0);
+  await page.evaluate(() => quiet('network'));
+  await expect(toast).toHaveText('Voice needs a connection.');
+  await expect.poll(starts).toBeGreaterThan(0);
+  await expect(panel).toHaveClass(/listening/);
+  // Off is off.
+  await page.click('#agent-mic');
+  await page.waitForTimeout(900);
+  expect(await starts()).toBe(0);
+  await expect(page.locator('#agent-mic')).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).mute)).toBe(true);
 });
 
 test('it says that it listens only when the microphone is open, and asks for it first', async ({ page, context, mock }) => {
@@ -361,6 +426,41 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   await page.click('#agent-mic');
   await expect(page.locator('#soon-toast')).toContainText('Voice does not work here.');
   await expect(page.locator('#agent-mic')).toBeHidden();
+});
+
+test('in the Android app the device listens: permission, words, the question; an app without it says to update', async ({ page, context, mock }) => {
+  await context.addInitScript(() => {
+    window.InhouseNative = { getAppVersion: () => '1.0.30', getAppVersionCode: () => 31, getUpdateState: () => '{}', saveUpdateState: () => {} };
+    window.asked = [];
+    window.InhouseSpeech = { postMessage: words => window.asked.push(words) };
+    window.device = (what, words = '') => window.InhouseSpeech.onmessage({ data: `${window.asked.findLast(it => it.startsWith('listen')).split(' ')[1]} ${what} ${words}` });
+  });
+  mock.ai.answer = () => '{"read":"-","items":[{"text":"cuatro","x":200,"y":300}]}';
+  await open(page, context, mock, { ...LINK, auto: false, voice: 'es-ES' }, '&inhouse_app=1');
+  await page.click('#btn-agent');
+  await expect.poll(() => page.evaluate(() => window.asked)).toEqual([expect.stringMatching(/^listen \d+ es-ES$/)]);
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
+  await page.evaluate(() => window.InhouseSpeech.onmessage({ data: '999999 0 ' }));
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
+  await page.evaluate(() => device(0));
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+  await page.evaluate(() => device(1, 'cuánto son'));
+  await expect(page.locator('#agent-say')).toHaveValue('cuánto son');
+  await page.evaluate(() => { device(1, 'cuánto son dos y dos'); device(2); });
+  await written(page);
+  expect(question(mock)).toContain('"cuánto son dos y dos"');
+  // It goes on listening. A refusal says what to do; an older app has no such microphone.
+  await expect.poll(() => page.evaluate(() => window.asked.filter(it => it.startsWith('listen')).length)).toBe(2);
+  await page.evaluate(() => device(2, 'not-allowed'));
+  await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
+  await page.click('#agent-mic');
+  await page.evaluate(() => { device(0); });
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+  await page.click('#agent-mic');
+  await expect.poll(() => page.evaluate(() => window.asked.at(-1))).toBe('hush');
+  await page.evaluate(() => { window.InhouseSpeech = undefined; });
+  await page.click('#agent-mic');
+  await expect(page.locator('#soon-toast')).toHaveText('Update the app to talk.');
 });
 
 test('allowed to read Drive, it finds a file, looks at its pages and only ever reads', async ({ page, context, mock }) => {
@@ -492,14 +592,17 @@ test('a file of Drive opens beside the notebook, and the notes over its pages ar
   expect(await beside(page)).toMatchObject({ file: "Newton's laws", page: 3, pages: 20, notes: [3] });
   await expect(page.locator('#beside-name')).toHaveText("Newton's laws");
   const pane = await page.locator('#beside').boundingBox(), view = await page.locator('#canvas-viewport').boundingBox();
-  expect([pane.x, Math.round(pane.width)]).toEqual([0, 640]);
-  expect([Math.round(view.x), Math.round(view.width), view.y, pane.y]).toEqual([640, 640, whole.y, whole.y]);
+  expect([Math.round(pane.x), Math.round(pane.width)]).toEqual([640, 640]);
+  expect([Math.round(view.x), Math.round(view.width), view.y, pane.y]).toEqual([0, 640, whole.y, whole.y]);
   // The page and the toolbar are in the notebook's half, whole.
   const box = s => page.locator(s).first().boundingBox();
   const sheet = await box('canvas.page-canvas'), bar = await box('#toolbar');
-  expect(sheet.x).toBeGreaterThanOrEqual(640);
-  expect(sheet.x + sheet.width).toBeLessThanOrEqual(1280);
-  expect(bar.x).toBeGreaterThan(640);
+  expect(sheet.x).toBeGreaterThanOrEqual(0);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(640);
+  expect(bar.x + bar.width).toBeLessThanOrEqual(640);
+  const panel = await box('#agent-panel'), thumb = await box('#document-fast-scroll');
+  expect(panel.x + panel.width).toBeLessThanOrEqual(thumb.x);
+  expect(Math.round(thumb.x + thumb.width)).toBe(640);
   await shot(page, 'beside');
   // The ink is over its page and lighter than the pen; the file was fetched once and only read.
   expect(await page.evaluate(() => {
@@ -544,6 +647,86 @@ test('a file of Drive opens beside the notebook, and the notes over its pages ar
   expect((await box('canvas.page-canvas')).width).toBeCloseTo(wasSheet.width, 0);
 });
 
+test('the bar shares the room between the file and the notebook, a button changes sides, and both are remembered', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : '{"show":{"id":"exam","page":5},"items":[{"text":"Aquí","x":100,"y":100,"on":5}]}';
+  const box = s => page.locator(s).first().boundingBox();
+  const edges = async () => { const p = await box('#beside'), v = await box('#canvas-viewport'); return [p.x, p.x + p.width, v.x, v.x + v.width].map(Math.round); };
+  const show = async () => { await page.click('#btn-agent'); await say(page, 'abre el examen'); await noted(page); await page.click('#agent-hide'); };
+  const inside = async () => {
+    const v = await box('#canvas-viewport'), t = await box('#toolbar'), s = await box('canvas.page-canvas'), h = await box('#document-fast-scroll');
+    expect(t.x).toBeGreaterThanOrEqual(v.x);
+    expect(t.x + t.width).toBeLessThanOrEqual(v.x + v.width);
+    // Below the smallest zoom the sheet no longer fits: then its middle is in the middle.
+    if (v.width > 420) expect(s.x).toBeGreaterThanOrEqual(v.x);
+    expect(Math.abs(s.x + s.width / 2 - v.x - v.width / 2)).toBeLessThan(1.5);
+    expect(Math.abs(h.x + h.width - v.x - v.width)).toBeLessThan(1.5);
+  };
+  const bar = await box('#toolbar'), sheet = await box('canvas.page-canvas');
+  await show();
+  expect(await edges()).toEqual([640, 1280, 0, 640]);
+  const drag = async (from, to, y = 500) => {
+    await page.mouse.move(from, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 8; i++) await page.mouse.move(from + (to - from) * i / 8, y);
+    await page.mouse.up();
+  };
+  const top = () => page.evaluate(() => { const r = document.querySelector('#beside-pages').getBoundingClientRect(); const p = [...document.querySelectorAll('.beside-page')].map(it => it.getBoundingClientRect()); const i = p.findLastIndex(it => it.y <= r.y + 1); return i + (r.y - p[i].y) / p[i].height; });
+  const at = await top();
+  // Taken a little off its middle, it does not jump.
+  await drag(643, 899);
+  expect(await edges()).toEqual([896, 1280, 0, 896]);
+  expect(Math.abs(await top() - at)).toBeLessThan(0.02);
+  await inside();
+  await drag(896, 30);
+  expect(await edges()).toEqual([320, 1280, 0, 320]);
+  expect(Math.abs(await top() - at)).toBeLessThan(0.02);
+  await inside();
+  await expect.poll(() => page.evaluate(() => { const i = [...document.querySelectorAll('.beside-page img')].find(it => { const r = it.getBoundingClientRect(); return r.bottom > 300 && r.top < 500; }); return !!i && i.naturalWidth >= i.getBoundingClientRect().width * devicePixelRatio * 0.86; })).toBe(true);
+  await drag(320, 768);
+  await page.click('#beside-side');
+  expect(await edges()).toEqual([0, 512, 512, 1280]);
+  await inside();
+  await shot(page, 'beside-left');
+  await page.focus('#beside-size');
+  await page.keyboard.press('ArrowRight');
+  expect(await edges()).toEqual([0, 576, 576, 1280]);
+  await expect(page.locator('#beside-size')).toHaveAttribute('aria-valuenow', '45');
+  await page.click('#beside-close');
+  await expect.poll(async () => Math.round((await box('canvas.page-canvas')).width)).toBe(Math.round(sheet.width));
+  expect(Math.abs((await box('#toolbar')).x - bar.x)).toBeLessThan(1.5);
+  const edge = await box('#document-fast-scroll');
+  expect(Math.round(edge.x + edge.width)).toBe(1280);
+  await show();
+  expect(await edges()).toEqual([0, 576, 576, 1280]);
+});
+
+test('the conversation belongs to the notebook: closed and opened again, it goes on', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  mock.ai.answer = () => '{"items":[{"text":"Un átomo tiene núcleo","x":200,"y":300}]}';
+  await page.click('#btn-agent');
+  await say(page, 'qué es un átomo');
+  await written(page);
+  expect(question(mock)).not.toContain('Earlier on this notebook');
+  await page.reload();
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+  await page.click('#mode-toggle-btn');
+  await page.click('#btn-agent');
+  await say(page, '¿y el núcleo?');
+  await expect.poll(() => question(mock)).toContain('Page 1. They wrote: (said) qué es un átomo You answered: Un átomo tiene núcleo');
+  expect(question(mock)).toContain('as you sent it');
+  // Another notebook knows nothing of it. Disconnecting the model forgets it all.
+  const past = () => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_past') || '[]').map(it => it.t.length));
+  await expect.poll(past).toEqual([2]);
+  await idle(page);
+  await page.click('#agent-more');
+  await page.click('#agent-model');
+  await page.click('#btn-agent-disconnect');
+  expect(await past()).toEqual([]);
+});
+
 test('on a phone the file goes below the notebook; one that cannot be read says so', async ({ page, context, mock }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
@@ -562,6 +745,15 @@ test('on a phone the file goes below the notebook; one that cannot be read says 
   const bar = await page.locator('#toolbar').boundingBox();
   expect(bar.y + bar.height).toBeLessThanOrEqual(pane.y);
   await shot(page, 'beside-phone');
+  // Its bar is on top.
+  await page.mouse.move(195, pane.y);
+  await page.mouse.down();
+  await page.mouse.move(195, pane.y - 100, { steps: 4 });
+  await page.mouse.up();
+  const taller = await page.locator('#beside').boundingBox(), less = await page.locator('#canvas-viewport').boundingBox();
+  expect(Math.abs(taller.height - pane.height - 100)).toBeLessThan(1.5);
+  expect(Math.round(less.y + less.height)).toBe(Math.round(taller.y));
+  await expect(page.locator('#beside-side')).toBeHidden();
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   await shot(page, 'beside-phone-dark');
   await page.click('#btn-agent');

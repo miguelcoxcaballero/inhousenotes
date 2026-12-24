@@ -4,13 +4,13 @@
 use super::files::{self, File};
 use super::ink::{self, Ghost, Paper};
 use super::talk::Item;
-use crate::abi::listen;
+use crate::abi::{listen, ptr, ret, PointerBatch};
 use crate::tag;
 use crate::doc::open::pdf as pdfjs;
 use crate::dom::Prop;
 use crate::drive::client;
 use crate::editor::{pages, toolbar, viewport};
-use crate::host::Metric;
+use crate::host::{LsOp, Metric};
 use ihn_core::render::cmd::Surf;
 use ihn_core::render::overlay;
 use crate::shell::fx::{self, Response};
@@ -23,6 +23,36 @@ use ihn_core::op::Color;
 pub const L_CLOSE: u32 = tag(Mod::Agent, 23);
 pub const L_SCROLL: u32 = tag(Mod::Agent, 24);
 pub const L_LOADED: u32 = tag(Mod::Agent, 25);
+pub const L_SIDE: u32 = tag(Mod::Agent, 26);
+pub const L_SIZE: u32 = tag(Mod::Agent, 27);
+pub const L_SIZE_KEY: u32 = tag(Mod::Agent, 28);
+
+/// `localStorage`: `left|right WIDTH HEIGHT`, the side and the per cent of the screen that the file takes beside and below.
+const LS: &str = "inhouse_beside";
+const LEAST: f64 = 25.0;
+const MOST: f64 = 75.0;
+
+/// Where the file goes and how much room it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    left: bool,
+    w: f64,
+    h: f64,
+}
+
+impl Default for Place {
+    fn default() -> Self { Place { left: false, w: 50.0, h: 45.0 } }
+}
+
+impl Place {
+    fn parse(s: &str) -> Place {
+        let mut parts = s.split(' ');
+        let left = parts.next() == Some("left");
+        let mut part = |or: f64| parts.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| (LEAST..=MOST).contains(v)).unwrap_or(or);
+        Place { left, w: part(50.0), h: part(45.0) }
+    }
+    fn text(&self) -> String { format!("{} {} {}", if self.left { "left" } else { "right" }, num(self.w), num(self.h)) }
+}
 
 /// The longest side of a page in units of the companion's ink: an A4 page then has those of the notebook.
 const LONG: f64 = 1123.0;
@@ -48,8 +78,9 @@ struct Page {
     w: f64,
     h: f64,
     points: f64,
-    /// The picture: its element, its URL and the blob behind it.
+    /// The picture: its element, its URL and the blob behind it, and how wide it was made.
     img: Option<(Node, String, u32)>,
+    px: f64,
     ghosts: Vec<Ghost>,
     sheet: Option<(Node, Surf, (u32, u32), f64)>,
 }
@@ -71,6 +102,9 @@ pub struct Beside {
     writing: Option<f64>,
     /// The notebook's zoom before it had to share the screen, and since.
     zoom: (f64, f64),
+    place: Place,
+    /// The pointer on the bar, how far from the edge it took it, and the page and the part of it that stay on top.
+    drag: Option<(i32, f64, (usize, f64))>,
 }
 
 impl Beside {
@@ -99,11 +133,14 @@ pub fn open(app: &mut App, host: &mut dyn Host, file: File, page: u32, notes: Ve
     out.text(Ui::BESIDE_NAME, &file.name);
     out.html(Ui::BESIDE_PAGES, "<p class=\"beside-wait\">Opening…</p>");
     out.class(Ui::EDITOR_VIEW, "beside", true);
-    fx::dispatch_resize(out);
+    let place = Place::parse(&host.ls(LsOp::Get, LS, None).unwrap_or_default());
+    put(host, place);
+    fx::dispatch_resize(host.out());
     let what = files::kind(&file.mime);
     let url = files::content_url(&file);
-    app.st.agent.beside = Some(Beside { file, step: Step::Idle, req: 0, blob: 0, pdf: pdf.map_or(0, |p| p.0), pages: Vec::new(), drawing: 0, page, notes, color: Some(ink.0), pen: ink.1, writing: None, zoom: (1.0, 1.0) });
-    let was = viewport::refit(app, host, None);
+    app.st.agent.beside = Some(Beside { file, step: Step::Idle, req: 0, blob: 0, pdf: pdf.map_or(0, |p| p.0), pages: Vec::new(), drawing: 0, page, notes, color: Some(ink.0), pen: ink.1, writing: None, zoom: (1.0, 1.0), place, drag: None });
+    let was = app.st.editor_viewport.zoom;
+    viewport::refit(app, host, was, true);
     let zoom = (was, app.st.editor_viewport.zoom);
     toolbar::make_room(app, host);
     if let Some(b) = state(app) {
@@ -119,6 +156,117 @@ pub fn open(app: &mut App, host: &mut dyn Host, file: File, page: u32, notes: Ve
         }
         _ => fail(host, "This kind of file cannot be opened here."),
     }
+}
+
+// ---- its place --------------------------------------------------------------------------------------------------
+
+fn put(host: &mut dyn Host, p: Place) {
+    let out = host.out();
+    out.class(Ui::EDITOR_VIEW, "beside-left", p.left);
+    out.style(Ui::EDITOR_VIEW, "--beside-w", Some(&format!("{}%", num(p.w))));
+    out.style(Ui::EDITOR_VIEW, "--beside-h", Some(&format!("{}svh", num(p.h))));
+}
+
+fn below(host: &mut dyn Host) -> bool { host.rect(Ui::BESIDE).w >= host.metric(Node::WINDOW, Metric::InnerWidth) - 1.0 }
+
+/// The page at the top of the pane and how much of it is above.
+fn anchor(app: &mut App, host: &mut dyn Host) -> (usize, f64) {
+    let r = host.rect(Ui::BESIDE_PAGES);
+    let Some((first, tops)) = layout(app, host) else { return (0, 0.0) };
+    let at = r.y - first.y;
+    let i = tops.iter().rposition(|t| *t <= at).unwrap_or(0);
+    (i, (at - tops[i]) / first.w.max(1.0))
+}
+
+/// Puts the file in another place; what they see of it and of the notebook stays where it was.
+fn settle(app: &mut App, host: &mut dyn Host, place: Place, held: (usize, f64)) {
+    let now = app.st.editor_viewport.zoom;
+    let Some(b) = state(app) else { return };
+    b.place = place;
+    // The size of the notebook follows the room, up to the one it had, unless they chose another meanwhile.
+    let most = if now == b.zoom.1 { b.zoom.0 } else { now };
+    b.zoom.0 = most;
+    put(host, place);
+    viewport::refit(app, host, most, true);
+    let zoom = app.st.editor_viewport.zoom;
+    if let Some(b) = state(app) {
+        b.zoom.1 = zoom;
+    }
+    toolbar::keep_clear(app, host);
+    crate::home::scroll::schedule(app, host);
+    if let Some((first, tops)) = layout(app, host) {
+        let r = host.rect(Ui::BESIDE_PAGES);
+        let to = host.metric(Ui::BESIDE_PAGES, Metric::ScrollTop) + first.y + tops[held.0.min(tops.len() - 1)] + held.1 * first.w - r.y;
+        host.out().prop(Ui::BESIDE_PAGES, "scrollTop", Prop::Num(to.max(0.0)));
+    }
+}
+
+/// They let the file where it is now: it is remembered, and drawn as sharp as its new size asks for.
+fn settled(app: &mut App, host: &mut dyn Host) {
+    let Some(place) = state(app).map(|b| b.place) else { return };
+    host.ls(LsOp::Set, LS, Some(&place.text()));
+    let part = if below(host) { place.h } else { place.w };
+    host.out().attr(Ui::BESIDE_SIZE, "aria-valuenow", Some(&num(ihn_core::jsmath::round(part))));
+    fx::dispatch_resize(host.out());
+    show(app, host);
+}
+
+/// To the other side.
+pub fn side(app: &mut App, host: &mut dyn Host) {
+    let held = anchor(app, host);
+    let Some(place) = state(app).map(|b| Place { left: !b.place.left, ..b.place }) else { return };
+    settle(app, host, place, held);
+    settled(app, host);
+}
+
+/// The bar between the file and the notebook.
+#[inline(never)]
+pub fn size(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
+    let Some(place) = state(app).map(|b| b.place) else { return 0 };
+    let under = below(host);
+    let whole = if under { host.metric(Node::WINDOW, Metric::InnerHeight) } else { host.metric(Node::WINDOW, Metric::InnerWidth) }.max(1.0);
+    // Pixels that the file would take with its edge under the pointer.
+    let reach = if under { whole - p.raw.y } else if place.left { p.raw.x } else { whole - p.raw.x };
+    match p.kind {
+        ptr::DOWN if p.button == 0 => {
+            let held = anchor(app, host);
+            let r = host.rect(Ui::BESIDE);
+            if let Some(b) = state(app) {
+                b.drag = Some((p.pointer_id, if under { r.h } else { r.w } - reach, held));
+            }
+            host.out().pointer_capture(Ui::BESIDE_SIZE, p.pointer_id, true);
+        }
+        ptr::MOVE => {
+            let Some((_, off, held)) = state(app).and_then(|b| b.drag).filter(|d| d.0 == p.pointer_id) else { return 0 };
+            let part = ((reach + off) / whole * 100.0).clamp(LEAST, MOST);
+            settle(app, host, if under { Place { h: part, ..place } } else { Place { w: part, ..place } }, held);
+        }
+        ptr::UP | ptr::CANCEL | ptr::LOST_CAPTURE => {
+            if state(app).and_then(|b| b.drag.take_if(|d| d.0 == p.pointer_id)).is_some() {
+                settled(app, host);
+            }
+            return 0;
+        }
+        _ => return 0,
+    }
+    ret::PREVENT_DEFAULT | ret::STOP_PROPAGATION
+}
+
+/// The arrows move the bar.
+pub fn size_key(app: &mut App, host: &mut dyn Host, key: &str) {
+    let Some(place) = state(app).map(|b| b.place) else { return };
+    let under = below(host);
+    let by = match key {
+        "ArrowUp" if under => 5.0,
+        "ArrowDown" if under => -5.0,
+        "ArrowRight" if !under => if place.left { 5.0 } else { -5.0 },
+        "ArrowLeft" if !under => if place.left { -5.0 } else { 5.0 },
+        _ => return,
+    };
+    let held = anchor(app, host);
+    let new = |v: f64| (v + by).clamp(LEAST, MOST);
+    settle(app, host, if under { Place { h: new(place.h), ..place } } else { Place { w: new(place.w), ..place } }, held);
+    settled(app, host);
 }
 
 /// Writes on the file that is open, in place of what was written there before.
@@ -176,7 +324,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             let node = out.insert_html(Ui::BESIDE_PAGES, Node::NONE, "<div class=\"beside-page\"></div>");
             let img = out.insert_html(node, Node::NONE, &format!("<img alt=\"\" src=\"{}\">", esc(&url)));
             out.listen(img, "load", L_LOADED, listen::ONCE);
-            b.pages.push(Page { node, w: 0.0, h: 0.0, points: 0.0, img: Some((img, url, blob)), ghosts: Vec::new(), sheet: None });
+            b.pages.push(Page { node, w: 0.0, h: 0.0, points: 0.0, img: Some((img, url, blob)), px: SHARP, ghosts: Vec::new(), sheet: None });
         }
         Step::Open => {
             host.out().obj_release(blob);
@@ -197,7 +345,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
                 }
                 let k = LONG / last.0.max(last.1);
                 let node = out.insert_html(Ui::BESIDE_PAGES, Node::NONE, &format!("<div class=\"beside-page\" style=\"aspect-ratio: {} / {}\"></div>", num(last.0), num(last.1)));
-                b.pages.push(Page { node, w: last.0 * k, h: last.1 * k, points: last.0, img: None, ghosts: Vec::new(), sheet: None });
+                b.pages.push(Page { node, w: last.0 * k, h: last.1 * k, points: last.0, img: None, px: 0.0, ghosts: Vec::new(), sheet: None });
             }
             arrive(app, host);
         }
@@ -206,6 +354,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             let url = r.str().unwrap_or("").to_string();
             if let Some(p) = b.pages.get_mut(i) {
                 let img = host.out().insert_html(p.node, p.sheet.as_ref().map_or(Node::NONE, |s| s.0), &format!("<img alt=\"\" src=\"{}\">", esc(&url)));
+                forget(host, p);
                 p.img = Some((img, url, io.obj));
             }
             show(app, host);
@@ -303,7 +452,9 @@ pub fn show(app: &mut App, host: &mut dyn Host) {
     let near = |i: usize, p: &Page, by: f64| first.y + tops[i] < r.bottom() + r.h * by && first.y + tops[i] + first.w * p.h / p.w.max(1.0) > r.y - r.h * by;
     let mut want: Option<(f64, usize)> = None;
     for (i, p) in b.pages.iter_mut().enumerate() {
-        if p.img.is_none() && near(i, p, 1.0) {
+        // One that has to be a good deal larger than it was made is made again.
+        let small = (first.w * dpr).min(SHARP) > p.px * 1.15;
+        if (p.img.is_none() || small) && near(i, p, 1.0) {
             let far = (first.y + tops[i] - r.y).abs();
             if want.is_none_or(|w| far < w.0) {
                 want = Some((far, i));
@@ -313,8 +464,9 @@ pub fn show(app: &mut App, host: &mut dyn Host) {
         }
     }
     if let (Some((_, i)), Step::Idle) = (want, b.step) {
-        let p = &b.pages[i];
+        let p = &mut b.pages[i];
         let px = (first.w * dpr).min(SHARP * p.w / p.w.max(p.h));
+        p.px = (first.w * dpr).min(SHARP);
         (b.step, b.req, b.drawing) = (Step::Draw, req, i);
         pdfjs::render(host.out(), req, b.pdf, i as u32 + 1, px / p.points.max(1.0));
     }
@@ -422,7 +574,8 @@ pub fn close(app: &mut App, host: &mut dyn Host) {
         fx::dispatch_resize(host.out());
         // Back to the size it had, unless they chose another meanwhile.
         let now = app.st.editor_viewport.zoom;
-        viewport::refit(app, host, Some(if now == b.zoom.1 { b.zoom.0 } else { now }));
+        viewport::refit(app, host, if now == b.zoom.1 { b.zoom.0 } else { now }, false);
+        crate::home::scroll::schedule(app, host);
     }
     toolbar::make_room(app, host);
 }
