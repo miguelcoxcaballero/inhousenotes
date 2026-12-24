@@ -368,7 +368,8 @@ impl Ui {
         let caught = self.stop_fling(at);
         let first = !self.input.touching.iter().any(|i| self.input.pointers.get(i).is_some_and(|x| x.ptype == p.ptype));
         let hovering = self.input.pointers.get(&p.id).map_or(Id::NONE, |x| x.over);
-        let target = self.hit(at.0, at.1);
+        // A finger on the very edge, or while the window turns: the page.
+        let target = Some(self.hit(at.0, at.1)).filter(|t| t.some()).unwrap_or(Id::HTML);
         self.input.pointers.insert(p.id, Pointer { ptype: p.ptype, primary: first, over: hovering, down: target, buttons, at, captured: Id::NONE, pending: Id::NONE, taken: false, quiet: false });
         self.input.touching.push(p.id);
         self.cross(sink, &p, &s, target, false);

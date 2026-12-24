@@ -31,7 +31,7 @@ pub struct Doc {
     /// Kept while any observer exists.
     pub(crate) watching: bool,
     pub(crate) mutations: Vec<(Id, Mutation)>,
-    /// `<img>`s whose source was already loaded (or failed) when it was set.
+    /// `<img>`s whose source was already loaded when it was set.
     pub(crate) loaded: Vec<Id>,
     /// The focused element left the document: it (still allocated) must get its blur event.
     pub(crate) unfocused: Id,
@@ -344,7 +344,12 @@ impl Doc {
         let e = self.tree.element_mut(id).unwrap();
         let old = std::mem::replace(&mut e.image, i);
         if old != 0 && old != i { self.images_changed = true }
-        if i != 0 && self.tree.images.get(i).is_some_and(|x| x.size.is_some() || x.failed) && !self.loaded.contains(&id) { self.loaded.push(id) }
+        if i != 0 && self.tree.images.get(i).is_some_and(|x| x.failed) {
+            // The source it already has: an error handler that sets its fallback again must not run for ever.
+            if old != i { self.tree.images.retry(i) }
+            return;
+        }
+        if i != 0 && self.tree.images.get(i).is_some_and(|x| x.size.is_some()) && !self.loaded.contains(&id) { self.loaded.push(id) }
     }
     /// `setAttribute` / `removeAttribute`.
     pub fn attr(&mut self, id: Id, name: &str, value: Option<&str>) {

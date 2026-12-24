@@ -1,5 +1,5 @@
 /* Chromium's default styles for the tags the app uses (third_party/blink/renderer/core/html/resources/html.css). */
-html, body, div, p, h1, h2, h3, h4, ul, ol, section, nav, header, footer, main, article, aside, form, dialog, pre, hr, figure, details, summary, fieldset, legend { display: block; }
+html, body, div, p, h1, h2, h3, h4, ul, ol, dl, dt, dd, section, nav, header, footer, main, article, aside, form, dialog, pre, hr, figure, details, summary, fieldset, legend { display: block; }
 head, script, style, meta, link, title, template, base, noscript, datalist, area, param, [hidden], dialog:not([open]), input[type="hidden"] { display: none; }
 html { color: #000; }
 body { margin: 8px; }
@@ -10,6 +10,8 @@ h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold; }
 h4 { margin: 1.33em 0; font-weight: bold; }
 ul { margin: 1em 0; padding-left: 40px; list-style: disc; }
 ol { margin: 1em 0; padding-left: 40px; list-style: decimal; }
+dl { margin: 1em 0; }
+dd { margin-left: 40px; }
 li { display: list-item; }
 b, strong { font-weight: bolder; }
 i, em { font-style: italic; }

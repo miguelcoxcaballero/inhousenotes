@@ -1,4 +1,5 @@
 //! Event order of input, focus, forms, dialogs and scrolling, as recorded from Chromium 143.
+mod app;
 use ihn_app::abi::{ety, listen, ptr as pk, Node, OutBuf};
 use ihn_app::host::Ask;
 use ihn_ui::event::POINTER;
@@ -511,5 +512,42 @@ fn transitions_and_web_animations() {
     t.frames(8);
     assert_eq!(t.ui.computed_style(id, "transform"), "none");
     assert_eq!(t.s.calls.iter().filter(|c| c.1 == ety::FINISH).count(), 1);
+    assert!(!t.ui.wants_frame());
+}
+
+#[test]
+fn images() {
+    let mut t = T::new("<img id=i width=10 height=10><img id=j width=10 height=10>");
+    let svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 30'%3E%3Cpath d='M0 0h9v9z'/%3E%3C/svg%3E";
+    let (i, j) = (t.id("i"), t.id("j"));
+    let asked = |t: &mut T| { t.t += 16.0; t.ui.frame(&mut t.s, t.t); t.ui.settle(&mut t.s); let mut out = vec![]; t.ui.paint(&mut out); app::requests(&out) };
+    // Vector pictures are drawn here: loaded at once, and the platform is not asked.
+    t.ui.doc.attr(i, "src", Some(svg));
+    assert_eq!(asked(&mut t), []);
+    assert_eq!(t.log(), "load#i");
+    let k = t.ui.doc.tree.element(i).unwrap().image;
+    assert_eq!(t.ui.doc.tree.images.size(k), Some((300, 150)));
+    // One that fails, whose error handler sets the same source again.
+    t.ui.doc.attr(j, "src", Some("/a.png"));
+    let r = asked(&mut t);
+    assert_eq!(r.len(), 1);
+    t.ui.image_loaded(r[0], None);
+    asked(&mut t);
+    assert_eq!(t.log(), "error#j");
+    for _ in 0..5 { t.ui.doc.attr(j, "src", Some("/a.png")); assert_eq!(asked(&mut t), []); assert_eq!(t.log(), "") }
+    assert!(!t.ui.wants_frame());
+    // Another element that shows it asks again: the network may be back.
+    t.ui.doc.attr(i, "src", Some("/a.png"));
+    assert_eq!(asked(&mut t), r);
+    t.ui.image_loaded(r[0], Some((4, 2)));
+    asked(&mut t);
+    assert_eq!(t.log(), "load#i load#j");
+    // A new source before the answer to the old one is told: no event for the old one.
+    t.ui.doc.attr(i, "src", Some("/b.png"));
+    let r = asked(&mut t);
+    t.ui.image_loaded(r[0], None);
+    t.ui.doc.attr(i, "src", Some("/c.png"));
+    asked(&mut t);
+    assert_eq!(t.log(), "");
     assert!(!t.ui.wants_frame());
 }
