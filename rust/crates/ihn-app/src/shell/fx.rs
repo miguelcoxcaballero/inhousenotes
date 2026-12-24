@@ -43,6 +43,8 @@ pub mod op {
     pub const CLIPBOARD_WRITE: u8 = 0xb4;
     pub const SHARE: u8 = 0xb8;
     pub const DOWNLOAD: u8 = 0xb9;
+    pub const LISTEN: u8 = 0xba;
+    pub const HUSH: u8 = 0xbb;
     pub const FULLSCREEN: u8 = 0xbc;
     pub const DISPATCH_RESIZE: u8 = 0xbd;
     pub const NAVIGATE: u8 = 0xc0;
@@ -374,6 +376,15 @@ pub fn download(out: &mut OutBuf, blob: u32, name: &str, open_ms: f64, revoke_ms
     out.w.f64(revoke_ms);
     out.w.end(m);
 }
+/// Turns the next thing the person says into text with the system's own recogniser; the answers come as
+/// `abi::chan::SPEECH` messages. `lang` is a BCP 47 tag, empty for the device's language.
+pub fn listen(out: &mut OutBuf, req: u32, lang: &str) {
+    let m = rec(out, op::LISTEN, req);
+    out.w.str(lang);
+    out.w.end(m);
+}
+/// Closes the microphone and drops what was being said.
+pub fn hush(out: &mut OutBuf) { out.fx0(op::HUSH); }
 /// `documentElement.requestFullscreen()` / `document.exitFullscreen()` (webkit fallbacks).
 pub fn fullscreen(out: &mut OutBuf, on: bool) {
     let m = out.w.rec(fam::FX, op::FULLSCREEN);

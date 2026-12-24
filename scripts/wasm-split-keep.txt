@@ -80,10 +80,10 @@ _ZN4core3ptr45drop_in_place$LT$ihn_core..catalog..Entry$GT$E
 _ZN4core3ptr46drop_in_place$LT$ihn_app..store..sv..Value$GT$E
 _ZN4core3ptr47drop_in_place$LT$alloc..vec..Vec$LT$u16$GT$$GT$E
 _ZN4core3ptr47drop_in_place$LT$ihn_app..shell..json..Json$GT$E
+_ZN4core3ptr48drop_in_place$LT$ihn_app..agent..files..File$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..client..Req$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..perms..Link$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..perms..Perm$GT$E
-_ZN4core3ptr50drop_in_place$LT$ihn_app..doc..create..Pending$GT$E
 _ZN4core3ptr50drop_in_place$LT$ihn_app..home..lists..Decoded$GT$E
 _ZN4core3ptr65drop_in_place$LT$alloc..vec..Vec$LT$alloc..string..String$GT$$GT$E
 _ZN4core3ptr65drop_in_place$LT$alloc..vec..Vec$LT$ihn_core..outbox..Row$GT$$GT$E

@@ -83,7 +83,8 @@ export function createMock(options = {}) {
           { id: 'acme/blind', name: 'Acme: Blind', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } },
           { id: 'zeta/look', name: 'Zeta: Look & Learn', architecture: { input_modalities: ['image', 'text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } }] });
         if (!good) return send(401, { error: { message: 'No auth credentials found' } });
-        if (url.pathname === '/api/v1/key') return send(200, { data: { label: 'test' } });
+        if (url.pathname === '/api/v1/key') return send(200, { data: this.keyInfo || { label: 'test' } });
+        if (url.pathname === '/api/v1/credits') return this.credits ? send(200, { data: this.credits }) : send(403, { error: { message: 'Only management keys can fetch credits' } });
         if (url.pathname === '/v1/models') return send(200, { data: [{ id: 'claude-test', display_name: 'Claude Test', capabilities: { image_input: { supported: true }, effort: { supported: true } } }] });
         if (this.delay) await new Promise(done => setTimeout(done, this.delay));
         if (this.fail) return send(this.fail.status, this.fail.body || {});

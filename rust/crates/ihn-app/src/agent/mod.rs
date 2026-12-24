@@ -6,12 +6,19 @@
 //! PDF, a thumbnail or another device. A new answer replaces it, the eraser rubs it out, closing the notebook
 //! drops it.
 //!
+//! Its button opens a small panel at the top right, where the person can also talk or type to it; what they say is
+//! turned into text by the system and goes to the model with the picture. The answer is always written on the page.
+//!
+//! With their permission it also reads their Google Drive ([`files`]): lists files and looks at pages, never changes
+//! anything.
+//!
 //! The key and the model are kept in this browser only and sent to nobody but the provider.
 
+mod files;
 mod ink;
 mod talk;
 
-use crate::abi::{ev, mode};
+use crate::abi::{chan, ev, life, mode};
 use crate::doc::session;
 use crate::editor::{input, pages, toolbar, view, viewport};
 use crate::home::cards::esc;
@@ -32,7 +39,7 @@ use ink::Ghost;
 use talk::{Ask, Item, Model, Provider};
 
 const L_BUTTON: u32 = tag(Mod::Agent, 1);
-const L_OUTSIDE: u32 = tag(Mod::Agent, 2);
+const L_HIDE: u32 = tag(Mod::Agent, 2);
 const L_AUTO: u32 = tag(Mod::Agent, 3);
 const L_NOW: u32 = tag(Mod::Agent, 4);
 const L_CLEAR: u32 = tag(Mod::Agent, 5);
@@ -47,6 +54,12 @@ const L_CONNECT: u32 = tag(Mod::Agent, 13);
 const L_SEARCH: u32 = tag(Mod::Agent, 14);
 const L_LIST: u32 = tag(Mod::Agent, 15);
 const L_DISCONNECT: u32 = tag(Mod::Agent, 16);
+const L_SAY: u32 = tag(Mod::Agent, 17);
+const L_SAY_KEY: u32 = tag(Mod::Agent, 18);
+const L_MIC: u32 = tag(Mod::Agent, 19);
+const L_MORE: u32 = tag(Mod::Agent, 20);
+const L_VOICE: u32 = tag(Mod::Agent, 21);
+const L_DRIVE: u32 = tag(Mod::Agent, 22);
 const T_PAUSE: u32 = tag(Mod::Agent, 1);
 
 /// `localStorage` key of the connection.
@@ -65,6 +78,12 @@ struct Link {
     key: String,
     model: Model,
     auto: bool,
+    /// The microphone stays closed when the panel opens.
+    mute: bool,
+    /// The language they speak, as in `es-ES`; empty: the device's.
+    voice: String,
+    /// It may read their Drive.
+    drive: bool,
 }
 
 /// A canvas over a page with the companion's writing; `x0, y0` is its corner in page units.
@@ -84,7 +103,12 @@ struct Asking {
     x: f64,
     y: f64,
     scale: f64,
+    /// When the picture was taken.
+    at: f64,
     ask: Ask,
+    /// The picture, once it is made, and what was looked up since.
+    image: String,
+    files: files::Files,
 }
 
 #[derive(Default)]
@@ -95,8 +119,10 @@ pub struct State {
     fresh: Option<(Id, [f64; 4], f64)>,
     last: f64,
     armed: bool,
-    /// "Answer now" was tapped and has no answer yet.
+    /// They asked for an answer, with words or with "Answer now", and have none yet.
     tapped: bool,
+    /// Their words.
+    said: Option<String>,
     asking: Option<Asking>,
     /// The provider refused the key, the credit or the model: no more automatic questions until something changes.
     halted: bool,
@@ -112,8 +138,21 @@ pub struct State {
     writing: Option<(f64, f64)>,
     pen: Option<(Color, f64)>,
     answers: u32,
+    // ---- its panel
+    panel: bool,
+    more: bool,
+    /// The utterance being listened to, and what was understood so far.
+    ear: Option<u32>,
+    heard: String,
+    typed: String,
+    /// The last question was spoken: the microphone opens again after the answer.
+    talking: bool,
+    /// This device cannot turn speech into text.
+    deaf: bool,
+    credit_req: u32,
+    credit_step: usize,
+    credit: talk::Credit,
     // ---- its settings
-    menu_open: bool,
     draft: Provider,
     key: String,
     /// Checking a key, then listing the models.
@@ -133,15 +172,18 @@ fn load(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let model = Model { id: j.text("model").into(), name: j.text("name").into(), price: String::new(), effort: j.get("effort").is_some_and(Json::truthy) };
-    app.st.agent.link = Some(Link { provider: Provider::parse(j.text("provider")), key, model, auto: j.get("auto").is_none_or(Json::truthy) });
+    app.st.agent.link = Some(Link { provider: Provider::parse(j.text("provider")), key, model, auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into(), drive: j.get("drive").is_some_and(Json::truthy) });
 }
 
 fn save(app: &App, host: &mut dyn Host) {
     match &app.st.agent.link {
         Some(l) => {
             let text = format!(
-                "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}}}",
-                l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto
+                "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}}}",
+                l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
+                if l.mute { ",\"mute\":true" } else { "" },
+                if l.drive { ",\"drive\":true" } else { "" },
+                if l.voice.is_empty() { String::new() } else { format!(",\"voice\":{}", json_str(&l.voice)) }
             );
             host.ls(LsOp::Set, LS, Some(&text));
         }
@@ -155,14 +197,17 @@ fn show_link(app: &App, host: &mut dyn Host) {
     let link = app.st.agent.link.as_ref();
     let out = host.out();
     out.prop(Ui::AGENT_AUTO_TOGGLE, "checked", Prop::Bool(link.is_some_and(|l| l.auto)));
+    out.prop(Ui::AGENT_DRIVE_TOGGLE, "checked", Prop::Bool(link.is_some_and(|l| l.drive)));
     out.text(Ui::AGENT_MODEL_NAME, link.map_or("", |l| &l.model.name));
+    out.prop(Ui::AGENT_VOICE, "value", Prop::Str(link.map_or("", |l| &l.voice)));
 }
 
 // ---- when to look -----------------------------------------------------------------------------------------------
 
-/// A pen, eraser or lasso touched the page: whatever the companion was about to say is out of date.
+/// A pen, eraser or lasso touched the page: whatever the companion was about to say by itself is out of date. What
+/// it was asked for still comes.
 pub fn contact_began(app: &mut App, host: &mut dyn Host) {
-    if app.st.agent.asking.is_some() {
+    if app.st.agent.asking.is_some() && !app.st.agent.tapped {
         stop_asking(app, host);
         app.st.agent.last = host.now();
         arm(app, host, PAUSE);
@@ -213,7 +258,11 @@ fn rested(app: &mut App, host: &mut dyn Host) {
     if st.asking.is_some() || !(st.tapped || (st.fresh.is_some_and(|f| f.2 > 12.0) && auto(app))) || view::read_only(app) || session::get(app).is_none() {
         return;
     }
-    let left = if input::contact(app).is_some() { PAUSE } else { PAUSE - (host.now() - app.st.agent.last) };
+    let left = match (input::contact(app).is_some(), app.st.agent.tapped) {
+        (true, tapped) => if tapped { 300.0 } else { PAUSE },
+        (false, true) => 0.0,
+        (false, false) => PAUSE - (host.now() - app.st.agent.last),
+    };
     if left > 1.0 {
         return arm(app, host, left);
     }
@@ -230,10 +279,24 @@ fn answer_now(app: &mut App, host: &mut dyn Host) {
     look(app, host);
 }
 
-fn thinking(host: &mut dyn Host, on: bool) {
-    let out = host.out();
-    out.class(Ui::BTN_AGENT, "thinking", on);
-    out.attr(Ui::BTN_AGENT, "aria-busy", on.then_some("true"));
+/// They asked something with words.
+fn ask(app: &mut App, host: &mut dyn Host, words: String, spoken: bool) {
+    hush(app, host);
+    let words = words.trim();
+    if view::read_only(app) || app.st.agent.link.is_none() {
+        return;
+    }
+    app.st.agent.typed.clear();
+    host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(""));
+    app.st.agent.talking = spoken;
+    if words.is_empty() {
+        return answer_now(app, host);
+    }
+    stop_asking(app, host);
+    let st = &mut app.st.agent;
+    st.said = Some(words.chars().take(2000).collect());
+    (st.tapped, st.halted) = (true, false);
+    if input::contact(app).is_some() { arm(app, host, 300.0) } else { look(app, host) }
 }
 
 fn stop_asking(app: &mut App, host: &mut dyn Host) {
@@ -245,7 +308,8 @@ fn stop_asking(app: &mut App, host: &mut dyn Host) {
         }
         None => fx::fetch_abort(host.out(), a.req),
     }
-    thinking(host, false);
+    files::close(app, host, a.files);
+    show_state(app, host);
 }
 
 // ---- the picture ------------------------------------------------------------------------------------------------
@@ -255,7 +319,7 @@ fn stop_asking(app: &mut App, host: &mut dyn Host) {
 fn look(app: &mut App, host: &mut dyn Host) {
     let fresh = app.st.agent.fresh;
     let page = match fresh {
-        Some(f) if pages::active(app, f.0).is_some() => f.0,
+        Some(f) if app.st.agent.said.is_none() && pages::active(app, f.0).is_some() => f.0,
         _ if app.st.agent.tapped => pages::active_index(app).and_then(|i| pages::order(app).get(i).copied()).unwrap_or(Id::NONE),
         _ => return,
     };
@@ -264,15 +328,18 @@ fn look(app: &mut App, host: &mut dyn Host) {
     if shell::offline(app) {
         if std::mem::take(&mut app.st.agent.tapped) {
             shell::toast(app, host, "No connection to the model.");
+            give_back(app, host);
         }
         return;
     }
     let fresh = fresh.filter(|f| f.0 == page).map(|f| f.1);
     let (mut y0, mut y1) = (0.0, h);
+    let mut seen = [0.0, 0.0, w, h];
     if let Some(r) = pages::page_rect(app, host, page).filter(|r| r.w > 0.0 && r.h > 0.0) {
         let screen = viewport::rect(app, host);
         y0 = pages::to_page(r, w, h, 0.0, screen.y).1.clamp(0.0, h);
         y1 = pages::to_page(r, w, h, 0.0, screen.bottom()).1.clamp(0.0, h);
+        seen = [pages::to_page(r, w, h, screen.x, 0.0).0.clamp(0.0, w), y0, pages::to_page(r, w, h, screen.right(), 0.0).0.clamp(0.0, w), y1];
     }
     if let Some(f) = fresh {
         (y0, y1) = (if y1 > y0 { y0.min(f[1] - 40.0) } else { f[1] - 40.0 }, y1.max(f[3] + 90.0));
@@ -313,38 +380,48 @@ fn look(app: &mut App, host: &mut dyn Host) {
         w: pw as u32,
         h: ph as u32,
         fresh: fresh.map(|f| [f[0] * scale, (f[1] - y0) * scale, f[2] * scale, (f[3] - y0) * scale]),
+        seen: [seen[0] * scale, (seen[1] - y0) * scale, seen[2] * scale, (seen[3] - y0) * scale],
         line: hand::LINE * size * scale,
         letter: 0.97 * size * scale,
         tapped: app.st.agent.tapped,
+        said: app.st.agent.said.clone(),
+        drive: app.st.agent.link.as_ref().is_some_and(|l| l.drive),
         memory: app.st.agent.memory.clone(),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, ask });
-    thinking(host, true);
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), files: files::Files::default() });
+    show_state(app, host);
 }
 
 /// The picture is ready: asks the model.
 fn send(app: &mut App, host: &mut dyn Host, image: &str) {
-    let req = app.req(Mod::Agent);
-    let st = &mut app.st.agent;
-    let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
-    let picture = a.picture.take();
-    a.req = req;
-    let body = talk::body(l.provider, &l.model.id, l.model.effort, &a.ask, image);
-    let headers = l.provider.headers(&l.key);
-    let url = l.provider.chat_url();
-    fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms: 120_000.0, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
-    if let Some(s) = picture {
+    let Some(a) = app.st.agent.asking.as_mut() else { return };
+    a.image = image.into();
+    if let Some(s) = a.picture.take() {
         pages::with_gfx(app, |_, g| g.cmds.drop_surf(s));
         pages::flush(app, host);
     }
+    think(app, host);
+}
+
+/// Asks the model, with everything it looked up so far.
+fn think(app: &mut App, host: &mut dyn Host) {
+    let req = app.req(Mod::Agent);
+    let st = &mut app.st.agent;
+    let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
+    a.req = req;
+    let body = talk::body(l.provider, &l.model.id, l.model.effort, &a.ask, &a.image, &a.files.turns);
+    let headers = l.provider.headers(&l.key);
+    let url = l.provider.chat_url();
+    fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms: 120_000.0, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
+    show_state(app, host);
 }
 
 // ---- the answer -------------------------------------------------------------------------------------------------
 
 fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
-    let Some(a) = app.st.agent.asking.take() else { return };
-    thinking(host, false);
-    let tapped = std::mem::take(&mut app.st.agent.tapped);
+    if app.st.agent.asking.is_none() {
+        return;
+    }
     let provider = app.st.agent.link.as_ref().map_or(Provider::OpenRouter, |l| l.provider);
     let json = if status > 0 { Json::parse(Response::parse(data).text()) } else { None };
     let empty = Json::parse("{}").unwrap_or(Json::Null);
@@ -355,6 +432,17 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         app.st.agent.halted = matches!(status, 401..=404);
         Err(talk::failure(status, json))
     };
+    if let Ok(t) = &text {
+        let may = app.st.agent.asking.as_ref().is_some_and(|a| a.ask.drive && a.files.turns.len() < files::STEPS);
+        if let Some(e) = talk::errand(t).filter(|_| may) {
+            files::start(app, host, t, e);
+            return show_state(app, host);
+        }
+    }
+    let Some(mut a) = app.st.agent.asking.take() else { return };
+    files::close(app, host, std::mem::take(&mut a.files));
+    show_state(app, host);
+    let tapped = std::mem::take(&mut app.st.agent.tapped);
     let text = match text {
         Ok(t) => t,
         Err(why) => {
@@ -363,11 +451,22 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
                 shell::toast(app, host, &why);
             }
             app.st.agent.told = why;
+            give_back(app, host);
             return;
         }
     };
     app.st.agent.told.clear();
-    app.st.agent.fresh = None;
+    let st = &mut app.st.agent;
+    if st.last <= a.at {
+        st.fresh = None;
+    } else if auto(app) {
+        arm(app, host, PAUSE); // they went on writing while it was thinking
+    }
+    let said = app.st.agent.said.take();
+    if app.st.agent.talking {
+        listen(app, host);
+    }
+    credits(app, host);
     let reply = talk::reply(&text).unwrap_or_else(|| {
         // Plain words instead of the asked form: below the writing they answer.
         let at = a.ask.fresh.map_or((a.ask.w as f64 * 0.1, a.ask.h as f64 * 0.4), |f| (f[0], f[3] + a.ask.line * 0.4));
@@ -375,11 +474,12 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         let items = if text.contains('{') { Vec::new() } else { vec![Item::Text { text: plain, x: at.0, y: at.1 }] };
         talk::Reply { read: String::new(), items }
     });
-    let said: Vec<&str> = reply.items.iter().map(|i| if let Item::Text { text, .. } = i { text.as_str() } else { "(a drawing)" }).collect();
-    let said: String = said.join(" / ").chars().take(300).collect();
+    let answer: Vec<&str> = reply.items.iter().map(|i| if let Item::Text { text, .. } = i { text.as_str() } else { "(a drawing)" }).collect();
+    let answer: String = answer.join(" / ").chars().take(300).collect();
+    let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(300).collect::<String>()));
     let st = &mut app.st.agent;
-    if !reply.read.is_empty() || !said.is_empty() {
-        st.memory.push((reply.read, said));
+    if !read.is_empty() || !answer.is_empty() {
+        st.memory.push((read, answer));
         if st.memory.len() > 4 {
             st.memory.remove(0);
         }
@@ -441,6 +541,7 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item]) {
         app.sched.frame(host.out(), Mod::Agent);
     }
     page_shown(app, host, page);
+    show_state(app, host);
 }
 
 // ---- its ink ----------------------------------------------------------------------------------------------------
@@ -540,6 +641,7 @@ fn clear(app: &mut App, host: &mut dyn Host) {
     st.ghosts.clear();
     st.writing = None;
     st.page = Id::NONE;
+    show_state(app, host);
 }
 
 /// The eraser swept through `xy` (from its last position) with radius `r`: the words or drawings it touches go.
@@ -581,10 +683,11 @@ fn rub(app: &mut App, host: &mut dyn Host, path: &[f64], r: f64) {
 fn reset(app: &mut App, host: &mut dyn Host) {
     stop_asking(app, host);
     clear(app, host);
-    close_menu(app, host);
+    close_panel(app, host);
     let st = &mut app.st.agent;
     st.fresh = None;
     st.tapped = false;
+    st.said = None;
     st.memory.clear();
     st.pen = None;
     if std::mem::take(&mut st.armed) {
@@ -592,38 +695,202 @@ fn reset(app: &mut App, host: &mut dyn Host) {
     }
 }
 
-// ---- menu and settings ------------------------------------------------------------------------------------------
+// ---- the panel --------------------------------------------------------------------------------------------------
 
 fn button(app: &mut App, host: &mut dyn Host) {
     if app.st.agent.link.is_none() {
-        return open_settings(app, host);
+        open_settings(app, host);
+    } else if app.st.agent.panel {
+        close_panel(app, host);
+    } else {
+        open_panel(app, host);
     }
-    if app.st.agent.menu_open {
-        return close_menu(app, host);
-    }
-    show_link(app, host);
-    let has = !app.st.agent.ghosts.is_empty();
-    let out = host.out();
-    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(!has));
-    out.class(Ui::AGENT_MENU, "visible", true);
-    out.attr(Ui::AGENT_MENU, "aria-hidden", Some("false"));
-    out.listen(Node::DOCUMENT, "pointerdown", L_OUTSIDE, 0);
-    app.st.agent.menu_open = true;
-    toolbar::position_popup(app, host, Ui::BTN_AGENT, Ui::AGENT_MENU);
 }
 
-fn close_menu(app: &mut App, host: &mut dyn Host) {
-    if !std::mem::take(&mut app.st.agent.menu_open) {
+fn open_panel(app: &mut App, host: &mut dyn Host) {
+    if view::read_only(app) {
         return;
     }
+    show_link(app, host);
+    let top = toolbar::top_offset(app, host) + 12.0;
     let out = host.out();
-    out.class(Ui::AGENT_MENU, "visible", false);
-    out.attr(Ui::AGENT_MENU, "aria-hidden", Some("true"));
-    out.unlisten(L_OUTSIDE);
+    out.style(Ui::AGENT_PANEL, "top", Some(&format!("{}px", num(top))));
+    out.class(Ui::AGENT_PANEL, "visible", true);
+    out.attr(Ui::AGENT_PANEL, "aria-hidden", Some("false"));
+    app.st.agent.panel = true;
+    if !app.st.agent.link.as_ref().is_some_and(|l| l.mute) {
+        listen(app, host);
+    }
+    show_state(app, host);
+    credits(app, host);
 }
 
+fn close_panel(app: &mut App, host: &mut dyn Host) {
+    if !std::mem::take(&mut app.st.agent.panel) {
+        return;
+    }
+    hush(app, host);
+    show_more(app, host, false);
+    app.st.agent.talking = false;
+    let out = host.out();
+    out.blur(Ui::AGENT_SAY);
+    out.class(Ui::AGENT_PANEL, "visible", false);
+    out.attr(Ui::AGENT_PANEL, "aria-hidden", Some("true"));
+}
+
+fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
+    app.st.agent.more = on;
+    let out = host.out();
+    out.class(Ui::AGENT_PANEL, "more", on);
+    out.attr(Ui::AGENT_MORE, "aria-expanded", Some(if on { "true" } else { "false" }));
+}
+
+/// Shows what it is doing.
+fn show_state(app: &mut App, host: &mut dyn Host) {
+    let st = &app.st.agent;
+    let (thinking, listening) = (st.asking.is_some(), st.ear.is_some());
+    let out = host.out();
+    out.class(Ui::BTN_AGENT, "thinking", thinking);
+    out.attr(Ui::BTN_AGENT, "aria-busy", thinking.then_some("true"));
+    if !st.panel {
+        return;
+    }
+    out.class(Ui::AGENT_PANEL, "thinking", thinking);
+    out.class(Ui::AGENT_PANEL, "listening", listening);
+    out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if listening { "true" } else { "false" }));
+    out.class(Ui::AGENT_MIC, "hidden", st.deaf);
+    let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files));
+    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if listening { "Listening…" } else if thinking { "Thinking…" } else { "Ask anything" }));
+    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty()));
+}
+
+/// Opens the microphone for one utterance.
+fn listen(app: &mut App, host: &mut dyn Host) {
+    let st = &app.st.agent;
+    let Some(l) = &st.link else { return };
+    if !st.panel || st.deaf || st.ear.is_some() || app.cfg.has(mode::HIDDEN) {
+        return;
+    }
+    let voice = l.voice.clone();
+    let req = app.req(Mod::Agent);
+    fx::listen(host.out(), req, &voice);
+    app.st.agent.ear = Some(req);
+    app.st.agent.heard.clear();
+    show_state(app, host);
+}
+
+/// Closes the microphone; what it had heard is dropped.
+fn hush(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.agent;
+    if st.ear.take().is_none() {
+        return;
+    }
+    fx::hush(host.out());
+    if !std::mem::take(&mut st.heard).is_empty() {
+        host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(&app.st.agent.typed));
+    }
+    show_state(app, host);
+}
+
+/// A message of the recogniser.
+fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
+    let [a, b, c, d, what, text @ ..] = data else { return };
+    if app.st.agent.ear != Some(u32::from_le_bytes([*a, *b, *c, *d])) {
+        return;
+    }
+    let text = std::str::from_utf8(text).unwrap_or("");
+    if *what == 1 {
+        app.st.agent.heard = text.into();
+        return host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(text));
+    }
+    app.st.agent.ear = None;
+    let words = std::mem::take(&mut app.st.agent.heard);
+    if !words.trim().is_empty() {
+        return ask(app, host, words, true);
+    }
+    match text {
+        "unsupported" => app.st.agent.deaf = true,
+        "not-allowed" | "service-not-allowed" => shell::toast(app, host, "Allow the microphone to talk."),
+        "audio-capture" => shell::toast(app, host, "No microphone was found."),
+        "language-not-supported" => shell::toast(app, host, "This language cannot be spoken here."),
+        "network" => shell::toast(app, host, "Voice needs a connection."),
+        _ => {}
+    }
+    show_state(app, host);
+}
+
+/// The microphone's button: opens it, sends what was said so far, or closes it for good.
+fn mic(app: &mut App, host: &mut dyn Host) {
+    let open = app.st.agent.ear.is_some();
+    if open && !app.st.agent.heard.trim().is_empty() {
+        let words = app.st.agent.heard.clone();
+        return ask(app, host, words, true);
+    }
+    if let Some(l) = app.st.agent.link.as_mut().filter(|l| l.mute != open) {
+        l.mute = open;
+        save(app, host);
+    }
+    if open {
+        app.st.agent.talking = false;
+        hush(app, host);
+    } else {
+        listen(app, host);
+    }
+}
+
+/// A question that failed goes back to where it was typed, to be sent again.
+fn give_back(app: &mut App, host: &mut dyn Host) {
+    if let Some(words) = app.st.agent.said.take() {
+        host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(&words));
+        app.st.agent.typed = words;
+    }
+}
+
+// ---- the credit -------------------------------------------------------------------------------------------------
+
+/// Asks the provider what is left on the account, while someone is looking.
+fn credits(app: &mut App, host: &mut dyn Host) {
+    let Some(l) = app.st.agent.link.as_ref().filter(|_| app.st.agent.panel) else { return };
+    host.out().attr(Ui::AGENT_CREDIT, "href", Some(l.provider.credits_url()));
+    host.out().attr(Ui::AGENT_LEFT, "href", Some(l.provider.credits_url()));
+    app.st.agent.credit = talk::Credit::Unknown;
+    credit_step(app, host, 0);
+}
+
+/// OpenRouter tells the balance of the account to some keys and the limit of the key to all.
+fn credit_step(app: &mut App, host: &mut dyn Host, step: usize) {
+    let Some(l) = &app.st.agent.link else { return };
+    let Some(url) = l.provider.balance_urls().get(step) else { return show_credit(app, host) };
+    let headers = l.provider.headers(&l.key);
+    let req = app.req(Mod::Agent);
+    fx::fetch(host.out(), req, &Fetch { url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms: 15_000.0, ..Fetch::default() });
+    app.st.agent.credit_req = req;
+    app.st.agent.credit_step = step;
+}
+
+fn credit_came(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
+    if (200..300).contains(&status) {
+        if let Some(c) = Json::parse(Response::parse(data).text()).as_ref().and_then(talk::credit) {
+            app.st.agent.credit = c;
+        }
+    }
+    if matches!(app.st.agent.credit, talk::Credit::Left(_)) { show_credit(app, host) } else { credit_step(app, host, app.st.agent.credit_step + 1) }
+}
+
+fn show_credit(app: &mut App, host: &mut dyn Host) {
+    let (left, row) = match app.st.agent.credit {
+        talk::Credit::Left(v) => (talk::cents(v), format!("{} left", talk::cents(v))),
+        talk::Credit::Used(v) => (String::new(), format!("{} used", talk::cents(v))),
+        talk::Credit::Unknown => (String::new(), "View".into()),
+    };
+    host.out().text(Ui::AGENT_LEFT, &left);
+    host.out().text(Ui::AGENT_CREDIT_TEXT, &row);
+}
+
+// ---- settings ---------------------------------------------------------------------------------------------------
+
 fn open_settings(app: &mut App, host: &mut dyn Host) {
-    close_menu(app, host);
+    hush(app, host);
     let st = &mut app.st.agent;
     let link = st.link.clone();
     (st.draft, st.key) = link.as_ref().map_or((Provider::OpenRouter, String::new()), |l| (l.provider, l.key.clone()));
@@ -773,17 +1040,24 @@ fn fill_models(app: &mut App, host: &mut dyn Host) {
 fn choose(app: &mut App, host: &mut dyn Host, i: usize) {
     let st = &mut app.st.agent;
     let Some(model) = st.models.get(i).cloned() else { return };
-    let auto = st.link.as_ref().is_none_or(|l| l.auto);
-    st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, auto });
+    let old = st.link.take();
+    let first = old.is_none();
+    let old = old.unwrap_or(Link { auto: true, ..Link::default() });
+    st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, ..old });
     st.halted = false;
     st.told.clear();
     save(app, host);
     show_link(app, host);
     close_settings(app, host);
-    shell::toast(app, host, "Ready. Write something and pause.");
+    if first {
+        open_panel(app, host);
+    } else {
+        credits(app, host);
+    }
 }
 
 fn disconnect(app: &mut App, host: &mut dyn Host) {
+    close_panel(app, host);
     stop_asking(app, host);
     clear(app, host);
     app.st.agent.link = None;
@@ -802,7 +1076,14 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     let out = host.out();
     for (node, event, l) in [
         (Ui::BTN_AGENT, "click", L_BUTTON),
+        (Ui::AGENT_SAY, "input", L_SAY),
+        (Ui::AGENT_SAY, "keydown", L_SAY_KEY),
+        (Ui::AGENT_MIC, "click", L_MIC),
+        (Ui::AGENT_MORE, "click", L_MORE),
+        (Ui::AGENT_HIDE, "click", L_HIDE),
+        (Ui::AGENT_VOICE, "change", L_VOICE),
         (Ui::AGENT_AUTO_TOGGLE, "change", L_AUTO),
+        (Ui::AGENT_DRIVE_TOGGLE, "change", L_DRIVE),
         (Ui::AGENT_NOW, "click", L_NOW),
         (Ui::AGENT_CLEAR, "click", L_CLEAR),
         (Ui::AGENT_MODEL, "click", L_MODEL),
@@ -831,12 +1112,44 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
                 save(app, host);
             }
         }
+        L_SAY => {
+            app.st.agent.heard.clear();
+            app.st.agent.typed = d.value.into();
+            hush(app, host);
+        }
+        L_SAY_KEY if d.key == "Enter" => {
+            let words = app.st.agent.typed.clone();
+            ask(app, host, words, false);
+        }
+        L_SAY_KEY if d.key == "Escape" => close_panel(app, host),
+        L_MIC => mic(app, host),
+        L_MORE => {
+            let on = !app.st.agent.more;
+            show_more(app, host, on);
+        }
+        L_HIDE => close_panel(app, host),
+        L_VOICE => {
+            if let Some(l) = app.st.agent.link.as_mut() {
+                l.voice = d.value.into();
+                save(app, host);
+                if app.st.agent.ear.is_some() {
+                    hush(app, host);
+                    listen(app, host);
+                }
+            }
+        }
+        L_DRIVE => {
+            if let Some(l) = app.st.agent.link.as_mut() {
+                l.drive = d.flags & ev::CHECKED != 0;
+                save(app, host);
+            }
+        }
         L_NOW => {
-            close_menu(app, host);
+            show_more(app, host, false);
             answer_now(app, host);
         }
         L_CLEAR => {
-            close_menu(app, host);
+            show_more(app, host, false);
             clear(app, host);
         }
         L_MODEL => open_settings(app, host),
@@ -877,8 +1190,9 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     // The messages of the boot reach every module: only what concerns this one leads to its code (fetched after boot).
     let ours = match event {
-        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT,
-        Event::Dom(_) | Event::Pointer(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
+        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT || m.chan == chan::SPEECH || m.chan == view::sig::MODE && app.st.agent.panel,
+        Event::Life(l) => l.code == life::VISIBILITY && app.st.agent.ear.is_some(),
+        Event::Dom(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
         _ => false,
     };
     if ours {
@@ -891,14 +1205,12 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
 fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
     match event {
         Event::Dom(d) => dom(app, host, d),
-        Event::Pointer(p) if p.listener == L_OUTSIDE => {
-            if !p.path.contains(Ui::AGENT_MENU) && !p.path.contains(Ui::BTN_AGENT) {
-                close_menu(app, host);
-            }
-        }
         Event::Frame(t) => frame(app, host, *t),
         Event::Timer(T_PAUSE) => rested(app, host),
         Event::Io(io) => {
+            if files::io(app, host, io) {
+                return show_state(app, host);
+            }
             let st = &mut app.st.agent;
             if st.check_req == io.req {
                 st.check_req = 0;
@@ -906,6 +1218,9 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
             } else if st.list_req == io.req {
                 st.list_req = 0;
                 checked(app, host, io.status, io.data, true);
+            } else if st.credit_req == io.req {
+                st.credit_req = 0;
+                credit_came(app, host, io.status, io.data);
             } else if let Some(a) = st.asking.as_ref().filter(|a| a.req == io.req) {
                 if a.picture.is_none() {
                     answered(app, host, io.status, io.data);
@@ -915,11 +1230,15 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
                     stop_asking(app, host);
                     if std::mem::take(&mut app.st.agent.tapped) {
                         shell::toast(app, host, "The picture of the page could not be taken.");
+                        give_back(app, host);
                     }
                 }
             }
         }
         Event::Msg(m) if m.chan == session::sig::CLOSED => reset(app, host),
+        Event::Msg(m) if m.chan == chan::SPEECH => heard(app, host, m.data),
+        Event::Msg(m) if m.chan == view::sig::MODE && m.data == b"read" => close_panel(app, host),
+        Event::Life(l) if l.a != 0.0 => hush(app, host),
         Event::Msg(m) if m.chan == sig::SIGNED_OUT => disconnect(app, host),
         _ => {}
     }
