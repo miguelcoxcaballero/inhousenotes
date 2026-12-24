@@ -12,8 +12,11 @@ import { startMock } from '../../tests/v6/mock/http.mjs';
 
 const pkg = 'com.local.inhousenotes';
 const events = 100_000;
+// TCG-only emulators can spend minutes just installing a build. Keep the
+// input count, distribution, instrumentation and pass criteria identical.
+const software = process.env.IHN_SOFTWARE_AVD === '1';
 const exec = promisify(execFile);
-const adb = async (...args) => (await exec('adb', args, { timeout: 90_000, maxBuffer: 8 << 20 })).stdout.trim();
+const adb = async (...args) => (await exec('adb', args, { timeout: software ? 480_000 : 90_000, maxBuffer: 8 << 20 })).stdout.trim();
 const shell = (...args) => adb('shell', ...args);
 
 function argumentsFor(seed) {
@@ -102,15 +105,26 @@ async function run() {
   const out = path.join(env.RUNNER_TEMP, 'ihn-monkey');
   const apk = env.IHN_BENCHMARK_APK;
   const git = async (...args) => (await exec('git', args)).stdout.trim();
-  const commit = await git('rev-parse', 'HEAD');
+  const verifierCommit = await git('rev-parse', 'HEAD');
+  const commit = env.IHN_APK_COMMIT || verifierCommit;
+  assert.match(commit, /^[0-9a-f]{40}$/);
+  // A local verifier may be newer than the existing benchmark. Never assign
+  // a result to a different engine, APK or Google mock.
+  assert.equal(await git('diff', '--name-only', commit, verifierCommit, '--', 'native', 'rust', 'tests/v6',
+    'shared', 'vendor', 'package-lock.json', ':(exclude)native/stress'), '', 'select matching application sources');
   assert.equal(await git('status', '--porcelain', '--', 'native', 'rust', 'tests/v6'), '');
   assert.equal(await shell('getprop', 'ro.kernel.qemu'), '1', 'a fresh emulator is required');
   assert.equal(await shell('pm', 'list', 'packages', pkg), '', 'a pre-existing installation must be left alone');
   await fs.mkdir(out, { recursive: true });
+  assert.equal(await fs.stat(path.join(out, 'run.json')).then(() => true, e => {
+    if (e.code !== 'ENOENT') throw e;
+    return false;
+  }), false, 'use a fresh evidence directory');
   const base = {
-    command: 'IHN_SOURCE_RUN=' + env.IHN_SOURCE_RUN + ' IHN_MONKEY_SEED=' + env.IHN_MONKEY_SEED +
+    command: (software ? 'IHN_SOFTWARE_AVD=1 ' : '') +
+      (commit !== verifierCommit ? 'IHN_APK_COMMIT=' + commit + ' ' : '') + 'IHN_SOURCE_RUN=' + env.IHN_SOURCE_RUN + ' IHN_MONKEY_SEED=' + env.IHN_MONKEY_SEED +
       ' node native/stress/monkey.mjs',
-    commit, date: new Date().toISOString(), dirty: false,
+    commit, verifierCommit, software, date: new Date().toISOString(), dirty: false,
     device: 'Android emulator API ' + await shell('getprop', 'ro.build.version.sdk') + ' ' + await shell('getprop', 'ro.product.cpu.abi'),
     scope: 'Native Android benchmark artifact on a fresh emulator. Random events restricted to Notes, synthetic Google account. Full run and logcat required.',
     details: { artifactRun: env.IHN_SOURCE_RUN, sha256: createHash('sha256').update(await fs.readFile(apk)).digest('hex'),
@@ -122,18 +136,24 @@ async function run() {
   const observation = observe();
   let logger, monkey, timer, code, logOk = false;
   try {
+    console.log('Installing benchmark APK');
     assert.match(await adb('install', '-t', apk), /Success/);
     await adb('logcat', '-b', 'all', '-c');
     logger = watch(['logcat', '-b', 'events', '-b', 'crash', '-b', 'main', '-b', 'system', '-v', 'brief',
       'am_anr:I', 'am_crash:I', 'ActivityManager:E', 'AndroidRuntime:E', 'DEBUG:F', 'libc:F', 'ihn:E', '*:S'], observation.logcat);
     const launch = () => shell('am', 'start', '-W', '-n', pkg + '/.MainActivity', '--es', 'ihn.mock', 'http://10.0.2.2:' + port);
     assert.match(await launch(), /Status:\s*ok/);
-    const until = Date.now() + 60_000;
+    const until = Date.now() + (software ? 240_000 : 60_000);
     const listed = () => mock.calls.some(c => c.method === 'GET' && /\/drive\/v3\/files$/.test(c.path) && c.status === 200);
     while (!listed() && Date.now() < until) await delay(250);
     assert.ok(listed(), 'the native home did not load from the local mock');
-    monkey = watch(args, observation.monkey);
-    timer = setTimeout(() => monkey.child.kill(), 65 * 60_000);
+    console.log('Drive list verified, starting Monkey');
+    monkey = watch(args, line => {
+      observation.monkey(line);
+      const event = /Sending event #(\d+)/.exec(line);
+      if (event && Number(event[1]) % 1000 === 0) console.log('Monkey event', event[1]);
+    });
+    timer = setTimeout(() => monkey.child.kill(), (software ? 175 : 65) * 60_000);
     [code] = await monkey.done;
     clearTimeout(timer);
     assert.match(await launch(), /Status:\s*ok/);

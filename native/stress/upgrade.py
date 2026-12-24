@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -156,7 +157,11 @@ def options():
     p.add_argument("--version", default="1.1.0")
     p.add_argument("--code", default="31")
     p.add_argument("--kill", action="store_true")
-    return p.parse_args()
+    p.add_argument("--check-home", action="store_true",
+                   help="require both fixture titles on Home using local Tesseract OCR")
+    spec = p.parse_args()
+    require(not spec.check_home or shutil.which("tesseract"), "--check-home requires tesseract")
+    return spec
 
 
 def cargo_check(spec, case, store=None):
@@ -251,6 +256,33 @@ def wait_for_frame():
     raise RuntimeError("no native frame drawn by Notes")
 
 
+def visible_documents(image):
+    # The only eligible input is our disposable emulator with synthetic notes.
+    # Do not keep the OCR text. A loaded toolbar or a skeleton is insufficient.
+    words = subprocess.check_output(
+        ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11"],
+        input=image, timeout=30, stderr=subprocess.DEVNULL,
+        env=dict(os.environ, OMP_THREAD_LIMIT="1"),
+    ).decode(errors="replace").lower()
+    return all(name in words for name in ("inline", "template"))
+
+
+def capture(spec, mode):
+    pid = wait_for_frame()
+    # Let Home consume the imported library and resolve any silent login.
+    deadline = time.monotonic() + 180
+    while True:
+        time.sleep(3)
+        screenshot = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=180)
+        require(screenshot.startswith(b"\x89PNG\r\n\x1a\n") and screenshot.endswith(b"IEND\xaeB\x60\x82"),
+                "invalid or truncated display capture")
+        require(pid == shell("pidof -s " + PACKAGE), "process changed after its first frame")
+        (spec.output / (mode + ".png")).write_bytes(screenshot)
+        if not spec.check_home or visible_documents(screenshot):
+            return
+        require(time.monotonic() < deadline, "could not confirm both document titles on Home " + mode)
+
+
 def verify(spec, proof):
     require(proof["serial"] == emulator(), "the emulator changed")
     require(proof["apk"] == digest(spec.new), "the signed APK changed")
@@ -268,14 +300,7 @@ def verify(spec, proof):
         event("Starting the updated app " + mode)
         launch()
         wait_for_import()
-        pid = wait_for_frame()
-        # Let Home consume the imported library while the activity is visible.
-        time.sleep(3)
-        screenshot = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=180)
-        require(screenshot.startswith(b"\x89PNG\r\n\x1a\n") and screenshot.endswith(b"IEND\xaeB\x60\x82"),
-                "invalid or truncated display capture")
-        require(pid == shell("pidof -s " + PACKAGE), "process changed after its first frame")
-        (spec.output / (mode + ".png")).write_bytes(screenshot)
+        capture(spec, mode)
         shell("am force-stop " + PACKAGE)
         require(initial == profile_manifest(), "Android modified the Chromium source " + mode)
         destination = pull(spec, mode)
@@ -284,14 +309,14 @@ def verify(spec, proof):
     record = json.loads((spec.fixture / "expected.json").read_text())
     summary = dict(
         command="python3 native/stress/upgrade.py --fixture <fixture> --old <v1.0.29> --new <signed> --output <new>" +
-                (" --kill" if spec.kill else ""),
+                (" --kill" if spec.kill else "") + (" --check-home" if spec.check_home else ""),
         sourceRun=os.environ.get("IHN_SOURCE_RUN"), candidateCommit=os.environ.get("IHN_APK_COMMIT"),
         verifierCommit=command("git", "rev-parse", "HEAD"),
         verifierDirty=bool(command("git", "status", "--porcelain", "--", "native", "rust", "host", "tests/v6")),
         candidateSha256=proof["apk"], priorSha256=PRIOR, referenceSha256=proof["expected"],
         chromium=proof["chromium"], androidApi=shell("getprop ro.build.version.sdk"),
         scope="Real install -r over v1.0.29. Prepared synthetic Chromium data. Reopen offline and online. No real account or Drive upload.",
-        firstDrawVerified=True, uidPreserved=True, sourceUnchanged=True, sourceFiles=len(initial[0]), checkedAfter=["offline", "online"],
+        homeTitlesVerified=spec.check_home, firstDrawVerified=True, uidPreserved=True, sourceUnchanged=True, sourceFiles=len(initial[0]), checkedAfter=["offline", "online"],
         interrupted=spec.kill, unitsCommittedBeforeKill=pieces,
         documents=len(record["documents"]), addedStrokes=sum(d["added"] for d in record["documents"]),
         distinctImages=len(record["assets"]), batchKeys=record["padding"],

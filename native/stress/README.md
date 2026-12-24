@@ -129,6 +129,8 @@ This probe boots the native Rust editor with a cached account and synthetic loca
 
 The driver requires a fresh emulator with no prior Notes install, waits for a successful Drive list on the local mock and runs `adb shell monkey` with a fixed seed and Notes package restriction. It monitors the crash and event logs throughout the run. Only a complete, verified run with 100,000 injected events, no crashes or ANRs and a responsive app on return emits `native-monkey.json`. Failures remain nonzero and retain diagnostics, with no passing measurement. A parser self-test is not emulator evidence.
 
+For a local software AVD, `IHN_SOFTWARE_AVD=1` extends the installation, mock startup and injection deadlines. Event count, throttle, distribution and success requirements stay the same. `IHN_APK_COMMIT` may select the full source SHA of an existing APK when only the stress driver has changed. The driver checks the engine and platform source trees and records both commits. Use a fresh `RUNNER_TEMP` and an emulator with a working route to the host mock. CI defaults are unchanged.
+
 ```sh
 cargo test --manifest-path native/stress/Cargo.toml --release --locked -- restart:: --nocapture
 ```
@@ -149,7 +151,7 @@ cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exac
 python3 -B native/stress/upgrade.py --fixture "$IHN_DEVICE_FIXTURE" --old /tmp/inhouse-notes-release-v1.0.29.apk --new /tmp/inhouse-notes-release-v1.1.0.apk --output /tmp/upgrade-proof --kill
 ```
 
-Omit `--kill` for the uninterrupted trial. `IHN_CHROMIUM` may select an installed Chromium. The verifier needs JDK, Android build-tools 36.0.0, adb and Rust as for the native checks.
+Omit `--kill` for the uninterrupted trial. `--check-home` additionally requires local Tesseract with English data and waits for both synthetic file titles on each screen. It does not retain OCR text. `IHN_CHROMIUM` may select an installed Chromium. The verifier needs JDK, Android build-tools 36.0.0, adb and Rust as for the native checks.
 
 The script writes offline through the real web editor using tests/v6 synthetic documents and pen events. The test API only runs on localhost. A second, empty persistent Chromium profile receives the synthetic stores through the existing test codec at the actual installed origin, https://inhousenotes.com. It has no OAuth grant. This is a prepared profile, not a Google sign-in or a capture of a person's WebView.
 
