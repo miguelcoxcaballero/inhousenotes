@@ -74,8 +74,28 @@ if [ -n "$APK" ]; then
   report scroll-document; sleep 3; report idle-document
   adb exec-out screencap -p > "$OUT/benchmark-pen.png"
   adb shell dumpsys meminfo $P > "$OUT/meminfo.txt"
-  for f in scroll pen; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
+  # A library of 120 documents: every card has a blurred label.
+  ( cd ../.. && exec node tests/v6/mock/http.mjs --port 4461 --scene long ) > "$OUT/mock-long.txt" 2>&1 &
+  LONG=$!
+  adb shell pm clear $P >/dev/null; M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4461"
+  adb shell am start $M >/dev/null; sleep 3; adb shell am force-stop $P; adb shell am start $M >/dev/null; sleep 15
+  adb exec-out screencap -p > "$OUT/benchmark-long.png"
+  # Files, the last tab, shows all of them.
+  adb shell input tap $((W*851/1000)) $((H*930/1000)); sleep 5
+  adb exec-out screencap -p > "$OUT/benchmark-long-files.png"
+  report before-long
+  adb shell dumpsys gfxinfo $P reset >/dev/null
+  for n in $(seq 1 8); do adb shell input swipe $((W/2)) $((H*8/10)) $((W/2)) $((H*2/10)) 250; done
+  adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-long.txt"
+  report scroll-long
+  adb exec-out screencap -p > "$OUT/benchmark-long-end.png"
+  adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
+  kill $LONG 2>/dev/null
+  n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
+  [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
+  for f in scroll pen long; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
   adb logcat -d -s ihn-frames ihn-start | grep -oE "ihn-(frames|start).*" | tee -a "$OUT/frames.txt"
+  cat "$OUT/meminfo-long.txt" >> "$OUT/frames.txt"
   grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Graphics' "$OUT/meminfo.txt" | head -6 | tee -a "$OUT/frames.txt"
   adb logcat -d > "$OUT/logcat-benchmark.txt"
   grep -q "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" && { echo "crash in the benchmark build"; grep -A25 "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" | head -60; status=1; }

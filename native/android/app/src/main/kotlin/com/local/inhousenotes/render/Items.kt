@@ -34,6 +34,8 @@ internal abstract class Item {
     abstract fun draw(c: Canvas, h: ItemHost)
     /** Grows `out` by everything this item may paint. */
     open fun bounds(out: Bounds) {}
+    /** Opens a canvas state that a [RestoreItem] closes. */
+    open val opens: Boolean get() = false
 }
 
 /** An accumulating rectangle; empty until the first [add]. */
@@ -57,6 +59,10 @@ internal class RRect(val rect: RectF, val radii: FloatArray) {
     /** All corners share one radius pair: the platform's direct call applies. */
     val uniform = (2 until 8).all { radii[it] == radii[it % 2] }
     val path: Path by lazy { Path().apply { addRoundRect(rect, radii, Path.Direction.CW) } }
+
+    /** Whether `r` lies inside, but for corners of a small radius and rounding. */
+    fun holds(r: RectF) = r.left >= rect.left - .5f && r.top >= rect.top - .5f && r.right <= rect.right + .5f && r.bottom <= rect.bottom + .5f &&
+        (plain || radii.max() <= minOf(r.width(), r.height()) / 4)
 
     fun draw(c: Canvas, p: Paint) {
         if (plain) c.drawRect(rect, p) else if (uniform) c.drawRoundRect(rect, radii[0], radii[1], p) else c.drawPath(path, p)
@@ -88,6 +94,7 @@ internal class Fill(argb: Int) {
     var image = 0
     private var tile: RectF? = null
     private var made: Bitmap? = null
+    val solid: Boolean get() = paint.shader == null && image == 0 && paint.color ushr 24 == 255
     val visible: Boolean get() = paint.shader != null || image != 0 || paint.color ushr 24 != 0
 
     fun ready(h: ItemHost): Boolean {
@@ -348,7 +355,8 @@ internal class PathItem(private val m: Matrix?, private val paths: List<Path>, p
     }
 }
 
-internal class ImageItem(val image: Int, private val dst: RRect, private val src: RectF, opacity: Float) : Item() {
+internal class ImageItem(val image: Int, val dst: RRect, private val src: RectF, opacity: Float) : Item() {
+    val solid = opacity >= 1f
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { alpha = (opacity.coerceIn(0f, 1f) * 255 + 0.5f).toInt() }
     private var made: Bitmap? = null
     override fun draw(c: Canvas, h: ItemHost) {
@@ -386,21 +394,27 @@ internal class ChildItem(val layer: Int) : Item() {
 
 /** Items that open a canvas state; each has exactly one [RestoreItem]. */
 internal class ClipItem(private val shape: RRect?, private val path: Path?) : Item() {
+    override val opens get() = true
+    fun contains(r: RectF) = shape != null && shape.holds(r)
     override fun draw(c: Canvas, h: ItemHost) { c.save(); if (shape != null) shape.clip(c) else c.clipPath(path!!) }
 }
 internal class OpacityItem(opacity: Float) : Item() {
     private val alpha = (opacity.coerceIn(0f, 1f) * 255 + 0.5f).toInt()
+    override val opens get() = true
     override fun draw(c: Canvas, h: ItemHost) { c.saveLayerAlpha(null, alpha) }
 }
 /** What follows goes through a colour matrix. */
 internal class ColourItem(matrix: FloatArray) : Item() {
     private val p = Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(matrix) }
+    override val opens get() = true
     override fun draw(c: Canvas, h: ItemHost) { c.saveLayer(null, p) }
 }
-internal class MatrixItem(private val m: Matrix) : Item() {
+internal class MatrixItem(val m: Matrix) : Item() {
+    override val opens get() = true
     override fun draw(c: Canvas, h: ItemHost) { c.save(); c.concat(m) }
 }
 internal class MaskItem(val rect: RectF, val fill: Fill) : Item() {
+    override val opens get() = true
     override fun draw(c: Canvas, h: ItemHost) { c.saveLayer(rect, null) }
 }
 internal class RestoreItem(private val mask: MaskItem?) : Item() {

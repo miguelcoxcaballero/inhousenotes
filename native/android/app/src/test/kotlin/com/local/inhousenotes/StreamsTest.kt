@@ -28,13 +28,14 @@ class StreamsTest {
             val name = f.name.removeSuffix(".bin")
             if (only != null && only.none { it in name }) continue
             val want = Stage.load(File(repo, "test-results/ihn-ui-shots/$name.png")) ?: continue
+            val from = System.nanoTime()
             val dpr = when (name.substringAfterLast('.')) { "phone-360" -> 3f; "tablet-820" -> 2f; "desktop-1280" -> 1f; else -> continue }
             try {
                 val stage = Stage(want.width, want.height, dpr, true)
                 stage.play(f.readBytes())
                 val got = stage.picture()
                 val (mean, far) = Stage.compare(got, want)
-                rows += far to "%-52s mean %6.3f far %7.3f%% drift %.2f".format(name, mean, far * 100, stage.presenter.tree.worstDrift)
+                rows += far to "%-52s mean %6.3f far %7.3f%% drift %.2f, %d ms".format(name, mean, far * 100, stage.presenter.tree.worstDrift, (System.nanoTime() - from) / 1_000_000)
                 if (far > 0.004 || only != null) {
                     val both = Bitmap.createBitmap(want.width * 2 + 8, want.height, Bitmap.Config.ARGB_8888)
                     Canvas(both).apply { drawBitmap(got, 0f, 0f, null); drawBitmap(want, want.width + 8f, 0f, null) }
