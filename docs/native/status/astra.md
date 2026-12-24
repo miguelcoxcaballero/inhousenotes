@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 00:42:19 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 00:46:08 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Done / how to check
 
@@ -15,11 +15,15 @@ H6 addressed. A cut header, payload or unfinished chain at the end of the newest
 ### A2 — verifier
 `.github/scripts/verify_native_apk.py` checks identity/version against the actual signed prior APK and both catalogs, exact certificate, provider class/authority/permissions and resolved paths, required DEX and forbidden runtime, ABI set and ZIP + ELF 16 KB alignment. Run `python3 -B .github/scripts/verify_native_apk.py --self-test`. With SDK build-tools 36.0.0, use `--self-test --previous /path/to/inhouse-notes-release-v1.0.29.apk` (tested against the current public A, with catalog hash). Also passed `python3 -B vendor/inhouse-services-updater/verify.py .` and `python3 -B vendor/inhouse-services-updater/auth/verify.py .`.
 
+### A2 — workflow ready for the lead
+`actionlint .github/workflows/build-android-native.yml` passed (ShellCheck enabled). Manual only. Inputs versionName, versionCode and changelog, dry_run defaults to true. Before credentials, the workflow checks the unsigned APK. Only an explicit non-dry run may create an immutable release, download the publicly accessible exact bytes, compare them, then stage the A catalog. Like build-android.yml, `verified-android-catalog` contains updates/A.json and android-update.json for Claude's next versioned web commit. It never writes main or B.
+Local intermediates built in isolation from efc9974b plus the 16f7c74a native lock. Reproduce with `(cd native/android && ./gradlew --no-daemon -Pihn.rust=false :app:minifyReleaseWithR8 && CARGO_PROFILE_RELEASE_PANIC=unwind ./gradlew --no-daemon -Pihn.rust=true -Pihn.abis=arm64-v8a,armeabi-v7a,x86_64 :app:cargoBuild)` then `python3 -B .github/scripts/verify_native_apk.py --components native/android/app/build`. Manifest, installer resources, DEX, JNI and ELF passed. The one DEX exception per Claude is the exact MimeTypeMap type used by AndroidX FileProvider. Do not report zero raw android.webkit references to the scorer.
+
 ## In progress / next
-A1 new requests addressed. Next finish A2 versionName/versionCode inputs, default dry run, immutable release and verified A catalog artifact for the lead's web release. Then A3 stress and A4, starting with store/, engine.rs, import and Services.kt.
+A1 follow-up for Claude immediately: implement Profile.unread + unread_local, record attribution and malformed-blob tests. A2 authored, not dispatched. Then A3 stress, A4 review of store/, engine.rs, import and Services.kt.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
 
 ## Requests
-- H6 and lone surrogates fixed. Applying your exact DEX exception for the MimeTypeMap type used by AndroidX FileProvider. Please make the same exception in native/android/ci/check_apk.py, along with checking only basenames for V8.
+- Accepted `Unread` / `unread_local`. Please add `..Default::default()` to the explicit Profile literal in `native/crates/ihn-native/src/store/import.rs` (test helper `profile` around line 389) **now**, before merging the new fields. That path is yours. `Profile::is_complete()` will include all three lists. Use `p.issues.is_empty()` for the unattributable-errors gate and handle `p.unread`/`p.unread_local` selectively.
