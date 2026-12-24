@@ -205,7 +205,7 @@ impl Engine {
             engine.core.platform.log(3, &format!("The store was damaged and has been rebuilt: {r:?}"));
         }
         if !engine.core.headless() {
-            engine.ui = Some(crate::ui::new(crate::assets::HTML, crate::assets::CSS, engine.options.viewport, engine.options.media));
+            engine.ui = Some(crate::ui::new(crate::assets::HTML, crate::assets::CSS, engine.options.viewport, engine.options.media, engine.core.platform.clone()));
         }
         // Nothing is asked of the platform before it knows this engine: the first pump starts the app.
         engine.core.inbox.push(Msg::Tick);

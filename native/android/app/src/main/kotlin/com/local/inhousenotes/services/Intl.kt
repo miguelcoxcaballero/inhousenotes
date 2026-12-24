@@ -5,6 +5,7 @@ import android.icu.text.DateFormat
 import android.icu.text.NumberFormat
 import android.icu.util.TimeZone
 import android.icu.util.ULocale
+import com.local.inhousenotes.render.Fonts
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -22,6 +23,9 @@ object Intl {
             2 -> input.lowercase(java.util.Locale.getDefault())
             3 -> input.uppercase(java.util.Locale.getDefault())
             4 -> number(at(0).toDoubleOrNull() ?: return "NaN", locale(at(1)), options(at(2)))
+            // The fonts of this device, for the layout: family, weight, italic (and a text, which may hold anything).
+            64 -> { val g = input.split('\u0000', limit = 4); Fonts.advances(g[0].toInt(), g[1].toInt(), g[2] == "1", g[3]).joinToString(" ") }
+            65 -> Fonts.metrics(at(0).toInt(), at(1).toInt(), at(2) == "1").joinToString(" ")
             else -> ""
         }
     }

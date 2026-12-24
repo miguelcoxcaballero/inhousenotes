@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
 
@@ -34,6 +35,35 @@ class Fonts(private val assets: AssetManager) {
             if (first >= 18) 0.5f else 0f
         }
 
+        /** The device's face of a generic family. */
+        private fun device(family: Int, weight: Int, italic: Boolean): Typeface {
+            val base = if (family == MONO) Typeface.MONOSPACE else Typeface.SANS_SERIF
+            return if (Build.VERSION.SDK_INT >= 28) Typeface.create(base, weight, italic)
+            else Typeface.create(base, (if (weight >= 600) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
+        }
+        /** As [apply] sets it up, at [EM] px. Any thread. */
+        private fun probe(family: Int, weight: Int, italic: Boolean) = Paint().also { setUp(it); it.typeface = device(family, weight.coerceIn(1, 1000), italic); it.textSize = EM }
+        private const val EM = 1000f
+
+        /** Width per UTF-16 unit of `text` in ems, shaped as it is drawn. */
+        fun advances(family: Int, weight: Int, italic: Boolean, text: String): FloatArray =
+            FloatArray(text.length).also { probe(family, weight, italic).getTextWidths(text, it) }.apply { for (i in indices) this[i] /= EM }
+
+        /** Ascent, descent, line gap and x-height in ems. */
+        fun metrics(family: Int, weight: Int, italic: Boolean): FloatArray {
+            val p = probe(family, weight, italic)
+            val m = p.fontMetrics
+            val x = Rect().also { p.getTextBounds("x", 0, 1, it) }
+            return floatArrayOf(-m.ascent / EM, m.descent / EM, m.leading / EM, -x.top / EM)
+        }
+
+        private fun setUp(p: Paint) {
+            p.isAntiAlias = true
+            p.isSubpixelText = true
+            p.isLinearText = true
+            p.hinting = Paint.HINTING_OFF
+        }
+
         /** CSS Fonts 4 §5.2: 400–500 try up to 500 first, lighter weights look down, bolder ones up. */
         fun match(wanted: Int, available: Collection<Int>): Int {
             val up = available.filter { it >= wanted }.sorted()
@@ -53,18 +83,13 @@ class Fonts(private val assets: AssetManager) {
         val picked = if (files != null) match(weight, files.keys) else weight.coerceIn(1, 1000)
         return faces.getOrPut(family shl 16 or (picked shl 1) or (if (italic) 1 else 0)) {
             if (files != null) return@getOrPut Typeface.createFromAsset(assets, "fonts/${files.getValue(picked)}.ttf")
-            val base = if (family == MONO) Typeface.MONOSPACE else Typeface.SANS_SERIF
-            if (Build.VERSION.SDK_INT >= 28) Typeface.create(base, picked, italic)
-            else Typeface.create(base, (if (picked >= 600) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
+            device(family, picked, italic)
         }
     }
 
     /** `size` and `spacing` in px of the target canvas. Glyphs are placed and shaped like Chrome's: no hinting, linear metrics. */
     fun apply(p: Paint, family: Int, weight: Int, italic: Boolean, size: Float, spacing: Float) {
-        p.isAntiAlias = true
-        p.isSubpixelText = true
-        p.isLinearText = true
-        p.hinting = Paint.HINTING_OFF
+        setUp(p)
         p.typeface = face(family, weight, italic)
         p.textSize = size
         p.textSkewX = if (italic && family <= DM_SANS) -0.25f else 0f

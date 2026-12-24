@@ -16,6 +16,15 @@ pub trait Platform: Send + Sync {
     fn log(&self, level: u32, text: &str);
 }
 
+/// `intl` operations beyond `ihn_app::host::IntlOp`.
+pub mod intl {
+    /// `family\0weight\0italic\0text` (`ihn_ui::computed::Family`; italic 0 or 1): the width of every UTF-16 unit in ems,
+    /// shaped as the platform draws it, separated by spaces.
+    pub const ADVANCES: u32 = 64;
+    /// `family\0weight\0italic`: ascent, descent, line gap and x-height in ems, separated by spaces.
+    pub const METRICS: u32 = 65;
+}
+
 /// Request ids of the engine; canvas requests keep the ids of the app, whose module numbers stay below 48.
 pub const REQ_TAG: u32 = 0xfe << 24;
 

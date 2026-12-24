@@ -115,7 +115,7 @@ external fun test(core: Long, name: String, args: String): String   // e2e build
 interface Platform {                                        // called from Rust; must not block
     fun wake()                                              // schedule frame()/pump on the UI thread; any thread
     fun request(req: Int, op: Int, args: ByteArray)         // §3.2; answered with complete()
-    fun intl(op: Int, input: String): String                // ICU: Date, Compare, Lower, Upper, Number
+    fun intl(op: Int, input: String): String                // ICU: Date, Compare, Lower, Upper, Number; 64 and 65: widths and metrics of the device's fonts (`platform::intl`)
     fun log(level: Int, text: String)
 }
 ```
