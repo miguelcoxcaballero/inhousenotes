@@ -55,7 +55,18 @@ def check(path):
         return pdf.check_pdf_syntax()
 
 
-def same(kind, name, a, b):
+def far(p, q):
+    """Pixels that differ outside the corner of the mark."""
+    if p.shape != q.shape:
+        return p.shape[0] * p.shape[1]
+    h, w = p.shape[:2]
+    d = (p != q).any(axis=2)
+    d[h - int(h * .03) - 2:, :int(w * .03) + 2] = False
+    return int(d.sum())
+
+
+def same(kind, name, a, b, file, new_is):
+    """`new_is`: which of the two is the new engine's work. Where they differ, the source says which one is right."""
     if a is None:
         tally[kind + '-pdfium-refuses-old'] += 1
     elif b is None or len(a) != len(b):
@@ -64,7 +75,10 @@ def same(kind, name, a, b):
         for i, (p, q) in enumerate(zip(a, b)):
             tally[kind + '-drawn'] += 1
             if p.shape != q.shape or (p != q).any():
-                note(kind, name, i, p.shape, q.shape, int((p != q).any(axis=2).sum()) if p.shape == q.shape else '')
+                source = apart(draw, file)
+                off = [far(source[i], x) for x in (p, q)] if source and i < len(source) else None
+                good = off and off[new_is] == 0 < off[1 - new_is]
+                note(kind + ('-now-right' if good else '-DIFFERS'), name, i, p.shape, q.shape, int((p != q).any(axis=2).sum()) if p.shape == q.shape else '', 'pixels off the source, old and new:', off)
 
 
 for file, a in ours.items():
@@ -83,12 +97,12 @@ for file, a in ours.items():
         tally['encrypted'] += 1
         continue
     at = f"{out}/{a['n']}"
-    same('export', name, apart(draw, at + '.old.pdf'), apart(draw, at + '.new.pdf'))
-    same('source-of-old', name, apart(draw, at + '.src.pdf'), apart(draw, at + '.oldnew.pdf'))
+    same('export', name, apart(draw, at + '.old.pdf'), apart(draw, at + '.new.pdf'), file, 1)
+    same('source-of-old', name, apart(draw, at + '.src.pdf'), apart(draw, at + '.oldnew.pdf'), file, 0)
     if 'error' in newold.get(file, {'error': 'missing'}):
         note('rebuild-by-old', name, newold.get(file))
     else:
-        same('source-by-old', name, apart(draw, at + '.src.pdf'), apart(draw, at + '.newold.pdf'))
+        same('source-by-old', name, apart(draw, at + '.src.pdf'), apart(draw, at + '.newold.pdf'), file, 0)
     problems = apart(check, at + '.new.pdf')
     if problems is None or problems:
         note('qpdf', name, problems and problems[0], '| source:', (apart(check, file) or ['unreadable or clean'])[0])

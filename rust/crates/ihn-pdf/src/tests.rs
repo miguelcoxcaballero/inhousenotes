@@ -410,6 +410,16 @@ fn ink_of_earlier_exports_is_not_drawn_twice_nor_lost() {
         let text = String::from_utf8(pdf.content(0).unwrap()).unwrap();
         text.lines().filter(|l| l.contains("/IHN6Ink")).map(str::to_string).collect::<Vec<_>>()
     };
+    let rebuilt_parts = |d: &[u8]| {
+        let mut src = d;
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        let page = pdf.page(0).unwrap();
+        let parts = pdf.content_parts(&page).unwrap();
+        parts.iter().map(|p| {
+            let o = pdf.resolve(p).unwrap();
+            pdf.decode(&o).unwrap()
+        }).collect::<Vec<_>>()
+    };
     // What a rebuild with pdf-lib left: `q`, the content, the call without its form, `Q`.
     let mut h = Hand::new();
     h.obj(1, "<</Type/Catalog/Pages 2 0 R>>");
@@ -424,6 +434,7 @@ fn ink_of_earlier_exports_is_not_drawn_twice_nor_lost() {
     assert_eq!(calls(&first), [CALL]);
     assert_eq!(calls(&rebuild(&first)), [""; 0]);
     assert_eq!(calls(&rebuild(&h.out)), [""; 0]);
+    assert_eq!(rebuilt_parts(&rebuild(&first)), [b"q".to_vec(), b"0 0 9 9 re f".to_vec(), b"Q".to_vec()]);
     // An exported page used as the source of another document.
     let second = export(&first, "2 2 5 5 re f");
     assert_eq!(calls(&second), ["q /IHN6Ink0 Do Q", CALL]);

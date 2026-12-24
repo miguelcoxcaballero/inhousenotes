@@ -3,6 +3,7 @@
 _RNvCs_7___rustc12___rust_alloc
 _RNvCs_7___rustc13___rdl_dealloc
 _RNvCs_7___rustc14___rust_realloc
+_RNvCs_7___rustc19___rust_alloc_zeroed
 _ZN102_$LT$core..iter..adapters..map..Map$LT$I$C$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN102_$LT$core..str..iter..CharIndices$u20$as$u20$core..iter..traits..double_ended..DoubleEndedIterator$GT$9next_backE
 _ZN104_$LT$core..iter..adapters..cloned..Cloned$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
@@ -40,7 +41,9 @@ _ZN4core3fmt3num52_$LT$impl$u20$core..fmt..UpperHex$u20$for$u20$u8$GT$3fmtE
 _ZN4core3fmt3num53_$LT$impl$u20$core..fmt..LowerHex$u20$for$u20$u32$GT$3fmtE
 _ZN4core3fmt5Write9write_fmtE
 _ZN4core3fmt5float29float_to_decimal_common_exactE
+_ZN4core3fmt5float36float_to_exponential_common_shortestE
 _ZN4core3fmt5float52_$LT$impl$u20$core..fmt..Display$u20$for$u20$f64$GT$3fmtE
+_ZN4core3fmt5float53_$LT$impl$u20$core..fmt..LowerExp$u20$for$u20$f64$GT$3fmtE
 _ZN4core3fmt5writeE
 _ZN4core3fmt9Formatter12pad_integral12write_prefixE
 _ZN4core3fmt9Formatter12pad_integralE
@@ -51,7 +54,9 @@ _ZN4core3num6bignum8Big32x408mul_pow2E
 _ZN4core3num7dec2flt60_$LT$impl$u20$core..str..traits..FromStr$u20$for$u20$f64$GT$8from_strE
 _ZN4core3num7flt2dec17digits_to_dec_strE
 _ZN4core3num7flt2dec8strategy5grisu16format_exact_optE
+_ZN4core3num7flt2dec8strategy5grisu19format_shortest_optE
 _ZN4core3num7flt2dec8strategy6dragon12format_exactE
+_ZN4core3num7flt2dec8strategy6dragon15format_shortestE
 _ZN4core3num7flt2dec8strategy6dragon9mul_pow10E
 _ZN4core3ops8function5impls79_$LT$impl$u20$core..ops..function..FnMut$LT$A$GT$$u20$for$u20$$RF$mut$u20$F$GT$8call_mutE
 _ZN4core3ops8function6FnOnce40call_once$u7b$$u7b$vtable.shim$u7d$$u7d$E
@@ -71,11 +76,11 @@ _ZN4core3ptr47drop_in_place$LT$ihn_app..shell..json..Json$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..doc..session..Load$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..client..Req$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..perms..Perm$GT$E
-_ZN4core3ptr48drop_in_place$LT$ihn_core..render..cmd..Cmds$GT$E
 _ZN4core3ptr49drop_in_place$LT$ihn_app..drive..client..Body$GT$E
 _ZN4core3ptr50drop_in_place$LT$ihn_app..doc..create..Pending$GT$E
 _ZN4core3ptr50drop_in_place$LT$ihn_app..home..lists..Decoded$GT$E
 _ZN4core3ptr65drop_in_place$LT$alloc..vec..Vec$LT$alloc..string..String$GT$$GT$E
+_ZN4core3ptr67drop_in_place$LT$alloc..vec..Vec$LT$$LP$u32$C$u32$C$u32$RP$$GT$$GT$E
 _ZN4core3ptr68drop_in_place$LT$alloc..vec..Vec$LT$ihn_core..catalog..Entry$GT$$GT$E
 _ZN4core3ptr68drop_in_place$LT$core..option..Option$LT$ihn_app..home..Card$GT$$GT$E
 _ZN4core3ptr69drop_in_place$LT$alloc..vec..Vec$LT$ihn_app..store..sv..Value$GT$$GT$E
@@ -87,7 +92,6 @@ _ZN4core3ptr76drop_in_place$LT$core..option..Option$LT$ihn_app..drive..home..Cra
 _ZN4core3ptr81drop_in_place$LT$alloc..vec..Vec$LT$$LP$alloc..string..String$C$usize$RP$$GT$$GT$E
 _ZN4core3ptr82drop_in_place$LT$$LP$ihn_app..store..sv..Value$C$ihn_app..store..sv..Value$RP$$GT$E
 _ZN4core3ptr93drop_in_place$LT$core..option..Option$LT$alloc..vec..Vec$LT$alloc..string..String$GT$$GT$$GT$E
-_ZN4core3ptr96drop_in_place$LT$core..option..Option$LT$alloc..vec..Vec$LT$ihn_core..catalog..Entry$GT$$GT$$GT$E
 _ZN4core3ptr97drop_in_place$LT$alloc..vec..Vec$LT$$LP$alloc..string..String$C$alloc..string..String$RP$$GT$$GT$E
 _ZN4core3ptr98drop_in_place$LT$core..option..Option$LT$core..option..IntoIter$LT$ihn_app..home..Card$GT$$GT$$GT$E
 _ZN4core3str11validations15next_code_pointE
@@ -101,6 +105,7 @@ _ZN4core3str21_$LT$impl$u20$str$GT$4findE
 _ZN4core3str21_$LT$impl$u20$str$GT$5linesE
 _ZN4core3str21_$LT$impl$u20$str$GT$5parseE
 _ZN4core3str21_$LT$impl$u20$str$GT$5splitE
+_ZN4core3str21_$LT$impl$u20$str$GT$8split_atE
 _ZN4core3str4iter22SplitInternal$LT$P$GT$7get_endE
 _ZN4core3str6traits110_$LT$impl$u20$core..slice..index..SliceIndex$LT$str$GT$$u20$for$u20$core..ops..range..RangeTo$LT$usize$GT$$GT$3getE
 _ZN4core3str6traits110_$LT$impl$u20$core..slice..index..SliceIndex$LT$str$GT$$u20$for$u20$core..ops..range..RangeTo$LT$usize$GT$$GT$5indexE
@@ -110,6 +115,7 @@ _ZN4core3str6traits66_$LT$impl$u20$core..ops..index..Index$LT$I$GT$$u20$for$u20$
 _ZN4core3str7pattern11StrSearcher3newE
 _ZN4core3str7pattern14TwoWaySearcher4nextE
 _ZN4core3str8converts9from_utf8E
+_ZN4core4cell16RefCell$LT$T$GT$10borrow_mutE
 _ZN4core4char7methods15encode_utf8_rawE
 _ZN4core4char7methods22_$LT$impl$u20$char$GT$13is_whitespaceE
 _ZN4core4char7methods25encode_utf8_raw_uncheckedE
@@ -152,19 +158,18 @@ _ZN5alloc3vec16Vec$LT$T$C$A$GT$10retain_mutE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$11swap_removeE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$14extend_trustedE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$4pushE
-_ZN5alloc3vec16Vec$LT$T$C$A$GT$6insertE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$6removeE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$7reserveE
 _ZN5alloc3vec9from_elemE
 _ZN5alloc3vec9into_iter21IntoIter$LT$T$C$A$GT$32forget_allocation_drop_remainingE
 _ZN5alloc5alloc15exchange_mallocE
 _ZN5alloc5alloc6Global10alloc_implE
-_ZN5alloc5slice29_$LT$impl$u20$$u5b$T$u5d$$GT$6repeatE
 _ZN5alloc6borrow12Cow$LT$B$GT$10into_ownedE
 _ZN5alloc6string6String13with_capacityE
 _ZN5alloc6string6String15from_utf8_lossyE
 _ZN5alloc6string6String16from_utf16_lossyE
 _ZN5alloc6string6String4pushE
+_ZN5alloc6string6String8push_strE
 _ZN5alloc6string6String9from_utf8E
 _ZN5alloc7raw_vec11finish_growE
 _ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_oneE
@@ -176,7 +181,6 @@ _ZN5alloc7raw_vec20RawVecInner$LT$A$GT$7reserve21do_reserve_and_handleE
 _ZN60_$LT$alloc..string..String$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN60_$LT$alloc..string..String$u20$as$u20$core..fmt..Display$GT$3fmtE
 _ZN63_$LT$alloc..alloc..Global$u20$as$u20$core..alloc..Allocator$GT$10deallocateE
-_ZN63_$LT$alloc..alloc..Global$u20$as$u20$core..alloc..Allocator$GT$8allocateE
 _ZN63_$LT$ihn_core..catalog..Entry$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN64_$LT$ihn_app..store..sv..Value$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN66_$LT$ihn_app..home..badges..Deco$u20$as$u20$core..clone..Clone$GT$5cloneE
@@ -194,6 +198,9 @@ _ZN7ihn_app3abi6OutBuf3fx0E
 _ZN7ihn_app3abi6OutBuf4nodeE
 _ZN7ihn_app3abi6OutBuf4roomE
 _ZN7ihn_app3abi6OutBuf5fx_idE
+_ZN7ihn_app3abi6sampleE
+_ZN7ihn_app3abi7Handles4iter28_$u7b$$u7b$closure$u7d$$u7d$E
+_ZN7ihn_app3abi7Handles8containsE
 _ZN7ihn_app3abi7handlesE
 _ZN7ihn_app3app3App5afterE
 _ZN7ihn_app3app3App5eventE
@@ -289,7 +296,6 @@ _ZN7ihn_app4home5lists11render_homeE
 _ZN7ihn_app4home5lists11start_batchE
 _ZN7ihn_app4home5lists12folders_onlyE
 _ZN7ihn_app4home5lists13decoded_sheetE
-_ZN7ihn_app4home5lists13folder_answer28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN7ihn_app4home5lists13preview_classE
 _ZN7ihn_app4home5lists13refresh_filesE
 _ZN7ihn_app4home5lists13refresh_thumbE
@@ -329,7 +335,6 @@ _ZN7ihn_app4host4Host5mediaE
 _ZN7ihn_app4host4Host5styleE
 _ZN7ihn_app5drive4home10crawl_pageE
 _ZN7ihn_app5drive4home11entry_valueE
-_ZN7ihn_app5drive4home11parse_filesE
 _ZN7ihn_app5drive4home14directory_pageE
 _ZN7ihn_app5drive4home16entry_from_value28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN7ihn_app5drive4home16entry_from_valueE
@@ -393,6 +398,7 @@ _ZN7ihn_app5shell5eventE
 _ZN7ihn_app5shell6signalE
 _ZN7ihn_app5shell7deliverE
 _ZN7ihn_app5shell7offlineE
+_ZN7ihn_app5shell9interruptE
 _ZN7ihn_app5shell9show_viewE
 _ZN7ihn_app5store10start_openE
 _ZN7ihn_app5store2sv1R3arrE
@@ -419,7 +425,6 @@ _ZN7ihn_app5store2tx2Tx13status_fieldsE
 _ZN7ihn_app5store2tx2Tx16docs_status_scanE
 _ZN7ihn_app5store2tx2Tx2opE
 _ZN7ihn_app5store2tx2Tx3getE
-_ZN7ihn_app5store2tx2Tx4scanE
 _ZN7ihn_app5store2tx2Tx5patchE
 _ZN7ihn_app5store2tx2Tx6kv_getE
 _ZN7ihn_app5store2tx2Tx6kv_putE
@@ -450,7 +455,6 @@ _ZN7ihn_app6editor3pen5eventE
 _ZN7ihn_app6editor4view13set_read_onlyE
 _ZN7ihn_app6editor4view4initE
 _ZN7ihn_app6editor4view5eventE
-_ZN7ihn_app6editor5input4downE
 _ZN7ihn_app6editor5input4initE
 _ZN7ihn_app6editor5input5eventE
 _ZN7ihn_app6editor5pages4initE
@@ -477,7 +481,6 @@ _ZN7ihn_app6editor7toolbar9sync_menuE
 _ZN7ihn_app6editor8viewport16update_indicatorE
 _ZN7ihn_app6editor8viewport4initE
 _ZN7ihn_app6editor8viewport5eventE
-_ZN7ihn_app6editor9selection4initE
 _ZN7ihn_app6editor9selection5eventE
 _ZN7ihn_app6export3pdf5eventE
 _ZN7ihn_app6export4user4initE
@@ -524,6 +527,7 @@ _ZN87_$LT$core..str..iter..CharIndices$u20$as$u20$core..iter..traits..iterator..
 _ZN87_$LT$core..str..iter..EncodeUtf16$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN87_$LT$core..str..iter..EncodeUtf16$u20$as$u20$core..iter..traits..iterator..Iterator$GT$9size_hintE
 _ZN87_$LT$core..str..lossy..Utf8Chunks$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
+_ZN89_$LT$alloc..string..String$u20$as$u20$core..iter..traits..collect..Extend$LT$char$GT$$GT$6extendE
 _ZN8dlmalloc8dlmalloc17Dlmalloc$LT$A$GT$12unlink_chunkE
 _ZN8dlmalloc8dlmalloc17Dlmalloc$LT$A$GT$13dispose_chunkE
 _ZN8dlmalloc8dlmalloc17Dlmalloc$LT$A$GT$18insert_large_chunkE
@@ -533,6 +537,7 @@ _ZN8dlmalloc8dlmalloc5Chunk9set_inuseE
 _ZN8ihn_core4sort2by28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN8ihn_core4sort2byE
 _ZN8ihn_core5codec6Reader2u8E
+_ZN8ihn_core5codec6Reader3f32E
 _ZN8ihn_core5codec6Reader3i32E
 _ZN8ihn_core5codec6Reader3strE
 _ZN8ihn_core5codec6Reader4takeE
@@ -540,7 +545,6 @@ _ZN8ihn_core5codec6Reader5bytesE
 _ZN8ihn_core5codec6Writer2u8E
 _ZN8ihn_core5codec6Writer3endE
 _ZN8ihn_core5codec6Writer3f64E
-_ZN8ihn_core5codec6Writer3rawE
 _ZN8ihn_core5codec6Writer3recE
 _ZN8ihn_core5codec6Writer3strE
 _ZN8ihn_core5codec6Writer3u32E
@@ -563,7 +567,6 @@ _ZN8ihn_core7catalog7Catalog12recent_itemsE
 _ZN8ihn_core7catalog7Catalog15compare_entriesE
 _ZN8ihn_core7catalog7Catalog15compare_recentsE
 _ZN8ihn_core7catalog7Catalog3docE
-_ZN8ihn_core7catalog7Catalog4loadE
 _ZN8ihn_core7catalog7Catalog4viewE
 _ZN8ihn_core7catalog7Catalog5entryE
 _ZN8ihn_core7catalog7Catalog5indexE
@@ -585,6 +588,7 @@ _ZN8ihn_core7palette9parse_hexE
 _ZN90_$LT$core..str..iter..Split$LT$P$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN91_$LT$core..str..iter..SplitWhitespace$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN97_$LT$core..str..pattern..MultiCharEqSearcher$LT$C$GT$$u20$as$u20$core..str..pattern..Searcher$GT$4nextE
+_ZN98_$LT$core..slice..iter..ChunksExact$LT$T$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN99_$LT$alloc..collections..btree..map..BTreeMap$LT$K$C$V$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$4dropE
 _ZN99_$LT$core..array..iter..IntoIter$LT$T$C$_$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 __multi3
@@ -595,6 +599,7 @@ ihn_abi
 ihn_alloc
 ihn_event
 ihn_frame
+ihn_free
 ihn_init
 ihn_out_len
 ihn_out_ptr
