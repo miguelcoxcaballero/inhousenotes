@@ -74,11 +74,11 @@ for (const suite of [...suites].filter(s => s !== 'kotlin')) {
   const run = (...args) => {
     const r = spawnSync('cargo', ['test', '--locked', '-p', 'ihn-native', '--features', 'ui,testapi', ...target, '--no-fail-fast', '--', '--include-ignored', ...args],
       { cwd: path.join(root, 'native'), encoding: 'utf8', maxBuffer: 1 << 28, env: { CARGO_BUILD_JOBS: '2', CARGO_PROFILE_DEV_OPT_LEVEL: '1', ...process.env } });
-    const text = r.stdout + r.stderr;
+    const text = r.stdout;
     // A test that prints while it runs has its result on a later line; the list at the end names the failed ones.
     const tests = Object.fromEntries([...text.matchAll(/^test (\S+)(?: - should panic)? \.\.\. (?:[^\n]*?)(ok|FAILED)$/gm)].map(m => [m[1], m[2] === 'ok']));
     if (text.includes('\nfailures:\n')) for (const m of text.split('\nfailures:\n').at(-1).matchAll(/^ {4}(\S+)$/gm)) tests[m[1]] = false;
-    return [tests, text];
+    return [tests, r.stdout.trim() || r.stderr];
   };
   const [tests, text] = run('--test-threads=3');
   // The tests write with a pen in real time; on a busy machine one can miss its moment. Each failed one gets a second
