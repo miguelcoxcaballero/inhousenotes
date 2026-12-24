@@ -17,7 +17,7 @@ use std::path::Path;
 use crate::blob::{Blob, BlobFile, BlobReader};
 use ihn_app::store::schema::{kv, DocRecord};
 use ihn_app::store::sv::{hex, Value};
-use ihn_app::store::{v5, DB_NAME};
+use ihn_app::store::{v5, Tx as StoreTx, DB_NAME};
 use ihn_core::codec::Writer;
 use ihn_core::doc::Doc;
 use ihn_core::op::{Background, Body};
@@ -218,11 +218,8 @@ struct Parts {
 }
 
 impl Parts {
-    /// The two copies belong to different people.
-    fn foreign(&self, other: &Parts) -> bool {
-        let owner = |p: &Parts| p.record.as_ref().map(|r| r.account.trim().to_lowercase());
-        self.record.is_some() && owner(self) != owner(other)
-    }
+    fn is_empty(&self) -> bool { self.record.is_none() && self.chunks.is_empty() && self.ops.is_empty() }
+    fn owner(&self) -> Option<String> { self.record.as_ref().map(|r| r.account.trim().to_lowercase()) }
     /// The document as a session would load it, or `None` when a part of it is damaged or missing: its version vector
     /// would claim strokes that are not there.
     fn doc(&self) -> Option<ihn_core::doc::Doc> {
@@ -245,12 +242,8 @@ impl Parts {
     }
 }
 
-/// What two devices would hold after they exchanged everything. `None`: one side cannot be read, or it belongs to
-/// somebody else, whose strokes must not go to this account.
+/// What two devices would hold after they exchanged everything. `None`: one side cannot be read.
 fn merge(doc_id: &str, mine: &Parts, other: &Parts) -> Option<(DocRecord, Vec<(Vec<u8>, Value)>)> {
-    if mine.foreign(other) {
-        return None;
-    }
     let (mut doc, theirs) = (mine.doc()?, other.doc()?);
     doc.merge(&theirs);
     let chunk = |n: u32, bytes: Vec<u8>| Some((key::encode(&Value::Arr(vec![doc_id.into(), n.into()]))?, Value::Bytes(bytes)));
@@ -483,8 +476,6 @@ impl Db {
         }
 
         let mut report = Report::default();
-        // Unsent work of another account is not lost, but nobody sees it either: that is not a complete import.
-        let mut foreign = 0;
         for (s, _) in &mut sources {
             let mut taken = BTreeSet::new();
             for (store, rows) in &s.stores {
@@ -498,20 +489,19 @@ impl Db {
             s.split(&taken);
             for (piece, units) in s.pieces() {
                 let mut now = report;
-                foreign += self.import_run(&incoming, |db, work| {
+                self.import_run(&incoming, |db, work| {
                     if v5::DATABASES.contains(&s.name) {
                         db.migrate_again(work)?;
                     }
-                    let held = db.merge_source(&piece, work, &mut now)?;
-                    units.iter().filter(|u| !held.contains(&u[..])).try_for_each(|u| db.set_meta(&piece.mark(u), ""))?;
-                    Ok(held.len())
+                    db.merge_source(&piece, work, &mut now)?;
+                    units.iter().try_for_each(|u| Ok(db.set_meta(&piece.mark(u), "")?))
                 })?;
                 report = now;
                 #[cfg(test)]
                 tests::piece()?;
             }
         }
-        let left: usize = lost + foreign + sources.iter().map(|s| s.1.len()).sum::<usize>();
+        let left: usize = lost + sources.iter().map(|s| s.1.len()).sum::<usize>();
         let first = self.meta(&format!("{TAKEN}stores"))?.is_none();
         let (keys, kept) = self.import_run(&incoming, |db, work| {
             let (mut keys, mut kept) = (Vec::new(), 0);
@@ -548,7 +538,7 @@ impl Db {
         })?;
         report.keys = keys.len();
         *new = keys;
-        Ok(if left == 0 { Outcome::Complete(report) } else { Outcome::Incomplete(format!("{lost} records could not be read, {foreign} documents belong to another account"), kept, report) })
+        Ok(if left == 0 { Outcome::Complete(report) } else { Outcome::Incomplete(format!("{lost} records could not be read"), kept, report) })
     }
 
     /// The app looks once for data of 5.x and then never again; now there is some.
@@ -590,16 +580,15 @@ impl Db {
         Ok(n)
     }
 
-    /// The units that were not taken over, because the document there belongs to another account.
-    fn merge_source(&mut self, s: &Source, work: &mut Work, report: &mut Report) -> Res<BTreeSet<String>> {
+    fn merge_source(&mut self, s: &Source, work: &mut Work, report: &mut Report) -> Res<()> {
         self.import_database(s.name, s.version)?;
         for (store, _) in &s.stores {
             self.create_store(s.name, store)?;
         }
         let mut conflict = false;
-        let (mut done, mut foreign) = (BTreeSet::new(), BTreeSet::new());
+        let mut done = BTreeSet::new();
         if s.name == DB_NAME {
-            conflict |= self.merge_docs(s, work, report, &mut done, &mut foreign)?;
+            conflict |= self.merge_docs(s, work, report, &mut done)?;
         }
         for (store, rows) in &s.stores {
             for (k, r) in rows {
@@ -624,29 +613,53 @@ impl Db {
         if conflict {
             self.keep_source("kept", s, work)?;
         }
-        Ok(foreign)
+        Ok(())
+    }
+
+    fn parts(&mut self, database: &str, id: &str) -> Res<Parts> {
+        let record = self.import_get(database, "docs", &key::encode(&id.into()).ok_or_else(Fail::data)?)?.map(|v| DocRecord::from_value(&v));
+        Ok(Parts { record, chunks: self.import_group(database, "chunks", id)?, ops: self.import_group(database, "ops", id)? })
     }
 
     /// Merges the documents that exist on both sides; true when one of them could not be merged.
-    fn merge_docs(&mut self, s: &Source, work: &mut Work, report: &mut Report, done: &mut BTreeSet<String>, foreign: &mut BTreeSet<String>) -> Res<bool> {
+    fn merge_docs(&mut self, s: &Source, work: &mut Work, report: &mut Report, done: &mut BTreeSet<String>) -> Res<bool> {
         let theirs = s.documents();
         for store in ["docs", "chunks", "ops"] {
             self.create_store(s.name, store)?;
         }
         let mut conflict = false;
-        for (id, other) in theirs {
-            let doc_key = key::encode(&id.into()).ok_or_else(Fail::data)?;
-            let record = self.import_get(s.name, "docs", &doc_key)?.map(|v| DocRecord::from_value(&v));
-            let mine = Parts { record, chunks: self.import_group(s.name, "chunks", id)?, ops: self.import_group(s.name, "ops", id)? };
-            if mine.record.is_none() && mine.chunks.is_empty() && mine.ops.is_empty() {
+        for (id, mut other) in theirs {
+            let mut mine = self.parts(s.name, id)?;
+            if mine.is_empty() {
                 continue;
             }
             done.insert(id.to_string());
+            // The rows of another account wait beside these, where `doc::session` looks for them when it is used again.
+            let parked = other.record.as_ref().filter(|_| mine.record.is_some() && mine.owner() != other.owner()).map(|r| StoreTx::parked_key(id, &r.account));
+            let id = parked.as_deref().unwrap_or(id);
+            if parked.is_some() {
+                mine = self.parts(s.name, id)?;
+                for (k, _) in other.chunks.iter_mut().chain(&mut other.ops) {
+                    let Some(Value::Arr(mut parts)) = key::decode(k) else { return Err(Fail::data()) };
+                    *parts.first_mut().ok_or_else(Fail::data)? = id.into();
+                    *k = key::encode(&Value::Arr(parts)).ok_or_else(Fail::data)?;
+                }
+            }
+            let doc_key = key::encode(&id.into()).ok_or_else(Fail::data)?;
+            if mine.is_empty() {
+                for (store, rows) in [("chunks", &other.chunks), ("ops", &other.ops)] {
+                    for (k, v) in rows {
+                        self.import_put(s.name, store, k, v, work)?;
+                    }
+                }
+                if let Some(r) = &other.record {
+                    self.import_put(s.name, "docs", &doc_key, &r.to_value(), work)?;
+                }
+                report.records += 1 + other.chunks.len() + other.ops.len();
+                continue;
+            }
             let Some((record, chunks)) = merge(id, &mine, &other) else {
                 conflict = true;
-                if mine.foreign(&other) {
-                    foreign.insert(format!("doc:{id}"));
-                }
                 continue;
             };
             for (k, _) in &mine.chunks {
@@ -978,20 +991,35 @@ mod tests {
     }
 
     #[test]
-    fn a_document_of_two_accounts_is_not_merged() {
+    fn the_documents_of_two_accounts_wait_side_by_side() {
         let dir = Dir::new("owners");
         let s = dir.open();
-        let ((mut mine, want), (mut theirs, other)) = (doc("d", 1, true), doc("d", 2, true));
-        (mine.origin, theirs.origin) = (APP.into(), SHELL.into());
-        let row = &mut theirs.stores[0].records[0];
-        row.value = DocRecord { account: "b".into(), ..DocRecord::from_value(&row.value) }.to_value();
-        assert!(matches!(s.import(Profile { databases: vec![mine, theirs], ..Default::default() }).unwrap(), Outcome::Incomplete(_, _, Report { merged: 0, .. })));
-        for (name, account, want) in [(DB_NAME, "a", want), ("kept:https://localhost:inhouse-notes-v6", "b", other)] {
-            let of = |store| read(&s, name, store).into_iter().map(|r| (key::encode(&r.0).unwrap(), r.1)).collect::<Vec<_>>();
-            let parts = Parts { record: Some(DocRecord::from_value(&of("docs")[0].1)), chunks: of("chunks"), ops: of("ops") };
-            assert_eq!(parts.record.as_ref().unwrap().account, account);
-            assert_eq!(snapshot::encode(&parts.doc().unwrap()).0, snapshot::encode(&want).0);
-        }
+        let make = |n, unread: bool| {
+            let ((mut mine, want), (mut theirs, other)) = (doc("d", 1, true), doc("d", n, n == 2));
+            (mine.origin, theirs.origin) = (APP.into(), SHELL.into());
+            let row = &mut theirs.stores[0].records[0];
+            row.value = DocRecord { account: "b".into(), ..DocRecord::from_value(&row.value) }.to_value();
+            let mut p = Profile { databases: vec![mine, theirs], ..Default::default() };
+            if unread {
+                p.unread.push(ihn_legacy::Unread { origin: APP.into(), database: DB_NAME.into(), store: Some("kv".into()), key: Some("x".into()) });
+            }
+            (p, want, other)
+        };
+        let check = |docs: [(&str, &str, &Doc); 2]| {
+            for (id, account, want) in docs {
+                let of = |store| read(&s, DB_NAME, store).into_iter().filter(|r| doc_of(&r.0) == id).map(|r| (key::encode(&r.0).unwrap(), r.1)).collect::<Vec<_>>();
+                let parts = Parts { record: Some(DocRecord::from_value(&of("docs")[0].1)), chunks: of("chunks"), ops: of("ops") };
+                assert_eq!(parts.record.as_ref().unwrap().account, account);
+                assert_eq!(snapshot::encode(&parts.doc().unwrap()).0, snapshot::encode(want).0);
+            }
+        };
+        let (p, want, other) = make(2, true);
+        assert!(matches!(s.import(p).unwrap(), Outcome::Incomplete(_, _, Report { merged: 0, .. })));
+        check([("d", "a", &want), ("d\nb", "b", &other)]);
+        // What waits is taken over once, like everything else.
+        let (p, ..) = make(2, false);
+        assert!(matches!(s.import(p).unwrap(), Outcome::Complete(Report { merged: 0, .. })));
+        check([("d", "a", &want), ("d\nb", "b", &other)]);
     }
 
     #[test]

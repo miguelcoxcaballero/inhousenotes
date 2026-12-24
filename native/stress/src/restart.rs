@@ -432,8 +432,19 @@ fn origin_owner(other: &str, repair: bool) {
                 generate::fingerprint(&first)
             );
         } else {
-            assert!(
-                joined && !active,
+            // The owner's copy waits beside this one, under the key that doc::session
+            // looks for when that account opens the file.
+            assert_eq!(record.account, ACCOUNT);
+            assert_eq!(
+                generate::fingerprint(&current),
+                generate::fingerprint(&first)
+            );
+            let key = ihn_app::store::Tx::parked_key(DOC, other);
+            let (waiting, copy) = generate::read_with_record(&dst.0, &key);
+            assert!(waiting.account == other && waiting.upload_pending());
+            assert_eq!(
+                generate::fingerprint(&copy),
+                generate::fingerprint(&second),
                 "a completed import discarded a local edit"
             );
         }
