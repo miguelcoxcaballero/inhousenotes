@@ -11,7 +11,9 @@ use crate::store::schema::kv;
 use crate::store::sv::Value;
 use crate::store::{self, Reply, Tx as StoreTx};
 use crate::{auth, shell, App, Event, Host};
+use ihn_core::catalog::{Entry, PDF};
 use ihn_core::op::{Background, Template};
+use ihn_core::outbox::Op;
 
 /// 5.18.0 `A4_WIDTH` × `A4_HEIGHT`.
 pub const A4: (u32, u32) = (794, 1123);
@@ -35,6 +37,8 @@ pub struct State {
     load_req: u32,
     /// Drive was asked for ids for the pending creation.
     asked: bool,
+    /// An id of the library queue's pool was asked for: the document pool is empty without a connection.
+    reserve_req: u32,
 }
 
 // v5: app-v5.js:normalizeDocTitleInput / sanitizeFilename
@@ -113,6 +117,12 @@ fn pool_read(app: &mut App, host: &mut dyn Host, mut ids: Vec<String>) {
     }
     let Some(p) = app.st.doc_create.pending.as_mut() else { return };
     if ids.is_empty() {
+        if app.st.doc_create.reserve_req == 0 && !app.st.doc_create.asked {
+            app.st.doc_create.asked = true;
+            let req = app.req(Mod::DocCreate);
+            app.st.doc_create.reserve_req = req;
+            return crate::drive::queue::take_id(app, host, req);
+        }
         return fail(app, host);
     }
     p.id = ids.remove(0);
@@ -126,13 +136,17 @@ fn pool_read(app: &mut App, host: &mut dyn Host, mut ids: Vec<String>) {
 fn session_ready(app: &mut App, host: &mut dyn Host) {
     let Some(p) = app.st.doc_create.pending.take() else { return };
     let profile = auth::profile(app).cloned();
+    // A folder that Drive does not have yet, or that may be gone when the connection returns, would fail the creation:
+    // the document is made in My Drive and the queue moves it.
+    let later = !p.folder.is_empty() && p.folder != "root" && (shell::offline(app) || crate::home::catalog(app).unsent(&p.folder));
+    let parent = if later { "" } else { &p.folder[..] };
     if let Some(s) = session::get_mut(app).filter(|s| s.doc_id == p.id) {
         s.can_edit = true;
         s.record.name = format!("{}.pdf", p.name);
         s.record.flags.created = false;
         s.record.last_opened_at = host.time();
         s.record.drive_meta = Value::obj([
-            ("parents", Value::from(if p.folder.is_empty() { Vec::new() } else { vec![Value::from(&p.folder[..])] })),
+            ("parents", Value::from(if parent.is_empty() { Vec::new() } else { vec![Value::from(parent)] })),
             ("canEdit", Value::from(true)),
             ("ownedByMe", Value::from(true)),
             ("ownerName", Value::from(profile.as_ref().map_or("", |p| &p.name[..]))),
@@ -146,6 +160,15 @@ fn session_ready(app: &mut App, host: &mut dyn Host) {
     });
     if made.is_none() {
         return fail(app, host);
+    }
+    let at = crate::drive::queue::iso(host.time());
+    let entry = Entry {
+        id: p.id.clone(), name: format!("{}.pdf", p.name), mime: PDF.into(), modified: at.clone(), created: at,
+        parents: Some(vec![if parent.is_empty() { "root".into() } else { parent.into() }]), owned_by_me: Some(true), pending: true, ..Entry::default()
+    };
+    crate::home::entry_changed(app, host, &entry);
+    if later {
+        crate::drive::queue::push(app, host, &p.id, Op::Parent(p.folder.clone()));
     }
     shell::signal(app, host, session::sig::OPENED, &p.id);
     shell::status(app, host, "Created on this device", StatusOpts::from(Status::Info).preserve());
@@ -170,6 +193,11 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             let fresh: Vec<String> = Json::parse(body).as_ref().and_then(|j| j.get("ids")).map(|ids| ids.items().iter().filter_map(|i| i.as_str().map(String::from)).collect()).unwrap_or_default();
             // An empty answer leaves the pool empty: `pool_read` then fails the creation (it asks only once).
             pool_read(app, host, fresh);
+        }
+        Event::Io(io) if io.req != 0 && io.req == app.st.doc_create.reserve_req => {
+            app.st.doc_create.reserve_req = 0;
+            let ids = if io.status == 1 { vec![String::from_utf8_lossy(io.data).into_owned()] } else { Vec::new() };
+            pool_read(app, host, ids);
         }
         Event::Io(io) if io.req == app.st.doc_create.load_req => {
             app.st.doc_create.load_req = 0;

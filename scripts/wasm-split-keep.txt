@@ -8,6 +8,7 @@ _ZN102_$LT$core..iter..adapters..map..Map$LT$I$C$F$GT$$u20$as$u20$core..iter..tr
 _ZN102_$LT$core..str..iter..CharIndices$u20$as$u20$core..iter..traits..double_ended..DoubleEndedIterator$GT$9next_backE
 _ZN104_$LT$core..iter..adapters..cloned..Cloned$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN104_$LT$core..iter..adapters..cloned..Cloned$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$9size_hintE
+_ZN106_$LT$core..iter..adapters..chain..Chain$LT$A$C$B$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$8try_foldE
 _ZN108_$LT$core..iter..adapters..filter..Filter$LT$I$C$P$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN110_$LT$core..iter..adapters..enumerate..Enumerate$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN110_$LT$core..ops..range..RangeFrom$LT$usize$GT$$u20$as$u20$core..slice..index..SliceIndex$LT$$u5b$T$u5d$$GT$$GT$5indexE
@@ -15,6 +16,7 @@ _ZN113_$LT$core..iter..adapters..map_while..MapWhile$LT$I$C$P$GT$$u20$as$u20$cor
 _ZN115_$LT$core..iter..adapters..filter_map..FilterMap$LT$I$C$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN118_$LT$$u5b$core..mem..maybe_uninit..MaybeUninit$LT$T$GT$$u5d$$u20$as$u20$core..array..iter..iter_inner..PartialDrop$GT$12partial_dropE
 _ZN132_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$alloc..vec..spec_extend..SpecExtend$LT$$RF$T$C$core..slice..iter..Iter$LT$T$GT$$GT$$GT$11spec_extendE
+_ZN136_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$alloc..vec..spec_extend..SpecExtend$LT$T$C$alloc..vec..into_iter..IntoIter$LT$T$GT$$GT$$GT$11spec_extendE
 _ZN17compiler_builtins4math9libm_math3fma3fmaE
 _ZN3ihn3outE
 _ZN3ihn4textE
@@ -69,6 +71,7 @@ _ZN4core3ptr105drop_in_place$LT$core..option..Option$LT$$LP$$u5b$u8$u3b$$u20$32$
 _ZN4core3ptr110drop_in_place$LT$alloc..vec..Vec$LT$$LP$alloc..vec..Vec$LT$$RF$str$GT$$C$ihn_app..store..sv..Value$RP$$GT$$GT$E
 _ZN4core3ptr242drop_in_place$LT$core..iter..adapters..filter_map..FilterMap$LT$core..array..iter..IntoIter$LT$$LP$$RF$str$C$core..option..Option$LT$ihn_app..store..sv..Value$GT$$RP$$C$3_usize$GT$$C$ihn_app..home..persist..$u7b$$u7b$closure$u7d$$u7d$$GT$$GT$E
 _ZN4core3ptr43drop_in_place$LT$ihn_app..store..tx..Tx$GT$E
+_ZN4core3ptr44drop_in_place$LT$ihn_core..outbox..Known$GT$E
 _ZN4core3ptr45drop_in_place$LT$ihn_core..catalog..Entry$GT$E
 _ZN4core3ptr46drop_in_place$LT$ihn_app..store..sv..Value$GT$E
 _ZN4core3ptr47drop_in_place$LT$alloc..vec..Vec$LT$u16$GT$$GT$E
@@ -76,10 +79,10 @@ _ZN4core3ptr47drop_in_place$LT$ihn_app..shell..json..Json$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..doc..session..Load$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..client..Req$GT$E
 _ZN4core3ptr48drop_in_place$LT$ihn_app..drive..perms..Perm$GT$E
-_ZN4core3ptr49drop_in_place$LT$ihn_app..drive..client..Body$GT$E
 _ZN4core3ptr50drop_in_place$LT$ihn_app..doc..create..Pending$GT$E
 _ZN4core3ptr50drop_in_place$LT$ihn_app..home..lists..Decoded$GT$E
 _ZN4core3ptr65drop_in_place$LT$alloc..vec..Vec$LT$alloc..string..String$GT$$GT$E
+_ZN4core3ptr65drop_in_place$LT$alloc..vec..Vec$LT$ihn_core..outbox..Row$GT$$GT$E
 _ZN4core3ptr67drop_in_place$LT$alloc..vec..Vec$LT$$LP$u32$C$u32$C$u32$RP$$GT$$GT$E
 _ZN4core3ptr68drop_in_place$LT$alloc..vec..Vec$LT$ihn_core..catalog..Entry$GT$$GT$E
 _ZN4core3ptr68drop_in_place$LT$core..option..Option$LT$ihn_app..home..Card$GT$$GT$E
@@ -87,8 +90,11 @@ _ZN4core3ptr69drop_in_place$LT$alloc..vec..Vec$LT$ihn_app..store..sv..Value$GT$$
 _ZN4core3ptr70drop_in_place$LT$alloc..vec..Vec$LT$ihn_app..shell..json..Json$GT$$GT$E
 _ZN4core3ptr70drop_in_place$LT$core..option..Option$LT$ihn_app..migrate..Cur$GT$$GT$E
 _ZN4core3ptr71drop_in_place$LT$core..option..Option$LT$ihn_app..auth..Profile$GT$$GT$E
+_ZN4core3ptr73drop_in_place$LT$core..option..Option$LT$ihn_core..catalog..Entry$GT$$GT$E
 _ZN4core3ptr74drop_in_place$LT$core..option..Option$LT$ihn_app..doc..links..Link$GT$$GT$E
+_ZN4core3ptr75drop_in_place$LT$core..option..Option$LT$ihn_app..drive..queue..Run$GT$$GT$E
 _ZN4core3ptr76drop_in_place$LT$core..option..Option$LT$ihn_app..drive..home..Crawl$GT$$GT$E
+_ZN4core3ptr79drop_in_place$LT$alloc..vec..Vec$LT$$LP$u32$C$alloc..string..String$RP$$GT$$GT$E
 _ZN4core3ptr81drop_in_place$LT$alloc..vec..Vec$LT$$LP$alloc..string..String$C$usize$RP$$GT$$GT$E
 _ZN4core3ptr82drop_in_place$LT$$LP$ihn_app..store..sv..Value$C$ihn_app..store..sv..Value$RP$$GT$E
 _ZN4core3ptr93drop_in_place$LT$core..option..Option$LT$alloc..vec..Vec$LT$alloc..string..String$GT$$GT$$GT$E
@@ -132,6 +138,7 @@ _ZN4core5slice4sort6shared9smallsort11insert_tailE
 _ZN4core5slice6memchr14memchr_alignedE
 _ZN4core5slice6memchr6memchrE
 _ZN4core6option15Option$LT$T$GT$11is_some_andE
+_ZN4core6option15Option$LT$T$GT$2orE
 _ZN4core6option15Option$LT$T$GT$6map_orE
 _ZN4core6option15Option$LT$T$GT$8as_derefE
 _ZN4core6result19Result$LT$T$C$E$GT$2okE
@@ -153,6 +160,7 @@ _ZN5alloc3fmt6format12format_innerE
 _ZN5alloc3fmt6formatE
 _ZN5alloc3str17join_generic_copyE
 _ZN5alloc3str21_$LT$impl$u20$str$GT$18to_ascii_lowercaseE
+_ZN5alloc3vec10partial_eq117_$LT$impl$u20$core..cmp..PartialEq$LT$alloc..vec..Vec$LT$U$C$A2$GT$$GT$$u20$for$u20$alloc..vec..Vec$LT$T$C$A1$GT$$GT$2neE
 _ZN5alloc3vec12Vec$LT$T$GT$13with_capacityE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$10retain_mutE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$11swap_removeE
@@ -160,6 +168,7 @@ _ZN5alloc3vec16Vec$LT$T$C$A$GT$14extend_trustedE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$4pushE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$6removeE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$7reserveE
+_ZN5alloc3vec6splice55_$LT$impl$u20$alloc..vec..drain..Drain$LT$T$C$A$GT$$GT$4fillE
 _ZN5alloc3vec9from_elemE
 _ZN5alloc3vec9into_iter21IntoIter$LT$T$C$A$GT$32forget_allocation_drop_remainingE
 _ZN5alloc5alloc15exchange_mallocE
@@ -183,6 +192,7 @@ _ZN60_$LT$alloc..string..String$u20$as$u20$core..fmt..Display$GT$3fmtE
 _ZN63_$LT$alloc..alloc..Global$u20$as$u20$core..alloc..Allocator$GT$10deallocateE
 _ZN63_$LT$ihn_core..catalog..Entry$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN64_$LT$ihn_app..store..sv..Value$u20$as$u20$core..clone..Clone$GT$5cloneE
+_ZN65_$LT$ihn_core..catalog..Entry$u20$as$u20$core..cmp..PartialEq$GT$2eqE
 _ZN66_$LT$ihn_app..home..badges..Deco$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN67_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..clone..Clone$GT$5cloneE
 _ZN68_$LT$core..option..Option$LT$T$GT$$u20$as$u20$core..clone..Clone$GT$5cloneE
@@ -261,6 +271,8 @@ _ZN7ihn_app4auth2lsE
 _ZN7ihn_app4auth5eventE
 _ZN7ihn_app4auth9has_scopeE
 _ZN7ihn_app4auth9update_uiE
+_ZN7ihn_app4home11entry_patchE
+_ZN7ihn_app4home12read_libraryE
 _ZN7ihn_app4home4Slot4nodeE
 _ZN7ihn_app4home4initE
 _ZN7ihn_app4home4loadE
@@ -293,6 +305,7 @@ _ZN7ihn_app4home5lists11diff_renderE
 _ZN7ihn_app4home5lists11list_answer28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN7ihn_app4home5lists11member_doneE
 _ZN7ihn_app4home5lists11render_homeE
+_ZN7ihn_app4home5lists11show_noticeE
 _ZN7ihn_app4home5lists11start_batchE
 _ZN7ihn_app4home5lists12folders_onlyE
 _ZN7ihn_app4home5lists13decoded_sheetE
@@ -315,7 +328,7 @@ _ZN7ihn_app4home5lists9bind_cardE
 _ZN7ihn_app4home5lists9thumb_urlE
 _ZN7ihn_app4home6badges4Deco10badge_htmlE
 _ZN7ihn_app4home6badges4Deco5attrsE
-_ZN7ihn_app4home6badges4decoE
+_ZN7ihn_app4home6badges7deco_ofE
 _ZN7ihn_app4home6badges7refreshE
 _ZN7ihn_app4home6scroll6renderE
 _ZN7ihn_app4home6scroll7measureE
@@ -349,6 +362,15 @@ _ZN7ihn_app5drive4home6to_urlE
 _ZN7ihn_app5drive4home7requestE
 _ZN7ihn_app5drive4home8list_urlE
 _ZN7ihn_app5drive5perms5eventE
+_ZN7ihn_app5drive5queue12replace_rowsE
+_ZN7ihn_app5drive5queue3askE
+_ZN7ihn_app5drive5queue4kickE
+_ZN7ihn_app5drive5queue4scanE
+_ZN7ihn_app5drive5queue4showE
+_ZN7ihn_app5drive5queue5eventE
+_ZN7ihn_app5drive5queue5resetE
+_ZN7ihn_app5drive5queue6reloadE
+_ZN7ihn_app5drive5queue9read_rowsE
 _ZN7ihn_app5drive5relay5eventE
 _ZN7ihn_app5drive6client3Req3getE
 _ZN7ihn_app5drive6client4sendE
@@ -554,6 +576,8 @@ _ZN8ihn_core5jsfmt5fixedE
 _ZN8ihn_core5jsfmt8push_numE
 _ZN8ihn_core6jsmath3expE
 _ZN8ihn_core6jsmath3powE
+_ZN8ihn_core6outbox5editsE
+_ZN8ihn_core6outbox8resolvedE
 _ZN8ihn_core6render8template9Templates3newE
 _ZN8ihn_core7catalog10parse_time28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN8ihn_core7catalog10parse_timeE
@@ -567,13 +591,16 @@ _ZN8ihn_core7catalog7Catalog12recent_itemsE
 _ZN8ihn_core7catalog7Catalog15compare_entriesE
 _ZN8ihn_core7catalog7Catalog15compare_recentsE
 _ZN8ihn_core7catalog7Catalog3docE
+_ZN8ihn_core7catalog7Catalog4editE
 _ZN8ihn_core7catalog7Catalog4viewE
 _ZN8ihn_core7catalog7Catalog5entryE
 _ZN8ihn_core7catalog7Catalog5indexE
 _ZN8ihn_core7catalog7Catalog5storeE
-_ZN8ihn_core7catalog7Catalog6folder28_$u7b$$u7b$closure$u7d$$u7d$E
+_ZN8ihn_core7catalog7Catalog6editedE
 _ZN8ihn_core7catalog7Catalog6folderE
 _ZN8ihn_core7catalog7Catalog6hiddenE
+_ZN8ihn_core7catalog7Catalog6listedE
+_ZN8ihn_core7catalog7Catalog6queuedE
 _ZN8ihn_core7catalog7Catalog7combineE
 _ZN8ihn_core7catalog7Catalog7observeE
 _ZN8ihn_core7catalog7Catalog7visibleE

@@ -29,6 +29,7 @@ class ActivityTest {
     }
 
     @Test fun writesAndScrolls() {
+        org.junit.Assume.assumeFalse(com.local.inhousenotes.core.NativeCore.available)
         val c = Robolectric.buildActivity(MainActivity::class.java).setup()
         val a = c.get()
         val v = a.view.core

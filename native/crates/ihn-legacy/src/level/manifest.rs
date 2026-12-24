@@ -33,9 +33,12 @@ impl Manifest {
         }
         let mut manifest = Manifest::default();
         let mut issues = vec![];
-        super::log::records(regular(&dir.join(name))?, &mut issues, |data| {
-            manifest.edit(data)
-        })?;
+        super::log::records(
+            regular(&dir.join(name))?,
+            super::log::Tail::Writable,
+            &mut issues,
+            |data| manifest.edit(data),
+        )?;
         if let Some(e) = issues.first() {
             return Err(*e);
         }

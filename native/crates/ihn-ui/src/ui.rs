@@ -90,6 +90,8 @@ pub struct Ui {
     cursor: u8,
     pub(crate) cursor_dirty: bool,
     pub stats: Stats,
+    /// Collects every event that fires, also without listeners (tests).
+    pub trace: Option<Vec<Event>>,
 }
 
 struct Reader<'a> { b: &'a [u8], i: usize }
@@ -104,15 +106,16 @@ impl<'a> Reader<'a> {
 }
 
 impl Ui {
-    /// `html`: the page (its `<style>` elements come first in the cascade); `css`: the linked stylesheets in order.
+    /// `html`: the page; `css`: its linked stylesheets in document order (`<style>` elements keep their place among them).
     pub fn new(html: &str, css: &[&str], fonts: Fonts, vp: Viewport, media: Media) -> Ui {
-        let mut sheets = crate::html::styles(html);
-        sheets.extend_from_slice(css);
+        let mut links = css.iter().copied();
+        let mut sheets: Vec<&str> = crate::html::sheets(html).into_iter().filter_map(|s| s.or_else(|| links.next())).collect();
+        sheets.extend(links);
         let mut doc = Doc::new(&sheets, vp, media);
         doc.load(html);
         Ui {
             doc, layout: Layout::new(fonts), vp, media, now: 0.0, listeners: Listeners::default(), queue: VecDeque::new(), running: false, raw: (0, 0, 0), scratch: RefCell::default(), observers: vec![], input: Input::default(),
-            scrolled: vec![], motions: HashMap::new(), offsets: HashSet::new(), requests: vec![], long_style: String::new(), edit: None, cursor: 0, cursor_dirty: false, stats: Stats::default(),
+            scrolled: vec![], motions: HashMap::new(), offsets: HashSet::new(), requests: vec![], long_style: String::new(), edit: None, cursor: 0, cursor_dirty: false, stats: Stats::default(), trace: None,
         }
     }
     /// Everything of the markup, the stylesheets and the ops that is not (or on purpose not) supported.
@@ -295,7 +298,7 @@ impl Ui {
             self.restyle();
             if !self.doc.tree.has_dirty() { return }
             self.layout.update(&mut self.doc.tree, &self.vp);
-            self.stats.layouts += 1;
+            self.stats.layouts += self.layout.stats.laid_out as u32;
             let boxes: Vec<Id> = self.doc.style.containers.keys().copied().collect();
             let mut again = false;
             for id in boxes { if let Some(w) = self.layout.content_width(id) { again |= self.doc.style.set_container(&mut self.doc.tree, id, w) } }
@@ -316,7 +319,10 @@ impl Ui {
     /// `getBoundingClientRect()`.
     pub fn rect(&mut self, n: Node) -> Rect {
         let n = self.doc.node(n.0);
-        if n.is_none() { return Rect::default() }
+        if n.is_none() { Rect::default() } else { self.rect_of(n) }
+    }
+    /// `getBoundingClientRect` of a tree node.
+    pub fn rect_of(&mut self, n: Id) -> Rect {
         self.layout_now();
         self.space().rect(n).map_or(Rect::default(), |r| Rect { x: r[0], y: r[1], w: r[2], h: r[3] })
     }
@@ -464,7 +470,7 @@ impl Ui {
     }
     /// Something changes at the next frame even without input.
     pub fn wants_frame(&self) -> bool {
-        self.doc.anims.moving() || !self.motions.is_empty() || !self.scrolled.is_empty() || !self.doc.loaded.is_empty() || !self.queue.is_empty() || !self.doc.mutations.is_empty() || self.doc.style.pending(&self.doc.tree) || self.doc.tree.has_dirty()
+        self.doc.anims.moving() || self.motions.values().any(|m| m.ms.is_finite()) || !self.scrolled.is_empty() || !self.doc.loaded.is_empty() || !self.queue.is_empty() || !self.doc.mutations.is_empty() || self.doc.style.pending(&self.doc.tree) || self.doc.tree.has_dirty()
             || !self.doc.tree.images.pending.is_empty() || self.doc.images_changed || self.cursor_dirty
     }
     /// The next time something happens by itself while no frame is wanted: a delayed animation, a long press.

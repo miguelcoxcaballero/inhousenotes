@@ -1,0 +1,483 @@
+//! One small scenario per defect of SYNC-AUDIT.md §4 (`B<n>` = its number there). Each failed before its fix.
+
+use super::sim::*;
+use crate::relay::{d16, record_key as rec_key, Record, RelayFile};
+use crate::*;
+use ihn_core::doc::ExportPhase;
+use ihn_core::testutil::Rng;
+
+const ANN: &str = "ann@x";
+const BOB: &str = "bob@x";
+
+fn go(sim: &mut Sim, ms: f64) {
+    let end = sim.now + ms;
+    while sim.now < end {
+        sim.run(10f64.min(end - sim.now));
+        serve(sim);
+    }
+}
+fn until(sim: &mut Sim, max: f64, mut done: impl FnMut(&mut Sim) -> bool) -> bool {
+    let end = sim.now + max;
+    while !done(sim) {
+        if sim.now >= end {
+            return false;
+        }
+        go(sim, 10.0);
+    }
+    true
+}
+fn has(sim: &Sim, d: usize, b: &EncodedBatch) -> bool { b.header().is_some_and(|(a, s, _)| sim.devs[d].replica.doc.vv.contains(a, s)) }
+fn green(sim: &Sim, d: usize) -> bool {
+    let s = sim.devs[d].sync.as_ref().unwrap().status();
+    s.export == ExportPhase::Idle && s.unsealed_local == 0 && !s.export_pending && !s.head_unknown && s.last_error.is_none()
+}
+/// `ANN` (device 0) and, with `two`, `BOB` (device 1), relay only, real page clocks.
+fn world(seed: u64, two: bool) -> (Sim, String) {
+    let mut sim = Sim::new(seed);
+    sim.page_clock = true;
+    sim.block_all_p2p();
+    let doc = sim.drive.create_doc(ANN, "Notes");
+    sim.drive.share(&doc, BOB, true);
+    sim.add_dev(ANN, 0x1000, 0.0, crate::parts);
+    if two {
+        sim.add_dev(BOB, 0x2000, 0.0, crate::parts);
+    }
+    (sim, doc)
+}
+fn relay_of(sim: &Sim, doc: &str, inst: u64) -> (Record, Option<RelayFile>, bool) {
+    let rec = Record::parse(&sim.drive.files[doc].props[&rec_key(inst)]).unwrap();
+    let bytes = sim.drive.files.get(&rec.file_id).map(|f| f.bytes.clone()).unwrap_or_default();
+    let file = crate::relay::unwrap(false, &bytes).and_then(|(comp, body)| RelayFile::decode_payload(&if comp { inflate(body).unwrap() } else { body.to_vec() }));
+    let matches = d16(&sha256(&bytes)) == rec.d16;
+    (rec, file, matches)
+}
+
+/// B9: a second tab of the browser never polls; it learns from the first that its edits and the PDF are saved.
+#[test]
+fn b9_every_tab_of_a_browser_turns_green() {
+    let (mut sim, doc) = world(1, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    go(&mut sim, 1000.0);
+    sim.open(tab, &doc);
+    go(&mut sim, 1000.0);
+    let b = sim.edit(tab);
+    assert!(!green(&sim, tab), "nothing is saved yet");
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    assert!(pdf_parts(&sim.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap().contains(b.header().unwrap().0, 1));
+    assert!(until(&mut sim, 1_000.0, |s| green(s, tab)), "the writing tab still looks unsaved");
+}
+
+/// B3: the record can reach Drive long before its file. The reader keeps trying.
+#[test]
+fn b3_a_relay_file_that_lands_late_is_still_read() {
+    let (mut sim, doc) = world(2, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    sim.edit(1);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1])));
+    go(&mut sim, 5_000.0);
+    // Updates and creates fail for a while; the record write succeeds.
+    sim.drive.inject(|r| matches!(r, HttpReq::Update { .. } | HttpReq::Create { .. }), 500, "backendError", 6);
+    let b = sim.edit(0);
+    // The writer dies as soon as its file has landed, so no later record announces it again.
+    assert!(until(&mut sim, 120_000.0, |s| s.drive.injected.is_empty()));
+    assert!(until(&mut sim, 60_000.0, |s| relay_of(s, &doc, 0x1000).2));
+    sim.crash(0);
+    assert!(until(&mut sim, 120_000.0, |s| has(s, 1, &b)), "the reader gave up on the record");
+}
+
+/// B8: a rate limit is not a lost permission, and one 404 is not a deleted document.
+#[test]
+fn b8_a_rate_limit_or_one_404_neither_demotes_nor_closes() {
+    let (mut sim, doc) = world(3, false);
+    sim.open(0, &doc);
+    go(&mut sim, 2_000.0);
+    for (status, body) in [(403, "userRateLimitExceeded"), (404, "notFound")] {
+        sim.drive.inject(|r| matches!(r, HttpReq::Meta { .. }), status, body, 1);
+        assert!(until(&mut sim, 40_000.0, |s| s.drive.injected.is_empty()));
+        go(&mut sim, 500.0);
+        assert!(sim.core(0).can_edit && sim.phase(0) != Phase::Closed, "{status} {:?}", sim.phase(0));
+        go(&mut sim, 10_000.0);
+    }
+    let b = sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)) && has(&sim, 0, &b));
+    // A document that is really gone still closes, and quickly.
+    sim.drive.files.remove(&doc);
+    assert!(until(&mut sim, 30_000.0, |s| s.phase(0) == Phase::Closed));
+}
+
+/// B7: a refused upload is retried with backoff, and says so.
+#[test]
+fn b7_a_refused_upload_backs_off() {
+    let (mut sim, doc) = world(4, false);
+    sim.open(0, &doc);
+    go(&mut sim, 1_000.0);
+    sim.drive.inject(|r| matches!(r, HttpReq::Put { .. }), 403, "storageQuotaExceeded", 1_000_000);
+    sim.edit(0);
+    let t = sim.now - T0;
+    go(&mut sim, 600_000.0);
+    let puts = sim.drive.count(0, "put", t, f64::MAX);
+    assert!((2..=12).contains(&puts), "{puts} uploads in 10 minutes");
+    assert!(!green(&sim, 0));
+    sim.drive.injected.clear();
+    assert!(until(&mut sim, 400_000.0, |s| green(s, 0)));
+}
+
+/// B19: neither the sync folder nor the reserved ids are asked for in a tight loop.
+#[test]
+fn b19_a_refused_folder_or_id_request_backs_off() {
+    let (mut sim, doc) = world(5, false);
+    sim.drive.inject(|r| matches!(r, HttpReq::SyncFolder | HttpReq::GenerateIds { .. }), 403, "insufficientPermissions", 1_000_000);
+    sim.open(0, &doc);
+    sim.edit(0);
+    go(&mut sim, 60_000.0);
+    let n = sim.drive.count(0, "folder", 0.0, f64::MAX) + sim.drive.count(0, "ids", 0.0, f64::MAX);
+    assert!(n <= 20, "{n} requests in a minute");
+}
+
+/// B5: a document with 30 old installations still takes the 31st.
+#[test]
+fn b5_old_records_make_room_for_a_new_installation() {
+    let mut sim = Sim::new(6);
+    sim.page_clock = true;
+    sim.block_all_p2p();
+    let doc = sim.drive.create_doc(ANN, "Notes");
+    for i in 0..30 {
+        let d = sim.add_dev(ANN, 0x10_0000 + i * 0x1000, 0.0, crate::parts);
+        sim.open(d, &doc);
+        go(&mut sim, 1_000.0);
+        sim.edit(d);
+        assert!(until(&mut sim, 120_000.0, |s| green(s, d)), "installation {i}");
+        sim.io(d, SyncIo::Lifecycle(Lifecycle::Leave));
+        go(&mut sim, 3_000.0);
+        sim.crash(d);
+    }
+    let d = sim.add_dev(ANN, 0x99_0000, 0.0, crate::parts);
+    sim.open(d, &doc);
+    go(&mut sim, 5_000.0);
+    sim.edit(d);
+    assert!(until(&mut sim, 120_000.0, |s| green(s, d)), "{:?}", sim.sync(d).status());
+    assert_eq!(sim.devs[d].replica.doc.items.len(), 31);
+    assert!(sim.drive.files[&doc].props.len() <= PROP_KEYS);
+}
+
+/// B11: the relay file changes once a day by the calendar, also when the page has just loaded.
+#[test]
+fn b11_epochs_follow_the_calendar_not_the_page_clock() {
+    let (mut sim, doc) = world(7, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let (first, file, _) = relay_of(&sim, &doc, 0x1000);
+    assert!(file.unwrap().written_at as f64 > T0 - 1.0, "the file is dated by the wall clock");
+    sim.crash(0);
+    sim.run(26.0 * 3_600_000.0);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let (second, _, _) = relay_of(&sim, &doc, 0x1000);
+    assert_ne!(first.file_id, second.file_id);
+    go(&mut sim, 30_000.0);
+    assert!(!sim.drive.files.contains_key(&first.file_id), "the old epoch is removed");
+}
+
+/// B12: a download that failed leaves no job on the indicator.
+#[test]
+fn b12_a_failed_download_is_not_shown_as_a_running_merge() {
+    let (mut sim, doc) = world(8, true);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    sim.crash(0);
+    sim.drive.files.get_mut(&doc).unwrap().props.clear(); // only the PDF is left
+    sim.drive.inject(|r| matches!(r, HttpReq::Pdf { .. }), 500, "backendError", 1_000);
+    sim.open(1, &doc);
+    assert!(until(&mut sim, 60_000.0, |s| s.drive.count(1, "media", 0.0, f64::MAX) > 2));
+    assert!(until(&mut sim, 1_500.0, |s| s.sync(1).status().export == ExportPhase::Idle), "{:?}", sim.sync(1).status());
+    assert!(sim.sync(1).status().head_unknown);
+}
+
+/// B13: the PDF was replaced by another application: not saved, although an older revision had everything.
+#[test]
+fn b13_a_foreign_revision_is_not_green() {
+    let (mut sim, doc) = world(9, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    sim.drive.overwrite(&doc, b"%PDF-other", sim.now);
+    assert!(until(&mut sim, 70_000.0, |s| s.core(0).head_unknown()));
+    assert!(!green(&sim, 0), "the revision in Drive has none of our edits");
+    // Reopened without a connection in that state: still not green.
+    sim.crash(0);
+    sim.devs[0].online = false;
+    sim.open(0, &doc);
+    go(&mut sim, 1_000.0);
+    assert!(!green(&sim, 0));
+    sim.set_online(0, true);
+    assert!(until(&mut sim, 90_000.0, |s| green(s, 0)));
+    assert!(pdf_parts(&sim.drive.files[&doc].bytes).is_some());
+}
+
+/// B14: a poll that left before our upload and arrives after it does not bring the old head back.
+#[test]
+fn b14_an_overtaken_poll_changes_nothing() {
+    let (mut sim, doc) = world(10, false);
+    sim.open(0, &doc);
+    let old = {
+        go(&mut sim, 1_000.0);
+        sim.core(0).meta.clone().unwrap()
+    };
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let puts = sim.drive.count(0, "put", 0.0, f64::MAX);
+    // Every answer for a while is the one from before the upload.
+    let core = &mut sim.sync(0).core;
+    let head = core.head.clone();
+    assert_ne!(head.as_deref(), Some(old.0.head.as_str()));
+    core.poll = Some(u32::MAX);
+    core.owners.insert(u32::MAX, SELF);
+    sim.io(0, SyncIo::Http { id: u32::MAX, status: 200, etag: old.1.clone(), body: old.0.encode() });
+    assert_eq!(sim.core(0).head, head);
+    assert!(green(&sim, 0));
+    go(&mut sim, 60_000.0);
+    assert_eq!(sim.drive.count(0, "put", 0.0, f64::MAX), puts, "uploaded again for an old answer");
+}
+
+/// B15: a tab's second batch arrives before its first: the seal must not jump the gap.
+#[test]
+fn b15_the_seal_stops_at_a_gap() {
+    let (mut sim, doc) = world(11, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let mut other = SimReplica::new(&doc, ActorId::tab(0x1000, 7));
+    other.load_snapshot(&sim.devs[0].replica.snapshot().unwrap(), PeerRef::Tab);
+    let mut rng = Rng::new(1);
+    let (one, two) = (other.edit(sim.now as u64, &mut rng), other.edit(sim.now as u64, &mut rng));
+    sim.io(0, SyncIo::Tab(Frame::Batches(vec![two]).encode()));
+    go(&mut sim, 20_000.0);
+    assert_eq!(sim.core(0).stored.sealed.get(&other.author.actor), None);
+    sim.io(0, SyncIo::Tab(Frame::Batches(vec![one.clone()]).encode()));
+    assert!(until(&mut sim, 60_000.0, |s| s.core(0).stored.sealed.get(&other.author.actor) == Some(&2)));
+    let (_, file, _) = relay_of(&sim, &doc, 0x1000);
+    let relayed = file.unwrap().batches.contains(&one);
+    assert!(relayed || sim.drive.count(0, "put", 0.0, f64::MAX) > 1, "the first batch went nowhere");
+}
+
+/// B4: the head is described, its batches never arrive by the relay (a crash lost the request for them).
+#[test]
+fn b4_a_described_revision_with_unknown_batches_is_downloaded() {
+    let (mut sim, doc) = world(12, true);
+    sim.open(0, &doc);
+    let b = sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let vv = sim.devs[0].replica.doc.vv.clone();
+    sim.crash(0);
+    let (rec, _, _) = relay_of(&sim, &doc, 0x1000);
+    // What device 1 had persisted when it died: the relay file counted as applied, the head described.
+    let head = sim.drive.files[&doc].head_id();
+    sim.devs[1].stored.apply(&SyncRecord::KnownExport { head, vv });
+    sim.devs[1].stored.apply(&SyncRecord::RelayApplied { inst: 0x1000, gen: rec.gen, d16: rec.d16 });
+    sim.open(1, &doc);
+    assert!(until(&mut sim, 60_000.0, |s| has(s, 1, &b)), "the gap stays forever");
+}
+
+/// B21: a record naming any file of ours (every editor can write it) must not get that file deleted or written.
+#[test]
+fn b21_a_forged_record_cannot_delete_or_overwrite_files() {
+    let (mut sim, doc) = world(13, true);
+    let precious = sim.drive.create_doc(ANN, "Thesis");
+    let before = sim.drive.files[&precious].bytes.clone();
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    for file_id in [precious.clone(), doc.clone()] {
+        let forged = Record { gen: 1 << 40, nonce: 1, file_id, d16: d16(&[1; 32]), flags: String::new() };
+        sim.drive.files.get_mut(&doc).unwrap().props.insert(rec_key(0x1000), forged.value());
+        go(&mut sim, 30_000.0);
+        sim.edit(0);
+        go(&mut sim, 60_000.0);
+        sim.edit(0);
+        go(&mut sim, 60_000.0);
+    }
+    assert_eq!(sim.drive.files.get(&precious).map(|f| f.bytes.clone()), Some(before));
+    assert!(sim.drive.files.contains_key(&doc) && pdf_parts(&sim.drive.files[&doc].bytes).is_some());
+    assert!(green(&sim, 0));
+}
+
+/// B2: a reserved id that another tab has used for a document: the relay must not write into that document.
+#[test]
+fn b2_a_taken_id_is_never_written() {
+    let (mut sim, doc) = world(14, false);
+    // The next generated id already names a document.
+    let probe = String::from_utf8(sim.drive.request(9, ANN, &HttpReq::GenerateIds { count: 1 }, T0).2).unwrap();
+    let n: u64 = probe.trim_start_matches("gen").parse().unwrap();
+    let taken: Vec<String> = (n + 1..n + 3).map(|i| format!("gen{i:0>28}")).collect();
+    for id in &taken {
+        let mut f = sim.drive.files[&doc].clone();
+        f.bytes = b"%PDF-mine".to_vec();
+        sim.drive.files.insert(id.clone(), f);
+    }
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 120_000.0, |s| green(s, 0)));
+    for id in &taken {
+        assert_eq!(sim.drive.files[id].bytes, b"%PDF-mine");
+    }
+}
+
+/// B10: a request of a tab that died arrives after its successor has written: the newer file stays.
+#[test]
+fn b10_a_late_write_of_a_dead_tab_does_not_replace_newer_bytes() {
+    for seed in 0..10 {
+        let (mut sim, doc) = world(100 + seed, true);
+        sim.open(0, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        // The next file upload is stuck in the network for 20 s; the tab dies meanwhile.
+        sim.latency_scale = 60.0;
+        sim.edit(0);
+        sim.crash_on(0, |e| matches!(e, SyncEffect::Http { req: HttpReq::Update { .. } | HttpReq::Create { .. }, .. }), true);
+        assert!(until(&mut sim, 60_000.0, |s| s.devs[0].sync.is_none()));
+        sim.latency_scale = 1.0;
+        sim.open(0, &doc);
+        go(&mut sim, 2_000.0);
+        let b = sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| s.sync(0).status().unsealed_local == 0));
+        sim.crash(0);
+        go(&mut sim, 60_000.0);
+        assert!(relay_of(&sim, &doc, 0x1000).2, "seed {seed}: the record names bytes that are no longer there");
+        sim.open(1, &doc);
+        assert!(until(&mut sim, 60_000.0, |s| has(s, 1, &b)), "seed {seed}");
+    }
+}
+
+/// B6: an image added on one device appears on the other, and no PDF written there drops it.
+#[test]
+fn b6_images_reach_open_devices_and_are_never_dropped_from_the_pdf() {
+    for (seed, author) in [(1, 0), (2, 1), (3, 0), (4, 1)] {
+        let (mut sim, doc) = world(200 + seed, true);
+        sim.open(0, &doc);
+        sim.open(1, &doc);
+        sim.edit(0);
+        sim.edit(1);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, 1)));
+        sim.edit_with(author, SimReplica::image);
+        // The other device keeps writing: it is the one that would export without the image.
+        for _ in 0..6 {
+            go(&mut sim, 1_500.0);
+            sim.edit(1 - author);
+        }
+        let mut seen = false;
+        assert!(until(&mut sim, 90_000.0, |s| {
+            let held = pdf_parts(&s.drive.files[&doc].bytes).map_or(0, |p| p.0.len());
+            assert!(!(seen && held == 0), "the image was removed from the PDF");
+            seen |= held > 0;
+            s.devs[1 - author].replica.missing_assets().is_empty() && s.converged(&[0, 1]) && green(s, 0) && green(s, 1)
+        }), "seed {seed}: missing {}", sim.devs[1 - author].replica.missing_assets().len());
+        assert!(seen);
+    }
+}
+
+/// B22: a red dot from a failed upload goes away when another device's PDF has everything.
+#[test]
+fn b22_a_failure_another_device_made_up_for_is_not_an_error() {
+    let (mut sim, doc) = world(15, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    sim.edit(1);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, 1)));
+    sim.edit(0);
+    sim.drive.inject(|r| matches!(r, HttpReq::Put { .. }), 500, "backendError", 4);
+    assert!(until(&mut sim, 60_000.0, |s| matches!(s.sync(0).status().export, ExportPhase::Failed { .. })));
+    // Device 1 delivers instead.
+    let vv = sim.devs[0].replica.doc.vv.clone();
+    sim.drive.injected.clear();
+    let (bytes, now) = (pdf_of(&sim.devs[0].replica), sim.now);
+    sim.drive.overwrite(&doc, &bytes, now);
+    let head = sim.drive.files[&doc].head_id();
+    let core = &mut sim.sync(0).core;
+    core.persist(SyncRecord::KnownExport { head: head.clone(), vv });
+    core.see_head(&head);
+    sim.tick(0);
+    assert!(green(&sim, 0), "{:?}", sim.sync(0).status());
+}
+
+/// B23: the connection comes back while another tab leads: this tab is not "receiving changes" forever.
+#[test]
+fn b23_a_follower_does_not_catch_up_forever() {
+    let (mut sim, doc) = world(16, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    go(&mut sim, 1_000.0);
+    sim.open(tab, &doc);
+    go(&mut sim, 1_000.0);
+    // The first tab leaves, the second leads and polls; then the first one is back as a follower.
+    sim.crash(0);
+    go(&mut sim, 3_000.0);
+    sim.open(0, &doc);
+    go(&mut sim, 1_000.0);
+    sim.io(tab, SyncIo::Lifecycle(Lifecycle::Hidden));
+    go(&mut sim, 70_000.0); // suspended: the other tab takes over
+    sim.io(tab, SyncIo::Lifecycle(Lifecycle::Visible));
+    for d in [0, tab] {
+        sim.set_online(d, false);
+    }
+    go(&mut sim, 1_000.0);
+    for d in [0, tab] {
+        sim.set_online(d, true);
+    }
+    go(&mut sim, 30_000.0);
+    assert!(sim.phase(tab) != Phase::CatchingUp && sim.phase(0) != Phase::CatchingUp);
+}
+
+/// Back online: the first upload leaves at once, not after the backoff the offline period built up.
+#[test]
+fn reconnecting_does_not_wait_for_an_old_backoff() {
+    let (mut sim, doc) = world(17, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    sim.drive.inject(|_| true, 503, "backendError", 1_000_000);
+    sim.edit(0);
+    go(&mut sim, 600_000.0);
+    sim.drive.injected.clear();
+    sim.set_online(0, false);
+    go(&mut sim, 100.0);
+    sim.set_online(0, true);
+    let t = sim.now;
+    assert!(until(&mut sim, 60_000.0, |s| s.sync(0).status().unsealed_local == 0));
+    assert!(sim.now - t < 3_000.0, "strokes after {} ms", sim.now - t);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    assert!(sim.now - t < 8_000.0, "PDF after {} ms", sim.now - t);
+}
+
+/// B24: the relay describes a PDF whose strokes have not arrived. Our export must not replace it without them.
+#[test]
+fn b24_an_export_never_replaces_strokes_it_does_not_have() {
+    let (mut sim, doc) = world(18, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    sim.edit(1);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    sim.crash(1);
+    let b = sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let (vv, head) = (sim.devs[0].replica.doc.vv.clone(), sim.drive.files[&doc].head_id());
+    sim.crash(0);
+    // Device 1 knows what that revision holds, but reading the relay file fails.
+    sim.devs[1].stored.apply(&SyncRecord::KnownExport { head, vv });
+    sim.drive.inject(|r| matches!(r, HttpReq::Media { .. }), 500, "backendError", 1_000);
+    sim.open(1, &doc);
+    sim.edit(1);
+    assert!(until(&mut sim, 240_000.0, |s| {
+        let now = pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+        assert!(now.contains(b.header().unwrap().0, 2), "the PDF lost the other device's strokes");
+        green(s, 1)
+    }), "{:?}", sim.sync(1).status());
+}

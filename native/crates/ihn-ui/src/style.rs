@@ -491,7 +491,8 @@ impl Styler {
         }
         let down = pass || inherit && self.slots[i].child_inherits;
         if !(down || below || bits & need::CHILD != 0 || fresh || (moved && a.cq.is_some())) { return }
-        let cq = if s.c.container { self.containers.get(&id).copied().or(a.cq) } else { a.cq };
+        // The width is known after the first layout; until then units resolve as without a container.
+        let cq = if s.c.container { Some(*self.containers.entry(id).or_insert(f32::NAN)).filter(|v| !v.is_nan()).or(a.cq) } else { self.containers.remove(&id); a.cq };
         let above = Above { parent: s.clone(), display: if s.c.display == Display::Contents { a.display } else { s.c.display }, cq };
         if pass { self.slots[i].child_inherits = false }
         let mut c = t[id].first;
@@ -538,7 +539,7 @@ impl Styler {
 
     fn pseudos(&mut self, t: &mut Tree, id: Id, m: &Matched, a: &Above, w: &mut Walk) {
         let s = self.slots[id.0 as usize].current.clone().unwrap();
-        let above = Above { parent: s.clone(), display: if s.c.display == Display::Contents { a.display } else { s.c.display }, cq: if s.c.container { self.containers.get(&id).copied().or(a.cq) } else { a.cq } };
+        let above = Above { parent: s.clone(), display: if s.c.display == Display::Contents { a.display } else { s.c.display }, cq: if s.c.container { self.containers.get(&id).copied().filter(|v| !v.is_nan()).or(a.cq) } else { a.cq } };
         let none = s.c.display == Display::None && !self.everything;
         let e = t.element(id).unwrap();
         let (tag, modal, has_text, field) = (e.tag.as_str(), e.open_modal, e.attr("placeholder").is_some(), e.form.is_some());
@@ -651,7 +652,7 @@ impl Styler {
         let mut display = parent.c.display;
         let mut q = p;
         while display == Display::Contents { q = t[q].parent; display = if q == Id::DOCUMENT { Display::Block } else { self.current(q)?.c.display } }
-        let cq = std::iter::once(p).chain(t.ancestors(p)).find(|x| self.current(*x).is_some_and(|s| s.c.container)).and_then(|x| self.containers.get(&x).copied());
+        let cq = std::iter::once(p).chain(t.ancestors(p)).find(|x| self.current(*x).is_some_and(|s| s.c.container)).and_then(|x| self.containers.get(&x).copied().filter(|v| !v.is_nan()));
         Some(Above { parent, display, cq })
     }
     /// The style of a connected element that has no box (`getComputedStyle` under `display: none`).
@@ -683,6 +684,20 @@ fn key(c: &Compound) -> Key {
 fn key_matches(t: &Tree, id: Id, k: Key) -> bool {
     let Some(e) = t.element(id) else { return false };
     match k { Key::Any => true, Key::Id(a) => e.id == Some(a), Key::Class(a) => e.classes.contains(&a), Key::Tag(a) => e.tag == a }
+}
+
+/// The style that a list of computed values (as `getComputedStyle` prints them) stands for; the values that this crate
+/// cannot read are pushed to `bad`. For tests against recorded browsers.
+pub fn from_text(list: &[(&str, &str)], vp: &Viewport, bad: &mut Vec<String>) -> Styled {
+    let root = Styled::initial();
+    let env = Env { em: 16.0, rem: 16.0, vw: vp.w as f64, vh: vp.h as f64, cq: None, dpr: vp.dpr as f64, color: root.c.color };
+    let mut w = Work::new(&root.c, &root.x, env);
+    let decls: Vec<_> = list.iter().map(|(p, v)| (p, v, crate::css::sheet::decl(p, v))).collect();
+    for (p, v, d) in &decls { if !d.as_ref().is_some_and(|d| w.early(d.name, &d.toks)) { bad.push(format!("{p}: {v}")) } }
+    w.sized();
+    for (p, v, d) in &decls { if let Some(d) = d { if !matches!(d.name, Name::Ignored) && !w.apply(d.name, &d.toks) { bad.push(format!("{p}: {v}")) } } }
+    let (c, x, inherits) = w.finish(false, false);
+    Styled { c: Rc::new(c), x: Rc::new(x), vars: Rc::default(), inherits }
 }
 
 /// Replaces `var()` and `env()`; `false`: a variable without value and fallback.

@@ -15,7 +15,7 @@
 
 use super::value::{get_path, is_object, number, project, same, set_path, walk_blobs};
 use super::{key, Blobs};
-use crate::blob::Blob;
+use crate::blob::{Blob, BlobFile};
 use ihn_app::store::status;
 use ihn_app::store::sv::{Value, R, W};
 use rusqlite::{ffi, params, Connection, ErrorCode, OptionalExtension};
@@ -161,7 +161,7 @@ fn read_paths<'a>(r: &mut R<'a>) -> Res<Vec<Vec<&'a str>>> {
     (0..n).map(|_| read_path(r)).collect()
 }
 
-fn blob_ids(value: &[u8]) -> Vec<u32> {
+pub(super) fn blob_ids(value: &[u8]) -> Vec<u32> {
     let mut at = Vec::new();
     walk_blobs(value, &mut |o| at.push(o));
     at.iter().map(|&o| u32::from_le_bytes([value[o], value[o + 1], value[o + 2], value[o + 3]])).collect()
@@ -307,7 +307,7 @@ impl Db {
                 self.rollback(&work.created);
                 if e.1.contains("disk image is malformed") {
                     // The next start copies what is readable into a new file (`salvage.rs`).
-                    let _ = std::fs::write(self.wal.with_extension("db.damaged"), b"");
+                    super::salvage::request(&self.wal.with_extension("db"));
                 }
                 Err(e)
             }
@@ -372,7 +372,7 @@ impl Db {
         Ok(self.conn.prepare_cached(&format!("SELECT b, v FROM s{} WHERE k = ?1", t.id))?.query_row([k], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
-    fn decode(v: &[u8]) -> Res<Value> { Value::decode(v).ok_or_else(|| Fail::new(status::ERROR, "A stored record cannot be read")) }
+    pub(super) fn decode(v: &[u8]) -> Res<Value> { Value::decode(v).ok_or_else(|| Fail::new(status::ERROR, "A stored record cannot be read")) }
 
     /// Appends a stored value to the reply, resolving its blobs.
     fn emit(&self, out: &mut Reply, stored: &[u8]) -> Res<()> {
@@ -405,7 +405,8 @@ impl Db {
                 Ok(blob)
             })
             .optional()?
-            .ok_or_else(|| Fail::new(status::ERROR, "A stored file is missing"))
+            // As in IndexedDB: the record is there, and reading its blob fails.
+            .map_or_else(|| Ok(Blob::file(BlobFile::stored(self.blobs.path(id).with_extension("lost")), 1, "")), Ok)
     }
 
     /// Writes a record: stores the blobs that are new, counts references, replaces what was there.

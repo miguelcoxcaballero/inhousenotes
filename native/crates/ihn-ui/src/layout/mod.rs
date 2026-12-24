@@ -96,6 +96,8 @@ pub struct Layout {
     /// Counts `PerformLayout` runs, to notice when measuring disturbed final positions.
     performs: u64,
     pub(crate) paint: crate::paint::State,
+    /// Vector pictures the layout and paint know without the platform.
+    pub(crate) docs: crate::svg::Docs,
     /// What the last `update` did (tests and the profiler read it).
     pub stats: Stats,
 }
@@ -131,7 +133,7 @@ impl Layout {
     pub fn new(fonts: Fonts) -> Layout {
         Layout {
             fonts, bx: vec![blank(Id::NONE)], free: vec![], of: vec![], sig: vec![], geoms: vec![], changed: vec![], changes: vec![], root: 0, outs: vec![],
-            vp: Viewport { w: 0.0, h: 0.0, dpr: 0.0, safe: [0.0; 4] }, tracks: Default::default(), performs: 0, paint: Default::default(), stats: Stats::default(),
+            vp: Viewport { w: 0.0, h: 0.0, dpr: 0.0, safe: [0.0; 4] }, tracks: Default::default(), performs: 0, paint: Default::default(), docs: Default::default(), stats: Stats::default(),
         }
     }
 
@@ -172,8 +174,9 @@ impl Layout {
             layout = true;
             if flipped { fresh.push(id) }
             let own = self.owner(t, id);
-            if let Some(b) = own {
-                if !flipped && self.bx[b as usize].node == id && !self.bx[b as usize].anon { self.restyle(t, b) }
+            // A node that takes part in another way gets a new box from its parent; its old one must not claim the children.
+            if let (Some(b), false) = (own, flipped) {
+                if self.bx[b as usize].node == id && !self.bx[b as usize].anon { self.restyle(t, b) }
                 owners.push(b);
             }
             if flipped || own.is_none() { if let Some(b) = self.owner(t, t[id].parent) { owners.push(b) } }
@@ -457,7 +460,7 @@ impl Layout {
         self.bx[i].kids = kids;
         if let Some(ifc) = self.bx[i].ifc.take() {
             for (k, cb) in ifc.boxes_with_inline_cb(t) {
-                let abs = if cb.some() { b } else { abs };
+                let abs = if cb.is_none() { abs } else if self.bx[i].anon { self.bx[i].parent } else { b };
                 self.mark(t, k, abs, fixed);
             }
             self.bx[i].ifc = Some(ifc);

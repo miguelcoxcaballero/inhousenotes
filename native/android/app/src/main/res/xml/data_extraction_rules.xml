@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The store names this device in every edit it syncs and holds its session: two phones must never share a copy. -->
+<data-extraction-rules>
+    <cloud-backup><exclude domain="file" path="ihn/" /><exclude domain="sharedpref" path="ihn-secrets.xml" /></cloud-backup>
+    <device-transfer><exclude domain="file" path="ihn/" /><exclude domain="sharedpref" path="ihn-secrets.xml" /></device-transfer>
+</data-extraction-rules>

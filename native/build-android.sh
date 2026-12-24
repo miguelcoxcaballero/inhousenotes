@@ -7,7 +7,7 @@
 # native/android/app/build/host/libihn.so. Needs rustup targets and the NDK ($ANDROID_NDK_HOME, else the newest one of the SDK).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-api=26 profile=release features=ui host=0 abis=()
+api=24 profile=release features=ui host=0 abis=()
 for a in "$@"; do
   case $a in
     --host) host=1 ;;

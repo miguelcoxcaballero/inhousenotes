@@ -8,6 +8,7 @@
 // `html` is the live DOM (without scripts and styles). `els` and `texts` follow its pre-order: see `snapshot`.
 // Screenshots (PNG, device px) go to --shots (default test-results/ihn-ui-shots, not committed).
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -54,6 +55,19 @@ function snapshot() {
   const out = [], els = [], texts = [];
   const range = document.createRange();
   const attrs = n => Array.from(n.attributes, a => ` ${a.name}="${a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join('');
+  // What animations in flight show right now: the reader applies it as inline style.
+  const moving = new Map();
+  for (const a of document.getAnimations()) {
+    const n = a.effect?.target;
+    if (!n || a.effect.pseudoElement) continue;
+    const props = moving.get(n) || {}, style = getComputedStyle(n);
+    for (const k of a.effect.getKeyframes()) for (const p of Object.keys(k)) {
+      if (['offset', 'computedOffset', 'easing', 'composite'].includes(p)) continue;
+      const name = p.startsWith('--') ? p : p === 'cssOffset' ? 'offset' : p.replace(/^webkit/, 'Webkit').replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+      props[name] = style.getPropertyValue(name);
+    }
+    moving.set(n, props);
+  }
   const walk = (n, svg) => {
     if (SKIP.has(n.tagName)) return;
     const index = els.length, tag = n.localName, style = getComputedStyle(n);
@@ -72,6 +86,7 @@ function snapshot() {
     if (tag === 'img' && n.naturalWidth) e.n = [n.naturalWidth, n.naturalHeight];
     if (tag === 'canvas') e.n = [n.width, n.height];
     if (tag === 'dialog' && n.open && n.matches(':modal')) e.m = 1;
+    if (moving.has(n)) e.a = moving.get(n);
     if (n === document.activeElement && n !== document.body) e.f = 1;
     els.push(e);
     out.push(`<${tag}${attrs(n)}>`);
@@ -97,13 +112,24 @@ function snapshot() {
   };
 }
 
+/** One system font on every machine: the app names several platform fonts, and fontconfig would guess for each. */
+function pinSystemFont() {
+  const file = path.join(os.tmpdir(), `ihn-fonts-${process.pid}.conf`);
+  const rules = ['system-ui', 'sans-serif', 'Roboto', 'Google Sans Text', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI'].map(f => `<match target="pattern"><test qual="any" name="family"><string>${f}</string></test><edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit></match>`);
+  fs.writeFileSync(file, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include>/etc/fonts/fonts.conf</include>${rules.join('')}</fontconfig>`);
+  process.env.FONTCONFIG_FILE = file;
+}
+
 async function main() {
+  pinSystemFont();
   const args = process.argv.slice(2), opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i < 0 ? fallback : args[i + 1]; };
   const only = opt('only', '').split(',').filter(Boolean), views = opt('viewports', VIEWPORTS.join(',')).split(',');
   const out = path.resolve(opt('out', path.join(REPO, 'native/crates/ihn-ui/tests/fixtures'))), shots = path.resolve(opt('shots', path.join(REPO, 'test-results/ihn-ui-shots')));
   const themes = opt('themes', 'light').split(',');
   fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(shots, { recursive: true });
-  const css = ['offline-v5.css', 'vendor/fonts/ui.css', null, 'shared/inhouse-services-updater/updater.css'].map(f => f ? fs.readFileSync(path.join(REPO, f), 'utf8') : /<style>([\s\S]*?)<\/style>/.exec(fs.readFileSync(path.join(REPO, 'index.html'), 'utf8'))[1]).join('\n');
+  // The same files the pages below are served from: the build where it has one.
+  const served = f => fs.readFileSync([path.join(REPO, 'build', f), path.join(REPO, f)].find(p => fs.existsSync(p)), 'utf8');
+  const css = [served('offline-v5.css'), served('vendor/fonts/ui.css'), /<style>([\s\S]*?)<\/style>/.exec(served('index.html'))[1], served('shared/inhouse-services-updater/updater.css')].join('\n');
   fs.writeFileSync(path.join(out, 'app.css.gz'), zlib.gzipSync(css, { level: 9 }));
 
   // Other state files (e2e helpers) may register states too: only those named above run.

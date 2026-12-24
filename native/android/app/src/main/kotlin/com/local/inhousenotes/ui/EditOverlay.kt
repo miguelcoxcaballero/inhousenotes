@@ -67,15 +67,15 @@ class EditOverlay(context: Context, private val fonts: Fonts, private val densit
             setHintTextColor(Color.argb(Color.alpha(e.color) * 6 / 10, Color.red(e.color), Color.green(e.color), Color.blue(e.color)))
             gravity = (when (e.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }) or if (e.kind == MULTILINE) Gravity.TOP else Gravity.CENTER_VERTICAL
             if (hint?.toString() != e.placeholder) { hint = e.placeholder; contentDescription = null }
-            if (text.toString() != e.value) setText(e.value)
+            val replaced = text.toString() != e.value
+            if (replaced) setText(e.value)
+            // Taking the focus moves the caret to the end: the core's selection comes after it.
+            if (fresh) { visibility = View.VISIBLE; bringToFront(); requestFocus() }
             val n = text.length
             val a = e.selStart.coerceIn(0, n); val b = e.selEnd.coerceIn(0, n)
-            if (fresh && (selectionStart != a || selectionEnd != b)) setSelection(a, b)
+            if ((fresh || replaced) && (selectionStart != a || selectionEnd != b)) setSelection(a, b)
         } finally { quiet = false }
         if (fresh) {
-            visibility = View.VISIBLE
-            bringToFront()
-            requestFocus()
             post { if (shown != null) keyboard()?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) }
         }
     }

@@ -659,8 +659,8 @@ relay** (SYNC §6 invariant 3), never "export not written".
 | `chunks` | `[docId, chunkId]` | binary: chunk 0 = doc header (pages, registers, versions index); chunk per page = page items (columnar f64) |
 | `ops` | `[docId, actor, seq]` | encoded `Batch` (journal, retention §4.4) |
 | `assets` | `hash` | `{blob, mime, size, refs, remap?}` (§4.5) |
-| `catalog` | `[account, fileId]` | Drive entry cache for Home (fields 5.18.0 caches), `localPreview` |
-| `kv` | `[account, key]` | `inst`, `ctr:<actor>`, `idpool`, `relay-folder`, `relay-nolink`, `relay-gc`, `preferences{retentionDays}`, `home-views`, `drive-root`, `migration`, `recoveries` |
+| `catalog` | `[account, fileId]` | Drive entry cache for Home (fields 5.18.0 caches), `localPreview`; `upload:<fileId>` = `{blob}`, the bytes of a device file that waits in the library queue |
+| `kv` | `[account, key]` | `inst`, `ctr:<actor>`, `idpool`, `relay-folder`, `relay-nolink`, `relay-gc`, `preferences{retentionDays}`, `home-views`, `drive-root`, `migration`, `recoveries`, `q:<ms><rnd>` (a queued library change), `fid:<driveId>` (an id reserved for one: 0 free, more = taken) |
 
 Mapping of `SyncEffect::Persist(SyncRecord)` (SYNC §18.2) to stores, so W2.4 and W2.7 agree:
 
@@ -681,15 +681,38 @@ Web Locks (complete list, executed by `host/idb.js`):
 |---|---|---|
 | `ihn6-slot:<account>:<n>` | each tab, lifetime | actor slot (§4.1) |
 | `ihn6-net:<account>:<docId>` | one tab or the Android headless page per document | polling, relay writes, peers (SYNC §11) **and compaction** of that document's chunks |
+| `ihn6-queue:<account>` | the tab that sends the library's queued changes, while it does | one executor (below) |
 | `ihn6-migrate:<account>` | the migrating tab | one-time migration (§10) |
+
+**Library queue** (6.3, `drive/queue.rs`; rules in `ihn_core::outbox`). New folder, device upload (without a
+connection or into an unsent folder), rename, move, star, colour, bin and restore are rows in `kv`, with or without a
+connection. The content of documents is not in it: `docs`/`ops` hold it and `export/upload.rs` creates the file; rows
+about a document that Drive does not have yet wait for that.
+- A row is written once and never changed (a later row of the same field replaces it when sending), so tabs cannot
+  overwrite each other's changes. It is deleted in the transaction that updates the catalogue entry. `catalog` keeps
+  what Drive said; `Catalog::set_edits` lays the queue over it on every list, picker and the Bin.
+- One request at a time, in dependency order: a folder before what goes into it, everything that still goes into a
+  folder before the folder goes to the bin. Renames, moves and colours of an unsent folder travel in its creation; an
+  empty unsent folder that is binned is never created.
+- Creations carry a reserved id (`fid:` rows, refilled by `generateIds` 8 s after Home opens or the connection
+  returns, when fewer than 25 are left; the document pool `idpool` stays the relay's). `409` = an earlier attempt went
+  through. With no id left the item is `local-…` here and `appProperties.ihn6Op` in Drive; every attempt first looks
+  for that mark, and an `alias` row maps later references.
+- Failures (network, 408, 429, 5xx, rate limits, full Drive) retry after 2 s … 4 min 16 s with the lock released; a
+  new connection or sign-in retries at once. Nothing is sent until `about` has confirmed that the session belongs to
+  the queue's account; rows of another account wait for it.
+- Conflicts: the last action of the user wins over a rename or move made elsewhere. A target folder that is gone,
+  binned or closed to the user (checked first for rows queued offline): what was created goes to My Drive, a move is
+  dropped. An item that is gone or closed: the change is dropped. Each shows one line in `#drive-status`.
 
 Rules:
 - **Document ids.** A new document (FAB create, Import PDF to a new document, a migrated 5.x `local-` document)
   takes an id from the pool (SYNC §8.2) at creation, so its key, `ops`, chunks, locks and BroadcastChannel name never
   change. `flags.created=false` until `export/upload.rs` (W5.4) creates the Drive file with that id (multipart POST,
   the first export); the sync session stays `NotCreated` (no relay) until then (SYNC §16.1). Offline with an empty
-  pool (more than ~10 creations since the last connection), creation fails with 5.18.0's `Failed to create PDF`
-  status (BEHAVIOUR-CHANGES N-12). There are no `local:` ids and no re-keying.
+  pool an id of the library queue's pool is taken; with both empty, creation fails with 5.18.0's `Failed to create
+  PDF` status (BEHAVIOUR-CHANGES N-12). Created offline or in an unsent folder, the file is made in My Drive and a
+  queued move follows, so a folder that disappeared meanwhile cannot fail the creation. There are no `local:` ids and no re-keying.
 - One transaction per batch append (ops + seq) and per compaction (chunks + journal trimming).
 - Opening loads all chunks of the document (§4.4); rasters are lazy.
 - `onblocked` 1.5 s / open timeout 5 s / repeated quota errors → degraded mode (§4.4).

@@ -75,6 +75,8 @@ android {
             test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             test.systemProperty("ihn.repo", repo.path)
             test.systemProperty("ihn.shots", layout.buildDirectory.dir("shots").get().asFile.path)
+            // `native/build-android.sh --host`, then `-Pihn.host=true --tests '*RealCoreTest'`: the real core in these tests.
+            if ((findProperty("ihn.host") as String?) == "true") test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
             test.jvmArgs("-XX:+EnableDynamicAgentLoading", "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED")
             test.testLogging {
                 events("failed")
@@ -169,11 +171,11 @@ abstract class CargoBuild : DefaultTask() {
                 workingDir = workspace.get().asFile
                 environment("CARGO_TARGET_DIR", target.get().asFile.path)
                 environment("CARGO_TARGET_${key.uppercase()}_LINKER", clang)
-                environment("CARGO_TARGET_${key.uppercase()}_RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--strip-debug")
+                environment("CARGO_TARGET_${key.uppercase()}_RUSTFLAGS", "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384 -C link-arg=-Wl,--strip-debug")
                 environment("CC_$key", clang)
+                environment("CARGO_PROFILE_RELEASE_PANIC", "unwind") // the engine contains its panics
                 environment("AR_$key", bin.resolve("llvm-ar").path)
-                commandLine(listOf("cargo", "build", "--release", "-p", "ihn-jni", "--target", triple) +
-                    (if (features.get().isEmpty()) emptyList() else listOf("--features", features.get())))
+                commandLine(listOf("cargo", "build", "--release", "--locked", "-p", "ihn-jni", "--no-default-features", "--features", features.get(), "--target", triple))
             }
             target.get().asFile.resolve("$triple/release/libihn.so").copyTo(out.get().asFile.resolve("$abi/libihn.so"), overwrite = true)
         }
@@ -187,14 +189,14 @@ if (withRust) {
     val triples = mapOf("arm64-v8a" to "aarch64-linux-android", "armeabi-v7a" to "armv7-linux-androideabi", "x86_64" to "x86_64-linux-android")
     val cargo = tasks.register<CargoBuild>("cargoBuild") {
         abis.set((findProperty("ihn.abis") as String? ?: "arm64-v8a,armeabi-v7a,x86_64").split(',').associateWith { triples.getValue(it) })
-        features.set(findProperty("ihn.features") as String? ?: "")
+        features.set(findProperty("ihn.features") as String? ?: "ui")
         workspace.set(nativeDir)
         target.set(file(System.getenv("CARGO_TARGET_DIR") ?: layout.buildDirectory.dir("cargo").get().asFile.path))
         ndk.set(android.sdkDirectory.resolve("ndk/${android.ndkVersion}"))
         out.set(layout.buildDirectory.dir("jniLibs"))
         outputs.upToDateWhen { false } // cargo knows better
     }
-    android.sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("jniLibs"))
+    android.sourceSets.getByName("main").jniLibs.setSrcDirs(listOf(layout.buildDirectory.dir("jniLibs"))) // not the output of build-android.sh
     tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(cargo) }
 }
 

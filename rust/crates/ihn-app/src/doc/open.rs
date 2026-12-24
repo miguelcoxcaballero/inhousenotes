@@ -22,6 +22,7 @@ use ihn_core::codec::{b64_decode, Reader};
 use ihn_core::doc::PeerRef;
 use ihn_core::id::Hash;
 use ihn_core::snapshot::EncodedSnapshot;
+use ihn_core::stamp::VersionVector;
 
 /// Effect family 3.4 (executed by `host/pdf.js`: `doc::pdfread` in a worker, pdf.js to draw pages and for the files
 /// that reader leaves to it).
@@ -253,6 +254,8 @@ struct Job {
     clean_source: bool,
     /// The import's page sizes are refined later ([`set_size_refinement`]).
     size_refinement: bool,
+    /// What the downloaded revision itself holds ([`set_revision`]); empty: nothing of this document.
+    revision: VersionVector,
 }
 
 /// This module's state, stored in `App::st`.
@@ -621,6 +624,14 @@ pub fn finish_foreign(app: &mut App, host: &mut dyn Host, ok: bool) {
     loaded(app, host);
 }
 
+/// The batches the downloaded revision holds. Never the document's own version vector: edits made on this device
+/// that are not in the PDF would count as uploaded.
+pub fn set_revision(app: &mut App, vv: VersionVector) {
+    if let Some(j) = job(app) {
+        j.revision = vv;
+    }
+}
+
 /// The import stored the clean source PDF its pages show (stripped of the overlays, or the attached original):
 /// 5.18.0 swaps its displayed document to it later ([`crate::editor::pages::arm_clean_swap`]).
 pub fn set_clean_source(app: &mut App) {
@@ -665,9 +676,8 @@ fn inflated(app: &mut App, host: &mut dyn Host, io: &Io) {
         return fail(app, host);
     }
     let snapshot = EncodedSnapshot(io.data.to_vec());
-    if snapshot.decode().is_err() {
-        return fail(app, host);
-    }
+    let (Ok(_), Some(vv)) = (snapshot.decode(), snapshot.version_vector()) else { return fail(app, host) };
+    j.revision = vv;
     let names: Vec<String> = j.opened.attachments.iter().map(|a| a.0.clone()).collect();
     let missing = session::with_replica(app, host, |r| {
         r.load_snapshot(&snapshot, PeerRef::Export);
@@ -696,12 +706,9 @@ fn next_attachment(app: &mut App, host: &mut dyn Host) {
 fn loaded(app: &mut App, host: &mut dyn Host) {
     let Some(j) = job(app) else { return };
     let Some(meta) = j.meta.clone() else { return fail(app, host) };
-    let vv = session::get(app).map(|s| {
-        let mut w = ihn_core::codec::Writer::default();
-        s.doc.vv.encode(&mut w);
-        w.buf
-    });
-    apply_meta(app, host, &meta, vv.filter(|_| !meta.head.is_empty()).map(|vv| (meta.head.clone(), vv)));
+    let mut w = ihn_core::codec::Writer::default();
+    j.revision.encode(&mut w);
+    apply_meta(app, host, &meta, (!meta.head.is_empty()).then(|| (meta.head.clone(), w.buf)));
     show(app, host);
     done(app, host);
 }

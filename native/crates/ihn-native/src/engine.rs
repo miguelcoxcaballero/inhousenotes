@@ -48,7 +48,7 @@ const NOT_YET: &str = "Notes of the previous version that were not uploaded coul
 pub type Importer = fn(&Path) -> Result<import::Profile, String>;
 
 /// `NativeCore.create` (docs/native/CONTRACTS.md §3.3).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Options {
     pub user_agent: String,
     pub language: String,
@@ -66,6 +66,26 @@ pub struct Options {
     pub version: String,
     /// `ihn_legacy::read_profile` when empty.
     pub importer: Option<Importer>,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            user_agent: String::new(),
+            language: String::new(),
+            platform: String::new(),
+            time_zone: String::new(),
+            region: String::new(),
+            flags: 0,
+            viewport: Viewport { w: 800.0, h: 1280.0, dpr: 1.0, safe: [0.0; 4] },
+            touch_points: 0,
+            media: media(0),
+            url: String::new(),
+            legacy: PathBuf::new(),
+            version: String::new(),
+            importer: None,
+        }
+    }
 }
 
 impl Options {
@@ -176,6 +196,9 @@ impl Engine {
             options,
         };
         engine.core.sys.viewport = engine.viewport_now();
+        if let Some(r) = &engine.core.shared.salvaged {
+            engine.core.platform.log(3, &format!("The store was damaged and has been rebuilt: {r:?}"));
+        }
         if !engine.core.headless() {
             engine.ui = Some(crate::ui::new(crate::assets::HTML, crate::assets::CSS, engine.options.viewport, engine.options.media));
         }
@@ -462,7 +485,9 @@ impl Engine {
     }
 
     fn status(&self) -> u32 {
-        let frame = self.ui.is_some() && (self.dirty || self.ui.as_ref().is_some_and(Ui::wants_frame) || self.core.timers.raf || self.core.shell.moving());
+        // What the UI has planned (a long press, a delayed animation) happens in a frame.
+        let due = !self.hidden() && self.ui.as_ref().and_then(Ui::next_deadline).is_some_and(|d| d <= self.core.now());
+        let frame = self.ui.is_some() && (due || self.dirty || self.ui.as_ref().is_some_and(Ui::wants_frame) || self.core.timers.raf || self.core.shell.moving());
         (if frame { ret::FRAME } else { 0 }) | (if self.core.stream.is_empty() { 0 } else { ret::STREAM })
     }
 
@@ -472,7 +497,8 @@ impl Engine {
         if self.ui.is_none() && self.core.timers.raf {
             at = Some(at.unwrap_or(f64::MAX).min(self.frame.0 + HEADLESS_FRAME));
         }
-        if let Some(d) = self.ui.as_ref().and_then(Ui::next_deadline) {
+        // One that has passed is served by the frame `status` asks for; without a window there are none.
+        if let Some(d) = self.ui.as_ref().and_then(Ui::next_deadline).filter(|d| !self.hidden() && *d > self.core.now()) {
             at = Some(at.unwrap_or(f64::MAX).min(d));
         }
         self.alarm.set(at.map(|t| t + self.core.origin));

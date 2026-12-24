@@ -6,6 +6,7 @@
 //! before committing any destination changes or persisting a migration marker.
 
 mod bytes;
+mod idb;
 mod level;
 mod local;
 
@@ -107,11 +108,9 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
     if let Err(e) = local::load(root, &mut profile) {
         report(&mut profile.issues, e);
     }
-    // TODO(astra): never mark a profile complete before IndexedDB is wired.
-    report(
-        &mut profile.issues,
-        Error::Unsupported("IndexedDB decoding in progress"),
-    );
+    if let Err(e) = idb::load(root, &mut profile) {
+        report(&mut profile.issues, e);
+    }
     Ok(profile)
 }
 

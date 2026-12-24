@@ -462,7 +462,7 @@ mod tests {
             let mut tx = Tx::new(&doc, &mut author, 1_700_000_000_000 + n);
             match page {
                 None => drop(tx.page_new(None, ihn_core::op::Template::Default, (794, 1123), ihn_core::op::Background::Template)),
-                Some(p) => drop(tx.add_stroke(p, ihn_core::op::Body::Stroke { tool: ihn_core::op::Tool::Pen, color: ihn_core::op::Color::default(), width: 2.0, xy: vec![n as f64, 1.5, 7.25, actor.0 as f64], p: None })),
+                Some(p) => drop(tx.add_stroke(p, ihn_core::op::Body::Stroke { tool: ihn_core::op::Tool::Pen, color: ihn_core::op::Color::parse("#112233"), width: 2.0, xy: vec![n as f64, 1.5, 7.25, actor.0 as f64], p: None })),
             }
             let batch = tx.commit();
             let key = Value::Arr(vec![id.into(), format!("{:016x}", actor.0).into(), Value::Num(batch.seq as f64)]);

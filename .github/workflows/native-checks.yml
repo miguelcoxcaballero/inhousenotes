@@ -3,7 +3,7 @@ name: Native checks
 # The Rust half of the native app (docs/native/PLAN.md) on its own runner; android-native.yml covers the Kotlin half.
 on:
   push:
-    branches: ['work/**', 'astra/**']
+    branches: ['work/**', 'astra/**', '!work/release']
     paths: ['native/crates/**', 'native/Cargo.*', 'native/tools/**', 'rust/**', '.github/workflows/native-checks.yml']
   workflow_dispatch:
 

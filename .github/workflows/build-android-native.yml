@@ -1,0 +1,229 @@
+name: Build and verify native Android (A)
+
+on:
+  workflow_dispatch:
+    inputs:
+      versionName:
+        description: Android version name (new, immutable)
+        required: true
+        type: string
+      versionCode:
+        description: Android version code higher than both catalogs
+        required: true
+        type: string
+      changelog:
+        description: Short release note for the updater
+        required: true
+        type: string
+      dry_run:
+        description: Stop after signing, verification and the build artifact
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+# Serialize with the existing Android workflow, including the publication check.
+concurrency:
+  group: publish-android-apk
+  cancel-in-progress: false
+
+env:
+  VERSION_NAME: ${{ inputs.versionName }}
+  VERSION_CODE: ${{ inputs.versionCode }}
+  CHANGELOG: ${{ inputs.changelog }}
+  CARGO_PROFILE_RELEASE_PANIC: unwind
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  build:
+    if: github.repository == 'miguelcoxcaballero/inhousenotes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      file: ${{ steps.plan.outputs.file }}
+      tag: ${{ steps.plan.outputs.tag }}
+      url: ${{ steps.plan.outputs.url }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      previous_file: ${{ steps.plan.outputs.previous_file }}
+      sha256: ${{ steps.sign.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Validate inputs, frozen installer and OAuth locks
+        id: plan
+        run: |
+          set -euo pipefail
+          git diff --exit-code origin/main -- updates/A.json updates/B.json android-update.json
+          python vendor/inhouse-services-updater/verify.py .
+          python vendor/inhouse-services-updater/auth/verify.py .
+          python .github/scripts/verify_native_apk.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Require current published baseline and a new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.plan.outputs.previous_tag }}
+          PREVIOUS_FILE: ${{ steps.plan.outputs.previous_file }}
+        run: |
+          set -euo pipefail
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "::error::Existing Android tags are immutable"
+            exit 1
+          fi
+          latest="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and (.tag_name | startswith("android-v"))) | [.published_at,.tag_name] | @tsv' \
+            | sort -r | sed -n '1p' | cut -f2)"
+          test "$latest" = "$PREVIOUS_TAG" || { echo "::error::The public Android release and catalog disagree"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/previous"
+          gh release download "$PREVIOUS_TAG" --pattern "$PREVIOUS_FILE" --dir "$RUNNER_TEMP/previous"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android and Rust toolchains
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          rustup toolchain install 1.90.0 --profile minimal \
+            --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          cargo fetch --locked --manifest-path native/Cargo.toml
+
+      - name: Test native workspace and release guards
+        env:
+          PREVIOUS_FILE: ${{ steps.plan.outputs.previous_file }}
+        run: |
+          set -euo pipefail
+          python .github/scripts/verify_native_apk.py --self-test --previous "$RUNNER_TEMP/previous/$PREVIOUS_FILE"
+          cargo test --locked --manifest-path native/Cargo.toml --workspace
+
+      - name: Build unsigned release with all native libraries
+        working-directory: native/android
+        run: |
+          set -euo pipefail
+          test ! -e keystore.properties
+          ./gradlew --no-daemon --no-build-cache :app:assembleRelease \
+            -Pihn.rust=true -Pihn.abis=arm64-v8a,armeabi-v7a,x86_64 \
+            "-Pihn.versionName=$VERSION_NAME" "-Pihn.versionCode=$VERSION_CODE"
+          git diff --exit-code -- ../Cargo.lock
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -f 4 \
+            app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          python ../../.github/scripts/verify_native_apk.py --unsigned "$RUNNER_TEMP/aligned.apk"
+
+      - name: Sign only the checked candidate
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.INHOUSE_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.INHOUSE_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.INHOUSE_ANDROID_KEY_ALIAS }}
+          FILE: ${{ steps.plan.outputs.file }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" || exit 1
+          key="$(mktemp "$RUNNER_TEMP/notes.XXXXXXXX")"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out "$FILE" "$RUNNER_TEMP/aligned.apk"
+          echo "sha256=$(sha256sum "$FILE" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release package, signature, providers, DEX and 16 KB alignment
+        env:
+          FILE: ${{ steps.plan.outputs.file }}
+          PREVIOUS_FILE: ${{ steps.plan.outputs.previous_file }}
+        run: python .github/scripts/verify_native_apk.py --apk "$FILE" --previous "$RUNNER_TEMP/previous/$PREVIOUS_FILE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ steps.plan.outputs.tag }}
+          path: ${{ steps.plan.outputs.file }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      FILE: ${{ needs.build.outputs.file }}
+      PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
+      PREVIOUS_FILE: ${{ needs.build.outputs.previous_file }}
+      APK_URL: ${{ needs.build.outputs.url }}
+      APK_SHA256: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v5
+        with:
+          name: native-${{ needs.build.outputs.tag }}
+          path: candidate
+
+      - name: Recheck the release and shared Android installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code origin/main -- updates/A.json updates/B.json android-update.json
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then exit 1; fi
+          revision="$(python -c 'import json; print(json.load(open("inhouse-updater.lock.json"))["revision"])')"
+          passed="$(gh api "repos/miguelcoxcaballero/inhouse-services-updater/actions/workflows/android-session.yml/runs?head_sha=$revision&status=success&per_page=1" --jq '.total_count')"
+          test "$passed" -gt 0
+          printf '%s  %s\n' "$APK_SHA256" "candidate/$FILE" | sha256sum --check
+          sdkmanager 'build-tools;36.0.0'
+          mkdir -p "$RUNNER_TEMP/previous"
+          gh release download "$PREVIOUS_TAG" --pattern "$PREVIOUS_FILE" --dir "$RUNNER_TEMP/previous"
+          python .github/scripts/verify_native_apk.py --apk "candidate/$FILE" --previous "$RUNNER_TEMP/previous/$PREVIOUS_FILE"
+
+      - name: Publish new immutable APK on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "candidate/$FILE" --target "$GITHUB_SHA" \
+            --title "Inhouse Notes Android $VERSION_NAME" --notes "$CHANGELOG" --prerelease --latest=false
+
+      - name: Verify anonymous public download before generating the A catalog
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/public"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors \
+            --retry-delay 4 --max-time 120 --output "$RUNNER_TEMP/public/$FILE" "$APK_URL"
+          cmp "candidate/$FILE" "$RUNNER_TEMP/public/$FILE"
+          python .github/scripts/verify_native_apk.py --apk "candidate/$FILE" \
+            --previous "$RUNNER_TEMP/previous/$PREVIOUS_FILE" --public-copy "$RUNNER_TEMP/public/$FILE" \
+            --catalog-dir "$RUNNER_TEMP/verified-android-catalog"
+
+      # Same web-release handoff as build-android.yml. Only Claude commits the
+      # verified metadata with the next visible APP_VERSION. Never write B.
+      - name: Upload the verified A catalog for the versioned web release
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-android-catalog
+          path: ${{ runner.temp }}/verified-android-catalog/
+          if-no-files-found: error

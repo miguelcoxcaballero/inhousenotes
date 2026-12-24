@@ -62,6 +62,8 @@ internal class CanvasEngine(
         private var claims = 0
         private var set: TileSet? = null
         val done: Boolean @Synchronized get() = set != null
+        /** Something of the drawing is missing: good enough to look at, never to be saved. */
+        @Volatile var damaged = false
         @Synchronized fun claim(): Result { set?.retain() ?: claims++; return this }
         @Synchronized fun release() { set?.release() ?: claims-- }
         @Synchronized fun give(t: TileSet) { repeat(claims) { t.retain() }; set = t; t.release() }
@@ -81,6 +83,8 @@ internal class CanvasEngine(
         internal var h = 150
         internal var dropped = false
         internal var started = false
+        /** A batch failed since the last resize. Belongs to the jobs of this surface, which run one after the other. */
+        @Volatile internal var damaged = false
     }
 
     /** The state of a canvas at the end of a batch, waiting to be shown. */
@@ -268,27 +272,36 @@ internal class CanvasEngine(
     }
 
     private fun paint(j: Job) {
-        val ctx = j.surface!!.ctx
-        try {
+        val s = j.surface!!
+        val ctx = s.ctx
+        fun once(): TileSet? = try {
             var ref = 0
             for (i in j.parts.indices step 2) {
                 val a = j.parts[i]
-                if (a < 0) ctx.resize(-1 - a, j.parts[i + 1]) else ref = play(ctx, j.buf!!, a, j.parts[i + 1], j.refs, ref)
+                if (a < 0) { ctx.resize(-1 - a, j.parts[i + 1]); s.damaged = false } else ref = play(s, j.buf!!, a, j.parts[i + 1], j.refs, ref)
             }
+            if (ctx.missing) { ctx.missing = false; s.damaged = true }
+            ctx.finish()
         } catch (e: OutOfMemoryError) {
             pool.trim(); cache.clear()
             Log.e("ihn", "canvas out of memory", e)
+            null
         } catch (e: RuntimeException) {
             Log.e("ihn", "canvas batch failed", e)
+            null
         }
-        val out = try { ctx.finish() } catch (e: OutOfMemoryError) { pool.trim(); cache.clear(); Log.e("ihn", "canvas out of memory", e); ctx.tiles.retain() }
+        // A drawing that starts with an empty canvas can be made again; one on top of older paint cannot.
+        val out = once() ?: (if (j.parts[0] < 0) once() else null)
+            ?: run { s.damaged = true; try { ctx.finish() } catch (e: Throwable) { Log.e("ihn", "canvas lost", e); ctx.tiles.retain() } }
+        j.result.damaged = s.damaged
         for (r in j.refs) (r as? Job)?.result?.release()
         j.refs.clear()
         j.buf = null
         j.result.give(out)
     }
 
-    private fun play(c: Context2D, b: ByteBuffer, start: Int, end: Int, refs: List<Any?>, first: Int): Int {
+    private fun play(s: Surface, b: ByteBuffer, start: Int, end: Int, refs: List<Any?>, first: Int): Int {
+        val c = s.ctx
         var ref = first
         var p = start
         fun d(i: Int) = b.getDouble(p + 8 * i)
@@ -333,7 +346,7 @@ internal class CanvasEngine(
                     val at = p + 6
                     val a = FloatArray(b.get(p + 5).toInt() and 255) { b.getDouble(at + 8 * it).toFloat() }
                     when (val from = refs[ref++]) {
-                        is Job -> c.drawSurface(from.result.get(), a)
+                        is Job -> { if (from.result.damaged) s.damaged = true; c.drawSurface(from.result.get(), a) }
                         is CanvasImage -> c.drawImage(from, a)
                     }
                 }
@@ -381,7 +394,7 @@ internal class CanvasEngine(
         val result = tail.result.claim()
         val j = Job(null) {
             val t = result.get()
-            val out = try { compress(t.region(0, 0, t.w, t.h), mime, quality) } catch (e: OutOfMemoryError) { pool.trim(); cache.clear(); null } finally { result.release() }
+            val out = if (result.damaged) null.also { result.release() } else try { compress(t.region(0, 0, t.w, t.h), mime, quality) } catch (e: OutOfMemoryError) { pool.trim(); cache.clear(); null } finally { result.release() }
             answer(req, if (out == null) 1 else 0, out)
         }
         j.heavy = true

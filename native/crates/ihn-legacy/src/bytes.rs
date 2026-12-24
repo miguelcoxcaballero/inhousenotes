@@ -68,9 +68,11 @@ pub(super) fn utf16(data: &[u8], decode: fn([u8; 2]) -> u16) -> Result<String> {
     if !chunks.remainder().is_empty() {
         return Err(Error::Invalid("odd UTF-16 length"));
     }
-    char::decode_utf16(chunks.map(|p| decode([p[0], p[1]])))
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|_| Error::Invalid("invalid UTF-16"))
+    // JS strings can legally contain unpaired surrogates. TextEncoder, used
+    // by host/idb.js, replaces each such code unit during UTF-8 conversion.
+    Ok(char::decode_utf16(chunks.map(|p| decode([p[0], p[1]])))
+        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect())
 }
 
 #[cfg(test)]

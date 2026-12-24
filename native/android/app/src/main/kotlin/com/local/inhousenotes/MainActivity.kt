@@ -31,6 +31,8 @@ import com.local.inhousenotes.core.Writer
 import com.local.inhousenotes.perf.DisplayPerformance
 import com.local.inhousenotes.services.Connectivity
 import com.local.inhousenotes.services.Services
+import com.local.inhousenotes.update.UpdateSheet
+import com.local.inhousenotes.update.Updater
 
 class MainActivity : ComponentActivity(), Services.Window {
     internal lateinit var view: CoreViewHolder
@@ -58,7 +60,7 @@ class MainActivity : ComponentActivity(), Services.Window {
         display = DisplayPerformance(this, v)
         connectivity = Connectivity(this) { on -> v.engine.core?.lifecycle(if (on) Life.ONLINE else Life.OFFLINE) }
         // The intent of a restored task was already handled before the process died.
-        if (state == null) link = deepLink(intent)
+        link = if (state == null) deepLink(intent) else state.getString(LINK, "")
         v.onViewport = ::viewport
         v.onFiles = { e ->
             val permission = requestDragAndDropPermissions(e)
@@ -67,8 +69,9 @@ class MainActivity : ComponentActivity(), Services.Window {
         }
         ViewCompat.setOnApplyWindowInsetsListener(v) { _, i -> insets(i); i }
         holdFirstFrame()
+        prepare()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (v.engine.core?.back() != true) moveTaskToBack(true) }
+            override fun handleOnBackPressed() { if (::updates.isInitialized && updates.dismiss()) return; if (v.engine.core?.back() != true) moveTaskToBack(true) }
         })
         v.requestFocus()
         if (state == null) handleRedirect(intent)
@@ -109,7 +112,27 @@ class MainActivity : ComponentActivity(), Services.Window {
     private fun viewport(w: Float, h: Float, safe: FloatArray) {
         val c = core.engine.core
         if (c != null) { c.viewport(w, h, core.density, safe[0], safe[1], safe[2], safe[3]); return }
-        if (!started) { started = true; start(w, h, safe) }
+        size = Triple(w, h, safe)
+        startWhenReady()
+    }
+
+    private var size: Triple<Float, Float, FloatArray>? = null
+    private var ready = false
+
+    /** Opens the store while the window comes up: the first start brings the documents of the 5.x app over. */
+    private fun prepare() = Services.io.execute {
+        val problem = Cores.prepare(this)
+        runOnUiThread { if (problem == null) { ready = true; startWhenReady() } else failed(problem) }
+    }
+    private fun startWhenReady() {
+        val (w, h, safe) = size ?: return
+        if (ready && !started && !isDestroyed) { started = true; start(w, h, safe) }
+    }
+    private fun failed(why: String) {
+        Log.e("ihn", why)
+        if (isDestroyed) return
+        android.app.AlertDialog.Builder(this).setTitle("Inhouse Notes could not open its storage").setMessage(why)
+            .setPositiveButton("Try again") { _, _ -> prepare() }.setNegativeButton("Close") { _, _ -> finish() }.setCancelable(false).show()
     }
 
     private fun start(w: Float, h: Float, safe: FloatArray) {
@@ -119,7 +142,7 @@ class MainActivity : ComponentActivity(), Services.Window {
         val flags = Config.APP or (if (Connectivity.online(this)) Config.ONLINE else 0) or if (BuildConfig.DEBUG && intent.getBooleanExtra("ihn.e2e", false)) Config.E2E else 0
         val c = Cores.create(this, Config(flags, w, h, core.density, safe, touches, media, link), services)
         link = ""
-        if (c == null) { Log.e("ihn", "the core did not start"); return }
+        if (c == null) { failed("The app could not start."); started = false; return }
         core.engine.start(c)
         services.attach(c)
         waiting?.let { services.message(Chan.OAUTH, it); waiting = null }
@@ -134,7 +157,14 @@ class MainActivity : ComponentActivity(), Services.Window {
         core.engine.stop()
     }
 
-    override fun exit(recreate: Boolean) { if (recreate) { stopEngine(); recreate() } else moveTaskToBack(true) }
+    /** A new engine in a new window, at `url` when a link asked for it. */
+    override fun exit(recreate: Boolean, url: String) {
+        if (!recreate) { moveTaskToBack(true); return }
+        stopEngine()
+        link = url
+        recreate()
+    }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if (link.isNotEmpty()) out.putString(LINK, link) }
 
     // ------------------------------------------------------------------------------------------ lifecycle
     override fun onStart() {
@@ -160,6 +190,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     override fun onWindowFocusChanged(focus: Boolean) {
         super.onWindowFocusChanged(focus)
         if (focus) display.refresh()
+        if (::updates.isInitialized) if (focus) updates.resume() else updates.pause()
         core.engine.core?.lifecycle(if (focus) Life.FOCUS else Life.BLUR)
     }
     override fun onConfigurationChanged(c: Configuration) {
@@ -178,6 +209,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean { display.hover(e); return super.dispatchGenericMotionEvent(e) }
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (e.keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e)
+        if (::updates.isInitialized && updates.showing) return super.dispatchKeyEvent(e)
         if (core.key(e)) return true
         if (e.action == KeyEvent.ACTION_DOWN && e.keyCode == KeyEvent.KEYCODE_V && e.isCtrlPressed && !core.typing) {
             (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip?.let { services.files(it, 0f, 0f, false); return true }
@@ -203,7 +235,11 @@ class MainActivity : ComponentActivity(), Services.Window {
     }
 
     // -------------------------------------------------------------------------------------------- services
-    override fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    override fun openUrl(url: String) {
+        val uri = Uri.parse(url)
+        require(uri.scheme?.lowercase() in setOf("http", "https", "mailto")) { "Unsupported link" }
+        startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+    }
     override fun oauth(url: String) {
         val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
         tab.intent.addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
@@ -226,8 +262,28 @@ class MainActivity : ComponentActivity(), Services.Window {
         catch (_: ActivityNotFoundException) { try { many.launch(types.first()) } catch (e: ActivityNotFoundException) { picked = null; throw e } }
     }
     private fun answerPick(uris: List<Uri>) { val f = picked; picked = null; f?.invoke(uris) }
-    override fun updater(open: Boolean): Boolean = false
+    override fun updater(open: Boolean): Boolean {
+        if (!::updates.isInitialized) {
+            val sheet = UpdateSheet(this, findViewById(android.R.id.content))
+            updates = Updater(this, sheet, Services.io)
+            sheet.updater = updates
+        }
+        if (open) updates.open()
+        if (hasWindowFocus() || open) updates.resume()
+        return true
+    }
 
+    override fun select(options: List<Pair<String, Boolean>>, selected: Int, done: (Int?) -> Unit) {
+        var answer: Int? = null
+        val list = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_single_choice, options.map { it.first }) {
+            override fun areAllItemsEnabled() = options.none { it.second }
+            override fun isEnabled(i: Int) = !options[i].second
+            override fun getView(i: Int, v: android.view.View?, p: android.view.ViewGroup) = super.getView(i, v, p).also { it.isEnabled = isEnabled(i) }
+        }
+        android.app.AlertDialog.Builder(this).setSingleChoiceItems(list, selected) { d, i -> answer = i; d.dismiss() }.setOnDismissListener { done(answer) }.show()
+    }
+
+    private lateinit var updates: Updater
     private var fullscreen = false
     override fun fullscreen(on: Boolean) {
         fullscreen = on
@@ -236,6 +292,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     }
 
     companion object {
+        private const val LINK = "ihn.link"
         /** `?code=…` of the PKCE flow or `#access_token=…` of the old one; null when `uri` is no sign-in answer. */
         fun redirect(uri: Uri, packageName: String): String? {
             if (!(uri.scheme == packageName || (uri.scheme == "inhousenotes" && uri.host == "oauth2callback"))) return null

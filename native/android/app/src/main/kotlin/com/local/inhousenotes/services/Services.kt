@@ -36,7 +36,9 @@ class Services(context: Context, private val window: Window?, private val onWake
         fun pdfSaved(uri: Uri, name: String)
         fun updater(open: Boolean): Boolean
         fun fullscreen(on: Boolean)
-        fun exit(recreate: Boolean)
+        /** Options and whether each is disabled; answers the chosen index or null. */
+        fun select(options: List<Pair<String, Boolean>>, selected: Int, done: (Int?) -> Unit)
+        fun exit(recreate: Boolean, url: String)
     }
 
     private val app = context.applicationContext
@@ -127,7 +129,13 @@ class Services(context: Context, private val window: Window?, private val onWake
             16 -> { val path = r.str(); PdfPages.thread.execute { pages.close(path) } }
             17 -> { val batch = r.bytes(); Raster.pool.execute { encode(req, batch) } }
             18 -> { val which = r.i32(); http.cancel(which) }
-            19 -> { val recreate = r.u8() == 1; window?.let { w -> app.mainExecutor2().execute { w.exit(recreate) } } }
+            19 -> { val recreate = r.u8() == 1; val url = if (r.left >= 4) r.str() else ""; window?.let { w -> app.mainExecutor2().execute { w.exit(recreate, url) } } }
+            20 -> {
+                repeat(4) { r.f32() } // the box: the list opens as a dialog, as in Chrome for Android
+                val selected = r.i32(); val options = List(r.i32()) { r.str() to (r.u8() != 0) }
+                val w = window ?: return complete(req, UNAVAILABLE)
+                app.mainExecutor2().execute { w.select(options, selected) { i -> if (i == null) complete(req, CANCELLED) else complete(req, 0, Writer().i32(i).build()) } }
+            }
             else -> complete(req, UNAVAILABLE)
         }
     }
@@ -158,7 +166,7 @@ class Services(context: Context, private val window: Window?, private val onWake
     /** Request op 17: a drawing of its own, unrelated to the surfaces on screen. */
     private fun encode(req: Int, batch: ByteArray) {
         var out: ByteArray? = null
-        val engine = CanvasEngine(fonts, loader, sync = true, TilePool(0), { _, status, data -> if (status == 0 && data != null) out = data })
+        val engine = CanvasEngine(fonts, loader, sync = true, TilePool(0), { _, status, data -> out = data.takeIf { status == 0 } })
         try { engine.batch(batch) } catch (e: Exception) { Log.w("ihn", "encode", e) }
         engine.close()
         complete(req, if (out != null) 0 else FAILED, out)

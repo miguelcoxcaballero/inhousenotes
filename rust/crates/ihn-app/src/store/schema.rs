@@ -41,6 +41,9 @@ pub mod kv {
     pub const PREFERENCES: &str = "preferences";
     /// `{recents?, starred?, shared?}`: the last Drive order per Home row.
     pub const HOME_VIEWS: &str = "home-views";
+    /// Prefixes of the library's operation queue (`drive::queue`): a queued change, a Drive id reserved for one.
+    pub const QUEUE: &str = "q:";
+    pub const QUEUE_IDS: &str = "fid:";
     /// `{remoteId}`: the Drive root id.
     pub const DRIVE_ROOT: &str = "drive-root";
     /// Migration progress per 5.x source, with the dump fingerprints (ARCHITECTURE §10.2).
@@ -188,6 +191,9 @@ pub struct DocRecord {
     pub flags: Flags,
     pub last_opened_at: f64,
     pub pinned: bool,
+    /// Page chunks the last compaction left in the store, written in its transaction. A load that finds fewer has
+    /// lost data. `None`: a record of 6.2.132 or older, which did not count.
+    pub chunks: Option<u32>,
 }
 
 impl Default for DocRecord {
@@ -205,6 +211,7 @@ impl Default for DocRecord {
             flags: Flags::default(),
             last_opened_at: 0.0,
             pinned: false,
+            chunks: None,
         }
     }
 }
@@ -357,7 +364,7 @@ impl DriveName {
 impl DocRecord {
     /// Writes the stored form (one structured value).
     pub fn write(&self, w: &mut W) {
-        w.obj(10 + self.drive_name.is_some() as usize + self.last_export.is_some() as usize);
+        w.obj(10 + self.drive_name.is_some() as usize + self.last_export.is_some() as usize + self.chunks.is_some() as usize);
         w.key("account");
         w.str(&self.account);
         w.key("name");
@@ -398,6 +405,10 @@ impl DocRecord {
         w.num(self.last_opened_at);
         w.key("pinned");
         w.bool(self.pinned);
+        if let Some(n) = self.chunks {
+            w.key("chunks");
+            w.num(n as f64);
+        }
     }
 
     /// The stored form as a tree.
@@ -444,6 +455,7 @@ impl DocRecord {
             },
             last_opened_at: v.get("lastOpenedAt").as_f64().unwrap_or(0.0),
             pinned: v.get("pinned").flag(),
+            chunks: v.get("chunks").as_f64().map(|n| n as u32),
         }
     }
 
@@ -639,6 +651,7 @@ pub(crate) fn sample_record() -> DocRecord {
         flags: Flags { created: true, relay_pending: true, export_pending: false, migrated: true },
         last_opened_at: 1_793_354_400_000.0,
         pinned: true,
+        chunks: None,
     }
 }
 
@@ -655,6 +668,9 @@ mod tests {
             names,
             ["account", "name", "drive_name", "driveMeta", "vv", "seq", "relay", "exports", "last_export", "flags", "lastOpenedAt", "pinned"]
         );
+        let counted = DocRecord { chunks: Some(3), ..DocRecord::default() };
+        assert_eq!(DocRecord::from_value(&counted.to_value()).chunks, Some(3));
+        assert_eq!(DocRecord::from_value(&DocRecord::default().to_value()).chunks, None, "older records");
         let names = |v: &Value| v.fields().iter().map(|f| f.0.clone()).collect::<Vec<_>>();
         assert_eq!(names(value.get("relay")), ["file_id", "epoch_day", "gen", "archives", "assets", "sealed", "perm", "applied"]);
         assert_eq!(names(value.get("flags")), ["created", "relay_pending", "export_pending", "migrated"]);
