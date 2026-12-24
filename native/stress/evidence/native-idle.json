@@ -1,0 +1,48 @@
+{
+  "native.idleWakeups": {
+    "value": 3,
+    "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60",
+    "commit": "0c1cb44c11fdcb4fbc5bc248466b29a1558bba61",
+    "date": "2026-12-24T01:40:49Z",
+    "scope": "Native Rust UI, cached account on offline Home, Linux host. Platform.wake callbacks including the engine alarm, plus requested vsync frames. No polling, input, or test queries during measurement. Excludes Kotlin/OS background services and timer callbacks coalesced inside one pump.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "elapsedMs": 60000.734755000005,
+      "warmupSeconds": 5,
+      "platformWakes": 3,
+      "frames": 0,
+      "wakeThreads": {
+        "ihn-alarm": 2,
+        "main": 1
+      },
+      "services": {
+        "1": 1
+      },
+      "streams": 0,
+      "firstEventsMs": [
+        [
+          24992.156126,
+          "ihn-alarm"
+        ],
+        [
+          24992.610517999998,
+          "service-1"
+        ],
+        [
+          24993.171339,
+          "main"
+        ],
+        [
+          54992.427097,
+          "ihn-alarm"
+        ]
+      ],
+      "pssKiB": [
+        16947,
+        16947
+      ],
+      "startupFrames": 26
+    }
+  }
+}

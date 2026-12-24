@@ -103,3 +103,15 @@ cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60
 ```
 
 This probe boots the native Rust editor with a cached account and synthetic local document, with the network offline. It verifies that the startup produced frames and that the correct account is on Home before and after the observation. It uses the engine's alarm and platform callbacks and schedules a frame only on request. After a fixed five-second startup, it counts platform wake calls plus vsync frames, with a breakdown by caller and the first events. No state probes or periodic timers are added during measurement. Timers coalesced inside one engine pump cannot be distinguished. Kotlin services and hardware power consumption are outside this Linux-host measurement. Short runs emit a diagnostic key only.
+
+## Android Monkey (manual CI)
+
+`.github/workflows/native-monkey.yml` takes the numeric ID of a completed `Native Android` run on `work/unified` that includes this driver, and an optional choice of the supplied seed. It checks the workflow origin, checks out that source, downloads only its `apk-x86_64` artifact and selects the benchmark variant. This workflow does not assemble, sign or publish an APK. Run `actionlint .github/workflows/native-monkey.yml` and `node native/stress/monkey.mjs --self-test` to check the definition and parser locally.
+
+The driver requires a fresh emulator with no prior Notes install, waits for a successful Drive list on the local mock and runs `adb shell monkey` with a fixed seed and Notes package restriction. It monitors the crash and event logs throughout the run. Only a complete, verified run with 100,000 injected events, no crashes or ANRs and a responsive app on return emits `native-monkey.json`. Failures remain nonzero and retain diagnostics, with no passing measurement. A parser self-test is not emulator evidence.
+
+```sh
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- restart:: --nocapture
+```
+
+The restart test uses a new private store and a child of the test process. After observing the first committed import markers and a subsequent SQLite writer lock, it kills only that child and checks that progress is strictly partial. Between starts it replaces a setting, deletes another and saves a concurrent document edit via the native transaction ABI. After resuming it compares all settings and the expected merge with both source-origin histories. The recovery tests above also compare imports of same-size and different-size original blobs on both origins, changing the last byte.
