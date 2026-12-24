@@ -1027,6 +1027,9 @@ pub trait Replica {
     /// Assets the user added here (never one that came out of a PDF): only
     /// this device can put them into Drive.
     fn assets_added(&self) -> u32 { 0 }
+    /// How often this device found that stored bytes of an asset are damaged: it is missing since, and has to be
+    /// looked for again.
+    fn assets_lost(&self) -> u32 { 0 }
     /// Drive capability; viewers never send ops.
     fn can_edit(&self) -> bool;
     /// Journal entries covered by peers/tabs/seal/export.

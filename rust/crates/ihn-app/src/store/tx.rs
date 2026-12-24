@@ -432,6 +432,13 @@ impl Tx {
             w.num(0.0);
         });
     }
+    /// The stored bytes are damaged: the next [`Tx::asset_put`] replaces them. The references stay.
+    pub fn asset_forget(&mut self, hash: &[u8; 32]) {
+        self.patch_with(Store::Assets, Key::Str(&sv::hex(hash)), true, 1, |w| {
+            w.path(&["blob"]);
+            w.undef();
+        });
+    }
     /// Adds to the reference count; with `collect` the asset is deleted when the count reaches 0. The result is
     /// the new count. References to an asset that is not stored yet are counted in a record without `blob`, which
     /// a later [`Tx::asset_put`] completes.

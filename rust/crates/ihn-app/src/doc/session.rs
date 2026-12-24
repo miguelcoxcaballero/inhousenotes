@@ -174,6 +174,9 @@ pub struct Session {
     new_assets: Vec<(Hash, BlobHandle, String, f64)>,
     /// Images placed by this session's own edits (`Replica::assets_added`).
     images_added: u32,
+    /// Assets whose stored bytes are damaged: the next ones replace them.
+    damaged: Vec<Hash>,
+    assets_lost: u32,
     pending: StoreTx,
     changes: Changes,
     /// `sig::CHANGED` was sent for what `changes` holds.
@@ -323,6 +326,8 @@ impl Session {
             assets: Vec::new(),
             new_assets: Vec::new(),
             images_added: 0,
+            damaged: Vec::new(),
+            assets_lost: 0,
             pending: StoreTx::new(),
             changes: Changes::default(),
             announced: false,
@@ -709,6 +714,7 @@ impl Replica for Rep<'_> {
     }
     fn held_assets(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_some()).collect() }
     fn assets_added(&self) -> u32 { self.s.images_added }
+    fn assets_lost(&self) -> u32 { self.s.assets_lost }
 
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) {
         if self.s.asset_add(h, bytes) {
@@ -833,8 +839,16 @@ fn after(app: &mut App, host: &mut dyn Host) {
     let Some(s) = get_mut(app) else { return };
     let mut tx = std::mem::take(&mut s.pending);
     for (hash, blob, mime, size) in std::mem::take(&mut s.new_assets) {
-        if s.persistent {
-            tx.asset_put(&hash, blob, &mime, size);
+        if !s.persistent {
+            continue;
+        }
+        let damaged = s.damaged.iter().position(|h| *h == hash);
+        if let Some(at) = damaged {
+            s.damaged.swap_remove(at);
+            tx.asset_forget(&hash);
+        }
+        tx.asset_put(&hash, blob, &mime, size);
+        if damaged.is_none() {
             tx.asset_ref(&hash, 1, false);
         }
     }
@@ -951,6 +965,17 @@ pub fn put_asset(app: &mut App, host: &mut dyn Host, hash: Hash, blob: BlobHandl
         s.new_assets.push((hash, blob, mime.into(), size));
     }
     after(app, host);
+}
+
+/// The stored bytes of an asset are not the ones it was made of. It counts as missing from now on, so the copy in
+/// Drive is looked for; the record in the store stays as it is until that arrives.
+pub fn asset_damaged(app: &mut App, host: &mut dyn Host, hash: Hash) {
+    let Some(s) = get_mut(app) else { return };
+    let Some(at) = s.assets.iter().position(|a| a.0 == hash) else { return };
+    host.out().obj_release(s.assets.swap_remove(at).1);
+    s.new_assets.retain(|a| a.0 != hash);
+    s.damaged.push(hash);
+    s.assets_lost += 1;
 }
 
 /// Sets the Drive facts of the open document (`doc::open` after the metadata arrived) and stores the record.
