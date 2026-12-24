@@ -276,3 +276,24 @@ fn a_finger_slides_over_the_tabs() {
     assert_eq!(p.attr("#drive-home", "data-home-tab"), "files");
     assert!(p.is(r#"#home-nav [data-home-tab="files"].is-active"#));
 }
+
+/// The first sign-in: Drive's lists can come before the name of the account.
+#[test]
+fn the_library_stays_when_the_name_of_the_account_comes_late() {
+    let (net, a) = (Net::library(), Dir::new("late"));
+    net.eval("mock.late = mock.inject({ times: Infinity, when: r => (r.url.searchParams.get('fields') || '').includes('displayName') && r.url.pathname.endsWith('/about'), hold: true })");
+    let mut p = Phone::start_with(&net, &a, landscape(), "");
+    p.until("Welcome", |p| p.e.is_ready() && p.visible("#welcome-view"));
+    p.click("#btn-welcome-start");
+    p.click("#btn-welcome-login");
+    p.sees(&card("#drive-recents", "lib-doc-ideas"));
+    let before = p.items("#drive-recents");
+    p.run(300);
+    assert_eq!(p.state("home")["account"], "");
+    net.eval("mock.release()");
+    p.until("the account", |p| p.state("home")["account"] == ANA);
+    for _ in 0..20 {
+        p.run(50);
+        assert_eq!(p.items("#drive-recents"), before, "Home lost its documents");
+    }
+}

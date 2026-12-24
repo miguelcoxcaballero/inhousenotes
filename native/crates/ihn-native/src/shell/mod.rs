@@ -88,7 +88,8 @@ impl Core {
             self.shell.resized(now);
         }
     }
-    /// `selectBootDestination` of boot.js.
+    /// `selectBootDestination` of boot.js, without `drive-remember-v1`: the app sets it when somebody taps "Sign in".
+    /// Who refused the consent would start on a Home without documents and without a button to sign in.
     pub(crate) fn boot_destination(&mut self) {
         let ls = |k: &str| self.shared.ls.get(k).filter(|v| !v.is_empty());
         let token = ls("drive-token-v1").and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|t| {
@@ -97,6 +98,6 @@ impl Core {
                 && scopes.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/drive")
                 && t["expiry"].as_f64().is_some_and(|e| crate::clock::wall_ms() < e - 60_000.0)
         });
-        self.sys.boot_signed_in = token || ls("drive-refresh-token-v1").is_some() || ls("drive-remember-v1").as_deref() == Some("1") || ls("drive-hint-email").is_some();
+        self.sys.boot_signed_in = token || ls("drive-refresh-token-v1").is_some() || ls("drive-hint-email").is_some();
     }
 }

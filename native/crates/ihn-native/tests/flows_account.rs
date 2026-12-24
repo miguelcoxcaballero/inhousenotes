@@ -74,6 +74,7 @@ fn a_refused_consent_says_so_and_an_ended_session_asks_to_reconnect() {
     p.reads("#drive-status", "Sign-in failed. Try again.");
     assert!(p.visible("#welcome-view"));
     drop(p);
+    // The next start offers the sign-in again.
     let mut p = Phone::tablet(&net, &a);
     p.run(500);
     drop(p);

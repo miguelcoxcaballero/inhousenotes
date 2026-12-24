@@ -17,6 +17,20 @@ pub const HOVER: u8 = 5;
 
 type P = (f64, f64);
 
+// 0: the next JPEG is kept back; then: its request.
+thread_local!(static HELD: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) });
+/// The JPEG of a canvas; when the test looks at canvases each one is another (what follows the end of a JPEG is no part of it).
+fn jpeg() -> Vec<u8> {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let mut b = include_bytes!("../white.jpg").to_vec();
+    if WATCHED.get() {
+        b.extend(N.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    }
+    b
+}
+/// The next JPEG of a canvas takes until [`Phone::finish_jpeg`].
+pub fn hold_jpeg() { HELD.set(Some(0)) }
+pub fn jpeg_is_held() -> bool { HELD.get().is_some_and(|r| r != 0) }
 thread_local!(static WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 /// From here on this test also draws what the phones draw on their canvases ([`Phone::inked`]).
 pub fn watched() { WATCHED.set(true) }
@@ -141,7 +155,10 @@ fn batch(remote: &Remote, bytes: &[u8], raster: &mut Option<Box<Raster>>) -> Opt
                 ints.push(r.u32()?);
                 let req = r.u32()?;
                 r.bytes()?;
-                remote.complete(req, 0, include_bytes!("../white.jpg").to_vec());
+                match HELD.get() {
+                    Some(0) => HELD.set(Some(req)),
+                    _ => remote.complete(req, 0, jpeg()),
+                }
                 floats = 1;
             }
             cmd::IMAGE_URL => {
@@ -526,6 +543,11 @@ pub fn quiet(&mut self) {
             self.click("#mode-toggle-btn");
         }
         self.has("#editor-view:not(.read-only):not(.hidden)");
+    }
+    pub fn finish_jpeg(&mut self) {
+        let req = HELD.take().filter(|r| *r != 0).expect("a JPEG is held");
+        self.e.remote().complete(req, 0, jpeg());
+        self.run(100);
     }
     /// The app on a scene of tests/v6/fixtures/v5, open to write.
     pub fn scene(net: &Net, dir: &Dir, name: &str) -> Phone {
