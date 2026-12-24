@@ -394,6 +394,9 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
     // on screen and newer, so the cached paint is skipped. v5: the library is read before the first list request.
     let c = &app.st.home.catalog;
     let early = !c.loaded && (!c.is_empty() || c.views.recents.is_some() || c.views.starred.is_some() || c.views.shared.is_some());
+    // Nothing is stored: the first sign-in here. Drive's lists can have come before the account's name; then they are on
+    // screen but were not kept.
+    let first = entries.is_empty() && views.recents.is_none() && views.starred.is_none() && views.shared.is_none();
     let pending = infos.iter().any(|(_, info)| info.pending);
     app.st.home.catalog.load(entries, infos, views, sync_folder, root);
     crate::export::headless::library_loaded(app, host, pending);
@@ -401,6 +404,11 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
     badges::refresh(app, host);
     if early {
         auth::update_ui(app, host);
+    } else if first && auth::token(app).is_some() && !shell::offline(app) {
+        auth::update_ui(app, host);
+        if pending_requests(app) == 0 {
+            lists::refresh_quiet(app, host);
+        }
     } else {
         lists::render_home(app, host);
     }

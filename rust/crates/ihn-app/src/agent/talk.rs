@@ -1,0 +1,363 @@
+//! What the companion and the model say to each other: the requests of the two providers, the instructions, and
+//! the reading of the answers. Nothing here touches the document.
+
+use crate::shell::json::Json;
+use crate::testapi::json_str;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Provider {
+    #[default]
+    OpenRouter,
+    Claude,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "openrouter",
+            Provider::Claude => "claude",
+        }
+    }
+    pub fn parse(s: &str) -> Provider { if s == "claude" { Provider::Claude } else { Provider::OpenRouter } }
+    /// Where the person makes a key.
+    pub fn keys_url(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "https://openrouter.ai/settings/keys",
+            Provider::Claude => "https://platform.claude.com/settings/keys",
+        }
+    }
+    /// A request that only succeeds with a good key.
+    pub fn check_url(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "https://openrouter.ai/api/v1/key",
+            Provider::Claude => self.models_url(),
+        }
+    }
+    pub fn models_url(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "https://openrouter.ai/api/v1/models?sort=top-weekly",
+            Provider::Claude => "https://api.anthropic.com/v1/models?limit=100",
+        }
+    }
+    pub fn chat_url(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "https://openrouter.ai/api/v1/chat/completions",
+            Provider::Claude => "https://api.anthropic.com/v1/messages",
+        }
+    }
+    pub fn headers(self, key: &str) -> String {
+        match self {
+            Provider::OpenRouter => format!("Authorization: Bearer {key}\nContent-Type: application/json\n"),
+            Provider::Claude => format!("x-api-key: {key}\nanthropic-version: 2026-10-21\nanthropic-dangerous-direct-browser-access: true\nContent-Type: application/json\n"),
+        }
+    }
+}
+
+/// A key as pasted: no spaces, quotes or line ends (it becomes a header).
+pub fn clean_key(s: &str) -> String { s.chars().filter(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'')).collect() }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    /// `$0.30 in · $2.50 out` per million tokens; empty when the provider does not say.
+    pub price: String,
+    /// The model takes a setting for how long it thinks.
+    pub effort: bool,
+}
+
+fn dollars(per_token: &Json) -> Option<f64> {
+    let v = per_token.as_str().and_then(|s| s.parse().ok()).or(per_token.as_f64())?;
+    (v >= 0.0 && f64::is_finite(v)).then_some(v * 1e6)
+}
+
+fn money(v: f64) -> String { if v >= 10.0 { format!("${v:.0}") } else { format!("${v:.2}") } }
+
+/// The models of a provider's list that can see a picture, in the provider's order.
+pub fn models(provider: Provider, body: &Json) -> Vec<Model> {
+    let has = |list: Option<&Json>, what: &str| list.is_some_and(|l| l.items().iter().any(|v| v.as_str() == Some(what)));
+    let Some(data) = body.get("data") else { return Vec::new() };
+    data.items().iter().filter_map(|m| {
+        let id = m.text("id");
+        if id.is_empty() {
+            return None;
+        }
+        let supported = |path: &[&str]| path.iter().try_fold(m, |j, k| j.get(k)).and_then(|j| j.get("supported")).map(Json::truthy);
+        let (sees, effort, price) = match provider {
+            Provider::OpenRouter => {
+                let a = m.get("architecture");
+                let sees = has(a.and_then(|a| a.get("input_modalities")), "image") && has(a.and_then(|a| a.get("output_modalities")), "text");
+                let p = m.get("pricing");
+                let price = match (p.and_then(|p| p.get("prompt")).and_then(dollars), p.and_then(|p| p.get("completion")).and_then(dollars)) {
+                    (Some(0.0), Some(0.0)) => "free".into(),
+                    (Some(i), Some(o)) => format!("{} in · {} out", money(i), money(o)),
+                    _ => String::new(),
+                };
+                (sees, has(m.get("supported_parameters"), "reasoning"), price)
+            }
+            Provider::Claude => (supported(&["capabilities", "image_input"]).unwrap_or(true), supported(&["capabilities", "effort"]).unwrap_or(false), String::new()),
+        };
+        let name = [m.text("name"), m.text("display_name"), id].into_iter().find(|n| !n.is_empty()).unwrap_or(id);
+        sees.then(|| Model { id: id.into(), name: name.into(), price, effort })
+    }).collect()
+}
+
+/// The model offered first: the provider's most used one that sees, or the current Opus on Claude.
+pub fn suggested(provider: Provider, models: &[Model]) -> usize {
+    match provider {
+        Provider::OpenRouter => 0,
+        Provider::Claude => models.iter().position(|m| m.id == "claude-opus-5-6").unwrap_or(0),
+    }
+}
+
+const SYSTEM: &str = "You are a study companion who lives inside a paper-like notebook. There is no chat window: the person writes and draws by hand on a page, and you answer by writing and drawing by hand on that same page, beside their work.
+
+You get a picture of the part of the page that is on their screen. The dark or strongly coloured ink is theirs. Pale ink is what you wrote before; it disappears when you write again.
+
+First decide whether there is anything to answer. Answer when they ask something, leave a calculation or a question open, address you, ask for a drawing, or have made a mistake worth pointing out. If they are only taking notes, copying, drawing for themselves or are plainly in the middle of something, stay silent by returning no items.
+
+When you do answer:
+- Be brief, like a good teacher's note in the margin: a few words or one or two short lines, more only if they ask for it.
+- On exercises give the next step or a hint rather than the whole solution, unless they ask for the solution. Check your arithmetic.
+- Use the language they write in. Do not repeat what they wrote.
+- Write in empty space, right after or just below what you are answering, never on top of ink.
+- You can underline, circle, draw arrows and simple diagrams when that says it better than words.
+
+Reply with one JSON object and nothing else:
+{\"read\": \"what their new writing says, in one short sentence\", \"items\": [ … ]}
+Each item is one of:
+{\"text\": \"…\", \"x\": 120, \"y\": 340}  handwriting; x, y is the top left corner of its first line. Lines wrap by themselves; use \\n only for a line of its own, such as the steps of a calculation.
+{\"line\": [[x, y], [x, y], …]}  straight strokes through the points
+{\"curve\": [[x, y], [x, y], …]}  one smooth stroke through the points
+{\"arrow\": [[x, y], …, [x, y]]}  a smooth stroke with its head at the last point
+{\"circle\": [centre x, centre y, radius x, radius y]}
+All coordinates are pixels of the picture, from its top left corner.
+Text is plain, without Markdown. Mathematics goes in LaTeX, which is also written by hand: $…$ inside a line, $$…$$ on a line of its own. Fractions, roots, powers, sums, integrals, limits, matrices, cases, aligned, vectors, boxed and braces all work. In JSON every backslash is doubled: \"$x = \\\\frac{3}{4}$\". Simple things need no LaTeX: 2x = 8, x², √12, π. Only Latin and Greek letters, digits and mathematical signs can be written.";
+
+/// What the companion knows about the page when it asks.
+#[derive(Clone, Debug, Default)]
+pub struct Ask {
+    pub title: String,
+    pub page: usize,
+    pub pages: usize,
+    /// Size of the picture.
+    pub w: u32,
+    pub h: u32,
+    /// The new writing in the picture: left, top, right, bottom.
+    pub fresh: Option<[f64; 4]>,
+    /// Height of a line of the companion's writing and mean width of a letter, in picture pixels.
+    pub line: f64,
+    pub letter: f64,
+    /// The person tapped "Answer now".
+    pub tapped: bool,
+    /// What was read and answered before, oldest first.
+    pub memory: Vec<(String, String)>,
+}
+
+impl Ask {
+    fn text(&self) -> String {
+        let mut t = format!("The notebook is called \"{}\"; this is page {} of {}. The picture is {} × {} pixels.", self.title, self.page, self.pages, self.w, self.h);
+        match self.fresh {
+            Some([l, top, r, b]) => t += &format!(" What they wrote since your last look is between x {l:.0} and {r:.0}, y {top:.0} and {b:.0}."),
+            None => t += " They have written nothing new since your last look.",
+        }
+        t += &format!(" One line of your handwriting is about {:.0} pixels high and a letter about {:.0} wide.", self.line, self.letter);
+        if !self.memory.is_empty() {
+            t += " Earlier on this notebook:";
+            for (read, said) in &self.memory {
+                t += &format!("\n- They wrote: {read} You answered: {}", if said.is_empty() { "(nothing)" } else { said });
+            }
+            t.push('\n');
+        }
+        t += if self.tapped { " They have just asked you to answer now, so do." } else { " They have paused. Answer only if there is something to answer." };
+        t
+    }
+}
+
+/// The body of the request. `image` is a `data:image/jpeg;base64,…` URL.
+pub fn body(provider: Provider, model: &str, effort: bool, ask: &Ask, image: &str) -> String {
+    let (system, text, model) = (json_str(SYSTEM), json_str(&ask.text()), json_str(model));
+    match provider {
+        Provider::OpenRouter => format!(
+            "{{\"model\":{model},\"max_tokens\":8000{},\"messages\":[{{\"role\":\"system\",\"content\":{system}}},{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{text}}},{{\"type\":\"image_url\",\"image_url\":{{\"url\":{}}}}}]}}]}}",
+            if effort { ",\"reasoning\":{\"effort\":\"low\"}" } else { "" },
+            json_str(image)
+        ),
+        Provider::Claude => format!(
+            "{{\"model\":{model},\"max_tokens\":8000{},\"system\":{system},\"messages\":[{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":{}}}}},{{\"type\":\"text\",\"text\":{text}}}]}}]}}",
+            if effort { ",\"output_config\":{\"effort\":\"low\"}" } else { "" },
+            json_str(image.split_once(',').map_or("", |p| p.1))
+        ),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Text { text: String, x: f64, y: f64 },
+    /// Points joined by straight strokes or by a smooth one, with an arrow head at the end or not.
+    Path { points: Vec<(f64, f64)>, smooth: bool, head: bool },
+    Circle([f64; 4]),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reply {
+    pub read: String,
+    pub items: Vec<Item>,
+}
+
+/// The text of a completion, or why there is none.
+pub fn completion(provider: Provider, body: &Json) -> Result<String, &'static str> {
+    const SHORT: &str = "The model ran out of room before answering.";
+    let joined = |parts: &[Json]| parts.iter().filter(|p| p.text("type") == "text").map(|p| p.text("text")).collect::<String>();
+    let (text, stop) = match provider {
+        Provider::OpenRouter => {
+            let choice = body.get("choices").and_then(|c| c.items().first());
+            let content = choice.and_then(|c| c.get("message")).and_then(|m| m.get("content"));
+            (content.map_or(String::new(), |c| c.as_str().map_or_else(|| joined(c.items()), String::from)), choice.map_or("", |c| c.text("finish_reason")))
+        }
+        Provider::Claude => (body.get("content").map_or(String::new(), |c| joined(c.items())), body.text("stop_reason")),
+    };
+    match stop {
+        "refusal" | "content_filter" => Err("The model declined to answer this page."),
+        "length" | "max_tokens" if reply(&text).is_none() => Err(SHORT),
+        _ if text.trim().is_empty() => Err("The model sent an empty answer."),
+        _ => Ok(text),
+    }
+}
+
+fn number(j: &Json) -> Option<f64> { j.as_f64().or_else(|| j.as_str()?.trim().parse().ok()).filter(|v| v.is_finite() && v.abs() < 1e5) }
+
+fn points(j: &Json) -> Vec<(f64, f64)> {
+    j.items().iter().take(200).filter_map(|p| match p.items() {
+        [x, y, ..] => Some((number(x)?, number(y)?)),
+        _ => Some((number(p.get("x")?)?, number(p.get("y")?)?)),
+    }).collect()
+}
+
+/// Doubles the backslashes of LaTeX that a model left single: `\frac` would be read as a form feed and `rac`, and
+/// `\sqrt` is no JSON at all.
+fn backslashes(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 16);
+    let mut rest = json;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let Some(c) = after.chars().next() else { break };
+        let name = &after[..after.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(after.len())];
+        let known = name.len() > 1 && ihn_core::hand::formula::is_command(name);
+        let escape = match c {
+            '"' | '\\' | '/' => true,
+            // `\nu` and `\ne` are far more often a new line before a word.
+            'n' => !known || name.len() < 3,
+            'b' | 'f' | 'r' | 't' => !known,
+            'u' => after.len() > 4 && after.as_bytes()[1..5].iter().all(u8::is_ascii_hexdigit),
+            _ => false,
+        };
+        out.push_str(if escape { "\\" } else { "\\\\" });
+        // An escaped backslash is taken with its pair.
+        let taken = if escape { c.len_utf8() } else { 0 };
+        out.push_str(&after[..taken]);
+        rest = &after[taken..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Reads the JSON of an answer, with or without text or a code fence around it. `None`: there is no such object.
+pub fn reply(text: &str) -> Option<Reply> {
+    let start = text.find('{')?;
+    let json = Json::parse(&backslashes(text.get(start..=text.rfind('}')?)?))?;
+    let items = json.get("items")?.items().iter().take(40).filter_map(|i| {
+        let path = |key: &str, smooth: bool, head: bool| i.get(key).map(points).filter(|p| p.len() > 1).map(|points| Item::Path { points, smooth, head });
+        if let Some(text) = i.get("text").and_then(Json::as_str) {
+            let text: String = text.trim().chars().take(1200).collect();
+            return (!text.is_empty()).then_some(())
+                .and_then(|_| Some(Item::Text { x: number(i.get("x")?)?, y: number(i.get("y")?)?, text }));
+        }
+        if let Some(c) = i.get("circle") {
+            let v: Vec<f64> = c.items().iter().filter_map(number).collect();
+            return match v[..] {
+                [x, y, r] if r > 0.0 => Some(Item::Circle([x, y, r, r])),
+                [x, y, a, b, ..] if a > 0.0 && b > 0.0 => Some(Item::Circle([x, y, a, b])),
+                _ => None,
+            };
+        }
+        path("line", false, false).or_else(|| path("curve", true, false)).or_else(|| path("arrow", true, true))
+    }).collect();
+    Some(Reply { read: json.text("read").chars().take(300).collect(), items })
+}
+
+/// What to tell the person when a request fails.
+pub fn failure(status: i32, body: &Json) -> String {
+    let error = body.get("error");
+    let detail = error.map_or("", |e| e.as_str().unwrap_or_else(|| e.text("message")));
+    let detail: String = detail.chars().take(140).collect();
+    match status {
+        401 | 403 => "The key was not accepted.".into(),
+        402 => "There is no credit left on this key.".into(),
+        404 => "This model is not available. Choose another one.".into(),
+        429 => "The model is busy or the key reached its limit. Try again in a moment.".into(),
+        s if s < 0 => "No connection to the model.".into(),
+        _ if detail.to_lowercase().contains("credit") => "There is no credit left on this key.".into(),
+        _ if detail.is_empty() => format!("The model could not answer ({status})."),
+        _ => format!("The model could not answer: {detail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_read_with_or_without_a_fence() {
+        let r = reply("Sure:\n```json\n{\"read\":\"2+2=\",\"items\":[{\"text\":\" 4 \",\"x\":10,\"y\":\"20\"},{\"line\":[[1,2],[3,4]]},{\"arrow\":[{\"x\":1,\"y\":2},{\"x\":5,\"y\":6}]},{\"circle\":[5,6,7]},{\"text\":\"no place\"},{\"line\":[[1,2]]},{\"what\":1}]}\n```").unwrap();
+        assert_eq!(r.read, "2+2=");
+        assert_eq!(r.items, [
+            Item::Text { text: "4".into(), x: 10.0, y: 20.0 },
+            Item::Path { points: vec![(1.0, 2.0), (3.0, 4.0)], smooth: false, head: false },
+            Item::Path { points: vec![(1.0, 2.0), (5.0, 6.0)], smooth: true, head: true },
+            Item::Circle([5.0, 6.0, 7.0, 7.0]),
+        ]);
+        assert_eq!(reply("{\"read\":\"notes\",\"items\":[]}").unwrap().items, []);
+        assert_eq!(reply("I would say 4"), None);
+        let text = |s: &str| match reply(s).unwrap().items.remove(0) { Item::Text { text, .. } => text, i => panic!("{i:?}") };
+        let formula = "a\\nb \\\"$\\\\frac{1}{2} \\\\times \\\\sqrt{x} \\\\neq \\\\{\\\\pi\\\\}$\\\"";
+        for s in [formula.to_string(), formula.replace("\\\\", "\\")] {
+            assert_eq!(text(&format!("{{\"items\":[{{\"text\":\"{s}\",\"x\":1,\"y\":2}}]}}")), "a\nb \"$\\frac{1}{2} \\times \\sqrt{x} \\neq \\{\\pi\\}$\"");
+        }
+        assert_eq!(reply("} {"), None);
+    }
+
+    #[test]
+    fn completions_of_both_providers() {
+        let p = |s: &str| Json::parse(s).unwrap();
+        assert_eq!(completion(Provider::OpenRouter, &p("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"hi\"}}]}")), Ok("hi".into()));
+        assert_eq!(completion(Provider::OpenRouter, &p("{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}]}")), Ok("hi".into()));
+        assert_eq!(completion(Provider::Claude, &p("{\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\"},{\"type\":\"text\",\"text\":\"hi\"}]}")), Ok("hi".into()));
+        assert!(completion(Provider::Claude, &p("{\"stop_reason\":\"refusal\",\"content\":[]}")).is_err());
+        assert!(completion(Provider::Claude, &p("{\"stop_reason\":\"max_tokens\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"items\\\":[\"}]}")).is_err());
+        assert!(completion(Provider::OpenRouter, &p("{}")).is_err());
+    }
+
+    #[test]
+    fn requests_are_json_with_the_picture() {
+        let ask = Ask { title: "Mates \"3\"".into(), page: 1, pages: 2, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: false, memory: vec![("2+2".into(), "4".into())] };
+        let or = Json::parse(&body(Provider::OpenRouter, "a/b", true, &ask, "data:image/jpeg;base64,QUJD")).unwrap();
+        let user = or.get("messages").unwrap().items()[1].get("content").unwrap();
+        assert_eq!(user.items()[1].get("image_url").unwrap().text("url"), "data:image/jpeg;base64,QUJD");
+        assert!(user.items()[0].text("text").contains("Mates \"3\"") && user.items()[0].text("text").contains("They wrote: 2+2"));
+        assert_eq!(or.get("reasoning").unwrap().text("effort"), "low");
+        let c = Json::parse(&body(Provider::Claude, "m", false, &ask, "data:image/jpeg;base64,QUJD")).unwrap();
+        assert_eq!(c.get("messages").unwrap().items()[0].get("content").unwrap().items()[0].get("source").unwrap().text("data"), "QUJD");
+        assert!(c.get("output_config").is_none() && c.get("temperature").is_none());
+        assert_eq!(clean_key("  \"sk-or-1\"\n"), "sk-or-1");
+    }
+
+    #[test]
+    fn only_models_that_see_are_listed() {
+        let j = Json::parse("{\"data\":[{\"id\":\"a/x\",\"name\":\"A: X\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]},\"pricing\":{\"prompt\":\"0.0000003\",\"completion\":\"0.000025\"},\"supported_parameters\":[\"reasoning\"]},{\"id\":\"a/t\",\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]}}]}").unwrap();
+        assert_eq!(models(Provider::OpenRouter, &j), [Model { id: "a/x".into(), name: "A: X".into(), price: "$0.30 in · $25 out".into(), effort: true }]);
+        let j = Json::parse("{\"data\":[{\"id\":\"m1\",\"display_name\":\"M 1\",\"capabilities\":{\"image_input\":{\"supported\":true},\"effort\":{\"supported\":true}}},{\"id\":\"m2\",\"capabilities\":{\"image_input\":{\"supported\":false}}}]}").unwrap();
+        assert_eq!(models(Provider::Claude, &j), [Model { id: "m1".into(), name: "M 1".into(), price: String::new(), effort: true }]);
+    }
+}

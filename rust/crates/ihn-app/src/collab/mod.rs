@@ -700,6 +700,8 @@ fn after(app: &mut App, host: &mut dyn Host) {
         }
         if session::get(app).is_some_and(|s| s.doc.name.v != name) {
             session::edit(app, host, |tx| tx.set_name(&name));
+            // An edit of this device sends no CHANGED: the toolbar and the tab still show the old name.
+            crate::editor::view::update_title(app, host);
         }
     }
     crate::export::upload::desk(app, host);

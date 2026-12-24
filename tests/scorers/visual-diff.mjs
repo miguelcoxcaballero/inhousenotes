@@ -39,7 +39,7 @@ async function shoot(root) {
     await context.addInitScript(([entries, dark]) => { for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); localStorage.setItem('inhouse-theme', dark ? 'dark' : 'light'); }, [signed ? mock.session(ANA, { now: NOW }) : {}, theme === 'dark']);
     const page = await context.newPage(); await page.clock.install({ time: NOW });
     let note = '';
-    await page.goto(server.url + url); await sleep(url === '/' ? 1800 : 3500);
+    await page.goto(server.url + url); await page.addStyleTag({ content: '#btn-agent { display: none !important }' }); await sleep(url === '/' ? 1800 : 3500);
     if (act) try { await act(page); await sleep(700); } catch { note = 'no control'; }
     await page.evaluate(() => document.querySelectorAll('[data-app-version]').forEach(e => { e.style.visibility = 'hidden'; }));
     shots.set(`${name}-${width}`, { png: await page.screenshot({ animations: 'disabled', caret: 'hide' }), note });
