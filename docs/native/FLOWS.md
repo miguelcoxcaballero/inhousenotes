@@ -369,13 +369,16 @@ its row here, or the command fails.
 | writing again calls the question off; a refused key or no credit is said once | yes | `flows_companion::writing_again_calls_the_question_off_and_no_credit_is_said_once` |  |
 | with the switch off it only answers when asked, and an unconnected companion never calls | yes | `flows_companion::with_the_switch_off_it_answers_only_when_asked` |  |
 | formulas in LaTeX are written by hand, also when the model forgets to double its backslashes | yes | `flows_companion::formulas_are_written_by_hand_in_two_dimensions` |  |
-| the panel at the top right listens, shows the words, answers on the page and listens again | yes | `flows_companion::it_listens_shows_the_words_answers_on_the_page_and_listens_again` |  |
-| it says that it listens only when the microphone is open, and asks for it first | yes | `flows_companion::it_listens_shows_the_words_answers_on_the_page_and_listens_again` |  |
+| the panel at the top right listens, shows the words, answers on the page and goes on listening | yes | `flows_companion::it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening` |  |
+| the microphone stays on until they turn it off: silences, answers, typing, another tab, a lost connection | yes | `flows_companion::it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening` |  |
+| it says that it listens only when the microphone is open, and asks for it first | yes | `flows_companion::it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening` |  |
 | the popup can be read at night | yes | `flows_companion::the_popup_can_be_read_at_night` |  |
 | it can be typed to; a failed question comes back; a refused microphone and a browser without one | yes | `flows_companion::a_failed_question_comes_back_to_the_line` |  |
 | allowed to read Drive, it finds a file, looks at its pages and only ever reads | yes | `flows_companion::allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook` |  |
 | a drawing with values moves under the pen, a finger or by itself, and a cover opens; nothing is saved | yes | `flows_companion::a_drawing_with_values_moves_and_a_cover_opens_and_nothing_is_saved` |  |
 | a file of Drive opens beside the notebook, and the notes over its pages are never saved | yes | `flows_companion::allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook` |  |
+| the bar shares the room between the file and the notebook, a button changes sides, and both are remembered | yes | `flows_companion::the_bar_shares_the_room_and_the_button_changes_sides_and_both_stay` |  |
+| the conversation belongs to the notebook: closed and opened again, it goes on | yes | `flows_companion::the_conversation_belongs_to_the_notebook` |  |
 | on a phone the file goes below the notebook; one that cannot be read says so | yes | `flows_companion::on_a_phone_the_file_goes_below_and_a_broken_one_says_so` |  |
 
 ## 21-phone-mode-button.spec.mjs

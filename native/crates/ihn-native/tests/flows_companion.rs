@@ -304,7 +304,7 @@ fn ear(p: &mut Phone, what: u8, text: &str) {
 }
 
 #[test]
-fn it_listens_shows_the_words_answers_on_the_page_and_listens_again() {
+fn it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening() {
     let (net, a) = (Net::with(""), Dir::new("ai-voice"));
     let mut p = phone(&net, &a);
     connect(&mut p, false);
@@ -325,6 +325,15 @@ fn it_listens_shows_the_words_answers_on_the_page_and_listens_again() {
     let text = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path))[0].body.messages[1].content[0].text");
     assert!(text.as_str().unwrap().contains("They have just said to you: \"cuánto es dos más dos\""), "{text}");
     p.until("it listens again", |p| p.asked(platform::op::LISTEN).len() == before + 2);
+    ear(&mut p, 0, "");
+    // A silence does not turn it off, nor does a recogniser that was busy.
+    p.run(1700);
+    ear(&mut p, 2, "no-speech");
+    p.until("it goes on after a silence", |p| p.asked(platform::op::LISTEN).len() == before + 3);
+    p.has("#agent-panel.listening");
+    ear(&mut p, 2, "silent");
+    p.until("it tries again", |p| p.asked(platform::op::LISTEN).len() == before + 4);
+    assert_eq!(asked(&net), 1);
     // Refused: it says so, and can still be typed to.
     ear(&mut p, 2, "not-allowed");
     p.reads("#soon-toast", "Allow the microphone to talk.");
@@ -402,13 +411,69 @@ fn allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook() {
     assert!(net.eval("return JSON.stringify(mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages)").as_str().unwrap().contains("F = m·a"));
     p.reads("#beside-name", "Newton's laws");
     let ([l, _, w, _], [x, _, vw, _]) = (p.e.rect("#beside").unwrap(), p.e.rect("#canvas-viewport").unwrap());
-    assert!(l == 0.0 && (w - 640.0).abs() < 1.0 && (x - 640.0).abs() < 1.0 && (vw - 640.0).abs() < 1.0, "{l} {w} {x} {vw}");
+    assert!((l - 640.0).abs() < 1.0 && (w - 640.0).abs() < 1.0 && x == 0.0 && (vw - 640.0).abs() < 1.0, "{l} {w} {x} {vw}");
     // Only reads, and the notebook does not change.
     let calls = net.eval("return mock.calls.filter(c => /doc-physics|txt-notes/.test(c.url)).map(c => c.method)");
     assert!(calls.as_array().unwrap().len() >= 2 && calls.as_array().unwrap().iter().all(|m| m == "GET"), "{calls}");
     p.click("#beside-close");
     p.gone("#beside");
     assert_eq!(p.cmd("doc.session.state", json!([])), state);
+}
+
+#[test]
+fn the_bar_shares_the_room_and_the_button_changes_sides_and_both_stay() {
+    let (net, a) = (Net::with(""), Dir::new("ai-room"));
+    let mut p = phone(&net, &a);
+    net.eval(LIBRARY);
+    connect(&mut p, false);
+    item(&mut p, "#agent-drive-toggle");
+    let show = |p: &mut Phone| {
+        steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":1}}"#]);
+        say(p, "abre Newton");
+        p.until("the file is beside", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
+        p.click("#agent-hide");
+        p.run(400);
+    };
+    let edges = |p: &mut Phone, want: [f64; 4]| {
+        let ([l, _, w, _], [x, _, vw, _]) = (p.e.rect("#beside").unwrap(), p.e.rect("#canvas-viewport").unwrap());
+        let is = [l, l + w, x, x + vw];
+        assert!(is.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0), "{is:?} instead of {want:?}");
+        let [t, _, tw, _] = p.e.rect("#toolbar").unwrap();
+        assert!(t >= x - 0.5 && t + tw <= x + vw + 0.5, "the tools at {t}, {tw} wide");
+    };
+    show(&mut p);
+    edges(&mut p, [640.0, 1280.0, 0.0, 640.0]);
+    p.drag(TOUCH, &[(643.0, 500.0), (780.0, 505.0), (899.0, 500.0)], 6);
+    p.run(400);
+    edges(&mut p, [896.0, 1280.0, 0.0, 896.0]);
+    p.click("#beside-side");
+    p.run(400);
+    edges(&mut p, [0.0, 384.0, 384.0, 1280.0]);
+    p.drag(PEN, &[(384.0, 500.0), (20.0, 500.0)], 6);
+    p.run(400);
+    edges(&mut p, [0.0, 320.0, 320.0, 1280.0]);
+    p.click("#beside-close");
+    p.gone("#beside");
+    p.click("#btn-agent");
+    show(&mut p);
+    edges(&mut p, [0.0, 320.0, 320.0, 1280.0]);
+}
+
+#[test]
+fn the_conversation_belongs_to_the_notebook() {
+    let (net, a) = (Net::with(""), Dir::new("ai-past"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    answers(&net, r#"'{"items":[{"text":"Un átomo tiene núcleo","x":200,"y":300}]}'"#);
+    say(&mut p, "qué es un átomo");
+    written(&mut p);
+    drop(p);
+    let mut p = phone(&net, &a);
+    p.click("#btn-agent");
+    say(&mut p, "¿y el núcleo?");
+    p.until("asked", |_| asked(&net) == 2);
+    let text = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages[1].content[0].text");
+    assert!(text.as_str().unwrap().contains("Page 1. They wrote: (said) qué es un átomo You answered: Un átomo tiene núcleo"), "{text}");
 }
 
 #[test]
