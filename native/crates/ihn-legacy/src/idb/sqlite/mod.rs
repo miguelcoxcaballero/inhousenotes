@@ -332,8 +332,7 @@ fn records(
                 k
             }
             Err(_) => {
-                decoder.reserve(store.name.len() + source.database.len())?;
-                source.unread(profile, Some(&store.name), None);
+                source.unread(profile, decoder, Some(&store.name), None);
                 continue;
             }
         };
@@ -355,7 +354,7 @@ fn records(
             embedded.retain(|&i, _| i < files.len());
             let mut value = decoder.decode(&unwrapped, &files, first)?;
             if let (true, KeyPath::String(path)) = (store.auto_increment, &store.key_path) {
-                inject_generated(&mut value, path, &key)?;
+                inject_generated(&mut value, path, &key, decoder)?;
             }
             Ok((value, files, embedded))
         };
@@ -369,8 +368,7 @@ fn records(
                 store.records.push(Record { key, value });
             }
             Err(_) => {
-                decoder.reserve(store.name.len() + source.database.len())?;
-                source.unread(profile, Some(&store.name), Some(key));
+                source.unread(profile, decoder, Some(&store.name), Some(key));
             }
         }
     }

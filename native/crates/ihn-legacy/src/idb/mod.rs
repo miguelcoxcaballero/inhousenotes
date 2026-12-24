@@ -143,7 +143,22 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
-    fn unread(&self, p: &mut Profile, store: Option<&str>, key: Option<Value>) {
+    fn unread(
+        &self,
+        p: &mut Profile,
+        decoder: &mut v8::Decoder,
+        store: Option<&str>,
+        key: Option<Value>,
+    ) {
+        // Name strings are duplicated for each failed record. Account for
+        // those copies even when the primary key itself was unreadable.
+        let bytes = std::mem::size_of::<Unread>()
+            + self.origin.len()
+            + self.database.len()
+            + store.map_or(0, str::len);
+        if !decoder.retain(p, bytes) {
+            return;
+        }
         p.unread.push(Unread {
             origin: self.origin.to_owned(),
             database: self.database.to_owned(),
@@ -174,6 +189,13 @@ impl Row<'_> {
         let body = external::unwrap(data.0, &mut files)?;
         let first = u32::try_from(first).map_err(|_| Error::Limit("profile blobs"))?;
         let value = decoder.decode(&body, &files, first)?;
+        for file in &files {
+            decoder.reserve(
+                std::mem::size_of::<crate::Blob>()
+                    + file.mime.capacity()
+                    + file.path.as_ref().map_or(0, |p| p.capacity()),
+            )?;
+        }
         Ok((value, files))
     }
 }
@@ -181,7 +203,12 @@ impl Row<'_> {
 // Blink serializes before the key generator runs. An inline generated key
 // therefore lives in the primary key, not necessarily in the stored value.
 // Mirror what IDBObjectStore.get()/openCursor() exposes to the web host.
-fn inject_generated(value: &mut Value, path: &str, key: &Value) -> Result<()> {
+fn inject_generated(
+    value: &mut Value,
+    path: &str,
+    key: &Value,
+    decoder: &mut v8::Decoder,
+) -> Result<()> {
     let mut at = value;
     let mut parts = path.split('.').peekable();
     for depth in 0..=90 {
@@ -199,14 +226,20 @@ fn inject_generated(value: &mut Value, path: &str, key: &Value) -> Result<()> {
                     return Err(Error::Invalid("conflicting inline key"));
                 }
             } else {
+                decoder.reserve(
+                    std::mem::size_of::<(String, Value)>() + field.len() + key::heap_bytes(key),
+                )?;
                 fields.push((field.to_owned(), key.clone()));
             }
             return Ok(());
         }
-        let index = existing.unwrap_or_else(|| {
+        let index = if let Some(i) = existing {
+            i
+        } else {
+            decoder.reserve(std::mem::size_of::<(String, Value)>() + field.len())?;
             fields.push((field.to_owned(), Value::Obj(vec![])));
             fields.len() - 1
-        });
+        };
         at = &mut fields[index].1;
     }
     Err(Error::Limit("generated key path"))
@@ -263,19 +296,42 @@ impl StoreInfo<'_> {
                     report(&mut profile.issues, e);
                 }
                 for raw in self.rows.keys() {
-                    source.unread(profile, self.name.as_deref(), key::decode(raw).ok());
+                    let key = key::decode(raw).ok();
+                    if !decoder.retain(profile, key.as_ref().map_or(0, key::heap_bytes)) {
+                        break;
+                    }
+                    source.unread(profile, decoder, self.name.as_deref(), key);
                 }
                 return None;
             }
         };
         let name = Some(store.name.as_str());
+        let meta = match &store.key_path {
+            KeyPath::String(s) => s.capacity(),
+            KeyPath::Array(a) => {
+                a.capacity() * std::mem::size_of::<String>()
+                    + a.iter().map(String::capacity).sum::<usize>()
+            }
+            KeyPath::None => 0,
+        };
+        if !decoder.retain(profile, store.name.capacity() + meta) {
+            return None;
+        }
         // Sort decoded keys before materializing values. If two corrupt keys
         // normalize to the same JS key, neither can safely overwrite the other.
         let mut rows = vec![];
         for (encoded, row) in self.rows {
             match key::decode(encoded) {
-                Ok(key) => rows.push((key, row)),
-                Err(_) => source.unread(profile, name, None),
+                Ok(key) => {
+                    if !decoder.retain(
+                        profile,
+                        std::mem::size_of::<Value>() + key::heap_bytes(&key),
+                    ) {
+                        break;
+                    }
+                    rows.push((key, row))
+                }
+                Err(_) => source.unread(profile, decoder, name, None),
             }
         }
         rows.sort_unstable_by(|a, b| key::compare(&a.0, &b.0));
@@ -288,9 +344,9 @@ impl StoreInfo<'_> {
                 while let Some((duplicate, _)) =
                     rows.next_if(|(next, _)| key::compare(&key, next).is_eq())
                 {
-                    source.unread(profile, name, Some(duplicate));
+                    source.unread(profile, decoder, name, Some(duplicate));
                 }
-                source.unread(profile, name, Some(key));
+                source.unread(profile, decoder, name, Some(key));
                 continue;
             }
             if self.next.is_none() && store.auto_increment {
@@ -299,12 +355,12 @@ impl StoreInfo<'_> {
                 }
             }
             let Ok((mut value, mut files)) = row.value(source, decoder, profile.blobs.len()) else {
-                source.unread(profile, name, Some(key));
+                source.unread(profile, decoder, name, Some(key));
                 continue;
             };
             if let (true, KeyPath::String(path)) = (store.auto_increment, &store.key_path) {
-                if inject_generated(&mut value, path, &key).is_err() {
-                    source.unread(profile, name, Some(key));
+                if inject_generated(&mut value, path, &key, decoder).is_err() {
+                    source.unread(profile, decoder, name, Some(key));
                     continue;
                 }
             }
@@ -419,11 +475,12 @@ mod tests {
     fn inline_key_created_only_if_absent() {
         let mut v = Value::obj([("v", Value::Null)]);
         let key = Value::Num(7.);
-        inject_generated(&mut v, "a.id", &key).unwrap();
+        let mut decoder = v8::Decoder::new();
+        inject_generated(&mut v, "a.id", &key, &mut decoder).unwrap();
         assert_eq!(v.get("a").get("id"), &key);
         let before = v.clone();
-        inject_generated(&mut v, "a.id", &key).unwrap();
-        assert!(inject_generated(&mut v, "a.id", &Value::Num(8.)).is_err());
+        inject_generated(&mut v, "a.id", &key, &mut decoder).unwrap();
+        assert!(inject_generated(&mut v, "a.id", &Value::Num(8.), &mut decoder).is_err());
         assert_eq!(v, before);
     }
 
@@ -444,6 +501,65 @@ mod tests {
             path: Some(KeyPath::None),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn large_keys_and_repeated_diagnostics_share_the_profile_budget() {
+        let mut p = Profile::default();
+        let mut store = def();
+        let key = [4, 4, 4, 0, 4, 0, 4, 0, 4, 0];
+        store.rows.insert(
+            &key,
+            Row {
+                data: Some(b"\x01\xff\x14\xff\x10T"),
+                exists: Some(b"\x01"),
+                blobs: None,
+            },
+        );
+        // Leave enough room to decode a boolean but not its compound key.
+        let mut budget = v8::Decoder::with_budget(2 * std::mem::size_of::<Value>());
+        let _ = store.decode(&test_source(), &mut p, &mut budget);
+        assert!(p.issues.contains(&Error::Limit("profile data")));
+
+        let mut p = Profile::default();
+        let mut store = def();
+        store.name = Some("x".repeat(4096));
+        let keys: Vec<_> = (0..100u8).map(|id| [1, 1, 0, id]).collect();
+        for k in &keys {
+            store.rows.insert(k, Row::default());
+        }
+        let mut budget = v8::Decoder::with_budget(32768);
+        let _ = store.decode(&test_source(), &mut p, &mut budget);
+        assert!(p.issues.contains(&Error::Limit("profile data")));
+        assert!(p.unread.len() <= 8 && !p.unread.is_empty());
+    }
+
+    #[test]
+    fn inline_key_copy_and_blob_descriptors_have_a_cost() {
+        let mut budget = v8::Decoder::with_budget(1024);
+        let mut v = Value::Obj(vec![]);
+        let key = Value::Typed(0, vec![1; 1024]);
+        assert!(matches!(
+            inject_generated(&mut v, "id", &key, &mut budget),
+            Err(Error::Limit("profile data"))
+        ));
+        assert_eq!(v, Value::Obj(vec![]));
+        // A zero-size blob has no file but still occupies a descriptor.
+        let refs: Vec<_> = (1..=64u8).flat_map(|id| [0, id, 0, 0]).collect();
+        let data = || Row {
+            data: Some(b"\x01\xff\x14\xff\x10T"),
+            exists: Some(b"\x01"),
+            blobs: Some(&refs),
+        };
+        let mut budget = v8::Decoder::with_budget(1024);
+        assert!(matches!(
+            data().value(&test_source(), &mut budget, 0),
+            Err(Error::Limit("profile data"))
+        ));
+        let (_, files) = data()
+            .value(&test_source(), &mut v8::Decoder::new(), 0)
+            .unwrap();
+        assert_eq!(files.len(), 64);
     }
 
     #[test]

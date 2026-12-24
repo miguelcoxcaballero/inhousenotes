@@ -24,6 +24,20 @@ impl Decoder {
             remaining: 256 * 1024 * 1024,
         }
     }
+    #[cfg(test)]
+    pub(super) fn with_budget(remaining: usize) -> Self {
+        Self { remaining }
+    }
+    /// When we cannot retain even the key needed to identify a missing
+    /// row, the result must be incomplete for the whole profile.
+    pub(super) fn retain(&mut self, p: &mut crate::Profile, bytes: usize) -> bool {
+        if let Err(e) = self.reserve(bytes) {
+            crate::report(&mut p.issues, e);
+            false
+        } else {
+            true
+        }
+    }
     /// Account for payload held outside the decoded value tree (SQLite
     /// inline blobs and metadata). The budget spans both origins.
     pub(super) fn reserve(&mut self, amount: usize) -> Result<()> {
