@@ -89,7 +89,9 @@ test('files the reader leaves to pdf.js: encrypted, damaged, not a PDF, too larg
   expect(await probe('cipher', Buffer.from(OPEN_CIPHER, 'base64'))).toEqual(blank);
   const plain = blankPdf();
   expect(await probe('blank', plain)).toEqual(blank);
-  expect(await probe('no-xref', plain.subarray(0, plain.lastIndexOf('xref\n0')))).toEqual(blank);
+  // A wrong `startxref` is recovered by scanning; without a trailer pdf.js gives up.
+  expect(await probe('wrong-xref', Buffer.from(plain.toString('latin1').replace(/startxref\n\d+/, 'startxref\n7'), 'latin1'))).toEqual(blank);
+  expect(await probe('cut', plain.subarray(0, plain.lastIndexOf('xref\n0')))).toEqual({ stage: 2, error: -1, message: 'Invalid PDF structure.' });
   expect(await probe('text', Buffer.from('hello'))).toEqual({ stage: 2, error: -1, message: 'Invalid PDF structure.' });
   expect(await probe('huge', oversizedPdf())).toEqual({ stage: 2, error: -2, message: 'This PDF is larger than the 64 MB safety limit.' });
 });

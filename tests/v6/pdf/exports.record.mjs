@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect, seedSession, v5Fixture, v5Fixtures, addAccounts, ANA } from '../mock/fixtures.mjs';
 
-const out = process.env.IHN_OUT;
+// With IHN_WORKER_TREE the export worker is the one of that build: what a tab opened before a release gets after it.
+const out = process.env.IHN_OUT, newer = process.env.IHN_WORKER_TREE;
 fs.mkdirSync(out, { recursive: true });
 const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
 const files = [
@@ -16,6 +17,14 @@ async function writeOn(browser, mock, id, y) {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
   await mock.install(context);
   await seedSession(context, mock, ANA);
+  let served = 0;
+  if (newer) {
+    await context.route(/\/(host\/export-worker\.js|wasm\/ihn(-2)?\.wasm)(\?|$)/, route => {
+      served++;
+      const { pathname } = new URL(route.request().url());
+      return route.fulfill({ path: path.join(newer, pathname.startsWith('/wasm') ? 'build' : '.', pathname) });
+    });
+  }
   const page = await context.newPage();
   await page.goto(`/?drive=${id}&e2e=1`);
   await page.waitForFunction(() => window.__IHN_TEST_API__);
@@ -38,6 +47,7 @@ async function writeOn(browser, mock, id, y) {
   await expect.poll(async () => (await cmd(page, 'collab.state')).unsealed, { timeout: 20_000 }).toBe(0);
   await page.click('#btn-drive-home svg');
   await expect.poll(() => mock.drive.file(id).revisions.length, { timeout: 90_000 }).toBeGreaterThan(before);
+  if (newer) expect(served).toBeGreaterThanOrEqual(1);
   await context.close();
   return Buffer.from(mock.drive.content(id));
 }

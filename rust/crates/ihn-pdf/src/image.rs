@@ -10,7 +10,8 @@ use crate::util::NumMap;
 use crate::Error;
 
 /// An image XObject in the file being written.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The default one is no image: ink that draws it draws nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Picture {
     pub num: u32,
     pub width: u32,

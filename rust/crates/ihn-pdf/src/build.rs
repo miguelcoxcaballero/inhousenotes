@@ -73,6 +73,11 @@ struct Page {
     calls: Vec<(usize, Vec<u8>)>,
 }
 
+/// Around the page's own content. More than one level: content that leaves its last `q` open would otherwise keep its
+/// clip and matrix for the ink. The line breaks end a comment the content may finish with.
+const SAVE: &str = "q q q";
+const RESTORE: &str = "\nQ Q Q\n";
+
 /// Kids per node of the page tree.
 const FAN: usize = 32;
 
@@ -256,9 +261,16 @@ impl<'a> Builder<'a> {
         *page = Some(Page { dict, contents, info: PageInfo { media: rect, view: rect, rotate: 0 }, copied: false, calls: Vec::new() });
     }
 
+    /// Puts `/key true` into the page's dictionary: readers ignore it, [`Pdf::page`] has it.
+    pub fn mark(&mut self, slot: usize, key: &str) {
+        if let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) {
+            page.dict.set(key, Obj::Bool(true));
+        }
+    }
+
     /// Puts `form` on the page as XObject `name`, drawn by one last content stream that is exactly `call`: removing
-    /// that stream and that name gives the page back (see [`StripInk`]). The page's own content runs inside `q … Q`, so
-    /// its graphics state cannot reach the ink.
+    /// that stream and that name gives the page back (see [`StripInk`]). The page's own content runs between saved
+    /// states, so its graphics state cannot reach the ink.
     ///
     /// The source may already draw a form of that name. Without the form (sources that releases up to 6.2 rebuilt from
     /// their exports kept the call) the call goes, or the new ink would be drawn twice; with it (an exported page that
@@ -266,7 +278,7 @@ impl<'a> Builder<'a> {
     pub fn ink(&mut self, slot: usize, call: &str, name: &str, form: &Form, placement: Placement) {
         let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) else { return };
         let mut images = Dict::new();
-        for (k, p) in form.images.iter().enumerate() {
+        for (k, p) in form.images.iter().enumerate().filter(|i| i.1.num != 0) {
             images.set(&format!("Im{k}"), Obj::reference(p.num));
         }
         let resources = Dict::new().with("ExtGState", Obj::reference(self.states)).with("XObject", Obj::Dict(images));
@@ -303,8 +315,8 @@ impl<'a> Builder<'a> {
             Obj::reference(*num)
         };
         if page.copied {
-            page.contents.insert(0, plain(&mut self.w, &mut self.save, "q"));
-            page.contents.push(plain(&mut self.w, &mut self.restore, "Q"));
+            page.contents.insert(0, plain(&mut self.w, &mut self.save, SAVE));
+            page.contents.push(plain(&mut self.w, &mut self.restore, RESTORE));
         }
         if self.call.as_ref().is_none_or(|c| c.0 != call) {
             self.call = Some((call.to_string(), 0));
@@ -456,8 +468,9 @@ fn strip_ink(pdf: &mut Pdf, page: &mut Dict, contents: &mut Vec<Obj>, s: StripIn
     if is(texts.last(), s.call) {
         contents.pop();
         texts.pop();
-        // The `q … Q` that was put around the page's own content with it.
-        if contents.len() >= 2 && is(texts.first(), "q") && is(texts.last(), "Q") {
+        // What was put around the page's own content with it (`q … Q` up to 6.2).
+        let pair = |save, restore: &str| is(texts.first(), save) && is(texts.last(), restore.trim());
+        if contents.len() >= 2 && (pair(SAVE, RESTORE) || pair("q", "Q")) {
             contents.pop();
             contents.remove(0);
             texts.remove(0);

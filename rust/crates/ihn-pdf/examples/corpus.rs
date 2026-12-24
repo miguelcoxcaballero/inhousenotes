@@ -1,5 +1,5 @@
 //! Runs the engine over files, for tests/v6/pdf/corpus.py: `corpus OUT_DIR FILE…` prints a line per file (JSON) and
-//! writes `OUT_DIR/<n>.pdf` with a copy of its pages (at most 40), every one with a mark as ink, and `<n>.src.pdf`
+//! writes `OUT_DIR/<n>.pdf` with a copy of its pages (at most 40, or `PAGES`), every one with a mark as ink, and `<n>.src.pdf`
 //! with the source rebuilt from that copy. With what pdflib-copy.mjs wrote before, also `<n>.new.pdf`, the copy placed as
 //! the web export does, and `<n>.oldnew.pdf`, the source rebuilt from pdf-lib's copy `<n>.old.pdf`.
 use ihn_pdf::*;
@@ -72,7 +72,7 @@ fn run(data: &[u8], name: &str) -> Result<String, Error> {
         }
     }
     let t = Instant::now();
-    let slots = n.min(40);
+    let slots = n.min(std::env::var("PAGES").ok().and_then(|v| v.parse().ok()).unwrap_or(40));
     let out = copied(&mut pdf, slots, Placement::Visible)?;
     let copy = t.elapsed().as_secs_f64() * 1000.0;
     std::fs::write(format!("{name}.pdf"), &out).unwrap();
