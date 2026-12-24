@@ -17,7 +17,7 @@ const WAITING = '.document-sync-status';
 
 async function loaded(page) {
   await page.waitForFunction(() => window.__IHN_TEST_API__);
-  await expect(page.locator('#drive-recents .drive-card').first()).toBeVisible();
+  await expect.poll(async () => { const h = await home(page); return [h.library, h.entries > 0]; }).toEqual([true, true]);
   await expect.poll(async () => (await home(page)).requests).toBe(0);
 }
 
@@ -66,7 +66,13 @@ async function newFolder(page, button, name) {
   await expect(page.locator('#modal-new-folder')).not.toHaveClass(/visible/);
 }
 async function menu(page, grid, id, action) {
-  await page.locator(`${grid} ${card(id)} .drive-card-more`).click();
+  // By mouse: a card without a copy on this device is greyed out (aria-disabled), which Playwright's click waits on;
+  // its menu works. Centred: the tab bar covers the bottom.
+  const more = page.locator(`${grid} ${card(id)} .drive-card-more`);
+  await more.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(150);
+  const box = await more.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.locator(`body > .drive-card-dropdown:not(.hidden) button[data-action="${action}"]`).click();
 }
 async function enter(page, grid, id) {
@@ -203,7 +209,7 @@ test('colour, move, bin, restore and an upload without a connection', async ({ p
   await page.locator('#folder-picker-list .folder-picker-item', { hasText: 'Travel' }).click();
   await page.click('#folder-picker-confirm');
   await expect(page.locator('#modal-folder-picker')).not.toHaveClass(/visible/);
-  await expect(page.locator('#drive-status')).toHaveText('Saved on this device: Scan.pdf');
+  await expect(page.locator('#drive-status')).toHaveText('Saved on this device: Scan.pdf'); // said once it is stored
 
   page = await restart(page, context, mock);
   await online(page, context, mock);
@@ -212,7 +218,8 @@ test('colour, move, bin, restore and an upload without a connection', async ({ p
   expect(d.file('lib-folder-travel').folderColorRgb).toBe('#f83a22');
   expect(d.file('lib-doc-ideas').parents).toEqual(['lib-folder-maths']);
   expect([d.file('lib-doc-journal').trashed, d.file('lib-doc-syllabus').trashed]).toEqual([false, true]);
-  expect(named(mock, 'Scan.pdf').map(f => [f.parents, f.size ?? f.data?.length])).toEqual([[['lib-folder-travel'], expect.anything()]]);
+  expect(named(mock, 'Scan.pdf').map(f => f.parents)).toEqual([['lib-folder-travel']]);
+  expect(Buffer.compare(d.content(named(mock, 'Scan.pdf')[0].id), Buffer.from(blankPdf()))).toBe(0);
   expect(problems).toEqual([]);
 });
 

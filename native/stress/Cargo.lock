@@ -232,8 +232,11 @@ version = "0.1.0"
 dependencies = [
  "ihn-app",
  "ihn-core",
+ "ihn-legacy",
  "ihn-native",
+ "ihn-ui",
  "libc",
+ "rusqlite",
  "serde_json",
 ]
 

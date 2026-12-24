@@ -108,6 +108,8 @@ pub struct Input {
 }
 impl Input { pub(crate) fn hovered(&self) -> Option<Id> { self.hover.first().copied() } }
 
+trait OrPage { /** What is held outside the window belongs to the page. */ fn or_page(self) -> Id; }
+impl OrPage for Id { fn or_page(self) -> Id { if self.is_none() { Id::HTML } else { self } } }
 fn point(s: &Sample) -> (f64, f64) { (s.x as f64, s.y as f64) }
 
 impl Ui {
@@ -239,6 +241,16 @@ impl Ui {
         let at = point(&s);
         if p.action == Action::Cancel {
             let over = self.input.pointers.get(&p.id).map_or(Id::NONE, |x| x.over);
+            // The platform took a mouse with a button down: whoever follows it has to know.
+            if self.input.pointers.get(&p.id).is_some_and(|x| x.buttons != 0) {
+                self.settle_capture(sink, &p, &s);
+                let t = self.target(p.id, at).or_page();
+                self.pointer_to(sink, pk::CANCEL, t, &p, &s, 0, 0);
+                if let Some(x) = self.input.pointers.get_mut(&p.id) { x.pending = Id::NONE; x.buttons = 0 }
+                self.settle_capture(sink, &p, &s);
+                self.end_slide(sink, p.id);
+                self.input.mouse_down = Id::NONE;
+            }
             if over.some() { self.cross(sink, &p, &s, Id::NONE, true) }
             self.input.pointers.remove(&p.id);
             self.set_active(Id::NONE);
@@ -251,9 +263,12 @@ impl Ui {
         x.at = at;
         if p.action != Action::Up { x.buttons = if p.action == Action::Down { was } else { buttons } }
         self.settle_capture(sink, &p, &s);
-        let target = self.target(p.id, at);
+        // A button that is held keeps the mouse with the page outside the window too: its release must arrive.
+        let holds = matches!(p.action, Action::Down | Action::Up) || self.input.pointers[&p.id].buttons != 0;
+        let held = |t: Id| if holds { t.or_page() } else { t };
+        let target = held(self.target(p.id, at));
         self.cross(sink, &p, &s, target, true);
-        if moved || matches!(p.action, Action::Move | Action::Hover) {
+        if target.some() && (moved || matches!(p.action, Action::Move | Action::Hover)) {
             let b = self.input.pointers[&p.id].buttons;
             if p.action == Action::Move || p.action == Action::Hover {
                 let list: Rc<[Sample]> = p.samples.clone().into();
@@ -262,7 +277,7 @@ impl Ui {
             if !self.disabled(target) { self.mouse_event(sink, ety::MOUSEMOVE, target, &p, &s, 0, b, 0); }
             if let Some((r, id, _)) = self.input.slider.clone() { if id == p.id { self.slide(sink, r, at.0) } }
         }
-        let target = self.target(p.id, at);
+        let target = held(self.target(p.id, at));
         match p.action {
             Action::Down => {
                 let Some(x) = self.input.pointers.get_mut(&p.id) else { return false };
@@ -369,7 +384,7 @@ impl Ui {
         let first = !self.input.touching.iter().any(|i| self.input.pointers.get(i).is_some_and(|x| x.ptype == p.ptype));
         let hovering = self.input.pointers.get(&p.id).map_or(Id::NONE, |x| x.over);
         // A finger on the very edge, or while the window turns: the page.
-        let target = Some(self.hit(at.0, at.1)).filter(|t| t.some()).unwrap_or(Id::HTML);
+        let target = self.hit(at.0, at.1).or_page();
         self.input.pointers.insert(p.id, Pointer { ptype: p.ptype, primary: first, over: hovering, down: target, buttons, at, captured: Id::NONE, pending: Id::NONE, taken: false, quiet: false });
         self.input.touching.push(p.id);
         self.cross(sink, &p, &s, target, false);
@@ -401,7 +416,7 @@ impl Ui {
         let mut prevented = false;
         if !x.taken {
             self.settle_capture(sink, &p, &s);
-            let target = self.target(p.id, at);
+            let target = self.target(p.id, at).or_page();
             self.cross(sink, &p, &s, target, false);
             let list: Rc<[Sample]> = p.samples.iter().map(|q| Sample { buttons: if q.buttons != 0 { q.buttons } else { 1 }, ..*q }).collect();
             for k in [pk::RAW_UPDATE, pk::MOVE] {
@@ -438,7 +453,7 @@ impl Ui {
         let horizontal = dx.abs() > dy.abs();
         if !(if horizontal { allow.0 } else { allow.1 }) || self.input.touching.len() > 1 { if let Some(g) = &mut self.input.gesture { g.page = true } return prevented }
         // The browser takes the pointer.
-        if let Some(x) = self.input.pointers.get_mut(&p.id) { x.taken = true; x.pending = Id::NONE; let over = x.over; let t = if x.captured.some() { x.captured } else { over }; self.pointer_to(sink, pk::CANCEL, t, &p, &s, 0, 0); }
+        if let Some(x) = self.input.pointers.get_mut(&p.id) { x.taken = true; x.pending = Id::NONE; let over = x.over; let t = if x.captured.some() { x.captured } else { over }.or_page(); self.pointer_to(sink, pk::CANCEL, t, &p, &s, 0, 0); }
         self.leave(sink, &p, &s);
         let x = if allow.0 { self.scroller(target, -dx, false) } else { Id::NONE };
         let y = if allow.1 { self.scroller(target, -dy, true) } else { Id::NONE };
@@ -468,7 +483,7 @@ impl Ui {
         let (taken, quiet) = (x.taken, x.quiet);
         if !taken {
             self.settle_capture(sink, &p, &s);
-            let target = self.target(p.id, at);
+            let target = self.target(p.id, at).or_page();
             self.pointer_to(sink, if cancel { pk::CANCEL } else { pk::UP }, target, &p, &s, p.button.max(0), 0);
             self.leave(sink, &p, &s);
         }

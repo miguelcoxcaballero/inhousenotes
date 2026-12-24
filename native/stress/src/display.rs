@@ -2,7 +2,7 @@
 //! image requests as unavailable (the host has no Android pixels to encode).
 use ihn_core::codec::Reader;
 use ihn_core::render::cmd::op;
-use ihn_native::ui::LIVE_INK;
+use ihn_ui::paint::LIVE_INK;
 use std::collections::BTreeSet;
 
 #[derive(Default)]

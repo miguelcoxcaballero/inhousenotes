@@ -1,0 +1,49 @@
+name: Kill web
+
+# 1,000 SIGKILLs of the browser while the web app saves handwriting (tests/scorers/kill-web.mjs): no stroke the store
+# had acknowledged may be missing afterwards.
+on:
+  push:
+    branches: [work/kill]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kill-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with: { name: build, path: build, retention-days: 3 }
+  kill:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with: { name: build, path: build }
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/scorers/kill-web.mjs --kills 100 --seed ${{ matrix.seed }} --out kill-${{ matrix.seed }}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'kill-${{ matrix.seed }}', path: 'kill-*.json', if-no-files-found: ignore }

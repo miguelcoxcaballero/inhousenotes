@@ -1,5 +1,5 @@
 // What the exports up to 6.2.132 did, with their pdf-lib calls (vendor/pdf-lib), for old-new.py:
-//   node pdflib-copy.mjs copy OUT FILE…     → OUT/<n>.old.pdf: the pages (at most 40) with the mark of examples/corpus.rs
+//   node pdflib-copy.mjs copy OUT FILE…     → OUT/<n>.old.pdf: the pages (at most 40, or PAGES) with the mark of examples/corpus.rs
 //   node pdflib-copy.mjs rebuild OUT FILE…  → OUT/<n>.newold.pdf: the source rebuilt from the new engine's <n>.new.pdf
 // One JSON line per file.
 import { createRequire } from 'node:module';
@@ -13,7 +13,7 @@ const save = out => out.save({ useObjectStreams: true, addDefaultPage: false });
 async function copy(file) {
   const out = await PDFDocument.create(), src = await PDFDocument.load(readFileSync(file), options);
   const gs = { GSn: { Type: 'ExtGState', CA: 1, ca: 1, BM: 'Normal' } };
-  const slots = Array.from({ length: Math.min(40, src.getPageCount()) }, (_, i) => i);
+  const slots = Array.from({ length: Math.min(Number(process.env.PAGES) || 40, src.getPageCount()) }, (_, i) => i);
   for (const copied of await out.copyPages(src, slots)) {
     const page = out.addPage(copied), { width, height } = page.getSize(), box = page.getMediaBox(), node = page.node;
     const form = out.context.flateStream('/GSn gs 1 0 0 rg 0 0 3 3 re f', {

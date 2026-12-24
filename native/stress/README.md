@@ -78,3 +78,28 @@ The Rust child runs the production native engine, UI and SQLite store in a priva
 After both open an identical, editable PDF, the test disconnects each client. The native session appends a stroke and the Chromium page receives pen input. Each must store a distinct revision before reconnect. The test requires the union of both edits, matching version vectors and matching canonical snapshot fingerprints. It forces an export on each side and independently opens all three PDFs (both deliveries and the mock's Drive file) in PDF.js. It checks for rendered ink and decodes each embedded snapshot with the Rust codec. Each must match the merged revision in full.
 
 Android bitmap encoding and settings have no platform implementation in this test. The native result may omit the raster template. The ink and editable snapshot checks still apply. The test measures convergence via the simulated network, not real internet latency or visual parity.
+
+## Recovery regression tests
+
+```sh
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- recovery:: --include-ignored --test-threads=1
+```
+
+The tests operate only on disposable synthetic profiles. They check a first upgrade from 5.x, incomplete schema recovery and one damaged setting, with clean controls. Each test asserts the desired behaviour. Open issues are individually marked ignored until their implementation lands. The explicit command above includes them and returns failure while a regression remains.
+
+## Offline upgrade across two starts
+
+```sh
+npm run build
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture
+```
+
+This test drives Chromium with synthetic Notes data and both Android origins. It passes both the clean and interrupted profiles to the native engine via its startup options. It opens the document offline, checks the exact editable snapshot and version vector, writes another stroke, leaves the editor, and repeats the cold start. It checks the stored upload obligation and compares the source bytes, modification times and link counts after each run. The web and native reference revisions are taken after closing the editor so that they include the last history entry.
+
+## Idle on Home
+
+```sh
+cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60
+```
+
+This probe boots the native Rust editor with a cached account and synthetic local document, with the network offline. It verifies that the startup produced frames and that the correct account is on Home before and after the observation. It uses the engine's alarm and platform callbacks and schedules a frame only on request. After a fixed five-second startup, it counts platform wake calls plus vsync frames, with a breakdown by caller and the first events. No state probes or periodic timers are added during measurement. Timers coalesced inside one engine pump cannot be distinguished. Kotlin services and hardware power consumption are outside this Linux-host measurement. Short runs emit a diagnostic key only.

@@ -230,7 +230,29 @@ str text, u32 n, n × (as PICK_FILES)`, `0x82` memory pressure `u8 level` (`onTr
 
 ## 4. `ihn-pdf` (`rust/crates/ihn-pdf`, no dependencies, wasm-safe)
 
-`Pdf::parse(bytes)` (xref tables and streams, object streams, incremental updates, broken-xref recovery, encrypted →
-error), page tree with inherited attributes, `Info`, embedded files, page copy with renumbering, content stream append,
-image XObjects (JPEG, PNG with alpha), deterministic writer with object streams. It replaces every use of pdf-lib in
-`host/export-worker.js`; output must open in pdf.js, PDFium and Android PdfRenderer and keep the `IHN6` container readable.
+Reading: `Pdf::open(&mut dyn Source)` (xref tables and streams, object streams, hybrid files, incremental updates,
+recovery by scanning, encryption with an empty user password; a file that needs one is `Error::Encrypted`), page tree
+with inherited attributes, sizes as pdf.js gives them (`page_info(i)?.size()`), `info(key)`, `attachments()`,
+`images(page)`. Writing: `Builder` over a `Sink` (page copies without decoding their streams, blank/white/picture pages,
+ink as `/IHN6Ink`, attachments, `Keywords::Packed`), `strip` (5.x overlays), rebuild through `StripInk`. The output opens
+in pdf.js, PDFium, MuPDF and qpdf, and in every released client (`tests/v6/pdf/`: `check.py`, `corpus.py`, `old-new.py`,
+`exports.*.mjs`).
+
+### 4.1 The app's side: one implementation for web and native
+
+`ihn_app::app::worker(host, message)` does all PDF work of the export worker itself (`export/assemble.rs`,
+`doc/pdfread.rs`); there is no plan for the host to execute any more. A host gives it Blobs and takes the results:
+
+| Piece | Meaning |
+|---|---|
+| `Host::blob(key, at, buf) -> f64` | Fill `buf` from offset `at` of the Blob `key`; returns its size, negative if there is none. An empty `buf` only asks for the size. Blocking. Keys: for export messages the ones the page sent with `[EXPORT][1][u32 job][u32 key]` (plus the papers drawn for `[EXPORT][9]`) for the job of the message; for messages that carry one Blob (strip, rebuild, role PDF) it is key 0. |
+| `fx::WORKER_PART` (`bytes…`) | The next piece of the file being written; append it. |
+| `fx::WORKER_COPY` (`u32 key, f64 at, f64 len`) | The next piece is this range of a Blob; append it. |
+| `fx::WORKER_BLOB` (`str type, bytes data, bytes msg`) | The file is complete: pieces + `data`; post it with `msg`. |
+| `fx::WORKER_POST` (`u32 0, bytes msg`) | Post `msg` without a file. Pieces collected before it belong to a failed file: drop them. |
+| `fx::WORKER_LOCAL` (`bytes msg`) | Answer for the caller: the drawing of a paper (op 9), `[1]` for op 11. |
+
+Messages: `[IMPORT 0][1]` parse 5.x, `[0][2]` strip; `[EXPORT 1][2]` build → `[1][4]`, `[1][5]` rebuild → `[1][6]`,
+`[1][9]` paper; `[HISTORY 2]…`; `[PDF 3][op][u32 req]…` → `[3][op][u32 req][u8 ok]…`, op 1 open, 2 page sizes, 3
+embedded file, with the payloads of the pdf effects 0x51–0x53 (`ok` 0: ask pdf.js / the platform instead). Effect 0x50 is
+now `pdf_prepare(u32 render)`, without an answer.

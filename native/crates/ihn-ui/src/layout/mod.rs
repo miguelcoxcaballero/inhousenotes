@@ -189,7 +189,7 @@ impl Layout {
             for id in fresh { if id != Id::HTML { self.of[id.0 as usize] = 0 } }
             owners.sort_unstable();
             owners.dedup();
-            for b in owners { if self.bx[b as usize].live { self.invalidate(b); self.rebuild(t, b); self.stats.rebuilt += 1 } }
+            for b in owners { if self.current(b) { self.invalidate(b); self.rebuild(t, b); self.stats.rebuilt += 1 } }
             self.sweep(t);
         }
         if !layout && gone.is_empty() { return }
@@ -275,6 +275,14 @@ impl Layout {
             if id == Id::HTML { return None }
             id = t[id].parent;
         }
+    }
+    /// Whether `b` is still the box of its node. A node that changed its part got another one, and with it the boxes of
+    /// its children: rebuilding the old box would take them back and leave them under a slot that is about to be freed.
+    fn current(&self, b: B) -> bool {
+        let x = &self.bx[b as usize];
+        if !x.live || x.node.is_none() { return false }
+        let o = self.of[x.node.0 as usize];
+        o == b || self.bx[o as usize].anon && self.bx[o as usize].parent == b
     }
     fn alloc(&mut self, node: Id) -> B {
         match self.free.pop() {
@@ -481,11 +489,12 @@ impl Layout {
         }
         // Document order: in-flow and out-of-flow children interleaved is not needed, only ancestors first.
         let kids = std::mem::take(&mut self.bx[i].kids);
-        for &k in &kids { self.mark(t, k, abs, fixed) }
+        for &k in &kids { debug_assert_eq!(self.bx[k as usize].parent, b); self.mark(t, k, abs, fixed) }
         self.bx[i].kids = kids;
         if let Some(ifc) = self.bx[i].ifc.take() {
             for (k, cb) in ifc.boxes_with_inline_cb(t) {
                 let abs = if cb.is_none() { abs } else if self.bx[i].anon { self.bx[i].parent } else { b };
+                debug_assert_eq!(self.bx[k as usize].parent, b);
                 self.mark(t, k, abs, fixed);
             }
             self.bx[i].ifc = Some(ifc);

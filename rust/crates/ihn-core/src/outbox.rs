@@ -150,7 +150,12 @@ pub struct Known {
     pub good: Vec<String>,
     /// Folders that are gone, in the bin or closed to this account.
     pub lost: Vec<String>,
-    /// `(folder, its parent)` of the library's folders; needed only while something goes to the bin or comes back.
+    /// Items that may not go where they should, while a folder they may be in waits for the bin.
+    pub refused: Vec<String>,
+    /// Creations Drive refuses for now (it is full): skipped, with what depends on them, so that the rest goes on.
+    pub put_off: Vec<String>,
+    /// `(item, its parent)` of the library's folders and of the documents in `waiting` (empty while it is not known completely); needed only while
+    /// something goes to the bin or comes back.
     pub tree: Vec<(String, String)>,
 }
 
@@ -185,6 +190,9 @@ pub struct Step {
     pub edit: Edit,
     /// The folder it was meant for is lost: it goes to My Drive, which is worth telling.
     pub fallback: bool,
+    /// A move: folders that go to the bin after it (their `Bin` rows). It may be leaving one of them, so they stay
+    /// when it cannot leave.
+    pub bins: Vec<String>,
 }
 
 pub fn is_root(id: &str) -> bool { id.is_empty() || id == "root" }
@@ -222,6 +230,24 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
         }
         None
     };
+    let is_folder = |id: &str| known.tree.is_empty() || creating(id) || known.tree.iter().any(|t| t.0 == id);
+    // May this moved item still be in the folder in Drive? A creation can only be where its own rows say (`expects`),
+    // a document that waits for its upload where its entry says. Anything else: only its move tells.
+    let may_hold = |folder: &str, item: &str| {
+        if creating(item) {
+            return false;
+        }
+        let up = |id: &str| known.tree.iter().find(|t| t.0 == id).map(|t| t.1.as_str());
+        if !has(&known.waiting, item) || up(item).is_none() {
+            return true;
+        }
+        let (mut at, mut hops) = (up(item), 0);
+        while let Some(id) = at.filter(|id| *id != folder && hops < 64) {
+            at = up(id);
+            hops += 1;
+        }
+        at == Some(folder)
+    };
     // An empty folder made and binned before it was ever sent. A device file is uploaded first: it stays in the bin.
     let cancelled = |id: &str| !id.starts_with(LOCAL) && !expects(id) && list.iter().any(|r| r.id == id && matches!(&r.op, Op::Create { mime, .. } if mime == FOLDER));
     for (i, r) in list.iter().enumerate() {
@@ -230,7 +256,7 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
             continue;
         }
         let same = |keep: &dyn Fn(&Row) -> bool| -> Vec<String> { list.iter().filter(|l| l.id == r.id && keep(l)).map(|l| l.key.clone()).collect() };
-        let mut step = Step { act: Act::Drop, id: r.id.clone(), done: same(&|l| l.op.field() == field), exists: Vec::new(), edit: Edit::default(), fallback: false };
+        let mut step = Step { act: Act::Drop, id: r.id.clone(), done: same(&|l| l.op.field() == field), exists: Vec::new(), edit: Edit::default(), fallback: false, bins: Vec::new() };
         let created = creating(&r.id);
         if field != 0 && created {
             // Never sent and already in the bin: one request tells whether an earlier attempt went through.
@@ -248,7 +274,7 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
         let place = |folder: &str, offline: bool| -> Result<(String, bool), Option<Act>> {
             if is_root(folder) {
                 Ok(("root".into(), false))
-            } else if has(&known.lost, folder) {
+            } else if has(&known.lost, folder) || has(&known.refused, &r.id) {
                 Ok(("root".into(), true))
             } else if creating(folder) || binning(folder) == Some(false) {
                 Err(None)
@@ -262,8 +288,8 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
             Op::Create { mime, size, .. } => {
                 let mut e = Edit::default();
                 list.iter().filter(|l| l.id == r.id).for_each(|l| fold(&mut e, l));
-                if e.trashed == Some(true) && cancelled(&r.id) {
-                    continue; // answered by its Bin row
+                if e.trashed == Some(true) && cancelled(&r.id) || has(&known.put_off, &r.id) {
+                    continue; // answered by its Bin row, or tried again later
                 }
                 let own = e.create.as_ref().and_then(|c| c.parents.as_ref()?.first().cloned()).unwrap_or_default();
                 let mut folder = e.parent.clone().unwrap_or(own);
@@ -302,16 +328,21 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
                 step.edit.name = Some(name.clone());
                 step.act = Act::Name { id, name: name.clone() };
             }
-            Op::Parent(folder) => match place(folder, r.offline) {
-                Ok((folder, false)) => {
-                    step.edit.parent = Some(folder.clone());
-                    step.act = Act::Parent { id, folder };
+            Op::Parent(folder) => {
+                step.bins = list.iter().filter(|l| l.id != r.id && l.op == Op::Bin && is_folder(&l.id)).map(|l| l.key.clone()).collect();
+                match place(folder, r.offline) {
+                    // Without its destination it stays where Drive has it, unless that may be a folder the user has
+                    // put in the bin since: then it goes to My Drive.
+                    Ok((_, true)) if step.bins.is_empty() => step.fallback = true,
+                    Ok((folder, lost)) => {
+                        step.fallback = lost;
+                        step.edit.parent = Some(folder.clone());
+                        step.act = Act::Parent { id, folder };
+                    }
+                    Err(None) => continue,
+                    Err(Some(look)) => step.act = look,
                 }
-                // It stays where Drive has it.
-                Ok((_, true)) => step.fallback = true,
-                Err(None) => continue,
-                Err(Some(look)) => step.act = look,
-            },
+            }
             Op::Star(on) => {
                 step.edit.starred = Some(*on);
                 step.act = Act::Star { id, on: *on };
@@ -321,8 +352,10 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
                 step.act = Act::Color { id, color: color.clone() };
             }
             Op::Bin => {
-                if expects(&r.id) {
-                    continue; // its last items first, they belong into the bin with it
+                // What still goes into it belongs into the bin with it. What was moved out may still be in it, at any
+                // depth: where a moved item is now is only certain once Drive has the move, so all of them come first.
+                if is_folder(&r.id) && (expects(&r.id) || list.iter().any(|l| l.id != r.id && matches!(l.op, Op::Parent(_)) && may_hold(&r.id, &l.id))) {
+                    continue;
                 }
                 step.edit.trashed = Some(true);
                 step.act = Act::Bin { id };
@@ -350,6 +383,8 @@ pub enum Answer {
     NoFolder,
     /// This account may not do it.
     Denied,
+    /// This creation does not succeed for now, which says nothing about other requests.
+    Refused,
     /// Try again: no connection, busy, or anything that is not about this request.
     Later,
 }
@@ -379,16 +414,34 @@ pub fn settle(step: &Step, answer: Answer, known: &mut Known) -> Outcome {
     let done = Outcome { commit: true, ..over(step.fallback.then_some(Note::InMyDrive)) };
     let retry = Outcome { retry: true, ..Outcome::default() };
     match (&step.act, answer) {
-        (_, Answer::Later) => retry,
+        (Act::Folder { .. } | Act::Upload { .. }, Answer::Refused) => {
+            known.put_off.push(step.id.clone());
+            Outcome::default()
+        }
+        (_, Answer::Later | Answer::Refused) => retry,
         (Act::Drop, _) => over(step.fallback.then_some(Note::NotMoved)),
         (Act::Look(folder), a) => {
             if a == Answer::Done { &mut known.good } else { &mut known.lost }.push(folder.clone());
             Outcome::default()
         }
-        (Act::Folder { .. } | Act::Upload { .. }, Answer::Exists) | (Act::Bin { .. }, Answer::Done) if !step.exists.is_empty() => Outcome { delete: step.exists.clone(), ..done },
+        (Act::Folder { .. } | Act::Upload { .. }, Answer::Exists) | (Act::Bin { .. }, Answer::Done) if !step.exists.is_empty() => Outcome { delete: step.exists.clone(), note: None, ..done },
         (_, Answer::Done | Answer::Exists) => done,
         // A creation is never given up: without its folder it goes to My Drive, and there it is tried again.
-        (Act::Folder { parent, .. } | Act::Upload { parent, .. }, _) if is_root(parent) => retry,
+        (Act::Folder { parent, .. } | Act::Upload { parent, .. }, _) if is_root(parent) => {
+            known.put_off.push(step.id.clone());
+            Outcome::default()
+        }
+        (Act::Parent { folder, .. }, Answer::NoFolder) if is_root(folder) => over(Some(Note::Gone)),
+        (Act::Parent { folder, .. }, Answer::Denied) if !step.bins.is_empty() => {
+            if is_root(folder) {
+                // It cannot leave: the folders stay with it.
+                let mut out = over(Some(Note::Denied));
+                out.delete.extend(step.bins.iter().cloned());
+                return out;
+            }
+            known.refused.push(step.id.clone());
+            Outcome::default()
+        }
         (Act::Folder { parent: folder, .. } | Act::Upload { parent: folder, .. }, _) | (Act::Parent { folder, .. }, Answer::NoFolder) => {
             known.lost.push(folder.clone());
             Outcome::default()

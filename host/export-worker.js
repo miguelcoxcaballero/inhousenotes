@@ -135,11 +135,18 @@ async function init(module, module2) {
   await start(module, module2);
   // A tab opened before this script was published hands over the module of its own release, which cannot make PDFs
   // without pdf-lib. It does not know this question; the published module is loaded instead.
-  local = null;
-  call(ex.ihn_worker, answer(OP_HELLO, 0, true));
-  if (local) { local = null; return; }
+  if (current()) return;
   const compile = async path => WebAssembly.compile(await (await fetch(new URL(path, self.location.href), { cache: 'no-cache' })).arrayBuffer());
   await start(...await Promise.all(['../wasm/ihn.wasm', '../wasm/ihn-2.wasm'].map(compile)));
+  if (!current()) throw new Error('The export worker is of another release');
+}
+
+function current() {
+  local = null;
+  call(ex.ihn_worker, answer(OP_HELLO, 0, true));
+  const yes = !!local;
+  local = null;
+  return yes;
 }
 
 // ---- export role: jobs, cancellation, paper -------------------------------------------------------------------------
