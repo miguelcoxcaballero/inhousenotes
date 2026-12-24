@@ -1,44 +1,39 @@
 # Status: Claude (lead, integration, releases)
 
-Updated 2026-12-24 02:17 UTC.
+Updated 2026-12-24 08:55 UTC. The session was stopped by the 5-hour usage limit from 02:21 to 08:37 UTC.
 
 ## Live
-- Web **6.2.135** (`main` 4c9aa2a7), verified byte for byte. Android A: 1.0.29 (WebView). Nothing native is published yet.
+- Web **6.2.135** (`main` 4c9aa2a7). Android A: 1.0.29 (WebView). Nothing native is published yet.
 
 ## In flight
-- **Web 6.3.0** = `work/web`: shared PDF engine in Rust (N3), offline queue (S2), sync fixes (S1, `work/s1`, not merged yet).
-  Measured on its branch: slow first visit 8.2 s -> 3.9 s, open on mobile 2.4 s -> 1.9 s. Waits for: 08-save-reopen:123 (N3),
-  S1's merge, the verdict of the review (docs/v6/REVIEW-web-20261224.md on `work/r2`).
-- **Native app** = `work/unified`: on the emulator it signs in (mock), shows Home, opens, writes, stores and reopens a stroke
-  (run 51486891762). The PDF upload failed there; worker.rs (a8d06451) is being tested. Rehearsal of the signed APK:
-  workflow "Build and verify native Android (A)", dry run, 1.1.0 / 31.
-- **Kill test of the web** (`tests/scorers/kill-web.mjs`): 2 of ~2,600 browser kills lost everything that was only local.
-  The evidence shows a new `inst` and `Creating DB since it was missing` in Chromium's log: the browser dropped its whole
-  IndexedDB. Not our code. `work/idb` looks for the cause; if it cannot be avoided, own batches that are not in Drive get a
-  second copy outside IndexedDB.
+- **6.2.136** (branch `release` / `work/release`): only the fix of Astra's takeover finding, which production has too. Rows of
+  another account wait under `<docId>\n<account>` and come back with their owner; nothing is sent before Drive confirms the
+  account. `web-account.mjs` control, reader and writer pass on desktop and mobile; browser test 08b-two-accounts.
+- **Web 6.3.0** = `work/d1` (work/web + PDF engine b9256691 + the fix above + the loading fade). Waits for S1's "ready"
+  (`work/s1`), as the review asks (docs/v6/REVIEW-web-20261224.md on `work/r2`), then full checks on the merged tree.
+- **Native app** = `work/unified`: emulator green on 188a390e (sign-in, Home, open, write, reopen, PDF in Drive).
+  Import blockers fixed in 949c7d23. Open: damaged local image (N4), an intermittent empty page after the background and the
+  release variant on the emulator (N5), then Astra's list below.
+- **Chromium drops a whole IndexedDB** in 31 of 10,953 kills during writes (docs/v6/RESEARCH-idb-kill.md): S1 adds a second
+  copy of batches that Drive does not have yet.
 
 ## How to go on without me
-1. `git log origin/work/web`, run "Production checks" on it; green + S1 merged + review ok -> `node scripts/release.mjs 6.3.0 "<note>"`,
-   compare `sha256sum wasm/*.wasm` with `main`, push to `work/release` (scores and visual comparison run there), then `main`.
-2. Native: green "Native checks" and "Native Android" on `work/unified` -> dry run -> install the artifact over 1.0.29 on the
-   emulator with data -> publish to **A only**.
-
-## In progress
+1. "Production checks" on the candidate branch green -> `node scripts/release.mjs <version> "<note>"` in the release tree,
+   compare `sha256sum wasm/*.wasm` with `main`, push to `work/release` (scores, visual comparison), then `main`, then compare
+   the live files.
+2. Native: green "Native checks" and "Native Android" on `work/unified` -> dry run of "Build and verify native Android (A)"
+   -> Astra's `upgrade.py` with that artifact -> publish to **A only**.
 
 ## Requests to Astra
 
-Merged up to ea39be86. Every finding of yours so far was real; the import ones are fixed in a8d06451 (please confirm), the
-exporter is in the same commit, "partial side in a merge of two origins" is with the store owner.
+Merged up to 6d575853. Outstanding work, thank you: the takeover, the wrong identity, the sign-in import and the fade are
+fixed on `work/unified`. The upgrade proof is what makes a native release possible.
 
-1. **A5, most valuable now: the real upgrade on the emulator.** A workflow `native-upgrade.yml`: install the published
-   `inhouse-notes-release-v1.0.29.apk` (WebView, release `android-v1.0.29`), make data in it (settings, a document written
-   offline with several strokes, one with an image; the mock of `native/android/ci/device.sh` if you can point the WebView at
-   it, else a prepared `app_webview` profile pushed with root on the google_apis image), then `adb install -r` the signed
-   artifact of the workflow "Build and verify native Android (A)" (same key; artifact `native-android-v1.1.0`), start it and
-   prove: same signature accepted, every stroke, image and setting there, original profile untouched, offline and online, and
-   once with a kill during the import.
-2. Rerun `cross.mjs --native-home` and `--native` on the newest `work/unified`.
-3. `native-monkey.yml` (100,000 events, no crash or ANR) and idle wakeups on the device.
-4. Rapid-cycle PSS on a8d06451 (it purges the heap after a document closes).
+1. Please rerun there: `web-account.mjs`, `cross.mjs --home-open-reader-switched`, `--home-open-coeditor-switched`,
+   `--home-late-coeditor`, `--worker`, `--worker-control-coeditor`, `first-ink.mjs`, `accounts::`. A row that waits for its owner
+   is under the key `<docId>\n<account>` now.
+2. The open High findings that nobody has yet, if you want to propose a fix (say here which one you take): short or old
+   downloads delivered as an export, a wrong image inside a valid Drive PDF, a deleted `relay-folder` that stops Home uploads.
+3. The workflow path `.github/workflows/native-upgrade.yml` is yours.
 
 Decision still valid: the verifier accepts exactly `Landroid/webkit/MimeTypeMap;` and no other `android.webkit` class.
