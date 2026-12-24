@@ -3,6 +3,7 @@
 use crate::{display::Display, evidence::Sandbox, generate};
 use ihn_app::abi::{life, mode};
 use ihn_core::codec::{b64_decode, b64_encode, Reader, Writer};
+use ihn_core::op::Body;
 use ihn_core::snapshot;
 use ihn_native::clock::monotonic_ms;
 use ihn_native::engine::{Engine, Options};
@@ -99,20 +100,22 @@ fn print_json(data: Value) {
     println!("{data}");
     std::io::stdout().flush().unwrap();
 }
-fn boot(dir: &Path, entries: &Value, q: Arc<Queue>) -> Engine {
+fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>) -> Engine {
     let files = dir.join("files");
     let cache = dir.join("cache");
-    let s = Shared::open(&files, &cache).unwrap();
-    for (k, v) in entries.as_object().unwrap() {
-        s.ls.set(k, v.as_str().unwrap()).unwrap();
+    if let Some(entries) = entries {
+        let s = Shared::open(&files, &cache).unwrap();
+        for (k, v) in entries.as_object().unwrap() {
+            s.ls.set(k, v.as_str().unwrap()).unwrap();
+        }
+        s.ls_changed();
+        assert!(s.flush(Duration::from_secs(10)));
     }
-    s.ls_changed();
-    assert!(s.flush(Duration::from_secs(10)));
     let opts = Options {
         language: "en".into(),
         platform: "Android".into(),
         region: "US".into(),
-        flags: mode::E2E | mode::ONLINE,
+        flags: mode::E2E | if entries.is_some() { mode::ONLINE } else { 0 },
         touch_points: 10,
         time_zone: "UTC".into(),
         url: "https://inhousenotes.com/?e2e=1".into(),
@@ -123,13 +126,13 @@ fn boot(dir: &Path, entries: &Value, q: Arc<Queue>) -> Engine {
 
 pub fn run() {
     let d = Sandbox::new();
-    let q = Arc::new(Queue::default());
+    let mut q = Arc::new(Queue::default());
     let mut input = std::io::stdin()
         .lock()
         .lines()
         .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
     let init = input.next().unwrap();
-    let mut e = boot(&d.0, &init["entries"], q.clone());
+    let mut e = boot(&d.0, Some(&init["entries"]), q.clone());
     let mut original = generate::document(1, 2);
     // Document titles omit the file extension. Export confirmation strips it.
     original.name.v = generate::TITLE.trim_end_matches(".pdf").to_owned();
@@ -142,6 +145,15 @@ pub fn run() {
         }
         for r in message["responses"].as_array().unwrap() {
             respond(&e, r, &mut pending);
+        }
+        if message["restart"] == true {
+            // Close all connections and caches, then boot offline from this store alone.
+            assert!(e.flush(Duration::from_secs(10)));
+            drop(e);
+            pending.clear();
+            q = Arc::new(Queue::default());
+            display = Display::default();
+            e = boot(&d.0, None, q.clone());
         }
         if let Some(online) = message["online"].as_bool() {
             e.lifecycle(
@@ -156,10 +168,34 @@ pub fn run() {
         let mut results = Vec::new();
         for cmd in message["commands"].as_array().unwrap() {
             let name = cmd[0].as_str().unwrap();
-            if name == "read.snapshot" {
+            if name == "android.back" {
+                results.push(json!(e.back()));
+            } else if name == "read.snapshot" {
                 let bytes = b64_decode(cmd[1].as_str().unwrap().as_bytes()).unwrap();
                 let doc = snapshot::decode(&bytes).unwrap();
-                results.push(json!({"fingerprint":generate::fingerprint(&doc),"items":doc.items.len(),"pages":doc.order().len()}));
+                let originals = original
+                    .items
+                    .iter()
+                    .filter(|(k, it)| doc.items.get(*k) == Some(it))
+                    .count();
+                let mut native = 0;
+                let mut browser = 0;
+                for item in doc.items.values().filter(|item| item.is_live()) {
+                    if let Body::Stroke { xy, .. } = &item.body.v {
+                        if xy.as_slice() == [10., 10., 60., 80., 120., 40.] {
+                            native += 1;
+                        }
+                        // The CDP stroke starts at 1/4 of this 794 × 1123 page.
+                        if xy.len() >= 16
+                            && (xy[0] - 198.5).abs() < 4.
+                            && (xy[1] - 280.75).abs() < 4.
+                        {
+                            browser += 1;
+                        }
+                    }
+                }
+                results.push(json!({"fingerprint":generate::fingerprint(&doc),"items":doc.items.len(),"pages":doc.order().len(),
+                    "strokes":[originals,native,browser]}));
             } else {
                 let result = e.test(name, &cmd[1].to_string());
                 results.push(serde_json::from_str(&result).unwrap_or(Value::Null));

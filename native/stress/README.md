@@ -77,6 +77,17 @@ The Rust child runs the production native engine, UI and SQLite store in a priva
 
 After both open an identical, editable PDF, the test disconnects each client. The native session appends a stroke and the Chromium page receives pen input. Each must store a distinct revision before reconnect. The test requires the union of both edits, matching version vectors and matching canonical snapshot fingerprints. It forces an export on each side and independently opens all three PDFs (both deliveries and the mock's Drive file) in PDF.js. It checks for rendered ink and decodes each embedded snapshot with the Rust codec. Each must match the merged revision in full.
 
+Run the additional cases individually after the same build.
+
+```sh
+node native/stress/cross.mjs --auto
+node native/stress/cross.mjs --home
+node native/stress/cross.mjs --restart
+node native/stress/cross.mjs --conflict
+```
+
+All four require automatic Google Drive upload. The auto case waits for both editors to report saved and for the merged PDF. The home case closes both editors offline and looks for a successful headless upload on each device. The restart case also tears down the native engine, reopens its SQLite store offline and reconnects from Home. These two cases check the complete original strokes and distinct new pen paths in the remote PDF without reopening the document. The conflict case returns HTTP 412 once on a real conditional update and verifies recovery. The mock records whether the fault actually fired.
+
 Android bitmap encoding and settings have no platform implementation in this test. The native result may omit the raster template. The ink and editable snapshot checks still apply. The test measures convergence via the simulated network, not real internet latency or visual parity.
 
 ## Recovery regression tests
@@ -85,7 +96,7 @@ Android bitmap encoding and settings have no platform implementation in this tes
 cargo test --manifest-path native/stress/Cargo.toml --release --locked -- recovery:: --include-ignored --test-threads=1
 ```
 
-The tests operate only on disposable synthetic profiles. They check a first upgrade from 5.x, incomplete schema recovery and one damaged setting, with clean controls. Each test asserts the desired behaviour. Open issues are individually marked ignored until their implementation lands. The explicit command above includes them and returns failure while a regression remains.
+The tests operate only on disposable synthetic profiles. They check a first upgrade from 5.x, incomplete schema recovery, a damaged setting, a delayed UI callback and colliding attachments in two origins, with clean controls. Each test asserts the desired behaviour. Open issues are individually marked ignored until their implementation lands. The explicit command above includes them and returns failure while a regression remains.
 
 ## Offline upgrade across two starts
 

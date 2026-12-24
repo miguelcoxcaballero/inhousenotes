@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct Offline {
+pub(crate) struct Offline {
     replies: Mutex<Vec<(u32, u8)>>,
 }
 impl Platform for Offline {
