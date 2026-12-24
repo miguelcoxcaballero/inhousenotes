@@ -136,6 +136,7 @@ impl Core {
                 }
                 op::IMAGE_URL | op::IMAGE_BLOB => {
                     let (image, req) = (r.u32()?, r.u32()?);
+                    self.canvas.templates.remove(&image);
                     let (mut file, mut url, mut missing) = (None, "", false);
                     if code == op::IMAGE_URL {
                         url = r.str()?;

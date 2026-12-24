@@ -69,6 +69,7 @@ pub struct Core {
     pub(crate) ui_answers: Vec<Answer>,
     /// The store is ready for the app.
     pub start: bool,
+    pub touch_points: u32,
     random: std::fs::File,
 }
 
@@ -124,6 +125,7 @@ impl Core {
             test_result: None,
             ready: false,
             ui_answers: Vec::new(),
+            touch_points: 0,
             start: false,
             random: std::fs::File::open("/dev/urandom")?,
             inbox,
@@ -187,7 +189,10 @@ impl Core {
         id
     }
     /// A request whose answer does not matter.
-    pub fn tell(&mut self, op: u8, args: Args) { self.ask(op, args, |_, _, _| ()); }
+    pub fn tell(&mut self, op: u8, args: Args) {
+        let id = platform::REQ_TAG | (self.number() as u32 & 0xff_ffff);
+        self.platform.request(id, op, &args.0);
+    }
     /// Gives up on a request.
     pub fn cancel(&mut self, id: u32) {
         if self.asked.remove(&id).is_some() {
@@ -302,6 +307,7 @@ impl Ctx<'_> {
     fn record(&mut self, family: u8, op: u8, payload: &[u8]) {
         match family {
             fam::DOM => {
+                crate::shell::watch(self, op, payload);
                 if let Some(ui) = &mut self.ui {
                     ui.apply(op, payload);
                 }

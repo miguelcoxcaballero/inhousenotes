@@ -4,6 +4,7 @@
 // Everything is served with `Cache-Control: no-store`, like tests/e2e/server.mjs of 5.18.0.
 import fs from 'node:fs';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -23,8 +24,16 @@ function resolveIn(dir, pathname) {
   try { return fs.statSync(candidate).isFile() ? candidate : null; } catch { return null; }
 }
 
+// Like GitHub Pages: text, scripts, wasm and TrueType fonts travel gzipped (`gzip: true`, for load measurements).
+const TEXT = /\.(html|js|mjs|css|json|svg|wasm|ttf|txt)$/i, zipped = new Map();
+function gzipOf(file) {
+  const key = `${file}:${fs.statSync(file).mtimeMs}`;
+  if (!zipped.has(key)) zipped.set(key, zlib.gzipSync(fs.readFileSync(file), { level: 6 }));
+  return zipped.get(key);
+}
+
 /** Starts a server. `setTree({root, overlay})` swaps the served tree in place (5.18.0 → v6 upgrade tests). */
-export function startServer({ root, overlay = null, port = 0, host = '127.0.0.1' } = {}) {
+export function startServer({ root, overlay = null, port = 0, host = '127.0.0.1', gzip = false } = {}) {
   const tree = { root: path.resolve(root || '.'), overlay: overlay ? path.resolve(overlay) : null };
   const server = http.createServer((request, response) => {
     let pathname;
@@ -34,6 +43,10 @@ export function startServer({ root, overlay = null, port = 0, host = '127.0.0.1'
     if (!file) { response.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('Not found'); return; }
     const headers = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' };
     if (path.basename(file) === 'service-worker.js') headers['Service-Worker-Allowed'] = '/';
+    if (gzip && TEXT.test(file) && /\bgzip\b/.test(request.headers['accept-encoding'] || '')) {
+      response.writeHead(200, { ...headers, 'Content-Encoding': 'gzip' }).end(request.method === 'HEAD' ? undefined : gzipOf(file));
+      return;
+    }
     response.writeHead(200, headers);
     if (request.method === 'HEAD') response.end(); else fs.createReadStream(file).pipe(response);
   });

@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     override fun onStop() {
         core.engine.core?.let { it.lifecycle(Life.VISIBILITY, 1.0); it.lifecycle(Life.FLUSH) }
         core.engine.visible = false
+        core.hidden()
         connectivity.stop()
         super.onStop()
     }

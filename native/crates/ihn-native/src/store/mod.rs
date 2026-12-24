@@ -28,6 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_el
 
 /// Blobs of the store that are files: `<dir>/blobs/<id>`.
 pub struct Blobs {
+    /// Counts the changes of the tables, for both connections.
+    pub(super) schema: AtomicU64,
     dir: PathBuf,
     live: Mutex<HashMap<i64, Weak<BlobFile>>>,
 }
@@ -49,7 +52,7 @@ pub struct Blobs {
 impl Blobs {
     pub fn open(dir: PathBuf) -> io::Result<Arc<Blobs>> {
         std::fs::create_dir_all(&dir)?;
-        Ok(Arc::new(Blobs { dir, live: Mutex::default() }))
+        Ok(Arc::new(Blobs { schema: AtomicU64::new(0), dir, live: Mutex::default() }))
     }
     pub fn path(&self, id: i64) -> PathBuf { self.dir.join(format!("{id:x}")) }
     /// The shared handle of a stored file.
@@ -394,6 +397,7 @@ impl Core {
                 Next::Idle => db.checkpoint(true),
                 Next::Stop => return,
             }
+            db.report_damage();
             let mut s = lock(&self.sched);
             if writer {
                 s.writing = None;

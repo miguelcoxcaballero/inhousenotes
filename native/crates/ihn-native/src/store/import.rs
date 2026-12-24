@@ -11,6 +11,7 @@
 
 use super::db::Work;
 use super::{key, lock, Core, Db, Fail, Res};
+use std::path::Path;
 use crate::blob::{Blob, BlobFile};
 use ihn_app::store::schema::{kv, DocRecord};
 use ihn_app::store::sv::Value;
@@ -21,6 +22,9 @@ pub use ihn_legacy::Profile;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+const TRIED: &str = "import-tried";
+/// A failure can pass (a full disk, a file still being written), but not for ever.
+const TRIES: u32 = 3;
 const MARK: &str = "legacy_import";
 const DONE: &str = "done";
 
@@ -52,7 +56,44 @@ fn blobs(p: &Profile) -> Vec<Option<Blob>> {
         .collect()
 }
 
+/// What a profile looks like from outside: changes with any of its files, and with the version that reads it.
+fn fingerprint(dir: &Path, version: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(dir: &Path, out: &mut (u64, u64, i64), depth: u32) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if depth < 8 {
+                    walk(&e.path(), out, depth + 1);
+                }
+            } else {
+                *out = (out.0 + 1, out.1 + m.len(), out.2.max(m.mtime()));
+            }
+        }
+    }
+    let mut out = (0, 0, 0);
+    walk(dir, &mut out, 0);
+    format!("{version} {} {} {}", out.0, out.1, out.2)
+}
+
 impl Core {
+    /// Counts an attempt to read the profile `dir`. False: this version has failed [`TRIES`] times on the same files,
+    /// and would again; only the start would be slower.
+    pub fn import_try(&self, dir: &Path, version: &str) -> bool {
+        let print = fingerprint(dir, version);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.call(move |db| {
+            let old = db.meta(TRIED).ok().flatten().unwrap_or_default();
+            let n = old.strip_prefix(&print).and_then(|n| n.trim().parse::<u32>().ok()).unwrap_or(0);
+            let go = n < TRIES;
+            if go {
+                let _ = db.set_meta(TRIED, &format!("{print} {}", n + 1));
+            }
+            drop(tx.send(go));
+        });
+        rx.recv().unwrap_or(true)
+    }
+
     /// Whether the previous app's data still has to be taken over. Blocks for the store's queue.
     pub fn import_pending(&self) -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -447,6 +488,11 @@ mod tests {
             assert_eq!(s.ls.get("k"), None, "{what}");
         }
         assert!(!read(&s, "salvage:https://inhousenotes.com:old", "s").is_empty());
+        // Hopeless attempts end until something is different.
+        let tries = |v: &str| (0..5).filter(|_| s.import_try(&source.0, v)).count();
+        assert_eq!((tries("6.3.0"), tries("6.3.0"), tries("6.3.1")), (3, 0, 3));
+        std::fs::write(source.0.join("changed"), b"x").unwrap();
+        assert_eq!(tries("6.3.1"), 3);
         assert!(matches!(s.import(profile(&source.0)).unwrap(), Outcome::Complete(_)));
         assert_eq!(read(&s, "old", "s").len(), 2);
     }

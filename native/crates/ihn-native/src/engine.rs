@@ -196,6 +196,7 @@ impl Engine {
             options,
         };
         engine.core.sys.viewport = engine.viewport_now();
+        engine.core.touch_points = engine.options.touch_points;
         if let Some(r) = &engine.core.shared.salvaged {
             engine.core.platform.log(3, &format!("The store was damaged and has been rebuilt: {r:?}"));
         }
@@ -223,6 +224,7 @@ impl Engine {
         // Both engines may start at once: the lock lets one import and the other find it done.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let (shared, inbox, dir, platform) = (self.core.shared.clone(), self.core.inbox.clone(), self.options.legacy.clone(), self.core.platform.clone());
+        let version = if self.options.version.is_empty() { crate::assets::version().to_string() } else { self.options.version.clone() };
         self.core.pool.run(move || {
             // The engine must start whatever happens here.
             struct Go(Arc<Inbox>);
@@ -231,7 +233,7 @@ impl Engine {
             }
             let _go = Go(inbox);
             let _one = crate::store::lock(&ONE);
-            if !shared.import_pending() {
+            if !shared.import_pending() || !shared.import_try(&dir, &version) {
                 return;
             }
             let done = std::panic::catch_unwind(|| read(&dir)).unwrap_or_else(|_| Err("the reader failed".into())).and_then(|p| shared.import(p).map_err(|e| e.1));
@@ -605,6 +607,13 @@ impl Engine {
     }
     /// The Back gesture; true when the app used it.
     pub fn back(&mut self) -> bool {
+        if self.with_ui(|ui, sink| ui.cancel_dialog(sink)) == Some(true) {
+            self.dirty = true;
+            self.settle();
+            self.arm();
+            self.core.inbox.rewake();
+            return true;
+        }
         let Some(ui) = &mut self.ui else { return false };
         let used = self.app.is_some() && crate::shell::back(&mut Ctx { ui: Some(ui), core: &mut self.core });
         self.dirty |= used;
