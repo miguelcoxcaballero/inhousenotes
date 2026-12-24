@@ -55,8 +55,11 @@ function snapshot() {
   const out = [], els = [], texts = [];
   const range = document.createRange();
   const attrs = n => Array.from(n.attributes, a => ` ${a.name}="${a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join('');
-  // What animations in flight show right now: the reader applies it as inline style.
+  // What animations in flight show right now: the reader applies it as inline style. They stand still until the
+  // screenshot is taken.
   const moving = new Map();
+  window.__still = document.getAnimations().filter(a => a.playState === 'running');
+  for (const a of window.__still) a.pause();
   for (const a of document.getAnimations()) {
     const n = a.effect?.target;
     if (!n || a.effect.pseudoElement) continue;
@@ -68,6 +71,7 @@ function snapshot() {
     }
     moving.set(n, props);
   }
+  const hovered = Array.from(document.querySelectorAll(':hover')).pop();
   const walk = (n, svg) => {
     if (SKIP.has(n.tagName)) return;
     const index = els.length, tag = n.localName, style = getComputedStyle(n);
@@ -83,10 +87,20 @@ function snapshot() {
     }
     if (tag === 'input' || tag === 'textarea') { e.v = n.value; if (n.checked) e.k = 1; }
     if (tag === 'select') e.v = n.selectedIndex;
-    if (tag === 'img' && n.naturalWidth) e.n = [n.naturalWidth, n.naturalHeight];
+    if (tag === 'img' && n.naturalWidth) {
+      e.n = [n.naturalWidth, n.naturalHeight];
+      // The mock's covers are tiny: their pixels go along.
+      if (n.naturalWidth <= 64 && n.naturalHeight <= 64 && !n.src.startsWith('data:')) try {
+        const copy = document.createElement('canvas');
+        copy.width = n.naturalWidth; copy.height = n.naturalHeight;
+        copy.getContext('2d').drawImage(n, 0, 0);
+        e.p = copy.toDataURL();
+      } catch { /* another origin */ }
+    }
     if (tag === 'canvas') e.n = [n.width, n.height];
     if (tag === 'dialog' && n.open && n.matches(':modal')) e.m = 1;
     if (moving.has(n)) e.a = moving.get(n);
+    if (n === hovered) e.y = 1;
     if (n === document.activeElement && n !== document.body) e.f = 1;
     els.push(e);
     out.push(`<${tag}${attrs(n)}>`);
@@ -155,6 +169,7 @@ async function main() {
         const data = await t.page.evaluate(snapshot);
         const pending = Date.now();
         await t.page.screenshot({ path: path.join(shots, `${id}.png`), caret: 'hide', animations: 'allow', scale: 'device' });
+        await t.page.evaluate(() => { for (const a of window.__still) a.play(); });
         fs.writeFileSync(path.join(out, `${id}.json.gz`), zlib.gzipSync(JSON.stringify({ state: name, capture: label, viewport: view, theme, ...data }), { level: 9 }));
         count++;
         console.log(`ok   ${id} ${data.els.filter(e => e.r).length} boxes, ${data.texts.filter(x => x[2].length).length} texts (${Date.now() - pending} ms)`);

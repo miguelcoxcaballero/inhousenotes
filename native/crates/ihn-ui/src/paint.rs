@@ -876,7 +876,8 @@ impl Rec<'_> {
         let deco = c.underline as u8 | (c.line_through as u8) << 1;
         self.with_lines(id, |s, ifc, x, y| {
             for f in ifc.frags.iter().filter(|f| f.node == id && f.kind == FragKind::Text && !f.hidden) {
-                let (x, base) = (x + f.x + d.0, s.baseline(y + f.base + d.1));
+                // Chrome rounds the top of the line, not the baseline.
+                let (x, base) = (x + f.x + d.0, s.baseline(s.round(y + f.top) + f.base - f.top + d.1));
                 let (end, dots) = match f.cut { Some((e, at)) => (e, Some(at)), None => (f.end, None) };
                 let text = ifc.text.get(f.start as usize..end as usize).unwrap_or("");
                 let w = if let Some(at) = dots { at - f.x } else { f.w };
@@ -964,7 +965,7 @@ impl Rec<'_> {
         for (i, (a, b, w)) in rows.into_iter().enumerate() {
             let free = r.w - w;
             let x = r.x + pad - scroll.0 + match own.text_align { TextAlign::Center if free > 0.0 => free / 2.0, TextAlign::Right | TextAlign::End if free > 0.0 => free, _ => 0.0 };
-            let y = self.baseline(top + base + i as f32 * line - scroll.1);
+            let y = self.round(top + base + i as f32 * line - scroll.1);
             let s = text[a..b].trim_end_matches('\n');
             if !s.is_empty() { self.list.text(x, y, own.family as u8, weight, own.italic, own.font_size, own.letter_spacing, faded(c.color, c.opacity), 0, w, s) }
         }

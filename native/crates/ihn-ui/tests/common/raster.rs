@@ -252,15 +252,21 @@ impl Pen<'_> {
         let base = St { m, clip: st.clip.clone() };
         if p.glass != (0.0, 1.0) {
             let (r, k) = l.ops.iter().find_map(|o| if let Op::Box(r, k, _) = o { ((r[2] - l.w).abs() < 1.5 && (r[3] - l.h).abs() < 1.5).then_some((*r, *k)) } else { None }).unwrap_or(([0.0, 0.0, l.w, l.h], [0.0; 8]));
-            let mut b = self.dst[0].clone();
-            for d in &self.dst[1..] { b.draw_pixmap(0, 0, d.as_ref(), &PixmapPaint::default(), Transform::identity(), None) }
-            blur(&mut b, p.glass.0 * scale(&m));
+            let z = p.glass.0 * scale(&m);
+            let Some(area) = rrect(r, k).and_then(|p| project(&p, &m)).map(|p| p.bounds()) else { return };
+            let e = 3.0 * z + 2.0;
+            let (x0, y0) = ((area.left() - e).floor().max(0.0) as i32, (area.top() - e).floor().max(0.0) as i32);
+            let (x1, y1) = ((area.right() + e).ceil().min(self.w as f32) as i32, (area.bottom() + e).ceil().min(self.h as f32) as i32);
+            if x1 <= x0 || y1 <= y0 { return }
+            let mut b = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32).unwrap();
+            for d in &self.dst { b.draw_pixmap(-x0, -y0, d.as_ref(), &PixmapPaint::default(), Transform::identity(), None) }
+            blur(&mut b, z);
             // The screen's edge does not fade.
             for q in b.pixels_mut() { if (1..255).contains(&q.alpha()) { let c = q.demultiply(); *q = ColorU8::from_rgba(c.red(), c.green(), c.blue(), 255).premultiply() } }
             let s = p.glass.1;
             if s != 1.0 { let (r, g, b2) = (0.2126 * (1.0 - s), 0.7152 * (1.0 - s), 0.0722 * (1.0 - s)); recolour(&mut b, &[r + s, g, b2, 0., 0., r, g + s, b2, 0., 0., r, g, b2 + s, 0., 0., 0., 0., 0., 1., 0.]) }
             let c = self.clip(&base, rrect(r, k));
-            self.top().draw_pixmap(0, 0, b.as_ref(), &PixmapPaint { opacity: p.opacity, ..PixmapPaint::default() }, Transform::identity(), c.clip.as_deref());
+            self.top().draw_pixmap(x0, y0, b.as_ref(), &PixmapPaint { opacity: p.opacity, ..PixmapPaint::default() }, Transform::identity(), c.clip.as_deref());
         }
         let group = p.opacity < 1.0 || p.blur > 0.0;
         if group { self.begin() }

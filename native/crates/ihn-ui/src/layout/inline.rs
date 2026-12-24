@@ -44,6 +44,8 @@ pub(crate) struct Frag {
     /// Bytes of `Ifc::text`.
     pub start: u32, pub end: u32,
     pub line: u32,
+    /// Top of the line box.
+    pub top: f32,
     /// Inline boxes: the box starts / ends in this fragment.
     pub first: bool, pub last: bool,
     /// Text cut by an ellipsis: bytes that stay visible, and where the ellipsis goes.
@@ -478,7 +480,7 @@ impl Ifc {
                         let w: f32 = self.ch[i as usize..vis as usize].iter().map(|c| c.adv).sum();
                         let w = unit_ceil(w);
                         let at = |i: u32| self.ch.get(i as usize).map_or(self.text.len() as u32, |c| c.at);
-                        let mut f = Frag { node: it.node, kind: FragKind::Text, x: x + v.rel.0, y: base + v.shift - v.m.ascent + v.rel.1, w, h: v.m.ascent + v.m.descent, base: base + v.shift + v.rel.1, start: at(i), end: at(vis), line: k as u32, first: false, last: false, cut: None, hidden: hidden_line || cut_done };
+                        let mut f = Frag { node: it.node, kind: FragKind::Text, x: x + v.rel.0, y: base + v.shift - v.m.ascent + v.rel.1, w, h: v.m.ascent + v.m.descent, base: base + v.shift + v.rel.1, start: at(i), end: at(vis), line: k as u32, top: top + r.y, first: false, last: false, cut: None, hidden: hidden_line || cut_done };
                         if let Some(clamped) = cut {
                             let end = x + w;
                             let is_last = vis >= r.seen;
@@ -510,7 +512,7 @@ impl Ifc {
     }
     #[allow(clippy::too_many_arguments)]
     fn box_frag(&self, v: &Level, x0: f32, x1: f32, base: f32, line: u32, first: bool, last: bool, hidden: bool) -> Frag {
-        Frag { node: v.node, kind: FragKind::Box, x: x0 + v.rel.0, y: base + v.shift - v.m.ascent - v.top + v.rel.1, w: (x1 - x0).max(0.0), h: v.m.ascent + v.m.descent + v.top + v.bottom, base: base + v.shift, start: 0, end: 0, line, first, last, cut: None, hidden }
+        Frag { node: v.node, kind: FragKind::Box, x: x0 + v.rel.0, y: base + v.shift - v.m.ascent - v.top + v.rel.1, w: (x1 - x0).max(0.0), h: v.m.ascent + v.m.descent + v.top + v.bottom, base: base + v.shift, start: 0, end: 0, line, top: 0.0, first, last, cut: None, hidden }
     }
 
     // ---- results ---------------------------------------------------------------------------------------------------
@@ -566,7 +568,7 @@ fn atom_ascent(l: &Layout, t: &Tree, id: Id, b: B, p: &Level) -> f32 {
         VAlign::TextTop => p.m.ascent,
         VAlign::TextBottom => h - p.m.descent,
         v => {
-            let clipped = c.overflow_y != Overflow::Visible && matches!(c.display, Display::InlineBlock);
+            let clipped = c.overflow_y != Overflow::Visible && matches!(c.display, Display::InlineBlock) && t.tag(id) != "button";
             let base = if clipped && !matches!(x.what, super::What::Replaced(_)) { h } else { x.base.1.map_or(h, |b| b + x.margin.top) };
             base + c.raise + match v { VAlign::Sub => -(p.font.size / 5.0 + 1.0), VAlign::Super => p.font.size / 3.0 + 1.0, _ => 0.0 }
         }

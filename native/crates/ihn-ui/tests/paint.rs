@@ -12,7 +12,7 @@ fn every_state_paints_once() {
         let mut out = p.first_paint();
         if let Ok(d) = std::env::var("IHN_STREAMS") {
             let mut f = vec![];
-            for i in 1..5000 { if let Some(m) = p.doc.tree.images.get(i) { ihn_ui::render::image_req(&mut f, i, &m.url) } }
+            for (i, url) in p.images() { ihn_ui::render::image_req(&mut f, i, &url) }
             f.extend_from_slice(&out);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(format!("{d}/{name}.bin"), f).unwrap();

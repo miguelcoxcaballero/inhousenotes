@@ -45,11 +45,8 @@ fn compare(p: &Page) -> (usize, Vec<Miss>, usize, usize) {
         let Some(&id) = texts.get(t[1].as_u64().unwrap() as usize) else { miss.push(Miss { path: p.path(el), what: "text", chrome: format!("{want:?}"), ours: "no such text".into() }); n += 1; continue };
         let mut got = vec![];
         if let Some(g) = p.layout.geom(id) {
-            let cg = *p.layout.geom(g.container).unwrap();
-            let r = s.rect(g.container).unwrap();
-            let k = if cg.w > 0.0 { r[2] / cg.w as f64 } else { 1.0 };
             let sc = p.doc.tree[g.container].scroll;
-            got = p.layout.fragments(id).iter().map(|f| [r[0] + (f.x - sc.0) as f64 * k, r[1] + (f.y - sc.1) as f64 * k, f.w as f64 * k, f.h as f64 * k]).collect();
+            got = p.layout.fragments(id).iter().filter_map(|f| s.area(g.container, f.x - sc.0, f.y - sc.1, f.w, f.h)).collect();
         }
         n += want.len().max(got.len());
         for i in 0..want.len().max(got.len()) {
