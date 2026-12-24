@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "1.0.29",
-    "versionCode": 30,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.29/inhouse-notes-release-v1.0.29.apk",
-    "apkSha256": "11263a277e03941cb884cea8a1e079b42a4d94a3fc98cbe11de3c25bad30efcc",
-    "apkSizeBytes": 6593065,
-    "changelog": "Shared Google login across apps.",
-    "releasedAt": "2026-11-15T13:44:12+00:00"
+    "version": "1.0.30",
+    "versionCode": 31,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.30/inhouse-notes-release-v1.0.30.apk",
+    "apkSha256": "1bd3e0eb0d75f8bcd363c0455e684fbe00775a31fe4adfb2c135706144d4c3d0",
+    "apkSizeBytes": 6691622,
+    "changelog": "Talk to the AI with your voice.",
+    "releasedAt": "2026-12-24T17:31:40+00:00"
   },
   "releases": [
+    {
+      "version": "1.0.30",
+      "versionCode": 31,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.30/inhouse-notes-release-v1.0.30.apk",
+      "apkSha256": "1bd3e0eb0d75f8bcd363c0455e684fbe00775a31fe4adfb2c135706144d4c3d0",
+      "apkSizeBytes": 6691622,
+      "changelog": "Talk to the AI with your voice.",
+      "releasedAt": "2026-12-24T17:31:40+00:00"
+    },
     {
       "version": "1.0.29",
       "versionCode": 30,

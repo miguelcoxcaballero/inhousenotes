@@ -1405,9 +1405,9 @@ class ApkBuilderApp(tk.Tk):
             "private": True,
             "scripts": {"sync": "cap sync android", "open": "cap open android"},
             "dependencies": {
-                "@capacitor/android": "latest",
-                "@capacitor/cli": "latest",
-                "@capacitor/core": "latest",
+                "@capacitor/android": "8.6.2",
+                "@capacitor/cli": "8.6.2",
+                "@capacitor/core": "8.6.2",
             },
             "devDependencies": {},
         }

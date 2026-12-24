@@ -14,11 +14,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BUILDER_PATH = REPO_ROOT / "android app" / "html_to_apk_builder.py"
 SOURCE_HTML = REPO_ROOT / ".github" / "android" / "app-loader.html"
 ICON_PATH = REPO_ROOT / "android app" / "Inhouse Notes Logo.png"
-OUTPUT_APK = REPO_ROOT / "inhouse-notes-release-v1.0.29.apk"
+OUTPUT_APK = REPO_ROOT / "inhouse-notes-release-v1.0.30.apk"
 APP_NAME = "Inhouse Notes"
 PACKAGE_ID = "com.local.inhousenotes"
-ANDROID_VERSION_NAME = "1.0.29"
-ANDROID_VERSION_CODE = 30
+ANDROID_VERSION_NAME = "1.0.30"
+ANDROID_VERSION_CODE = 31
 
 
 class Value:
@@ -97,6 +97,19 @@ def main() -> None:
 
     gradlew = project_dir / "android" / "gradlew"
     gradlew.chmod(gradlew.stat().st_mode | 0o111)
+    if os.environ.get("INHOUSE_DEVICE_TESTS"):
+        # The same app, unsigned, with the tests that need a device: run by the workflow on an emulator.
+        tests = project_dir / "android/app/src/androidTest"
+        shutil.rmtree(tests, ignore_errors=True)
+        java = tests / "java/com/local/inhousenotes"
+        java.mkdir(parents=True)
+        for source in (REPO_ROOT / ".github/android/test").iterdir():
+            shutil.copy2(source, tests if source.suffix == ".xml" else java)
+        gradle = project_dir / "android/app/build.gradle"
+        gradle.write_text(gradle.read_text() + "\ndependencies {\n    androidTestImplementation 'androidx.test:core:1.6.1'\n"
+                          "    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'\n}\n")
+        run([str(gradlew), ":app:assembleDebug", ":app:assembleDebugAndroidTest", "--console=plain", "--warning-mode=none"], project_dir / "android")
+        return
     run([str(gradlew), "assembleRelease", "--console=plain", "--warning-mode=none"], project_dir / "android")
 
     built_apk = builder.find_apk(project_dir, "release")
