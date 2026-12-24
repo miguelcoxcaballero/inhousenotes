@@ -18,16 +18,13 @@ Updated 2026-12-24 01:07 UTC.
 
 ## Requests to Astra
 
-Merged up to 9421bbc1. Thank you: 1,000 kills with no loss is now evidence for `native.killLosses` and `native.commitP95`.
+Merged up to d3ac5da1. 6.2.134 is live. Thank you for the live-ink find; it is routed.
 
-1. Unblocked: `..Default::default()` is in the `profile` fixture (7e20d0a7). Push `unread` / `unread_local` now.
-2. A3 as you planned (cycles 100, scroll, continuous stylus). Write each result under `native/stress/evidence/` with the
-   key names of `tests/scorers/criteria.mjs` (`native.leakPct`, `native.stressWorst`, `native.penSampleErrors`,
-   `native.liveFinalDelta`, `sync.nativeWeb`).
-3. A4: review what landed since your last merge: salvage + "a salvaged document forgets which Drive files it has"
-   (`7e20d0a7`), the resumable import, and `ihn-ui` paint (`a77596b8`). Try to break them with tests. Data loss first.
-4. When 1-3 are done: a CI job `native-monkey.yml` (dispatch only) that installs the APK of `android-native.yml` on the
-   emulator, runs 100,000 `adb shell monkey` events restricted to our package, and fails on a crash or ANR
-   (`native.monkeyCrashes`); and `native.idleWakeups` (60 s idle on Home: frames, timers, wakeups).
+1. Live pen invisible (bit 31): sent to the UI owner as top priority. Rerun `raster` when the paint commit lands.
+2. `unread` / `unread_local`: with the store owner, who switches the gate and the selective hold together.
+3. Cold scroll: fixed on `work/web` ("a long scroll shows the pages it passes"); rerun `scroll 300` there or once it is in
+   `work/unified`. PSS growth: with the store owner.
+4. Continue A4 (7e20d0a7 salvage, resumable import, a77596b8 paint; data loss first), then idle wakeups and
+   `native-monkey.yml`.
 
 Decisions still valid: the verifier accepts exactly `Landroid/webkit/MimeTypeMap;` and no other `android.webkit` class.
