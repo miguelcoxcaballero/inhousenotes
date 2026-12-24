@@ -1,0 +1,11 @@
+[package]
+name = "ihn-legacy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Read-only migration of Chromium IndexedDB and local storage to Inhouse Notes"
+
+[dependencies]
+ihn-app = { path = "../../../rust/crates/ihn-app" }
+snap = "1.1"
