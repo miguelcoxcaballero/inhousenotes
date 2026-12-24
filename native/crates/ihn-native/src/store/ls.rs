@@ -20,6 +20,8 @@ pub(super) struct State {
     pub(super) pending: bool,
 }
 impl State {
+    /// The value in memory goes to the disk with the next write.
+    pub(super) fn touch(&mut self, key: &str) { self.dirty.insert(key.into()); }
     /// Changed, and the change is not on the disk yet.
     pub(super) fn changed(&self, key: &str) -> bool { self.dirty.contains(key) || self.late.contains(key) }
 }

@@ -182,6 +182,10 @@ impl Engine {
             flags &= !mode::E2E;
         }
         let alarm = Alarm::start(inbox.clone()).map_err(|e| e.to_string())?;
+        // To the app, a hidden page is one that has handed its work to the background. This engine is the background.
+        if flags & mode::HEADLESS != 0 {
+            flags &= !mode::HIDDEN;
+        }
         let core = Core::new(inbox, platform, shared, flags).map_err(|e| e.to_string())?;
         let mut engine = Engine {
             app: None,
@@ -645,6 +649,7 @@ impl Engine {
     pub fn lifecycle(&mut self, code: u8, a: f64, b: f64, c: f64, s: &str) {
         match code {
             platform::life::DEEP_LINK => self.core.platform.request(0, op::EXIT, &Args::new().u8(1).str(s).0),
+            life::VISIBILITY if self.core.headless() => {}
             platform::life::FLUSH => {
                 self.flush(Duration::from_secs(2));
             }

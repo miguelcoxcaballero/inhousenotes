@@ -805,6 +805,10 @@ impl Db {
     /// 1 when the key was new.
     pub(super) fn import_local(&self, k: &str, v: &str) -> Res<usize> { Ok(self.conn.prepare_cached("INSERT OR IGNORE INTO ls(k, v) VALUES (?1, ?2)")?.execute([k, v])?) }
 
+    pub(super) fn setting(&self, k: &str) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT v FROM ls WHERE k = ?1", [k], |r| Ok(r.get_ref(0)?.as_bytes().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default())).optional()
+    }
+
     /// After a job: when it met damage, the next start copies what is readable into a new file (`salvage.rs`).
     pub(super) fn report_damage(&self) {
         if DAMAGE.take() {

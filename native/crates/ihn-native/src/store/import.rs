@@ -129,11 +129,61 @@ impl Core {
     }
 }
 
-/// The app's own origin first: where both have a setting, that one counts, also when it could not be read.
+/// The settings of the sign-in. They belong together: those of two accounts never mix.
+const SIGNED_OUT: &str = "inhouse-notes-oauth-v1:signed-out";
+const HINT: &str = "drive-hint-email";
+const PROFILE: &str = "drive-profile-v1";
+const GRANT: &str = "inhouse-notes-oauth-v1";
+/// What signs in without asking. Nothing of it survives a sign-out.
+const CREDENTIALS: [&str; 5] = [GRANT, "drive-token-v1", "drive-refresh-token-v1", "drive-remember-v1", "drive-consent-granted"];
+/// Leftovers of an attempt; they say nothing about an account.
+const REST: [&str; 4] = ["inhouse-notes-oauth-v1:transaction", "drive-pkce-verifier-v1", "google-scope-version-v1", "google-granted-scopes-v1"];
+
+fn of_account(k: &str) -> bool { k == SIGNED_OUT || k == HINT || k == PROFILE || CREDENTIALS.contains(&k) || REST.contains(&k) }
+
+/// The state of a sign-in, from whatever holds its settings.
+struct SignIn {
+    out: bool,
+    credentials: bool,
+    email: Option<String>,
+}
+impl SignIn {
+    fn new(get: impl Fn(&str) -> Option<String>) -> SignIn {
+        let get = |k: &str| get(k).filter(|v| !v.trim().is_empty());
+        let of = |k: &str| get(k).and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok()?.get("email")?.as_str().map(String::from)).filter(|v| !v.trim().is_empty());
+        let email = get(HINT).or_else(|| of(PROFILE)).or_else(|| of(GRANT)).map(|e| e.trim().to_lowercase());
+        SignIn { out: get(SIGNED_OUT).as_deref() == Some("1"), credentials: CREDENTIALS[..4].iter().any(|k| get(k).is_some()), email }
+    }
+    /// There is an account, or there was one until its user signed out.
+    fn known(&self) -> bool { self.out || self.credentials || self.email.is_some() }
+}
+
+/// The settings to take over now, except those of the sign-in. The app's own origin first: where both have one, that
+/// one counts, also when it could not be read.
 fn local(p: &Profile) -> impl Iterator<Item = (&String, &String)> {
     let of = |o: &str| p.local_storage.get(o);
     let unread = |k: &String| p.unread_local.iter().any(|u| u.0 == ihn_legacy::APP && u.1.as_ref() == Some(k));
-    of(ihn_legacy::APP).into_iter().chain(of(ihn_legacy::SHELL)).flatten().filter(move |e| !unread(e.0))
+    of(ihn_legacy::APP).into_iter().chain(of(ihn_legacy::SHELL)).flatten().filter(move |e| !unread(e.0) && !of_account(e.0))
+}
+
+/// The sign-in to take over: the one of the app's own origin, or the shell's when the app never had one. `None`: some
+/// of it could not be read yet, so it is not known.
+fn sign_in<'a>(p: &'a Profile, native: &SignIn) -> Option<Vec<(&'a String, &'a String)>> {
+    for origin in [ihn_legacy::APP, ihn_legacy::SHELL] {
+        if p.unread_local.iter().any(|u| u.0 == origin && u.1.as_deref().is_none_or(of_account)) {
+            return None;
+        }
+        let Some(keys) = p.local_storage.get(origin) else { continue };
+        let old = SignIn::new(|k| keys.get(k).cloned());
+        if !old.known() {
+            continue;
+        }
+        // What the user has done in this app since counts.
+        let other = native.known() && (native.out || native.email.is_none() || native.email != old.email);
+        let keys = keys.iter().filter(|(k, _)| of_account(k) && !(old.out && (CREDENTIALS.contains(&&k[..]) || REST.contains(&&k[..]))));
+        return Some(if other { Vec::new() } else { keys.collect() });
+    }
+    Some(Vec::new())
 }
 
 /// The mark of a setting that was taken over, or that the app has deleted since: it does not come back.
@@ -144,7 +194,13 @@ impl super::ls::Ls {
     fn adopt(&self, new: Vec<(String, String)>, pending: bool) {
         let mut s = lock(&self.0);
         s.pending = pending;
+        // A sign-in or sign-out that is not on the disk yet decides about all of it.
+        let changed = new.iter().any(|(k, _)| of_account(k)) && [SIGNED_OUT, HINT, PROFILE].iter().chain(&CREDENTIALS).any(|k| s.changed(k));
         for (k, v) in new {
+            if changed && of_account(&k) {
+                s.touch(&k);
+                continue;
+            }
             if !s.map.contains_key(&k) && !s.changed(&k) {
                 s.size += super::ls::units(&k) + super::ls::units(&v);
                 s.map.insert(k, v);
@@ -162,6 +218,11 @@ struct Parts {
 }
 
 impl Parts {
+    /// The two copies belong to different people.
+    fn foreign(&self, other: &Parts) -> bool {
+        let owner = |p: &Parts| p.record.as_ref().map(|r| r.account.trim().to_lowercase());
+        self.record.is_some() && owner(self) != owner(other)
+    }
     /// The document as a session would load it, or `None` when a part of it is damaged or missing: its version vector
     /// would claim strokes that are not there.
     fn doc(&self) -> Option<ihn_core::doc::Doc> {
@@ -184,8 +245,12 @@ impl Parts {
     }
 }
 
-/// What two devices would hold after they exchanged everything. `None`: one side cannot be read.
+/// What two devices would hold after they exchanged everything. `None`: one side cannot be read, or it belongs to
+/// somebody else, whose strokes must not go to this account.
 fn merge(doc_id: &str, mine: &Parts, other: &Parts) -> Option<(DocRecord, Vec<(Vec<u8>, Value)>)> {
+    if mine.foreign(other) {
+        return None;
+    }
     let (mut doc, theirs) = (mine.doc()?, other.doc()?);
     doc.merge(&theirs);
     let chunk = |n: u32, bytes: Vec<u8>| Some((key::encode(&Value::Arr(vec![doc_id.into(), n.into()]))?, Value::Bytes(bytes)));
@@ -418,6 +483,8 @@ impl Db {
         }
 
         let mut report = Report::default();
+        // Unsent work of another account is not lost, but nobody sees it either: that is not a complete import.
+        let mut foreign = 0;
         for (s, _) in &mut sources {
             let mut taken = BTreeSet::new();
             for (store, rows) in &s.stores {
@@ -431,19 +498,20 @@ impl Db {
             s.split(&taken);
             for (piece, units) in s.pieces() {
                 let mut now = report;
-                self.import_run(&incoming, |db, work| {
+                foreign += self.import_run(&incoming, |db, work| {
                     if v5::DATABASES.contains(&s.name) {
                         db.migrate_again(work)?;
                     }
-                    db.merge_source(&piece, work, &mut now)?;
-                    units.iter().try_for_each(|u| Ok(db.set_meta(&piece.mark(u), "")?))
+                    let held = db.merge_source(&piece, work, &mut now)?;
+                    units.iter().filter(|u| !held.contains(&u[..])).try_for_each(|u| db.set_meta(&piece.mark(u), ""))?;
+                    Ok(held.len())
                 })?;
                 report = now;
                 #[cfg(test)]
                 tests::piece()?;
             }
         }
-        let left: usize = lost + sources.iter().map(|s| s.1.len()).sum::<usize>();
+        let left: usize = lost + foreign + sources.iter().map(|s| s.1.len()).sum::<usize>();
         let first = self.meta(&format!("{TAKEN}stores"))?.is_none();
         let (keys, kept) = self.import_run(&incoming, |db, work| {
             let (mut keys, mut kept) = (Vec::new(), 0);
@@ -457,7 +525,10 @@ impl Db {
                 }
             }
             db.set_meta(&format!("{TAKEN}stores"), "")?;
-            for (k, v) in local(p) {
+            let native = |k: &str| db.setting(k).ok().flatten();
+            let account = sign_in(p, &SignIn::new(native));
+            let decided = account.is_some();
+            for (k, v) in local(p).chain(account.into_iter().flatten()) {
                 let mark = local_mark(k);
                 if db.meta(&mark)?.is_none() {
                     if db.import_local(k, v)? == 1 {
@@ -465,6 +536,9 @@ impl Db {
                     }
                     db.set_meta(&mark, "")?;
                 }
+            }
+            if decided {
+                [SIGNED_OUT, HINT, PROFILE].iter().chain(&CREDENTIALS).chain(&REST).try_for_each(|k| db.set_meta(&local_mark(k), ""))?;
             }
             if left == 0 {
                 db.set_meta(MARK, DONE)?;
@@ -474,7 +548,7 @@ impl Db {
         })?;
         report.keys = keys.len();
         *new = keys;
-        Ok(if left == 0 { Outcome::Complete(report) } else { Outcome::Incomplete(format!("{lost} records could not be read"), kept, report) })
+        Ok(if left == 0 { Outcome::Complete(report) } else { Outcome::Incomplete(format!("{lost} records could not be read, {foreign} documents belong to another account"), kept, report) })
     }
 
     /// The app looks once for data of 5.x and then never again; now there is some.
@@ -516,15 +590,16 @@ impl Db {
         Ok(n)
     }
 
-    fn merge_source(&mut self, s: &Source, work: &mut Work, report: &mut Report) -> Res<()> {
+    /// The units that were not taken over, because the document there belongs to another account.
+    fn merge_source(&mut self, s: &Source, work: &mut Work, report: &mut Report) -> Res<BTreeSet<String>> {
         self.import_database(s.name, s.version)?;
         for (store, _) in &s.stores {
             self.create_store(s.name, store)?;
         }
         let mut conflict = false;
-        let mut done = BTreeSet::new();
+        let (mut done, mut foreign) = (BTreeSet::new(), BTreeSet::new());
         if s.name == DB_NAME {
-            conflict |= self.merge_docs(s, work, report, &mut done)?;
+            conflict |= self.merge_docs(s, work, report, &mut done, &mut foreign)?;
         }
         for (store, rows) in &s.stores {
             for (k, r) in rows {
@@ -549,11 +624,11 @@ impl Db {
         if conflict {
             self.keep_source("kept", s, work)?;
         }
-        Ok(())
+        Ok(foreign)
     }
 
     /// Merges the documents that exist on both sides; true when one of them could not be merged.
-    fn merge_docs(&mut self, s: &Source, work: &mut Work, report: &mut Report, done: &mut BTreeSet<String>) -> Res<bool> {
+    fn merge_docs(&mut self, s: &Source, work: &mut Work, report: &mut Report, done: &mut BTreeSet<String>, foreign: &mut BTreeSet<String>) -> Res<bool> {
         let theirs = s.documents();
         for store in ["docs", "chunks", "ops"] {
             self.create_store(s.name, store)?;
@@ -569,6 +644,9 @@ impl Db {
             done.insert(id.to_string());
             let Some((record, chunks)) = merge(id, &mine, &other) else {
                 conflict = true;
+                if mine.foreign(&other) {
+                    foreign.insert(format!("doc:{id}"));
+                }
                 continue;
             };
             for (k, _) in &mine.chunks {
@@ -897,6 +975,23 @@ mod tests {
         }
         let record = DocRecord { account: "a".into(), name: "n".into(), seq: [(actor.0, 3)].into(), ..Default::default() };
         (db("", DB_NAME, vec![("docs", vec![(id.into(), record.to_value())]), ("chunks", chunks), ("ops", ops), ("kv", vec![(Value::Arr(vec!["a".into(), "inst".into()]), Value::from("x"))])]), doc)
+    }
+
+    #[test]
+    fn a_document_of_two_accounts_is_not_merged() {
+        let dir = Dir::new("owners");
+        let s = dir.open();
+        let ((mut mine, want), (mut theirs, other)) = (doc("d", 1, true), doc("d", 2, true));
+        (mine.origin, theirs.origin) = (APP.into(), SHELL.into());
+        let row = &mut theirs.stores[0].records[0];
+        row.value = DocRecord { account: "b".into(), ..DocRecord::from_value(&row.value) }.to_value();
+        assert!(matches!(s.import(Profile { databases: vec![mine, theirs], ..Default::default() }).unwrap(), Outcome::Incomplete(_, _, Report { merged: 0, .. })));
+        for (name, account, want) in [(DB_NAME, "a", want), ("kept:https://localhost:inhouse-notes-v6", "b", other)] {
+            let of = |store| read(&s, name, store).into_iter().map(|r| (key::encode(&r.0).unwrap(), r.1)).collect::<Vec<_>>();
+            let parts = Parts { record: Some(DocRecord::from_value(&of("docs")[0].1)), chunks: of("chunks"), ops: of("ops") };
+            assert_eq!(parts.record.as_ref().unwrap().account, account);
+            assert_eq!(snapshot::encode(&parts.doc().unwrap()).0, snapshot::encode(&want).0);
+        }
     }
 
     #[test]
