@@ -156,3 +156,17 @@ The script writes offline through the real web editor using tests/v6 synthetic d
 After installing the old APK, the script provisions that profile once and replaces the APK with `adb install -r`. From this point the profile is only read. SHA-256, file attributes and package UID are checked before and after the installation and after each start. The interrupted trial sends SIGKILL to the package's own UID after progress was committed. A copy of the WAL must prove that import started but did not complete.
 
 The verifier checks the APK's own SQLite completion marker and integrity before opening a private copy without a legacy profile. It checks all batch settings, retention, local preferences, image bytes, both pending uploads and both complete editable revisions (including pen geometry and history) after offline and online starts. The verifier waits for the current process's first native draw before capturing each mode, checks both PNG boundaries and rejects a process restart during capture. The online phase checks persistence across network changes. Actual Drive transfer with this synthetic account is tested separately by `cross.mjs` using the Google mock. Keep `upgrade.json` and the two synthetic screenshots only. Raw databases and profiles remain local.
+
+## Android idle diagnostics
+
+On a disposable userdebug emulator with synthetic data, start the installed app on Home and leave it alone. Wait for the library to settle. Use the actual installed APK, its source SHA and existing CI run. The signed build can use the install-over fixture above. Start it again after the verifier has stopped it.
+
+```sh
+python3 -B native/stress/idle-device.py --self-test
+adb root
+adb wait-for-device
+adb shell am start -W -n com.local.inhousenotes/.MainActivity
+python3 -B native/stress/idle-device.py --apk /tmp/inhouse-notes-release-v1.1.0.apk --commit 10769abe --run 51488761532 --scenario upgrade-online
+```
+
+This checks the installed APK digest and foreground activity. A private tracefs instance records only scheduler wakeups targeting the app's main thread. A 60-second slice between trace markers excludes the measuring command's own wakeup after the deadline. The script rejects a trace with lost events or a process restart. It leaves the global tracing configuration alone. The Android frame counters bracket the trace and may cover slightly longer. This diagnostic includes framework work and excludes other threads. Keep it separate from the engine's platform callbacks, frame submissions and physical energy measurements.
