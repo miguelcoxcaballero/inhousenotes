@@ -597,10 +597,10 @@ fn settings(app: &mut App, host: &mut dyn Host, sv: &[(String, String, Vec<(Valu
     t.kv_put(&account, kv::MIGRATION, &st(app).progress.to_value());
     let req = app.req(Mod::Migrate);
     store::tx(app, host, req, t);
-    // `asset_put` kept the caller's handles; they are not needed any more.
+    // `asset_put` kept the caller's handles; they go when it has stored them.
     for r in recoveries {
         if let Value::Blob { obj, .. } = r.get("previousBlob") {
-            host.out().obj_release(*obj);
+            store::release(app, host, *obj);
         }
     }
 }

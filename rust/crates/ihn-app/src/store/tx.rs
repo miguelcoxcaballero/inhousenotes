@@ -195,6 +195,8 @@ pub struct Tx {
     /// Where each operation starts in `buf` (a large transaction leaves in pieces, `store::send`).
     pub(crate) marks: Vec<u32>,
     pub(crate) write: bool,
+    /// Blob handles the operations store: they stay alive until the transaction has ended (`store::release`).
+    pub(crate) blobs: Vec<u32>,
     /// `{durability: 'strict'}` (fsync before the completion). The default is the browser's relaxed durability,
     /// which survives a tab or browser crash.
     pub strict: bool,
@@ -202,6 +204,8 @@ pub struct Tx {
 
 impl Tx {
     pub fn new() -> Tx { Tx::default() }
+    /// This transaction stores the Blob `obj` (a write that is not an `asset_put` says so itself).
+    pub fn uses(&mut self, obj: u32) { self.blobs.push(obj); }
     /// Number of operations (= number of results in the reply).
     pub fn len(&self) -> u32 { self.ops }
     pub fn is_empty(&self) -> bool { self.ops == 0 }
@@ -417,11 +421,13 @@ impl Tx {
     /// bytes have not arrived yet ([`Tx::asset_ref`]): treat it as missing.
     pub fn asset_get(&mut self, hash: &[u8; 32]) { self.get(Store::Assets, Key::Str(&sv::hex(hash))); }
     /// Stores an asset unless its bytes are already there (content-addressed: same hash, same bytes). `blob` is
-    /// the JS object handle of the `Blob`; the caller keeps owning the handle. New assets start with `refs` 0; a
+    /// the JS object handle of the `Blob`; the caller keeps owning the handle and gives it back with
+    /// `store::release`, which waits for this write. New assets start with `refs` 0; a
     /// record that only counts references (they arrived before the bytes) gets the blob and keeps its count.
     /// The result is the record as it was before: `undefined` or an object without `blob` when this call stored
     /// the bytes, else the stored asset (with a `Blob` handle to release).
     pub fn asset_put(&mut self, hash: &[u8; 32], blob: u32, mime: &str, size: f64) {
+        self.uses(blob);
         self.put_with(Store::Assets, Put::Fill, Key::Str(&sv::hex(hash)), |w| {
             w.obj(4);
             w.key("blob");
