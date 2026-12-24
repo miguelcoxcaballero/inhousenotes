@@ -11,6 +11,8 @@ mod peer;
 mod raster;
 #[cfg(test)]
 mod recovery;
+#[cfg(test)]
+mod restart;
 mod samples;
 #[cfg(test)]
 mod upgrade;

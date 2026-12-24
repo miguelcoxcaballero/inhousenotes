@@ -218,7 +218,17 @@ impl Db {
     /// Returns whether the database was created or upgraded.
     pub fn open_database(&mut self, name: &str, version: u32, stores: &[String]) -> Res<bool> {
         match self.version(name)? {
-            Some(v) if v == version => return Ok(false),
+            Some(v) if v == version => {
+                // One that lost a store, or never had it, is completed.
+                let there = self.stores(name)?;
+                if stores.iter().any(|s| !there.contains(s)) {
+                    let tx = self.conn.unchecked_transaction()?;
+                    stores.iter().try_for_each(|s| self.create_store(name, s))?;
+                    tx.commit()?;
+                    self.new_schema();
+                }
+                return Ok(false);
+            }
             Some(v) if v > version => {
                 return Err(Fail::new(status::ERROR, format!("The requested version ({version}) is less than the existing version ({v}).")));
             }
@@ -238,8 +248,13 @@ impl Db {
     /// Creates an object store inside the current transaction unless it exists.
     pub fn create_store(&self, database: &str, store: &str) -> Res<()> {
         let db: i64 = self.conn.query_row("SELECT id FROM dbs WHERE name = ?1", [database], |r| r.get(0))?;
-        if self.conn.execute("INSERT OR IGNORE INTO stores(db, name) VALUES (?1, ?2)", params![db, store])? == 1 {
-            let id = self.conn.last_insert_rowid();
+        // A table may be there without its store, after damage.
+        let id: i64 = self.conn.query_row(
+            "SELECT 1 + max((SELECT coalesce(max(id), 0) FROM stores), (SELECT coalesce(max(CAST(substr(name, 2) AS INTEGER)), 0) FROM sqlite_master WHERE type = 'table' AND name GLOB 's[0-9]*'))",
+            [],
+            |r| r.get(0),
+        )?;
+        if self.conn.execute("INSERT OR IGNORE INTO stores(id, db, name) VALUES (?1, ?2, ?3)", params![id, db, store])? == 1 {
             self.conn.execute_batch(&format!("CREATE TABLE s{id}(k BLOB PRIMARY KEY NOT NULL, b INTEGER NOT NULL, v BLOB NOT NULL)"))?;
         }
         Ok(())
@@ -798,15 +813,28 @@ impl Db {
     }
 
     pub fn meta(&self, k: &str) -> rusqlite::Result<Option<String>> {
-        self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0)).optional()
+        self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| Ok(r.get_ref(0)?.as_bytes().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default())).optional()
     }
     pub fn set_meta(&self, k: &str, v: &str) -> rusqlite::Result<()> {
         self.conn.execute("INSERT INTO meta(k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [k, v]).map(drop)
     }
     /// Removes every key that starts with `prefix`.
     pub(super) fn forget_meta(&self, prefix: &str) -> rusqlite::Result<()> { self.conn.execute("DELETE FROM meta WHERE substr(k, 1, length(?1)) = ?1", [prefix]).map(drop) }
+    fn stores(&self, database: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn.prepare_cached("SELECT s.name FROM stores s JOIN dbs d ON d.id = s.db WHERE d.name = ?1")?.query_map([database], |r| r.get(0))?.collect()
+    }
+    /// localStorage. An entry whose text is damaged does not hide the others; the next start salvages.
     pub fn ls_all(&self) -> rusqlite::Result<Vec<(String, String)>> {
-        self.conn.prepare("SELECT k, v FROM ls")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        let mut q = self.conn.prepare("SELECT k, v FROM ls")?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            match (r.get(0), r.get(1)) {
+                (Ok(k), Ok(v)) => out.push((k, v)),
+                _ => DAMAGE.set(true),
+            }
+        }
+        Ok(out)
     }
     /// Writes localStorage changes in one durable transaction (`None` = removed).
     pub fn ls_write(&mut self, changes: &[(String, Option<String>)]) -> Res<()> {

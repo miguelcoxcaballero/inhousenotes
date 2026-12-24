@@ -506,7 +506,10 @@ fn transitions_and_web_animations() {
     let n = t.o.animate(a, "[{\"transform\":\"translateX(0px)\"},{\"transform\":\"translateX(100px)\"}]", "{\"duration\":100}");
     t.o.listen(n, "finish", 9 << 8 | ety::FINISH as u32, 0);
     t.apply();
-    t.frames(4);
+    t.frame();
+    let layouts = t.ui.stats.layouts;
+    t.frames(3);
+    assert_eq!(t.ui.stats.layouts, layouts, "transform must not lay out");
     let m = t.ui.computed_style(id, "transform");
     assert!(m.starts_with("matrix(1, 0, 0, 1, "), "{m}");
     t.frames(8);

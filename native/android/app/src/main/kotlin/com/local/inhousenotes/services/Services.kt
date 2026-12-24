@@ -68,6 +68,7 @@ class Services(context: Context, private val window: Window?, private val onWake
         try { complete(req, 0, work()) }
         catch (e: Exception) { Log.w("ihn", "request $req", e); complete(req, FAILED, (e.message ?: e.javaClass.simpleName).toByteArray()) }
         catch (e: OutOfMemoryError) { complete(req, FAILED, "Not enough memory".toByteArray()) }
+        catch (e: LinkageError) { complete(req, UNAVAILABLE); Log.w("ihn", "request $req", e) } // Robolectric has no PdfRenderer
     }
     private fun onWindow(req: Int, work: (Window) -> ByteArray?) {
         val w = window ?: return complete(req, UNAVAILABLE)
