@@ -28,7 +28,8 @@ export async function delivery({ variant, mock, url, browser, native, delivered,
     assert.ok(doc.live === 3 && !doc.uncommitted && !doc.failed && !doc.missing);
     const before = (await command('export.user.state')).log.length;
     const injected = mock.inject({ method:'GET', times:1,
-      when:req => req.url.pathname === '/drive/v3/files/' + id && req.url.searchParams.get('alt') === 'media',
+      // A writer asks for the revision it wrote, a reader for the file.
+      when:req => (req.url.pathname === '/drive/v3/files/' + id || req.url.pathname.startsWith('/drive/v3/files/' + id + '/revisions/')) && req.url.searchParams.get('alt') === 'media',
       respond:() => ({ status:200, headers:{'Content-Type':'application/pdf'}, body:body() })
     });
     let outcome;
