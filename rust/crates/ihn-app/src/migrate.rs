@@ -1020,7 +1020,7 @@ fn checked(app: &mut App, host: &mut dyn Host, io: &Io) {
     let s = st(app);
     let done = s.progress.written && s.progress.docs.iter().all(|(_, v6)| {
         let actor = ActorId::import(&migration_source(inst, v6));
-        rows.iter().find(|(k, _)| k.text() == *v6).is_some_and(|(_, v)| doc_done(&DocRecord::from_value(v), actor))
+        rows.iter().find(|(k, _)| StoreTx::doc_of(&k.text()) == *v6).is_some_and(|(_, v)| doc_done(&DocRecord::from_value(v), actor))
     });
     if !done {
         // A run that could not write everything (offline, empty pool, busy storage) starts over when it can.
