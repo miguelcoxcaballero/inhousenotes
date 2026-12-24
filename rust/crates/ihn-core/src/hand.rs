@@ -6,6 +6,8 @@
 //! `hand.txt`: one glyph per line, `<char> <advance>;<stroke>;…`, a stroke being `x,y` points (baseline 0, small
 //! letters 100 high, y upwards) that a smooth curve passes through; `!` after a point makes it a corner.
 
+pub mod formula;
+
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -255,8 +257,12 @@ const LEAVES: &str = "acdehikmnuı";
 const ENTERS: &str = "ceijmnprsuvwxyı";
 
 /// Writes `text` from the origin (top left of its first line) in letters `size` high (the height of an `x`), in
-/// lines at most `max_w` wide. The same `seed` gives the same writing.
+/// lines at most `max_w` wide. The same `seed` gives the same writing. LaTeX between `$…$` is written as a formula.
 pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
+    if formula::has(text) { formula::write(text, size, max_w, seed) } else { plain(text, size, max_w, seed) }
+}
+
+fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
     let r = &mut Rng(seed);
     let k = size / X_HEIGHT;
     let mut out = Written::default();

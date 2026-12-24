@@ -132,7 +132,7 @@ Each item is one of:
 {\"arrow\": [[x, y], …, [x, y]]}  a smooth stroke with its head at the last point
 {\"circle\": [centre x, centre y, radius x, radius y]}
 All coordinates are pixels of the picture, from its top left corner.
-Text is plain: no Markdown and no LaTeX. Write x², √12, ½, π, ≤, → with those characters and fractions as a/b. Only Latin and Greek letters, digits and common mathematical signs can be written.";
+Text is plain, without Markdown. Mathematics goes in LaTeX, which is also written by hand: $…$ inside a line, $$…$$ on a line of its own. Fractions, roots, powers, sums, integrals, limits, matrices, cases, aligned, vectors, boxed and braces all work. In JSON every backslash is doubled: \"$x = \\\\frac{3}{4}$\". Simple things need no LaTeX: 2x = 8, x², √12, π. Only Latin and Greek letters, digits and mathematical signs can be written.";
 
 /// What the companion knows about the page when it asks.
 #[derive(Clone, Debug, Default)]
@@ -234,10 +234,39 @@ fn points(j: &Json) -> Vec<(f64, f64)> {
     }).collect()
 }
 
+/// Doubles the backslashes of LaTeX that a model left single: `\frac` would be read as a form feed and `rac`, and
+/// `\sqrt` is no JSON at all.
+fn backslashes(json: &str) -> String {
+    let mut out = String::with_capacity(json.len() + 16);
+    let mut rest = json;
+    while let Some(i) = rest.find('\\') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let Some(c) = after.chars().next() else { break };
+        let name = &after[..after.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(after.len())];
+        let known = name.len() > 1 && ihn_core::hand::formula::is_command(name);
+        let escape = match c {
+            '"' | '\\' | '/' => true,
+            // `\nu` and `\ne` are far more often a new line before a word.
+            'n' => !known || name.len() < 3,
+            'b' | 'f' | 'r' | 't' => !known,
+            'u' => after.len() > 4 && after.as_bytes()[1..5].iter().all(u8::is_ascii_hexdigit),
+            _ => false,
+        };
+        out.push_str(if escape { "\\" } else { "\\\\" });
+        // An escaped backslash is taken with its pair.
+        let taken = if escape { c.len_utf8() } else { 0 };
+        out.push_str(&after[..taken]);
+        rest = &after[taken..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Reads the JSON of an answer, with or without text or a code fence around it. `None`: there is no such object.
 pub fn reply(text: &str) -> Option<Reply> {
     let start = text.find('{')?;
-    let json = Json::parse(text.get(start..=text.rfind('}')?)?)?;
+    let json = Json::parse(&backslashes(text.get(start..=text.rfind('}')?)?))?;
     let items = json.get("items")?.items().iter().take(40).filter_map(|i| {
         let path = |key: &str, smooth: bool, head: bool| i.get(key).map(points).filter(|p| p.len() > 1).map(|points| Item::Path { points, smooth, head });
         if let Some(text) = i.get("text").and_then(Json::as_str) {
@@ -291,6 +320,11 @@ mod tests {
         ]);
         assert_eq!(reply("{\"read\":\"notes\",\"items\":[]}").unwrap().items, []);
         assert_eq!(reply("I would say 4"), None);
+        let text = |s: &str| match reply(s).unwrap().items.remove(0) { Item::Text { text, .. } => text, i => panic!("{i:?}") };
+        let formula = "a\\nb \\\"$\\\\frac{1}{2} \\\\times \\\\sqrt{x} \\\\neq \\\\{\\\\pi\\\\}$\\\"";
+        for s in [formula.to_string(), formula.replace("\\\\", "\\")] {
+            assert_eq!(text(&format!("{{\"items\":[{{\"text\":\"{s}\",\"x\":1,\"y\":2}}]}}")), "a\nb \"$\\frac{1}{2} \\times \\sqrt{x} \\neq \\{\\pi\\}$\"");
+        }
         assert_eq!(reply("} {"), None);
     }
 
