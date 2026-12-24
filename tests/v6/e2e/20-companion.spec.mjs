@@ -202,3 +202,13 @@ test('with the switch off it only answers when asked, and an unconnected compani
   await page.waitForTimeout(600);
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/phone.png` });
 });
+
+test('formulas in LaTeX are written by hand, also when the model forgets to double its backslashes', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  mock.ai.answer = () => String.raw`{"read":"f","items":[{"text":"Usa la fórmula:\n$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$\ny queda $x = \frac{3}{4}$","x":120,"y":620},{"text":"$\int_0^1 x^2 dx = \frac{1}{3}$","x":700,"y":640}]}`.replaceAll('\\\\', '\\');
+  await sum(page, 560, 250);
+  await written(page);
+  const state = await agent(page);
+  expect(state.box[3] - state.box[1]).toBeGreaterThan(90); // three rows, one of them two storeys high
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/latex.png` });
+});
