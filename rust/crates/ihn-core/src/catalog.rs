@@ -376,7 +376,7 @@ impl Catalog {
     }
     /// Entries known to be in the bin, for when Drive cannot be asked.
     pub fn trash(&self) -> Vec<Entry> {
-        let mut list: Vec<Entry> = self.stored.iter().filter(|e| e.trashed && !self.hidden(e) && self.edit(&e.id).is_none()).cloned().collect();
+        let mut list: Vec<Entry> = self.stored.iter().filter(|e| e.trashed && e.owned_by_me != Some(false) && !self.hidden(e) && self.edit(&e.id).is_none()).cloned().collect();
         list.extend(self.binned().0);
         list
     }

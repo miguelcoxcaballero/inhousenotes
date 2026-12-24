@@ -445,6 +445,43 @@ fn a_change_of_something_drive_lost_is_dropped_with_a_message() {
 }
 
 #[test]
+fn a_document_of_6_2_that_drive_never_had_is_listed_and_its_move_waits_for_it() {
+    let (mut db, mut drive) = (MemDb::default(), Drive::new());
+    drive.files.insert("f".into(), File { name: "f".into(), parent: "root".into(), folder: true, ..File::default() });
+    let mut tab = boot(&mut db, &mut drive, T0);
+    // 6.2 wrote the document and no library entry.
+    let mut tx = Tx::new();
+    let mut record = DocRecord { account: ANA.into(), name: "Old.pdf".into(), last_opened_at: T0, ..DocRecord::default() };
+    record.flags.created = false;
+    tx.doc_put("old", &record);
+    let req = tab.app.req(Mod::DriveQueue);
+    store::tx(&mut tab.app, &mut tab.host, req, tx);
+    tab.run(&mut db, &mut drive);
+    let time = close(&mut db, tab);
+    let mut tab = boot(&mut db, &mut drive, time);
+    let e = home::catalog(&tab.app).entry("old").cloned().expect("listed");
+    assert!(e.pending && e.name == "Old.pdf", "{e:?} {:?}", drive.writes);
+    tab.push(&mut db, &mut drive, "old", Op::Parent("f".into()));
+    tab.push(&mut db, &mut drive, "f", Op::Star(true));
+    assert_eq!((tab.rows(), drive.files["f"].starred, drive.writes.len()), (1, true, 1), "only what concerns the document waits");
+    assert!(tab.app.st.drive_queue.parked && !tab.timers.contains_key(&T_RETRY), "and nothing polls");
+    // The export unit creates it.
+    drive.files.insert("old".into(), File { name: "Old.pdf".into(), parent: "root".into(), ..File::default() });
+    let mut tx = Tx::new();
+    tx.doc_patch("old", &[(&["flags", "created"], Value::Bool(true))]);
+    store::tx(&mut tab.app, &mut tab.host, req, tx);
+    tab.run(&mut db, &mut drive);
+    home::doc_changed(&mut tab.app, &mut tab.host, "old", Some(ihn_core::catalog::DocInfo { available: true, ..Default::default() }));
+    tab.run(&mut db, &mut drive);
+    assert_eq!((drive.files["old"].parent.as_str(), tab.rows()), ("f", 0));
+    drive.online = false;
+    let time = close(&mut db, tab);
+    let tab = boot(&mut db, &mut drive, time);
+    let e = home::catalog(&tab.app).entry("old").unwrap();
+    assert!(!e.pending && e.parents == Some(vec!["f".to_string()]));
+}
+
+#[test]
 fn iso_dates() {
     assert_eq!(iso(0.0), "1970-01-01T00:00:00.000Z");
     assert_eq!(iso(951_782_400_000.0), "2000-02-29T00:00:00.000Z");

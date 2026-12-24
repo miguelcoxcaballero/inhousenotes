@@ -338,7 +338,7 @@ impl Tx {
     }
     fn status_fields(w: &mut W) {
         const FIELDS: &[&[&str]] = &[
-            &["account"], &["flags"], &["seq"], &["relay", "sealed"], &["exports"], &["pinned"], &["lastOpenedAt"],
+            &["account"], &["name"], &["driveMeta", "parents"], &["flags"], &["seq"], &["relay", "sealed"], &["exports"], &["pinned"], &["lastOpenedAt"],
         ];
         w.0.extend_from_slice(&(FIELDS.len() as u32).to_le_bytes());
         for path in FIELDS { w.path(path); }
