@@ -33,6 +33,7 @@ import com.local.inhousenotes.perf.Boot
 import com.local.inhousenotes.perf.DisplayPerformance
 import com.local.inhousenotes.services.Connectivity
 import com.local.inhousenotes.services.Services
+import com.local.inhousenotes.services.Speech
 import com.local.inhousenotes.update.UpdateSheet
 import com.local.inhousenotes.update.Updater
 
@@ -51,6 +52,11 @@ class MainActivity : ComponentActivity(), Services.Window {
     private val many = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { answerPick(it) }
     private val pickMany = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { answerPick(it) }
     private val pickOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) { answerPick(listOfNotNull(it)) }
+
+    private val speech by lazy { Speech(this) }
+    /** What waits for the answer about the microphone. */
+    private var toHear: ((Boolean) -> Unit)? = null
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { yes -> toHear.also { toHear = null }?.invoke(yes) }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -197,7 +203,7 @@ class MainActivity : ComponentActivity(), Services.Window {
         connectivity.stop()
         super.onStop()
     }
-    override fun onDestroy() { stopEngine(); super.onDestroy() }
+    override fun onDestroy() { hush(); stopEngine(); super.onDestroy() }
     override fun onWindowFocusChanged(focus: Boolean) {
         super.onWindowFocusChanged(focus)
         if (focus) display.refresh()
@@ -294,6 +300,15 @@ class MainActivity : ComponentActivity(), Services.Window {
         }
         android.app.AlertDialog.Builder(this).setSingleChoiceItems(list, selected) { d, i -> answer = i; d.dismiss() }.setOnDismissListener { done(answer) }.show()
     }
+
+    override fun listen(language: String, tell: (Int, String) -> Unit) {
+        hush()
+        val allowed = ContextCompat.checkSelfPermission(this, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (allowed) return speech.start(language, tell)
+        toHear = { yes -> if (yes) speech.start(language, tell) else tell(2, "not-allowed") }
+        microphone.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
+    override fun hush() { toHear = null; speech.stop() }
 
     private lateinit var updates: Updater
     private var fullscreen = false

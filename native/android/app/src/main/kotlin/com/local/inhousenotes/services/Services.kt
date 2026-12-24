@@ -39,6 +39,9 @@ class Services(context: Context, private val window: Window?, private val onWake
         /** Options and whether each is disabled; answers the chosen index or null. */
         fun select(options: List<Pair<String, Boolean>>, selected: Int, done: (Int?) -> Unit)
         fun exit(recreate: Boolean, url: String)
+        /** Turns one utterance into text; `tell(1, text so far)`, then once `tell(2, why it ended)`. */
+        fun listen(language: String, tell: (Int, String) -> Unit)
+        fun hush()
     }
 
     private val app = context.applicationContext
@@ -137,6 +140,13 @@ class Services(context: Context, private val window: Window?, private val onWake
                 val w = window ?: return complete(req, UNAVAILABLE)
                 app.mainExecutor2().execute { w.select(options, selected) { i -> if (i == null) complete(req, CANCELLED) else complete(req, 0, Writer().i32(i).build()) } }
             }
+            21 -> {
+                val id = r.i32(); val language = r.str()
+                val tell = { what: Int, text: String -> message(Chan.SPEECH, Writer().i32(id).u8(what).raw(text.toByteArray()).build()) }
+                val w = window ?: return tell(2, "unsupported")
+                app.mainExecutor2().execute { try { w.listen(language, tell) } catch (e: Exception) { Log.w("ihn", "listen", e); tell(2, "unsupported") } }
+            }
+            22 -> window?.let { w -> app.mainExecutor2().execute { w.hush() } }
             else -> complete(req, UNAVAILABLE)
         }
     }

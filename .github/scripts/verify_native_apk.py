@@ -103,9 +103,10 @@ def component(app, kind, name):
 
 def manifest_checks(badging, dump):
     require(not FORBIDDEN.search(dump.encode()), "Web runtime registered in AndroidManifest.xml")
-    for perm in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "CAMERA"):
+    for perm in ("INTERNET", "REQUEST_INSTALL_PACKAGES", "CAMERA", "RECORD_AUDIO"):
         require(f"uses-permission: name='android.permission.{perm}'" in badging, f"Missing {perm}")
     require("uses-feature: name='android.hardware.camera" not in badging, "Camera must be optional")
+    require("uses-feature: name='android.hardware.microphone" not in badging, "Microphone must be optional")
     app = xml_tree(dump).find("application")
     require(app is not None, "Missing application")
     flag(app, "hardwareAccelerated", True)

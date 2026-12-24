@@ -162,6 +162,8 @@ the request; the engine owns and deletes them.
 | 18 `CANCEL` | `u32 req` | *no answer.* Abort that request |
 | 19 `EXIT` | `u8 action (0 finish / move the task to the back, 1 recreate the engine), str url` | *no answer*. `url`: where the new engine starts (its `create` config); empty = Home |
 | 20 `SELECT` | `f32 x, y, w, h (CSS px of the field), i32 selected, u32 n, n × (str label, u8 disabled)` | `i32 index`; `-3` when dismissed. The list of a `<select>` |
+| 21 `LISTEN` | `u32 id, str language` | none: messages on channel 7, `u32 id, u8 1, text so far` and once `u32 id, u8 2, why it ended` (the web's error names) |
+| 22 `HUSH` | | none: the microphone closes without another message |
 
 `HTTP` arguments: `str method, str url, str headers ("Name: value\n" lines), u32 flags (1 no-store, 2 head only: complete
 after the headers and close the connection), f64 idle_ms (0 none), u32 n_parts, n × part, str out_path`. A part is

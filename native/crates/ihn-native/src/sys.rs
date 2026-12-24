@@ -123,6 +123,11 @@ impl Core {
                     }
                 });
             }
+            0xba => {
+                let (id, language) = (r.u32()?, r.str()?);
+                self.tell(op::LISTEN, Args::new().u32(id).str(language));
+            }
+            0xbb => self.tell(op::HUSH, Args::new()),
             0xbc => self.tell(op::FULLSCREEN, Args::new().u8(r.u8()?)),
             0xbd => {
                 let (w, h, d) = self.sys.viewport;

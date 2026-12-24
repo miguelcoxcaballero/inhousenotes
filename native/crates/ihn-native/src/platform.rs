@@ -49,6 +49,9 @@ pub mod op {
     pub const CANCEL: u8 = 18;
     pub const EXIT: u8 = 19;
     pub const SELECT: u8 = 20;
+    /// `u32 id, str language` (BCP 47; empty: the device's): turns one utterance into text, told in `chan::SPEECH` messages.
+    pub const LISTEN: u8 = 21;
+    pub const HUSH: u8 = 22;
 }
 
 /// Answers.

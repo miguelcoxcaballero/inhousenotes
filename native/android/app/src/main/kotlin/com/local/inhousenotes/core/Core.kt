@@ -46,6 +46,7 @@ object Life {
 
 object Chan {
     const val OAUTH = 1
+    const val SPEECH = 7
     const val HTTP_HEADERS = 0x80
     const val FILES = 0x81
     const val MEMORY = 0x82
