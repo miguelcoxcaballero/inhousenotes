@@ -781,3 +781,77 @@ fn b36_a_late_relay_answer_does_not_unsave_a_follower() {
         assert!(green(&sim, 0), "seed {seed}: the tab that handed over looks unsaved");
     }
 }
+
+/// Device 1 builds a PDF while it still lacks device 0's new image; device 0's PDF with the image lands
+/// before device 1 looks at the head. Device 1 must not replace it by its own one without the image.
+#[test]
+fn a_pdf_without_an_image_does_not_replace_one_that_has_it() {
+    for leaves in [false, true] {
+        let (mut sim, doc) = world(63, true);
+        if !leaves {
+            sim.allow_p2p();
+        }
+        sim.open(0, &doc);
+        sim.open(1, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 90_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+        go(&mut sim, 5_000.0);
+        // The image; its PDF is slow (a large document on a slow line).
+        let b = {
+            let wall = sim.now as u64;
+            let mut rng = Rng::new(9);
+            let b = sim.devs[0].replica.image(wall, &mut rng);
+            sim.devs[0].sync.as_mut().unwrap().local_batch(&b);
+            sim.tick(0);
+            b
+        };
+        let image = *sim.devs[0].replica.images().first().unwrap();
+        let (mut one, mut zero, mut left) = (None, None, false);
+        let mut released = false;
+        let mut end = sim.now + 400_000.0;
+        let has = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().0.contains(&image);
+        while sim.now < end {
+            sim.run(10.0);
+            for (d, slot) in [(0, &mut zero), (1, &mut one)] {
+                let dev = &mut sim.devs[d];
+                let Some(sync) = dev.sync.as_mut() else { continue };
+                if released { continue }
+                if let Some(job) = sync.core.export.build.take() {
+                    *slot = Some((job, pdf_of(&dev.replica), dev.replica.doc.vv.clone()));
+                }
+            }
+            serve(&mut sim);
+            if released { continue }
+            if !left && sim.devs[1].replica.doc.vv.contains(b.header().unwrap().0, b.header().unwrap().1) {
+                left = true;
+                sim.edit(1);
+                if leaves {
+                    sim.io(1, SyncIo::Lifecycle(Lifecycle::Leave));
+                }
+            }
+            // Device 0's build is ready once device 1 has started its own.
+            if one.is_some() {
+                if let Some((job, pdf, vv)) = zero.take() {
+                    sim.devs[0].sync.as_mut().unwrap().core.export.built = Some((job, Some((crate::PdfFile::Bytes(pdf), vv))));
+                    sim.tick(0);
+                }
+            }
+            if has(&sim) && one.is_some() {
+                let head = sim.drive.files[&doc].head_id();
+                if sim.devs[1].sync.as_ref().unwrap().core.known(&head).is_some() {
+                    let (job, pdf, vv) = one.take().unwrap();
+                    assert!(sim.devs[1].replica.missing_visible().contains(&image));
+                    sim.io(0, SyncIo::Lifecycle(Lifecycle::Leave));
+                    sim.devs[1].sync.as_mut().unwrap().core.export.built = Some((job, Some((crate::PdfFile::Bytes(pdf), vv))));
+                    sim.tick(1);
+                    released = true;
+                    end = sim.now + 200_000.0;
+                }
+            }
+        }
+        let lost = released && !has(&sim);
+        sim.open(0, &doc);
+        go(&mut sim, 120_000.0);
+        assert!(!lost, "leaves {leaves}: the image is not in Drive any more");
+    }
+}
