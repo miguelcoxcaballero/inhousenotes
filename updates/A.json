@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "1.0.30",
-    "versionCode": 31,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.30/inhouse-notes-release-v1.0.30.apk",
-    "apkSha256": "1bd3e0eb0d75f8bcd363c0455e684fbe00775a31fe4adfb2c135706144d4c3d0",
-    "apkSizeBytes": 6691622,
-    "changelog": "Talk to the AI with your voice.",
-    "releasedAt": "2026-12-24T17:31:40+00:00"
+    "version": "2.0.0",
+    "versionCode": 32,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.0/inhouse-notes-release-v2.0.0.apk",
+    "apkSha256": "5fa9f34916613dc87f608aaebc194acdf37f94d7937e08b4580e403c628eb9b7",
+    "apkSizeBytes": 32341190,
+    "changelog": "Fully native app: faster, same notebooks.",
+    "releasedAt": "2026-12-24T20:01:51+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.0",
+      "versionCode": 32,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.0/inhouse-notes-release-v2.0.0.apk",
+      "apkSha256": "5fa9f34916613dc87f608aaebc194acdf37f94d7937e08b4580e403c628eb9b7",
+      "apkSizeBytes": 32341190,
+      "changelog": "Fully native app: faster, same notebooks.",
+      "releasedAt": "2026-12-24T20:01:51+00:00"
+    },
     {
       "version": "1.0.30",
       "versionCode": 31,

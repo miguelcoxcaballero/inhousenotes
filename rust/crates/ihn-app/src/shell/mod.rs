@@ -295,6 +295,9 @@ pub fn view(app: &App) -> View { app.st.shell.view }
 /// Switches the visible view.
 // v5: app-v5.js:showDriveHome / showWelcomeView / showEditorView
 pub fn show_view(app: &mut App, host: &mut dyn Host, view: View) {
+    if view != View::Editor && app.st.shell.view == View::Editor {
+        crate::editor::viewport::remember(app, host);
+    }
     let out = host.out();
     out.class(Ui::WELCOME_VIEW, "hidden", view != View::Welcome);
     if view == View::Welcome {

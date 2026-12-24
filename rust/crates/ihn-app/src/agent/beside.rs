@@ -534,6 +534,7 @@ pub fn zoom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) -> u32 {
                 if let Some(b) = state(app) {
                     b.pinch = p.map(|p| (apart, now, p));
                 }
+                return ret::PREVENT_DEFAULT; // else the browser scrolls with the two fingers and keeps their moves
             } else if let Some((from, scale, p)) = state(app).and_then(|b| b.pinch) {
                 scale_to(app, host, scale * apart / from, p, x, y);
                 return ret::PREVENT_DEFAULT;

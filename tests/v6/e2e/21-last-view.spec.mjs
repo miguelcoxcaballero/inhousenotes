@@ -36,7 +36,7 @@ for (const [device, viewport] of [['desktop', { width: 1280, height: 900 }], ['p
     await page.mouse.wheel(0, 200);
     await page.waitForTimeout(60);
     const last = await middle(page);
-    await page.click('#btn-drive-home');
+    await page.click('#btn-drive-home', { position: { x: 10, y: 14 } });
     await expect(page.locator('#drive-home')).toBeVisible();
     await page.locator('[data-drive-item-id="long"]').first().click();
     await expect(page.locator('#editor-view')).toBeVisible();

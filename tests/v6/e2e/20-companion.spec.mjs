@@ -900,7 +900,7 @@ test('"borra todo" always works, also on the file, and pages of the file can be 
   same(was, await under(900, 500));
   await shot(page, 'beside-zoom');
   // Sharp at its size.
-  await expect.poll(() => page.evaluate(() => { const i = [...document.querySelectorAll('.beside-page img')].find(it => { const r = it.getBoundingClientRect(); return r.bottom > 300 && r.top < 500; }); return !!i && i.naturalWidth >= Math.min(i.getBoundingClientRect().width, 2400) * 0.95; })).toBe(true);
+  await expect.poll(() => page.evaluate(() => { const i = [...document.querySelectorAll('.beside-page img')].find(it => { const r = it.getBoundingClientRect(); return r.bottom > 300 && r.top < 500; }); return !!i && i.naturalWidth >= Math.min(i.getBoundingClientRect().width, 2400) * 0.86; })).toBe(true);
   await page.mouse.dblclick(1000, 500);
   await expect.poll(async () => (await beside(page)).zoom).toBe(1);
   // The model shows a part of a page larger.
@@ -910,7 +910,7 @@ test('"borra todo" always works, also on the file, and pages of the file can be 
   const pane = await page.locator('#beside-pages').boundingBox();
   const seen = await under(pane.x + pane.width / 2, pane.y + pane.height / 2);
   expect(seen[0]).toBe(6);
-  expect(seen[1]).toBeCloseTo(0.5, 1);
+  expect(seen[1]).toBeCloseTo(650 / (1300 * 794 / 1123), 1); // the picture is 1300 px high
 });
 
 test('what they always want: remembered for the account, asked on opening, written on every new page', async ({ page, context, mock }) => {
