@@ -199,7 +199,13 @@ pub fn run() {
         .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
     let init = input.next().unwrap();
     if init["upgrade"] == true {
-        assert_eq!(init["entries"]["drive-hint-email"], "ana@example.test");
+        let hint = init["entries"]["drive-hint-email"].as_str().unwrap();
+        assert!(
+            hint == "ana@example.test"
+                || (init["identity"] == true
+                    && init["worker"] == true
+                    && hint == "ben@example.test")
+        );
         if let Some(copy) = std::env::var_os("IHN_DEVICE_COPY") {
             crate::fixture::copy_native_store(&d.0, Path::new(&copy));
         } else {
@@ -262,12 +268,18 @@ pub fn run() {
                 continue;
             }
         }
+        let owner = message.get("owner");
+        if let Some(owner) = owner {
+            assert!(worker && init["identity"] == true && message["restart"] == true);
+            assert!(slot.is_none());
+            assert_eq!(owner["drive-hint-email"], "ana@example.test");
+        }
         let Client {
             e,
             q,
             pending,
             display,
-        } = slot.get_or_insert_with(|| Client::new(&d.0, None, if worker { flags } else { None }));
+        } = slot.get_or_insert_with(|| Client::new(&d.0, owner, if worker { flags } else { None }));
         if let Some(online) = message["online"].as_bool() {
             e.lifecycle(
                 if online { life::ONLINE } else { life::OFFLINE },

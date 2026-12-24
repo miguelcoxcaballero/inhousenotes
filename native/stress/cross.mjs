@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { identityModes, identityScenario } from './identity.mjs';
 import { offlineRace, offlineModes } from './late-list.mjs';
 import { workerConfig, workerModes } from './worker.mjs';
 import { measureDrive, transport } from './relay.mjs';
@@ -30,7 +31,8 @@ const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
 const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
-const worker = workerModes.includes(variant);
+const identity = identityModes.includes(variant);
+const worker = identity || workerModes.includes(variant);
 const workerOptions = worker ? await workerConfig(variant) : null;
 const signals = [];
 const fromUpgrade = worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
@@ -48,6 +50,7 @@ await fs.access(path.join(overlay, 'wasm/ihn-test.wasm'));
 const web = await startServer({ root, overlay });
 const drive = await startMock({ port: 0, host: '127.0.0.1', scenes: fromUpgrade ? upgradeScenes : [] });
 const mock = drive.mock;
+const scenario = identity ? identityScenario(mock, variant, session) : null;
 const link = relay ? transport(mock, http) : null;
 const child = spawn('cargo', ['run', '--quiet', '--release', '--locked', '--manifest-path', 'native/stress/Cargo.toml', '--', '__peer'],
   { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
@@ -101,15 +104,16 @@ async function http(request) {
   }
   const reply = { id: request.id, status: res.status, headers: Array.from(res.headers, ([k,v]) => k + ': ' + v).join('\n'),
     body: Buffer.from(await res.arrayBuffer()).toString('base64') };
+  scenario?.record(headers, request, res.status);
   if (worker) debug('worker HTTP ' + request.method + ' ' + url.pathname + ' ' + res.status);
   return copy ? copy.observe(request, reply) : reply;
 }
 
-async function native(commands = [], online, restart = false) {
+async function native(commands = [], online, restart = false, owner) {
   const inspect = worker && process.env.IHN_WORKER_INSPECT && commands.length === 0;
   if (inspect) commands = ['auth.state', 'shell.state', 'doc.session.state', 'collab.state', 'export.headless.state', 'doc.save_state.state']
     .map(name => [name, []]);
-  const reply = await send({ responses: link ? link.drain() : responses, commands, online, restart });
+  const reply = await send({ responses: link ? link.drain() : responses, commands, online, restart, owner });
   if (inspect) {
     const [a, sh, s, c, jobs, save] = reply.results;
     const line = JSON.stringify({ ready: reply.ready, signed: a?.signedIn, offline: sh?.offline, session: s?.docId, access: s?.writable,
@@ -167,11 +171,11 @@ async function state() {
   last = [a, b];
   return last;
 }
-function session() {
-  const entries = mock.session(ANA);
+function session(email = ANA) {
+  const entries = mock.session(email);
   const token = JSON.parse(entries['drive-token-v1']);
   entries['inhouse-notes-oauth-v1'] = JSON.stringify({
-    access_token: token.token, scope: token.grantedScopes, expiresAt: token.expiry, email: ANA
+    access_token: token.token, scope: token.grantedScopes, expiresAt: token.expiry, email
   });
   return entries;
 }
@@ -450,9 +454,9 @@ async function test() {
   if (fromUpgrade) {
     gate?.arm();
     return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant, gate,
-      background: worker ? { signals, config: workerOptions, foreground, stop, restart: async () => {
+      background: worker ? { signals, config: workerOptions, foreground, stop, scenario, restart: async owner => {
         responses = [];
-        await native([], undefined, true);
+        await native([], undefined, true, owner);
       } } : null,
       enqueue: replies => responses.push(...replies),
       restartOffline: async () => {
@@ -462,7 +466,7 @@ async function test() {
         await native([], false, true);
       },
       init: async () => {
-        const { folder } = await send({ entries: session(), upgrade: true, damage, worker, workerFlags: workerOptions?.flags });
+        const { folder } = await send({ entries: scenario?.entries ?? session(), identity, upgrade: true, damage, worker, workerFlags: workerOptions?.flags });
         return folder;
       },
       openReader: async () => {

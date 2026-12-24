@@ -406,3 +406,19 @@ node native/stress/cross.mjs --late-list-repeat
 All three commands start with actual successful listing responses from the local mock and a writable PDF. The early control returns the list before disconnect. The late case delivers those same replies after Android reports the network lost. The repeat case also supplies another loss callback after going Home. Calls made while disconnected return the same failure status as Kotlin's HTTP client. An already completed request must not be used to infer current connectivity.
 
 Each case writes a stroke offline, uses native Back, checks the pending count, keeps the mock unreachable, reconnects and verifies the automatic PDF and version vector. The CLI prints the checkpoints even if connectivity was falsely restored and the final upload worked. A failed offline assertion returns nonzero. `--native-home` and `--native` first finish already read replies so their network boundary is deterministic.
+
+### Account isolation in the worker
+
+Use the A5 fixture and optional matching Android copy above. Everything runs against the repository's synthetic Drive service, including permissions and user profiles.
+
+```sh
+node native/stress/cross.mjs --worker-control-switched
+node native/stress/cross.mjs --worker-control-old-hint
+node native/stress/cross.mjs --worker-control-old-profile
+node native/stress/cross.mjs --worker-control-coeditor-switched
+node native/stress/cross.mjs --worker-control-coeditor
+```
+
+The first and fourth controls start with a complete account switch. The second keeps the previous account hint. The third and fifth keep both that hint and the cached profile. The last two cases allow the second user to edit one synthetic PDF. Changing the active account must never cause a pending revision from a different local account to be uploaded, even when both users have write access. For the shipping worker constructor omit `-control`. A stalled worker cannot prove account isolation.
+
+The test intercepts the first document write or observes the scan. Any changed PDF is copied before restarting with the owner, then decoded and compared to the exact pending revision including image hashes. The mock records the writer. Private-file lookups under the wrong identity are also failures even when Drive rejects the request. The test stops the other session, restores the owner's session on the same local store and verifies both uploads from a fresh scan. Only artificial accounts are used. No session data is written to the evidence report.

@@ -7,6 +7,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { resume } from './resume.mjs';
 import { workerProbe } from './worker.mjs';
+import { identityCheck } from './identity.mjs';
 import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 
 export const scenes = ['inline-images', 'template'];
@@ -109,7 +110,7 @@ export async function freshWeb(browser, mock, url, doc) {
   } finally { await ctx.close(); }
 }
 
-async function verifyUploads({ spec, done, refused, mock, openReader, native, url }) {
+async function verifyUploads({ spec, done, refused, mock, openReader, native, url, isolation }) {
   const published = new Map();
   const completed = spec.documents.filter(doc => done.has(doc.docId));
   for (const id of done) {
@@ -118,6 +119,19 @@ async function verifyUploads({ spec, done, refused, mock, openReader, native, ur
     published.set(id, Buffer.from(mock.drive.content(id)));
   }
   const { browser, reader } = await openReader();
+  if (isolation) {
+    isolation.initial.revisions = [];
+    for (const { id, bytes, writer } of isolation.writes) {
+      // Inspect a copy of the exact PDF received before restoring the
+      // owner. A later successful owner's upload cannot hide a prior one.
+      const doc = spec.documents.find(d => d.docId === id);
+      const pdf = await inspect(reader, bytes, doc, native, doc.vv);
+      const png = pdf.assets.filter(f => f.isPng).map(f => f.hash).sort();
+      if (id === 'scene-inline-images') assert.deepEqual(png, spec.assets.map(a => a.sha256).sort());
+      isolation.initial.revisions.push({ document: id, writer, bytes: pdf.bytes, images: png.length,
+        live: pdf.live, sameRevisionAsOwner: true });
+    }
+  }
   const output = {};
   const images = [];
   for (const doc of completed) {
@@ -163,11 +177,18 @@ export async function upgraded({ background, mock, url, native, init, wait, rest
       blockedId, healthyId, spec, original, started, inspect, freshWeb });
   }
   if (background) {
+    const isolation = background.scenario ? await identityCheck({ ...background, restore: background.restart,
+      native, wait, original, mock, started }) : undefined;
     const { attempts, drained } = await workerProbe({ ...background, mock, variant, wait, native, original, ids, blockedId, started });
-    const output = drained ? await verifyUploads({ spec, done: new Set(ids), refused: false, mock, openReader, native, url }) : null;
-    console.log(JSON.stringify({ variant, commit, dirty, android: spec.android || null, drained, attempts, uploaded: output,
+    const output = drained ? await verifyUploads({ spec, done: new Set(ids), refused: false, mock, openReader, native, url, isolation }) : null;
+    console.log(JSON.stringify({ variant, commit, dirty, android: spec.android || null, drained, attempts, uploaded: output, isolation: isolation?.initial,
       config: background.config, inspection: !!process.env.IHN_WORKER_INSPECT,
       scope: 'Rust worker without a window. Private store, mock Drive, Android background service protocol, cold web reopen on success. WorkManager scheduling and Android graphics excluded.' }, null, 2));
+    if (isolation) {
+      assert.ok(isolation.initial.intact, 'the other account uploaded a PDF from the first account’s queue');
+      assert.equal(isolation.initial.firstUnexpected, null, 'the other account acted on a private outbox');
+      assert.ok(background.scenario.calls.every(c => c.identity === 'owner' || !c.write));
+    }
     assert.ok(drained, 'headless engine did not finish its uploads. See the completion report.');
     return;
   }
