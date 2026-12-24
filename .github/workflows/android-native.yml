@@ -4,7 +4,7 @@ name: Native Android
 # Never signs with the release key and never publishes (that is build-android-native.yml).
 on:
   push:
-    branches: ['work/**']
+    branches: [work/unified]
     paths: ['native/**', 'rust/**', '.github/workflows/android-native.yml']
   workflow_dispatch:
 
