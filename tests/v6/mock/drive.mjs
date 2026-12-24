@@ -506,6 +506,8 @@ export class Drive {
     // comments and replies
     if (rest[2] === 'comments') return this.#comments(file, rest, method, q, body, account, rank);
 
+    // files.export: the PDF of a Google document is `file.exported`
+    if (rest[2] === 'export' && method === 'GET') return file.exported ? { status: 200, headers: { 'Content-Type': q.get('mimeType') }, body: file.exported } : fail(403, 'fileNotExportable', 'Export only supports Docs Editors files.');
     if (rest.length !== 2) return fail(404, 'notFound', 'Not Found');
     if (method === 'GET') return q.get('alt') === 'media' ? this.#media(file, file.revisions.at(-1), headers) : out(file);
     if (method === 'DELETE') { if (rank < 4) return E.forbidden(); this.#delete(file); return { status: 204 }; }

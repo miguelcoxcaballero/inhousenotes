@@ -2,7 +2,7 @@
 // they pause it gets a picture of the page and answers in a lighter handwriting that never becomes part of the
 // document, the PDF or the thumbnail; the eraser rubs it out; writing again calls the question off.
 import fs from 'node:fs';
-import { test, expect, seedSession, addScene, sceneId } from '../mock/fixtures.mjs';
+import { test, expect, seedSession, addScene, sceneId, v5Fixture, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
 
@@ -227,6 +227,13 @@ const EARS = () => {
   window.hear = text => ears.on.onresult({ results: [[{ transcript: text }]] });
   window.quiet = error => { const it = ears.on; ears.on = null; if (error) it.onerror({ error }); it.onend(); };
 };
+// The scroll handle at the right edge stays free, wherever it is.
+const clearOfHandle = async page => {
+  const [panel, handle] = await page.evaluate(() => ['#agent-panel', '.document-fast-scroll'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }));
+  expect(handle.width).toBeGreaterThan(20);
+  expect(panel.left).toBeGreaterThanOrEqual(8);
+  expect(panel.right).toBeLessThanOrEqual(handle.left);
+};
 const question = mock => chats(mock).at(-1).body.messages[1].content[0].text;
 
 test('the panel at the top right listens, shows the words, answers on the page and listens again', async ({ page, context, mock }) => {
@@ -240,7 +247,8 @@ test('the panel at the top right listens, shows the words, answers on the page a
   await expect(panel).toHaveClass(/listening/);
   await page.waitForTimeout(300);
   const box = await panel.boundingBox();
-  expect(box.x + box.width).toBeCloseTo(1268, 0);
+  expect(box.x + box.width).toBeCloseTo(1240, 0);
+  await clearOfHandle(page);
   expect(box.y).toBeLessThan(140);
   await expect(page.locator('#agent-left')).toHaveText('$2.50');
   await page.evaluate(() => hear('cuánto es dos más'));
@@ -298,8 +306,58 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-more.png` });
   await page.setViewportSize({ width: 390, height: 800 });
   await page.waitForTimeout(500);
+  await clearOfHandle(page);
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-phone.png` });
   await page.evaluate(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
   await page.click('#agent-mic');
   await expect(page.locator('#agent-mic')).toBeHidden();
+});
+
+test('allowed to read Drive, it finds a file, looks at its pages and only ever reads', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  mock.drive.addFile({ id: 'doc-physics', name: "Newton's laws", mimeType: 'application/vnd.google-apps.document', owner: ANA }).exported = v5Fixture('structure-changed').pdf;
+  mock.drive.addFile({ id: 'pdf-physics', name: 'Newton exam.pdf', owner: ANA, data: v5Fixture('template').pdf });
+  mock.drive.addFile({ id: 'txt-notes', name: 'Newton notes.txt', mimeType: 'text/plain', owner: ANA, data: Buffer.from('F = m·a') });
+  const sent = [];
+  page.on('request', r => { if (/googleapis\.com\/(upload\/)?drive/.test(r.url())) sent.push([r.method(), decodeURIComponent(r.url())]); });
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await expect(page.locator('#agent-drive-toggle')).not.toBeChecked();
+  // Not allowed: the model is not told about Drive and an errand of its own goes nowhere.
+  mock.ai.answer = () => '{"find":"newton"}';
+  await page.fill('#agent-say', 'busca newton');
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(() => chats(mock).length).toBe(1);
+  await expect.poll(async () => (await agent(page)).asking).toBe(false);
+  expect(chats(mock)[0].body.messages[0].content).not.toContain('Google Drive');
+  expect(sent.filter(([, u]) => u.includes('newton'))).toEqual([]);
+
+  await page.check('#agent-drive-toggle');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).drive)).toBe(true);
+  sent.length = 0;
+  const steps = ['{"find":"Newton"}', '{"open":"made-up"}', '```json\n{"open":"doc-physics","pages":[2,3,99]}\n```', '{"open":"doc-physics","pages":[1]}', '{"open":"txt-notes"}', '{"read":"-","items":[{"text":"Está en la página 2","x":200,"y":300}]}'];
+  const from = chats(mock).length;
+  mock.ai.answer = () => steps[chats(mock).length - from - 1];
+  await page.fill('#agent-say', '¿dónde sale la segunda ley?');
+  await page.press('#agent-say', 'Enter');
+  await written(page);
+  expect(chats(mock)).toHaveLength(from + steps.length);
+  const said = chats(mock).at(-1).body.messages;
+  const got = n => said[2 * n + 1].content;
+  const words = n => got(n).at(-1).text;
+  expect(said.map(m => m.role).slice(1)).toEqual(Array.from({ length: 11 }, (_, i) => (i % 2 ? 'assistant' : 'user')));
+  expect(words(1)).toContain("doc-physics | Newton's laws | Google document");
+  expect(words(1)).toContain('pdf-physics | Newton exam.pdf | PDF');
+  expect(words(2)).toContain('no such file');
+  expect(words(3)).toContain('3 pages in all. The pictures are its pages 2, 3.');
+  expect(got(3)).toHaveLength(3);
+  const picture = Buffer.from(got(3)[0].image_url.url.split(',')[1], 'base64');
+  expect(picture.subarray(0, 2).toString('hex')).toBe('ffd8');
+  expect(picture.length).toBeGreaterThan(5000);
+  expect(got(3)[0].image_url.url).not.toBe(got(3)[1].image_url.url);
+  if (process.env.IHN_SHOTS) fs.writeFileSync(`${process.env.IHN_SHOTS}/drive-page.jpg`, picture);
+  expect(words(4)).toContain('its pages 1');
+  expect(words(5)).toContain('F = m·a');
+  const ours = sent.filter(([, u]) => /doc-physics|txt-notes|pdf-physics|contains 'Newton'/.test(u));
+  expect(ours.map(([m]) => m)).toEqual(['GET', 'GET', 'GET']); // the list, the document once, the text
 });
