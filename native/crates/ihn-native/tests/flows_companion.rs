@@ -29,14 +29,38 @@ fn connect(p: &mut Phone, claude: bool) {
     p.until("the models", |p| p.count(".agent-model") > 0);
     p.click(".agent-model:first-child");
     p.has("#modal-agent:not(.visible)");
+    // Its panel opens by itself.
+    p.has("#agent-panel.visible");
+    p.run(400);
+    p.click("#agent-hide");
+    p.has("#agent-panel:not(.visible)");
     p.run(400);
 }
+fn panel(p: &mut Phone) {
+    if !p.is("#agent-panel.visible") {
+        p.click("#btn-agent");
+        p.has("#agent-panel.visible");
+        p.run(300);
+    }
+}
+fn more(p: &mut Phone) {
+    panel(p);
+    if !p.is("#agent-panel.more") {
+        p.click("#agent-more");
+        p.has("#agent-panel.more");
+        p.run(300);
+    }
+}
 fn item(p: &mut Phone, sel: &str) {
-    p.click("#btn-agent");
-    p.sees("#agent-menu");
-    p.run(300);
+    more(p);
     p.click(sel);
     p.run(300);
+}
+/// Types a question in the panel.
+fn say(p: &mut Phone, words: &str) {
+    panel(p);
+    p.fill("#agent-say", words);
+    p.key("Enter", 0);
 }
 /// "2 + 2 =" by hand at a point of the page.
 fn sum(p: &mut Phone, x: f64, y: f64) {
@@ -93,8 +117,7 @@ fn a_bad_key_is_refused_and_a_good_one_lists_the_models_that_see() {
     drop(p);
     let mut p = Phone::link(&net, &a, ANA, "scene-template");
     p.edit_mode();
-    p.click("#btn-agent");
-    p.sees("#agent-menu");
+    more(&mut p);
     p.reads("#agent-model-name", "Acme: See 1");
     assert!(p.is("#agent-auto-toggle:checked"), "it answers by itself");
     p.run(300);
@@ -233,8 +256,7 @@ fn with_the_switch_off_it_answers_only_when_asked() {
     let mut p = Phone::of(&net, &a, like, ANA);
     p.click(&card("#drive-recents", "scene-template"));
     p.opened("scene-template");
-    // Between the word and the switch, the middle of the button, the CSS of phones lets a tap through.
-    p.click("#mode-toggle-label");
+    p.click("#mode-toggle-btn");
     p.has("#editor-view:not(.read-only)");
     let models = || n(&net.eval("return mock.ai.calls.length"));
     // Not connected: it never calls.
@@ -242,13 +264,12 @@ fn with_the_switch_off_it_answers_only_when_asked() {
     p.run(3000);
     assert_eq!(models(), 0);
     connect(&mut p, false);
-    p.click("#btn-agent");
-    p.sees("#agent-menu");
-    p.run(300);
-    p.click(".agent-menu .eraser-toggle");
+    more(&mut p);
+    p.click("#agent-auto-toggle");
     p.has("#agent-auto-toggle:not(:checked)");
-    p.tap_at((195.0, 600.0));
-    p.gone("#agent-menu");
+    p.click("#agent-hide");
+    p.has("#agent-panel:not(.visible)");
+    p.run(400);
     answers(&net, "'Plain words, no JSON'");
     sum(&mut p, 300.0, 300.0);
     p.run(3200);
@@ -269,4 +290,171 @@ fn formulas_are_written_by_hand_in_two_dimensions() {
     written(&mut p);
     let b = agent(&mut p)["box"].clone();
     assert!(b[3].as_f64().unwrap() - b[1].as_f64().unwrap() > 90.0, "{b}");
+}
+
+/// What the recogniser of the device says: 0 it is open, 1 words, 2 the end and why.
+fn ear(p: &mut Phone, what: u8, text: &str) {
+    let last = p.asked(platform::op::LISTEN).pop().expect("the microphone was never opened");
+    let mut m = last[..4].to_vec();
+    m.push(what);
+    m.extend_from_slice(text.as_bytes());
+    p.e.remote().message(ihn_app::abi::chan::SPEECH, m);
+    p.run(100);
+}
+
+#[test]
+fn it_listens_shows_the_words_answers_on_the_page_and_listens_again() {
+    let (net, a) = (Net::with(""), Dir::new("ai-voice"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    answers(&net, r#"'{"read":"-","items":[{"text":"Son 4","x":200,"y":300}]}'"#);
+    let before = p.asked(platform::op::LISTEN).len();
+    panel(&mut p);
+    p.until("the microphone", |p| p.asked(platform::op::LISTEN).len() == before + 1);
+    // Only an open microphone is said to be open.
+    assert!(!p.is("#agent-panel.listening"));
+    ear(&mut p, 0, "");
+    p.has("#agent-panel.listening");
+    ear(&mut p, 1, "cuánto es dos más");
+    assert_eq!(p.value("#agent-say"), "cuánto es dos más");
+    ear(&mut p, 1, "cuánto es dos más dos");
+    ear(&mut p, 2, "");
+    written(&mut p);
+    assert_eq!(asked(&net), 1);
+    let text = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path))[0].body.messages[1].content[0].text");
+    assert!(text.as_str().unwrap().contains("They have just said to you: \"cuánto es dos más dos\""), "{text}");
+    p.until("it listens again", |p| p.asked(platform::op::LISTEN).len() == before + 2);
+    // Refused: it says so, and can still be typed to.
+    ear(&mut p, 2, "not-allowed");
+    p.reads("#soon-toast", "Allow the microphone to talk.");
+    say(&mut p, "haz un esquema");
+    p.until("asked", |_| asked(&net) == 2);
+}
+
+#[test]
+fn a_failed_question_comes_back_to_the_line() {
+    let (net, a) = (Net::with(""), Dir::new("ai-typed"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    answers(&net, r#"'{"read":"-","items":[{"text":"vale","x":200,"y":300}]}'"#);
+    net.eval("mock.ai.fail = { status: 429, body: {} }");
+    say(&mut p, "haz un esquema");
+    p.until("it says why", |p| p.texts("#soon-toast").concat().contains("busy"));
+    assert_eq!(p.value("#agent-say"), "haz un esquema");
+    net.eval("mock.ai.fail = null");
+    p.click("#agent-say");
+    p.key("Enter", 0);
+    written(&mut p);
+}
+
+/// In the panel, every word can be told from what is behind it, by day and by night.
+#[test]
+fn the_popup_can_be_read_at_night() {
+    let (net, a) = (Net::with(""), Dir::new("ai-night"));
+    let mut p = Phone::tablet(&net, &a);
+    p.click("#btn-drive-profile");
+    p.sees("#drive-profile-menu");
+    p.click(r#"label[for="theme-toggle"]"#);
+    p.until("night", |p| p.attr("html", "data-theme") == "dark");
+    p.run(400);
+    drop(p);
+    let mut p = phone(&net, &a);
+    assert_eq!(p.attr("html", "data-theme"), "dark");
+    connect(&mut p, false);
+    more(&mut p);
+    let mut light = |sel: &str, what: &str| {
+        let node = p.all(sel)[0];
+        let css = p.e.page().computed_style(node, what);
+        let c: Vec<f64> = css.trim_start_matches(|c: char| !c.is_ascii_digit()).trim_end_matches(')').split(',').map(|v| v.trim().parse().unwrap()).collect();
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    };
+    let back = light("#agent-panel", "background-color");
+    for sel in ["#agent-say", "#agent-now", "#agent-model-name", "#agent-voice", "#agent-more"] {
+        let ink = light(sel, "color");
+        assert!((ink - back).abs() > 80.0, "{sel}: {ink} on {back}");
+    }
+}
+
+const LIBRARY: &str = "mock.drive.addFile({ id: 'doc-physics', name: \"Newton's laws\", mimeType: 'application/vnd.google-apps.document', owner: lib.ANA }).exported = lib.v5Fixture('structure-changed').pdf;
+    mock.drive.addFile({ id: 'txt-notes', name: 'Newton notes.txt', mimeType: 'text/plain', owner: lib.ANA, data: Buffer.from('F = m·a') })";
+
+fn steps(net: &Net, list: &[&str]) {
+    net.eval(&format!("const l = {}, from = mock.ai.calls.filter(c => /completions/.test(c.path)).length; mock.ai.answer = () => l[mock.ai.calls.filter(c => /completions/.test(c.path)).length - from - 1]", json!(list)));
+}
+
+#[test]
+fn allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook() {
+    let (net, a) = (Net::with(""), Dir::new("ai-drive"));
+    let mut p = phone(&net, &a);
+    net.eval(LIBRARY);
+    connect(&mut p, false);
+    item(&mut p, "#agent-drive-toggle");
+    p.has("#agent-drive-toggle:checked");
+    let state = p.cmd("doc.session.state", json!([]));
+    steps(&net, &[r#"{"find":"Newton"}"#, r#"{"open":"txt-notes"}"#, r#"{"open":"doc-physics","pages":[2]}"#, r#"{"show":{"id":"doc-physics","page":2},"items":[{"text":"Aquí","x":300,"y":300,"on":2}]}"#]);
+    say(&mut p, "ábreme las leyes de Newton");
+    p.until("the file is beside", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
+    p.until("its notes are written", |p| {
+        let b = p.cmd("agent.beside", json!([]));
+        n(&b["points"]) > 0 && b["shown"] == b["points"]
+    });
+    assert!(net.eval("return JSON.stringify(mock.ai.calls.at(-1).body.messages)").as_str().unwrap().contains("F = m·a"));
+    p.reads("#beside-name", "Newton's laws");
+    let ([l, _, w, _], [x, _, vw, _]) = (p.e.rect("#beside").unwrap(), p.e.rect("#canvas-viewport").unwrap());
+    assert!(l == 0.0 && (w - 640.0).abs() < 1.0 && (x - 640.0).abs() < 1.0 && (vw - 640.0).abs() < 1.0, "{l} {w} {x} {vw}");
+    // Only reads, and the notebook does not change.
+    let calls = net.eval("return (mock.drive.calls ?? mock.calls ?? []).filter(c => /doc-physics|txt-notes/.test(c.path ?? c.url ?? '') && c.method !== 'GET').length");
+    assert_eq!(calls, 0);
+    p.click("#beside-close");
+    p.gone("#beside");
+    assert_eq!(p.cmd("doc.session.state", json!([])), state);
+}
+
+#[test]
+fn a_drawing_with_values_moves_and_a_cover_opens_and_nothing_is_saved() {
+    let (net, a) = (Net::with(""), Dir::new("ai-live"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    item(&mut p, "#agent-auto-toggle");
+    let state = p.cmd("doc.session.state", json!([]));
+    net.eval(r#"mock.ai.answer = () => JSON.stringify({ read: '-', items: [{ live: { at: [180, 220, 520, 330], x: [-4, 4], y: [-3, 5], axes: true, vars: [{ name: 'a', from: -2, to: 2, value: 1 }], draw: [{ plot: 'a*x^2 - 1' }] } }, { cover: 'x = 1', label: 'Solución', x: 750, y: 300 }] })"#);
+    say(&mut p, "explícame la parábola");
+    p.until("both pieces", |p| agent(p)["pieces"].as_array().is_some_and(|l| l.len() == 2));
+    p.run(3000);
+    p.click("#agent-hide");
+    p.run(400);
+    let area = |p: &mut Phone, i: usize| agent(p)["pieces"][i]["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+    let slider = area(&mut p, 0);
+    let y = slider[3] - 14.0;
+    let way = p.on_page(0, &[(slider[0] + 60.0, y), (slider[0] + 30.0, y), (slider[0] + 9.0, y)]);
+    p.drag(PEN, &way, 4);
+    p.until("the value follows the pen", |p| agent(p)["pieces"][0]["values"][0].as_f64().unwrap() < -1.7);
+    let cover = area(&mut p, 1);
+    let at = p.at(0, (cover[0] + cover[2]) / 2.0, (cover[1] + cover[3]) / 2.0);
+    p.tap_at(at);
+    p.until("the cover opens", |p| agent(p)["pieces"].as_array().unwrap().len() == 1);
+    assert_eq!(p.cmd("doc.session.state", json!([])), state);
+}
+
+#[test]
+fn on_a_phone_the_file_goes_below_and_a_broken_one_says_so() {
+    let (net, a) = (Net::with("lib.addScene(mock, 'template')"), Dir::new("ai-below"));
+    let like = Options { viewport: ihn_native::ui::Viewport { w: 390.0, h: 800.0, dpr: 2.0, safe: [0.0; 4] }, ..Options::default() };
+    let mut p = Phone::of(&net, &a, like, ANA);
+    net.eval(LIBRARY);
+    net.eval("mock.drive.addFile({ id: 'broken', name: 'Roto.pdf', owner: lib.ANA, data: Buffer.from('no') })");
+    p.click(&card("#drive-recents", "scene-template"));
+    p.opened("scene-template");
+    p.click("#mode-toggle-btn");
+    p.has("#editor-view:not(.read-only)");
+    connect(&mut p, false);
+    item(&mut p, "#agent-drive-toggle");
+    steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":1}}"#]);
+    say(&mut p, "abre Newton");
+    p.until("the file is below", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
+    let ([l, t, w, h], [_, vt, _, vh]) = (p.e.rect("#beside").unwrap(), p.e.rect("#canvas-viewport").unwrap());
+    assert!(l == 0.0 && (w - 390.0).abs() < 1.0 && (t + h - 800.0).abs() < 1.0 && (vt + vh - t).abs() < 1.0, "{l} {t} {w} {h} {vt} {vh}");
+    steps(&net, &[r#"{"find":"Roto"}"#, r#"{"show":{"id":"broken"}}"#]);
+    say(&mut p, "abre el roto");
+    p.reads(".beside-wait", "The file could not be opened.");
 }
