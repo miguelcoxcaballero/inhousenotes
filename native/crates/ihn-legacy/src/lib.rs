@@ -6,6 +6,7 @@
 //! before persisting a completion marker. Only records proven independent of
 //! every unread item can be made visible after a partial read.
 
+mod assets;
 mod bytes;
 mod idb;
 mod level;
@@ -131,6 +132,7 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
     if let Err(e) = idb::load(root, &mut profile) {
         report(&mut profile.issues, e);
     }
+    assets::check(&mut profile);
     Ok(profile)
 }
 

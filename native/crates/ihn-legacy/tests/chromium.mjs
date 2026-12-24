@@ -51,18 +51,23 @@ async function offlineEdit(context, mock) {
   const cdp = await context.newCDPSession(page);
   async function stroke(index, y) {
     const selector = 'canvas.page-canvas[data-page="' + index + '"]';
-    await page.locator(selector).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    // The Rust viewport applies a transform. DOM scrollIntoView can move
+    // an ancestor while the editor still considers this page offscreen.
+    const canvas = page.locator(selector);
+    await page.mouse.move(640, 410);
+    for (let i = 0; i < 32; ++i) {
+      const box = await canvas.boundingBox();
+      assert.ok(box?.height > 0);
+      const to = box.y + y * box.height / 1123;
+      if (to >= 228 && to <= 474) break;
+      await page.mouse.wheel(0, Math.max(-130, Math.min(130, to - 350)));
+      await page.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))));
+    }
     // Wait for the requested page to accept input after the viewport moves.
     const target = await page.waitForFunction(([selector, y]) => {
       const canvas = document.querySelector(selector);
       if (!canvas) return false;
-      let box = canvas.getBoundingClientRect();
-      // The editor can restore its scroll anchor a frame after the first
-      // positioning. Re-center a displaced page before sending any events.
-      if (box.bottom < 210 || box.top > 500) {
-        canvas.scrollIntoView({ block: 'center', behavior: 'instant' });
-        box = canvas.getBoundingClientRect();
-      }
+      const box = canvas.getBoundingClientRect();
       const top = Math.max(175, Math.min(540, box.y + y * box.height / 1123));
       const x = box.x + 100 * box.width / 794;
       const step = 14 * box.width / 794;

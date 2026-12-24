@@ -217,6 +217,7 @@ version = "0.1.0"
 dependencies = [
  "ihn-app",
  "rusqlite",
+ "sha2",
  "snap",
  "zstd",
 ]

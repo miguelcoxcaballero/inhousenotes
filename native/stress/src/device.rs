@@ -179,3 +179,110 @@ fn installed_apk() {
     crate::fixture::copy_native_store(&root.0, &source);
     check(&root.0, &expected);
 }
+
+/// A truncated blob was already detected. A same-length replacement under
+/// the previous content address used to survive migration and reach Drive.
+/// Only create and alter copies inside Sandbox. Repair from the intact source.
+#[test]
+#[ignore = "requires a synthetic LevelDB fixture from upgrade-profile.mjs"]
+fn same_size_image_damage() {
+    use ihn_legacy::{read_profile, APP};
+    use ihn_native::store::import::Outcome;
+
+    fn copy(src: &Path, dst: &Path) {
+        assert!(src.symlink_metadata().unwrap().is_dir());
+        fs::create_dir(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let next = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &next);
+            } else {
+                assert!(entry.file_type().unwrap().is_file());
+                fs::copy(entry.path(), next).unwrap();
+            }
+        }
+    }
+
+    let (dir, spec) = fixture();
+    let source = dir.join("app_webview");
+    let media = Sandbox::new();
+    let clone = media.0.join("profile");
+    copy(&source, &clone);
+    let imported = read_profile(&clone).unwrap();
+    assert!(imported.is_complete());
+    let key = spec["assets"][0]["sha256"].as_str().unwrap();
+    let image = imported
+        .databases
+        .iter()
+        .find(|db| db.name == ihn_app::store::DB_NAME && db.origin == APP)
+        .unwrap()
+        .stores
+        .iter()
+        .find(|store| store.name == "assets")
+        .unwrap()
+        .records
+        .iter()
+        .find(|r| r.key.as_str() == Some(key))
+        .unwrap();
+    let sv::Value::Blob { obj, .. } = image.value.get("blob") else {
+        panic!("missing image")
+    };
+    let path = imported.blobs[*obj as usize].path.as_ref().unwrap();
+    assert!(path
+        .canonicalize()
+        .unwrap()
+        .starts_with(clone.canonicalize().unwrap()));
+    let mut broken = fs::read(path).unwrap();
+    assert_eq!(sv::hex(&sha256(&broken)), key);
+    let mid = broken.len() / 2;
+    broken[mid] ^= 0x40;
+    fs::write(path, &broken).unwrap();
+    let partial = read_profile(&clone).unwrap();
+    assert_eq!(
+        partial.unread.len(),
+        1,
+        "same-size content mismatch must be isolated"
+    );
+    assert!(partial.issues.is_empty());
+    let u = &partial.unread[0];
+    assert_eq!(u.origin, APP);
+    assert_eq!(u.database, ihn_app::store::DB_NAME);
+    assert_eq!(u.store.as_deref(), Some("assets"));
+    assert_eq!(u.key.as_ref().and_then(sv::Value::as_str), Some(key));
+
+    let root = Sandbox::new();
+    let store = journal::open(&root.0);
+    assert!(matches!(
+        store.import(partial).unwrap(),
+        Outcome::Incomplete(..)
+    ));
+    assert!(store.import_pending());
+    let mut t = Tx::new();
+    t.doc_get("scene-template");
+    t.doc_get("scene-inline-images");
+    t.asset_get(&sv::unhex(key).unwrap().try_into().unwrap());
+    let result = journal::submit(&store, journal::job(t, vec![]));
+    let io = Io {
+        req: 0,
+        status: 0,
+        obj: 0,
+        data: &result.data,
+    };
+    let mut got = Reply::new(&io);
+    assert!(got
+        .doc()
+        .expect("unrelated note was held back")
+        .upload_pending());
+    assert!(
+        got.doc().is_none(),
+        "damaged note released to the Home queue"
+    );
+    assert!(got.value().is_undef() && result.blobs.is_empty());
+    assert!(got.reader().is_empty());
+    drop(store);
+    assert_eq!(fs::read(path).unwrap(), broken);
+    drop(media);
+    crate::fixture::import_fixture(&root.0, &dir);
+    check(&root.0, &spec);
+}

@@ -271,3 +271,14 @@ node native/stress/cross.mjs --orphan-image
 ```
 
 The first probe substitutes another PNG padded to the same size without changing the address. SQLite's structural check still succeeds. The second removes the backing blob while leaving the reference. The third removes an entire asset with the normal transaction API. The verifier checks the actual uploaded attachments, not just the snapshot or HTTP status. It accepts a restored file only after comparison against the original fixture and a new web client. If the job reports an error instead, it must leave the original cloud file untouched, never claim success, and complete the other upload. The report distinguishes that refusal from successful recovery. The mismatched PNG currently reproduces a false success and deliberately exits nonzero.
+
+## Image damage in a Chromium profile before migration
+
+```sh
+npm run build
+export IHN_DEVICE_FIXTURE="$(mktemp -d)/fixture"
+node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 30000
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exact device::same_size_image_damage --ignored --nocapture
+```
+
+This separate import regression creates a second disposable copy of the LevelDB profile. A single changed byte in one PNG must produce exactly one unread asset key. Check that the unrelated note can upload, that the affected one cannot enter the Home queue, and that the source has not changed further. A retry from the intact profile must restore both exact documents, both images and the complete settings set. The test only damages its own temporary copy. It does not repair or modify the original fixture.
