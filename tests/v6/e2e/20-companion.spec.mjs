@@ -67,8 +67,9 @@ test('connecting a model: a bad key is refused, a good one lists the models that
   await expect(page.locator('#modal-agent')).not.toHaveClass(/visible/);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')))).toEqual(LINK);
   expect(await page.inputValue('#agent-key')).toBe('');
-  // The menu, then disconnecting forgets the key.
-  await page.click('#btn-agent');
+  // Connected: its panel opens by itself. Disconnecting forgets the key.
+  await expect(page.locator('#agent-panel')).toHaveClass(/visible/);
+  await page.click('#agent-more');
   await expect(page.locator('#agent-model-name')).toHaveText('Acme: See 1');
   await expect(page.locator('#agent-auto-toggle')).toBeChecked();
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/menu.png` });
@@ -157,6 +158,7 @@ test('the eraser rubs a phrase out, a new answer replaces the old one, an empty 
   // The second question remembers the first.
   expect(chats(mock)[1].body.messages[1].content[0].text).toContain('They wrote: a You answered: uno / dos');
   await page.click('#btn-agent');
+  await page.click('#agent-more');
   await page.click('#agent-clear');
   expect((await agent(page)).ghosts).toBe(0);
 });
@@ -184,6 +186,7 @@ test('writing again calls the question off; a refused key or no credit is said o
   expect(chats(mock)).toHaveLength(calls); // no more automatic questions
   mock.ai.fail = null;
   await page.click('#btn-agent');
+  await page.click('#agent-more');
   await page.click('#agent-now');
   await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(2);
 });
@@ -195,6 +198,7 @@ test('with the switch off it only answers when asked, and an unconnected compani
   await page.waitForTimeout(3200);
   expect(chats(mock)).toHaveLength(0);
   await page.click('#btn-agent');
+  await page.click('#agent-more');
   await page.click('#agent-now');
   await written(page);
   expect(chats(mock)).toHaveLength(1);
@@ -211,4 +215,91 @@ test('formulas in LaTeX are written by hand, also when the model forgets to doub
   const state = await agent(page);
   expect(state.box[3] - state.box[1]).toBeGreaterThan(90); // three rows, one of them two storeys high
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/latex.png` });
+});
+
+// A recogniser that hears what the test says.
+const EARS = () => {
+  window.ears = { starts: 0, langs: [], on: null };
+  window.SpeechRecognition = class {
+    start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; }
+    abort() { if (ears.on === this) { ears.on = null; setTimeout(() => { this.onerror?.({ error: 'aborted' }); this.onend?.(); }); } }
+  };
+  window.hear = text => ears.on.onresult({ results: [[{ transcript: text }]] });
+  window.quiet = error => { const it = ears.on; ears.on = null; if (error) it.onerror({ error }); it.onend(); };
+};
+const question = mock => chats(mock).at(-1).body.messages[1].content[0].text;
+
+test('the panel at the top right listens, shows the words, answers on the page and listens again', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  mock.ai.credits = { total_credits: 10, total_usage: 7.5 };
+  mock.ai.delay = 400;
+  mock.ai.answer = () => '{"read":"-","items":[{"text":"Son 4","x":200,"y":300}]}';
+  await open(page, context, mock, { ...LINK, auto: false, voice: 'es-ES' });
+  await page.click('#btn-agent');
+  const panel = page.locator('#agent-panel');
+  await expect(panel).toHaveClass(/listening/);
+  await page.waitForTimeout(300);
+  const box = await panel.boundingBox();
+  expect(box.x + box.width).toBeCloseTo(1268, 0);
+  expect(box.y).toBeLessThan(140);
+  await expect(page.locator('#agent-left')).toHaveText('$2.50');
+  await page.evaluate(() => hear('cuánto es dos más'));
+  await expect(page.locator('#agent-say')).toHaveValue('cuánto es dos más');
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/voice.png` });
+  await sum(page, 560, 300); // the pen does not interrupt the voice
+  await page.evaluate(() => { hear('cuánto es dos más dos'); quiet(); });
+  await expect(panel).toHaveClass(/thinking/);
+  await expect(page.locator('#agent-say')).toHaveValue('');
+  await sum(page, 760, 300); // nor the question on its way
+  await written(page);
+  expect(chats(mock)).toHaveLength(1);
+  expect(question(mock)).toContain('They have just said to you: "cuánto es dos más dos"');
+  await expect(panel).toHaveClass(/listening/);
+  expect(await page.evaluate(() => [ears.starts, ears.langs[0]])).toEqual([2, 'es-ES']);
+  // The button closes the microphone, and it stays closed the next time.
+  await page.click('#agent-mic');
+  await expect(panel).not.toHaveClass(/listening/);
+  await page.click('#agent-hide');
+  await expect(panel).not.toHaveClass(/visible/);
+  await page.click('#btn-agent');
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => ears.starts)).toBe(2);
+  // Read mode puts it away.
+  await page.click('#agent-mic');
+  await expect(panel).toHaveClass(/listening/);
+  await page.click('#mode-toggle-btn');
+  await expect(panel).not.toHaveClass(/visible/);
+  expect(await page.evaluate(() => ears.on)).toBe(null);
+});
+
+test('it can be typed to; a failed question comes back; a refused microphone and a browser without one', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
+  mock.ai.answer = () => '{"read":"-","items":[{"text":"vale","x":200,"y":300}]}';
+  await open(page, context, mock, { ...LINK, auto: false });
+  await page.click('#btn-agent');
+  await page.evaluate(() => quiet('not-allowed'));
+  await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
+  await expect(page.locator('#agent-left')).toHaveText('$4.25');
+  mock.ai.fail = { status: 429, body: {} };
+  await page.fill('#agent-say', 'haz un esquema');
+  await page.press('#agent-say', 'Enter');
+  await expect(page.locator('#soon-toast')).toContainText('busy');
+  await expect(page.locator('#agent-say')).toHaveValue('haz un esquema');
+  mock.ai.fail = null;
+  await page.press('#agent-say', 'Enter');
+  await written(page);
+  expect(question(mock)).toContain('"haz un esquema"');
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
+  await page.click('#agent-more');
+  await expect(page.locator('#agent-credit-text')).toHaveText('$4.25 left');
+  await page.selectOption('#agent-voice', 'de-DE');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).voice)).toBe('de-DE');
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-more.png` });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.waitForTimeout(500);
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-phone.png` });
+  await page.evaluate(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
+  await page.click('#agent-mic');
+  await expect(page.locator('#agent-mic')).toBeHidden();
 });

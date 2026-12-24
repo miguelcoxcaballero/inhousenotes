@@ -9,7 +9,7 @@
 import { writeAndroidPdf } from './pdf-channel.js';
 
 const FX = 3 << 8;
-const CHAN = { OAUTH: 1, PDF_EXPORT: 2, POPSTATE: 0x10 };
+const CHAN = { OAUTH: 1, PDF_EXPORT: 2, SPEECH: 7, POPSTATE: 0x10 };
 const MODE_APP = 1, BOOT_SIGNED_IN = 256;
 const encoder = new TextEncoder();
 
@@ -84,7 +84,7 @@ export default function install(host) {
   const done = (req, status = 0, value = '') => { if (req) host.io(req, status, 0, text(value)); };
   const failed = (req, error) => done(req, error?.name === 'AbortError' ? -3 : -2, error?.message || error);
   const strings = r => { const list = []; for (let n = r.u32(); n > 0; n -= 1) list.push(r.str()); return list; };
-  let updates = null;
+  let updates = null, ear = null;
   const auth = window.InhouseGoogleOAuth.create({
     clientId: '435784295430-cmug30o42f1vu4ijgor9sjb0ro4oo37o.apps.googleusercontent.com',
     androidClientId: app ? '435784295430-9ta7t92s33r25bamvrnbmgt65iihqpfo.apps.googleusercontent.com' : undefined,
@@ -235,6 +235,30 @@ export default function install(host) {
         setTimeout(() => URL.revokeObjectURL(url), revokeMs);
       }
     },
+    // listen(u32 req, str lang): one utterance, as text, from the browser's own recogniser → messages
+    // [u32 req][u8 1][text so far] and one [u32 req][u8 2][why it ended]. hush(): closes the microphone.
+    [FX | 0xba]: r => {
+      const req = r.u32(), lang = r.str(), Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const tell = (what, value) => {
+        const words = text(value), data = new Uint8Array(5 + words.length);
+        new DataView(data.buffer).setUint32(0, req, true);
+        data[4] = what;
+        data.set(words, 5);
+        host.message(CHAN.SPEECH, data);
+      };
+      ear?.abort();
+      ear = null;
+      if (!Recognition) return void Promise.resolve().then(() => tell(2, 'unsupported'));
+      const own = ear = new Recognition();
+      let why = '';
+      own.lang = lang || navigator.language;
+      own.interimResults = true;
+      own.onresult = event => tell(1, Array.from(event.results, result => result[0].transcript).join(''));
+      own.onerror = event => { why = event.error; };
+      own.onend = () => { if (ear === own) ear = null; tell(2, why); };
+      try { own.start(); } catch (_) { ear = null; Promise.resolve().then(() => tell(2, 'unsupported')); }
+    },
+    [FX | 0xbb]: () => { ear?.abort(); ear = null; },
     // fullscreen(u8 on). v5: app-v5.js:toggleFullscreen
     [FX | 0xbc]: r => {
       const root = document.documentElement;

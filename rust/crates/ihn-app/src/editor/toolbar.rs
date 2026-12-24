@@ -69,7 +69,7 @@ fn px(x: f64) -> String {
 }
 
 /// v5: `getEditorTopOffset()`.
-fn top_offset(app: &App, host: &mut dyn Host) -> f64 {
+pub fn top_offset(app: &App, host: &mut dyn Host) -> f64 {
     let header = app.st.editor_toolbar.header;
     let h = if header == Node::NONE { 60.0 } else { host.rect(header).h };
     let banner = host.style(Ui::READONLY_BANNER, "display");

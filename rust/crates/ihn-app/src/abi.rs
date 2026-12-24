@@ -320,6 +320,8 @@ pub mod chan {
     pub const SERVICE_WORKER: u8 = 5;
     /// Peer / BroadcastChannel traffic (SYNC.md, `host/peer.js`).
     pub const PEER: u8 = 6;
+    /// What the person says (`host/platform.js`): `[u32 req][u8 1][text so far]`, then `[u32 req][u8 2][why it ended]`.
+    pub const SPEECH: u8 = 7;
     /// Free for `host/platform.js` (paste data, GIS callbacks, …): `0x10..`.
     pub const PLATFORM: u8 = 0x10;
 }
