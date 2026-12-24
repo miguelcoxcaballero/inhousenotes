@@ -33,6 +33,9 @@ pub fn cycles(count: usize, settled: bool, meta: Meta) {
     }
     let baseline = pss_kib();
     let alloc0 = crate::evidence::allocator();
+    if settled {
+        crate::evidence::profile("first");
+    }
     for _ in 0..count {
         open.push(d.open());
         d.verify(&f);
@@ -45,6 +48,9 @@ pub fn cycles(count: usize, settled: bool, meta: Meta) {
     }
     let end = pss_kib();
     let alloc1 = crate::evidence::allocator();
+    if settled {
+        crate::evidence::profile("last");
+    }
     let shell = d.state("shell");
     let closed = shell["signals"]
         .as_array()
