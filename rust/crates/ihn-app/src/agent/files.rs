@@ -137,7 +137,7 @@ pub fn start(app: &mut App, host: &mut dyn Host, asked: &str, errand: Errand) {
     let Some(f) = state(app) else { return };
     f.turns.push(Turn { asked: asked.trim().chars().take(2000).collect(), ..Turn::default() });
     match errand {
-        Errand::Look(_) => done(app, host, String::new()), // `leaves` does this one
+        Errand::Look(_) | Errand::Near(..) => done(app, host, String::new()), // `leaves` does this one
         Errand::Find(words) => {
             let words: String = words.chars().take(200).collect();
             read(app, host, &list_url(&words), false, Step::List);

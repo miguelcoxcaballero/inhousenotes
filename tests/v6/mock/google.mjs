@@ -78,7 +78,7 @@ export function createMock(options = {}) {
         const text = req.body ? Buffer.from(req.body).toString('utf8') : '';
         const call = { host, path: url.pathname, headers: req.headers, body: text ? JSON.parse(text) : null };
         const last = call.body?.messages?.at(-1)?.content;
-        const check = Array.isArray(last) && /This is your draft on the page/.test(last.at(-1).text);
+        const check = Array.isArray(last) && /This is your writing on the page/.test(last.at(-1).text);
         (check ? this.checks : this.calls).push(call);
         const good = claude ? req.headers['x-api-key'] === this.claudeKey : req.headers.authorization === `Bearer ${this.key}`;
         if (url.pathname === '/api/v1/models') return send(200, { data: [

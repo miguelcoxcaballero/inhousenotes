@@ -184,6 +184,7 @@ You get a picture of the page around what is on their screen. The dark or strong
 
 That picture is not all there is. When it does not show the whole page, a second, smaller picture does. You are also told which pages of the notebook have something on them. To see any of them reply with this object alone, instead of one with items:
 {\"look\": [1, 2]}  shows up to 4 whole pages of the notebook; you then reply again
+{\"look\": {\"at\": [left, top, right, bottom]}}  shows that part of the first picture enlarged, with rulers and faint lines in the coordinates of the first picture, so that you can read off exact positions. With \"page\": 3 beside \"at\", a part of that page, in the pixels of its own picture. Do it before you put something exactly in a small place (a box, a cell, a gap, a point of a graph), and when you cannot read something; not for ordinary notes beside their work.
 Do it whenever the answer may depend on what you cannot see: an exercise that began on another page, its data, something they mention. You also get your earlier answers word for word. An exercise or a question that you gave them goes on even if they did not copy it and it is not on the page any more: go on from that text. Never say that you do not remember or cannot see something, and never ask them to copy it, before you have looked in both.
 
 First decide whether there is anything to answer. Answer when they ask something, leave a calculation or a question open, address you, ask for a drawing, or have made a mistake worth pointing out. If they are only taking notes, copying, drawing for themselves or are plainly in the middle of something, stay silent by returning no items.
@@ -193,12 +194,14 @@ When you do answer:
 - On exercises give the next step or a hint rather than the whole solution, unless they ask for the solution. Check your arithmetic.
 - Use the language they write in. Do not repeat what they wrote.
 - Do not take the place where they will go on writing: the rest of the line they wrote last and the lines below it. Write in another empty part: the margin, beside or above their work, or further down, near enough to see what it is about. Never on top of ink.
+- When the place matters, work it out before you answer: find in the picture the edges of what you write in or point at, compare them with the rulers and with what you are told about the paper, and calculate each position from them (first edge + number × distance) rather than guess it. You can use as many items as it takes, and put lines, curves, circles and text in boxes together into anything: tables, diagrams, maps, music, games, forms.
 - You can underline, circle, draw arrows and simple diagrams when that says it better than words.
 
 Reply with one JSON object and nothing else:
 {\"read\": \"what their new writing says, in one short sentence; a problem and its data word for word\", \"items\": [ … ]}
 Each item is one of:
 {\"text\": \"…\", \"x\": 120, \"y\": 340}  handwriting; x, y is the top left corner of its first line. Lines wrap by themselves; use \\n only for a line of its own, such as the steps of a calculation.
+{\"text\": \"…\", \"in\": [left, top, right, bottom]}  handwriting exactly there, in the middle of that box and made smaller if it has to be. The app does not move it, so it is right for boxes, cells, gaps, labels of a drawing and anything whose place matters. With \"step\": the first character goes in the middle of the first \"step\" pixels from the left side, the next one in the middle of the next, and so on (a space leaves one empty): for characters at even distances, whatever they are.
 {\"line\": [[x, y], [x, y], …]}  straight strokes through the points
 {\"curve\": [[x, y], [x, y], …]}  one smooth stroke through the points
 {\"arrow\": [[x, y], …, [x, y]]}  a smooth stroke with its head at the last point
@@ -211,7 +214,7 @@ Each item is one of:
  draw, in those units: {\"plot\": f(x)}, {\"trace\": [x(s), y(s), first s, last s]}, line, curve, arrow, {\"circle\": [x, y, r]} and text, which shows a value written as {a*2}.
  Every number in draw can be a formula of the vars: + - * / ^ ( ) sin cos tan asin acos atan sqrt abs exp ln log floor sign min max pi e. Angles are in radians.
  Use one when it explains better than a still drawing or when they ask for something to play with, big enough to read, and add a few words beside it on what to try.
-All coordinates are pixels of the first picture, from its top left corner. \"size\" beside \"items\" makes all your writing smaller (0.8) or larger (1.3) than theirs.
+All coordinates are pixels of the first picture, from its top left corner. Its rulers, above and on the left, show them; they are not on the paper. \"size\" beside \"items\" makes all your writing smaller (0.8) or larger (1.3) than theirs.
 
 After a draft for the notebook (\"write\", below) you get a picture of the page with it in place, and you approve or correct it.
 
@@ -246,6 +249,8 @@ pub enum Errand {
     Open(String, Vec<u32>),
     /// Pages of their notebook.
     Look(Vec<u32>),
+    /// A part of a page, enlarged: the page, or the one they are on, and the part in the pixels of its picture.
+    Near(Option<u32>, [f64; 4]),
 }
 
 /// One look-up: what the model said, and what it got.
@@ -259,7 +264,7 @@ pub struct Turn {
 
 /// What it is told with the picture of its answer.
 pub fn check(places: &str) -> String {
-    format!("This is your draft on the page, in pale ink, as the app really writes it: trust the picture and not what you meant. {places}\nLook at it carefully. Is each thing exactly where it belongs (a date or a name inside its box or on its line, a note beside what it is about)? Does it touch or cover ink or print? Is it cut, too large, too small, badly wrapped? Is it right, and what they asked for?\nIf all is well reply {{\"ok\": true}} and nothing else. If not, reply with the whole answer again, corrected, in the same format with every field; coordinates are pixels of this last picture. \"size\": 0.8 makes all your writing smaller, 1.3 larger.")
+    format!("This is your writing on the page, in pale ink, as the app really writes it: trust the picture and not what you meant. {places}\nLook at it carefully. Is each thing exactly where it belongs (inside its box, on its line, at its point, beside what it is about)? Read the rulers to see how far off it is. Does it touch or cover ink or print? Is it cut, too large, too small, badly wrapped? Is it right, and what they asked for?\nIf all is well reply {{\"ok\": true}} and nothing else. If not, reply with the whole answer again, corrected, in the same format with every field; coordinates are pixels of this last picture. \"size\": 0.8 makes all your writing smaller, 1.3 larger.")
 }
 
 pub fn errand(text: &str) -> Option<Errand> {
@@ -271,6 +276,9 @@ pub fn errand(text: &str) -> Option<Errand> {
         return Some(Errand::Find(words.into()));
     }
     let numbers = |key: &str| json.get(key).map(|p| p.items().iter().filter_map(number).map(|v| v as u32).collect());
+    if let Some(at) = json.get("look").and_then(|l| l.get("at")).and_then(rect) {
+        return Some(Errand::Near(json.get("look").and_then(|l| l.get("page")).and_then(number).map(|p| p.max(1.0) as u32), at));
+    }
     if let Some(pages) = numbers("look") {
         return Some(Errand::Look(pages));
     }
@@ -300,6 +308,8 @@ pub struct Ask {
     pub seen: [f64; 4],
     /// Height of a line of the companion's writing and mean width of a letter, in picture pixels.
     pub line: f64,
+    /// What is printed on the paper and its measures, in the pixels of the picture.
+    pub paper: String,
     pub letter: f64,
     /// The person tapped "Answer now".
     pub tapped: bool,
@@ -343,6 +353,7 @@ impl Ask {
         for [l, top, r, b] in &self.next {
             t += &format!(" Leave x {l:.0} to {r:.0}, y {top:.0} to {b:.0} free: they go on writing there.");
         }
+        t += &self.paper;
         t += &format!(" One line of your handwriting is about {:.0} pixels high and a letter about {:.0} wide.", self.line, self.letter);
         if let Some((name, id, page, pages)) = &self.beside {
             t += &format!(" Beside the notebook they have the file \"{name}\" (id {id}) open");
@@ -424,9 +435,19 @@ pub fn body(provider: Provider, model: &Model, again: Again, ask: &Ask, image: &
     }
 }
 
+/// The box of a text that goes in one exact place: as large as usual or smaller, in its middle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub w: f64,
+    pub h: f64,
+    /// Every character in the middle of its own stretch of this width, from the left side; 0: as it is written.
+    pub step: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
-    Text { text: String, x: f64, y: f64 },
+    /// Written from its corner, near which it finds a free place; with a box, exactly in it.
+    Text { text: String, x: f64, y: f64, fit: Option<Fit> },
     /// Points joined by straight strokes or by a smooth one, with an arrow head at the end or not.
     Path { points: Vec<(f64, f64)>, smooth: bool, head: bool },
     Circle([f64; 4]),
@@ -441,9 +462,9 @@ impl Item {
     pub fn moved(self, at: (f64, f64), scale: f64) -> Item {
         let point = |x: f64, y: f64| (at.0 + x / scale, at.1 + y / scale);
         match self {
-            Item::Text { text, x, y } => {
+            Item::Text { text, x, y, fit } => {
                 let (x, y) = point(x, y);
-                Item::Text { text, x, y }
+                Item::Text { text, x, y, fit: fit.map(|f| Fit { w: f.w / scale, h: f.h / scale, step: f.step / scale }) }
             }
             Item::Path { points, smooth, head } => Item::Path { points: points.into_iter().map(|p| point(p.0, p.1)).collect(), smooth, head },
             Item::Live(mut l) => {
@@ -545,6 +566,14 @@ fn said(provider: Provider, body: &Json) -> (String, &str) {
 
 fn number(j: &Json) -> Option<f64> { j.as_f64().or_else(|| j.as_str()?.trim().parse().ok()).filter(|v| v.is_finite() && v.abs() < 1e5) }
 
+/// Left, top, right and bottom, in this order whatever they are given in.
+fn rect(j: &Json) -> Option<[f64; 4]> {
+    let v: Vec<f64> = j.items().iter().filter_map(number).collect();
+    let [a, b, c, d] = v[..] else { return None };
+    let r = [a.min(c), b.min(d), a.max(c), b.max(d)];
+    (r[2] - r[0] >= 1.0 && r[3] - r[1] >= 1.0).then_some(r)
+}
+
 fn points(j: &Json) -> Vec<(f64, f64)> {
     j.items().iter().take(200).filter_map(|p| match p.items() {
         [x, y, ..] => Some((number(x)?, number(y)?)),
@@ -606,11 +635,11 @@ pub fn reply(text: &str) -> Option<Reply> {
         None => return None,
     };
     let (mut items, mut notes) = (Vec::new(), Vec::new());
-    for i in list.iter().take(40) {
+    for i in list.iter().take(150) {
         let Some(one) = item(i) else { continue };
         match (i.get("on").and_then(number).filter(|p| *p >= 1.0), one) {
             // Nothing over a file reacts to touch.
-            (Some(p), Item::Cover { text, x, y, .. }) => notes.push((p as u32, Item::Text { text, x, y })),
+            (Some(p), Item::Cover { text, x, y, .. }) => notes.push((p as u32, Item::Text { text, x, y, fit: None })),
             (Some(p), one) => notes.push((p as u32, one)),
             (None, one) => items.push(one),
         }
@@ -632,8 +661,14 @@ fn item(i: &Json) -> Option<Item> {
         let path = |key: &str, smooth: bool, head: bool| i.get(key).map(points).filter(|p| p.len() > 1).map(|points| Item::Path { points, smooth, head });
         if let Some(text) = i.get("text").and_then(Json::as_str) {
             let text: String = text.trim().chars().take(1200).collect();
-            return (!text.is_empty()).then_some(())
-                .and_then(|_| Some(Item::Text { x: number(i.get("x")?)?, y: number(i.get("y")?)?, text }));
+            if text.is_empty() {
+                return None;
+            }
+            let step = i.get("step").and_then(number).filter(|s| *s > 1.0).unwrap_or(0.0);
+            if let Some([l, t, r, b]) = i.get("in").and_then(rect) {
+                return Some(Item::Text { text, x: l, y: t, fit: Some(Fit { w: r - l, h: b - t, step }) });
+            }
+            return Some(Item::Text { x: number(i.get("x")?)?, y: number(i.get("y")?)?, text, fit: None });
         }
         if let Some(c) = i.get("circle") {
             let v: Vec<f64> = c.items().iter().filter_map(number).collect();
@@ -713,6 +748,7 @@ pub fn failure(status: i32, body: &Json) -> String {
         402 => "There is no credit left on this key.".into(),
         404 => "This model is not available. Choose another one.".into(),
         429 => "The model is busy or the key reached its limit. Try again in a moment.".into(),
+        -2 | -5 => "The model took too long. Try again.".into(),
         s if s < 0 => "No connection to the model.".into(),
         _ if detail.to_lowercase().contains("credit") => "There is no credit left on this key.".into(),
         _ if detail.is_empty() => format!("The model could not answer ({status})."),
@@ -753,7 +789,7 @@ mod tests {
     fn a_file_and_notes_over_it() {
         let r = reply(r#"{"show": {"id": "f1", "page": "3"}, "items": [{"text": "aquí", "x": 1, "y": 2, "on": 3}, {"cover": "x = 2", "label": "?", "x": 5, "y": 6, "on": 4}, {"text": "mira", "x": 7, "y": 8}, {"text": "mal", "x": 1, "y": 1, "on": 0}]}"#).unwrap_or_default();
         assert_eq!(r.show, Some(("f1".into(), 3)));
-        assert_eq!(r.notes, [(3, Item::Text { text: "aquí".into(), x: 1.0, y: 2.0 }), (4, Item::Text { text: "x = 2".into(), x: 5.0, y: 6.0 })]);
+        assert_eq!(r.notes, [(3, Item::Text { text: "aquí".into(), x: 1.0, y: 2.0, fit: None }), (4, Item::Text { text: "x = 2".into(), x: 5.0, y: 6.0, fit: None })]);
         assert_eq!(r.items.len(), 2);
         assert_eq!(reply(r#"{"show": "f2"}"#).and_then(|r| r.show), Some(("f2".into(), 1)));
         assert!(reply(r#"{"read": "x"}"#).is_none() && errand(r#"{"show": {"id": "f1"}, "open": "f1"}"#).is_none());
@@ -777,7 +813,7 @@ mod tests {
         let r = reply("Sure:\n```json\n{\"read\":\"2+2=\",\"items\":[{\"text\":\" 4 \",\"x\":10,\"y\":\"20\"},{\"line\":[[1,2],[3,4]]},{\"arrow\":[{\"x\":1,\"y\":2},{\"x\":5,\"y\":6}]},{\"circle\":[5,6,7]},{\"text\":\"no place\"},{\"line\":[[1,2]]},{\"what\":1}]}\n```").unwrap();
         assert_eq!(r.read, "2+2=");
         assert_eq!(r.items, [
-            Item::Text { text: "4".into(), x: 10.0, y: 20.0 },
+            Item::Text { text: "4".into(), x: 10.0, y: 20.0, fit: None },
             Item::Path { points: vec![(1.0, 2.0), (3.0, 4.0)], smooth: false, head: false },
             Item::Path { points: vec![(1.0, 2.0), (5.0, 6.0)], smooth: true, head: true },
             Item::Circle([5.0, 6.0, 7.0, 7.0]),

@@ -4,7 +4,7 @@
 
 use super::ink::{self, Ghost};
 use super::rules::{self, Rule, Stamp};
-use super::talk::Item;
+use super::talk::{Fit, Item};
 use super::words::Order;
 use super::{beside, clear, look, How, open_panel, page_shown, past, pen, shift, show_state, stop_asking, write};
 use crate::abi::mode;
@@ -19,7 +19,7 @@ use ihn_core::op::{Background, Body, Color, Tool};
 /// What the panel asks.
 pub enum Wait {
     /// Whether the draft goes into the document. `every`: also on every new page, with these texts at their places.
-    Draft { every: bool, size: f64, texts: Vec<(String, f64, f64)> },
+    Draft { every: bool, size: f64, texts: Vec<(String, f64, f64, Option<Fit>)> },
     /// Whether to do what they always want.
     Greet(String),
 }
@@ -68,7 +68,7 @@ pub fn drop(app: &mut App, host: &mut dyn Host) {
 /// Nothing in a document reacts to touch.
 pub fn plain(items: Vec<Item>) -> Vec<Item> {
     items.into_iter().map(|i| match i {
-        Item::Cover { text, x, y, .. } => Item::Text { text, x, y },
+        Item::Cover { text, x, y, .. } => Item::Text { text, x, y, fit: None },
         i => i,
     }).collect()
 }
@@ -77,7 +77,7 @@ pub fn plain(items: Vec<Item>) -> Vec<Item> {
 pub fn filled(host: &mut dyn Host, items: &[Item], every: bool) -> Vec<Item> {
     let date = today(host);
     items.iter().map(|i| match i {
-        Item::Text { text, x, y } if every => Item::Text { text: rules::dated(text, date), x: *x, y: *y },
+        Item::Text { text, x, y, fit } if every => Item::Text { text: rules::dated(text, date), x: *x, y: *y, fit: *fit },
         i => i.clone(),
     }).collect()
 }
@@ -91,7 +91,7 @@ pub fn propose(app: &mut App, host: &mut dyn Host, page: Id, items: Vec<Item>, q
     if app.st.agent.ghosts.is_empty() {
         return None;
     }
-    let texts = raw.into_iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text) } else { None }).zip(spots).map(|(t, at)| (t, at.0, at.1)).collect();
+    let texts = raw.into_iter().filter_map(|i| if let Item::Text { text, fit, .. } = i { Some((text, fit)) } else { None }).zip(spots).map(|(t, at)| (t.0, at.0, at.1, t.1)).collect();
     let question = if question.trim().is_empty() { "Write it?" } else { question.trim() };
     wait(app, host, question, Wait::Draft { every, size: how.size, texts });
     Some(shown)
@@ -217,7 +217,13 @@ fn stamp(app: &mut App, host: &mut dyn Host, page: Id) {
     let mut seed = [0u8; 8];
     host.random(&mut seed);
     let mut ghosts: Vec<Ghost> = Vec::new();
-    for (i, (text, x, y)) in s.texts.iter().enumerate() {
+    for (i, (text, x, y, fit)) in s.texts.iter().enumerate() {
+        if let Some(f) = fit {
+            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true };
+            let (strokes, width) = ink::fitted(&rules::dated(text, date), (*x, *y), f, &paper, u64::from_le_bytes(seed) ^ i as u64);
+            ghosts.extend(strokes.into_iter().map(|t| Ghost { group: i, xy: t.xy, p: t.p, width, shown: 0 }));
+            continue;
+        }
         let (x, y) = (x.min(w - 60.0).max(4.0), y.min(h - 20.0).max(4.0));
         let written = ihn_core::hand::write(&rules::dated(text, date), s.size, w - x - 4.0, u64::from_le_bytes(seed) ^ i as u64);
         for t in written.strokes.into_iter().filter(|t| t.xy.len() >= 4) {

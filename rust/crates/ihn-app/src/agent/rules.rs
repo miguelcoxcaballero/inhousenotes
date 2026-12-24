@@ -1,6 +1,7 @@
 //! What the person asked it to remember for all their notebooks, one list for every account, and what goes on every
 //! page of a notebook. Both stay on this device.
 
+use super::talk::Fit;
 use crate::host::LsOp;
 use crate::shell::json::Json;
 use crate::testapi::json_str;
@@ -9,7 +10,7 @@ use ihn_core::jsfmt::num;
 
 /// `[{a: account, m: [[text, question, template]…]}…]`
 const LS: &str = "inhouse_agent_rules";
-/// `[{d: document, s: size of the letter, i: [[text, x, y]…]}…]`, the one used last at the end.
+/// `[{d: document, s: size of the letter, i: [[text, x, y, width, height, step]…]}…]`, the one used last at the end.
 const LS_EVERY: &str = "inhouse_agent_every";
 const RULES: usize = 30;
 const NOTEBOOKS: usize = 100;
@@ -27,7 +28,7 @@ pub struct Rule {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stamp {
     pub size: f64,
-    pub texts: Vec<(String, f64, f64)>,
+    pub texts: Vec<(String, f64, f64, Option<Fit>)>,
 }
 
 fn list(host: &mut dyn Host, key: &str) -> Vec<Json> { host.ls(LsOp::Get, key, None).and_then(|s| Json::parse(&s)).map_or(Vec::new(), |j| j.items().to_vec()) }
@@ -59,7 +60,7 @@ pub fn set(host: &mut dyn Host, account: &str, mut rules: Vec<Rule>) {
 fn stamps(host: &mut dyn Host) -> Vec<(String, Stamp)> {
     let n = |j: Option<&Json>| j.and_then(Json::as_f64).unwrap_or(0.0);
     list(host, LS_EVERY).iter().map(|d| {
-        let texts = d.get("i").map(Json::items).unwrap_or_default().iter().map(|t| { let t = t.items(); (word(t.first()), n(t.get(1)), n(t.get(2))) }).collect();
+        let texts = d.get("i").map(Json::items).unwrap_or_default().iter().map(|t| { let t = t.items(); (word(t.first()), n(t.get(1)), n(t.get(2)), t.get(4).map(|_| Fit { w: n(t.get(3)), h: n(t.get(4)), step: n(t.get(5)) })) }).collect();
         (d.text("d").into(), Stamp { size: n(d.get("s")).clamp(6.0, 20.0), texts })
     }).collect()
 }
@@ -74,7 +75,7 @@ pub fn set_every(host: &mut dyn Host, doc: &str, stamp: Option<Stamp>) {
     }
     all.drain(..all.len().saturating_sub(NOTEBOOKS));
     let text: Vec<String> = all.iter().map(|(d, s)| {
-        let i: Vec<String> = s.texts.iter().map(|t| format!("[{},{},{}]", json_str(&t.0), num(t.1), num(t.2))).collect();
+        let i: Vec<String> = s.texts.iter().map(|t| format!("[{},{},{}{}]", json_str(&t.0), num(t.1), num(t.2), t.3.map_or(String::new(), |f| format!(",{},{},{}", num(f.w), num(f.h), num(f.step))))).collect();
         format!("{{\"d\":{},\"s\":{},\"i\":[{}]}}", json_str(d), num(s.size), i.join(","))
     }).collect();
     host.ls(LsOp::Set, LS_EVERY, Some(&format!("[{}]", text.join(","))));
@@ -106,7 +107,7 @@ mod tests {
     #[test]
     fn what_goes_on_every_page() {
         let mut h = FakeHost::default();
-        let s = Stamp { size: 9.5, texts: vec![("{dd}/{mm}/{yyyy} Física".into(), 60.0, 1080.5)] };
+        let s = Stamp { size: 9.5, texts: vec![("{dd}/{mm}/{yyyy} Física".into(), 60.0, 1080.5, None), ("{dd}".into(), 1.0, 2.0, Some(Fit { w: 30.0, h: 19.0, step: 15.0 }))] };
         set_every(&mut h, "d", Some(s.clone()));
         assert_eq!((every(&mut h, "d"), every(&mut h, "e")), (Some(s), None));
         set_every(&mut h, "d", None);

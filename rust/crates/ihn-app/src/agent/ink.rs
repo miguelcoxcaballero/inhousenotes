@@ -1,7 +1,7 @@
 //! From an answer to pen strokes on the page: the size and tone of the writing, where it fits, and the strokes.
 
 use super::live::{Kind, Live, Piece};
-use super::talk::Item;
+use super::talk::{Fit, Item};
 use ihn_core::doc::Doc;
 use ihn_core::hand;
 use ihn_core::id::Id;
@@ -202,7 +202,15 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             }
         };
         match item {
-            Item::Text { text, x, y } => {
+            Item::Text { text, x, y, fit: Some(f) } => {
+                spots.push((*x, *y));
+                let (strokes, width) = fitted(text, (*x, *y), f, paper, seed);
+                for s in strokes {
+                    taken.line(&s.xy);
+                    out.push(Ghost { group, xy: s.xy, p: s.p, width, shown: 0 });
+                }
+            }
+            Item::Text { text, x, y, .. } => {
                 taken.sum();
                 let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
                 let room = (paper.w - x - 14.0).max((paper.w - 28.0).min(170.0));
@@ -290,6 +298,50 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
     (out, pieces, spots)
 }
 
+/// `text` in the middle of a box whose corner is `at`: as large as usual, or as large as it goes in. Also its pen.
+#[inline(never)]
+pub fn fitted(text: &str, at: (f64, f64), f: &Fit, paper: &Paper, seed: u64) -> (Vec<hand::Stroke>, f64) {
+    const FULL: f64 = 0.86;
+    let of = |s: &[hand::Stroke]| s.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, s| {
+        let o = ihn_core::geom::bounds(&s.xy);
+        [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])]
+    });
+    // Characters at even distances are written one by one, and all as large as the widest allows.
+    let even = f.step > 0.0;
+    let parts: Vec<(usize, String)> = if even { text.chars().enumerate().filter(|c| !c.1.is_whitespace()).map(|(i, c)| (i, c.to_string())).collect() } else { vec![(0, text.into())] };
+    let room = (if even { f.step } else { f.w } * FULL, f.h * FULL);
+    let mut size = paper.size;
+    let mut written: Vec<(usize, Vec<hand::Stroke>, [f64; 4])> = Vec::new();
+    for _ in 0..6 {
+        written = parts.iter().map(|(i, t)| {
+            let s: Vec<_> = hand::write(t, size, if even { 1e4 } else { room.0.max(size) }, seed ^ (*i as u64 * 31)).strokes.into_iter().filter(|s| s.xy.len() >= 4).collect();
+            let b = of(&s);
+            (*i, s, b)
+        }).filter(|p| !p.1.is_empty()).collect();
+        let (w, top, bottom) = written.iter().fold((0.0f64, f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.max(p.2[2] - p.2[0]), m.1.min(p.2[1]), m.2.max(p.2[3])));
+        let over = (w / room.0).max((bottom - top) / room.1);
+        if written.is_empty() || over <= 1.0 || size <= 1.5 {
+            break;
+        }
+        // Several lines take less width when they are smaller: a little at a time.
+        size = (size / if even { over * 1.01 } else { over.min(1.25) * 1.01 }).max(1.5);
+    }
+    let (top, bottom) = written.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.min(p.2[1]), m.1.max(p.2[3])));
+    let dy = at.1 + f.h / 2.0 - (top + bottom) / 2.0;
+    let strokes = written.into_iter().flat_map(|(i, s, b)| {
+        let middle = at.0 + if even { (i as f64 + 0.5) * f.step } else { f.w / 2.0 };
+        let dx = middle - (b[0] + b[2]) / 2.0;
+        s.into_iter().map(move |mut s| {
+            for q in s.xy.chunks_exact_mut(2) {
+                q[0] += dx;
+                q[1] += dy;
+            }
+            s
+        })
+    }).collect();
+    (strokes, paper.pen * (size / paper.size).clamp(0.3, 1.0))
+}
+
 /// The box around the strokes, with room for the pen.
 pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
     ghosts.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, g| {
@@ -305,6 +357,28 @@ mod tests {
     fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false } }
 
     #[test]
+    fn a_text_with_a_box_goes_in_its_middle_and_nowhere_else() {
+        let doc = Doc::default();
+        let of = |text: &str, x: f64, y: f64, fit: Fit| compose(&paper(&doc), &[Item::Text { text: text.into(), x, y, fit: Some(fit) }]).0;
+        let ink = |g: &[Ghost]| { let b = bounds(g); let pad = g[0].width + 2.0; [b[0] + pad, b[1] + pad, b[2] - pad, b[3] - pad] };
+        for (text, w, h) in [("7", 19.0, 19.0), ("Física", 60.0, 18.0), ("una frase que necesita varias líneas", 90.0, 60.0), ("$\\frac{1}{2}$", 24.0, 24.0), ("W", 5.0, 5.0)] {
+            let b = ink(&of(text, 300.0, 700.0, Fit { w, h, step: 0.0 }));
+            assert!(b[0] >= 299.5 && b[1] >= 699.5 && b[2] <= 300.5 + w && b[3] <= 700.5 + h, "{text}: {b:?}");
+            assert!(((b[0] + b[2]) / 2.0 - 300.0 - w / 2.0).abs() < 0.6 && ((b[1] + b[3]) / 2.0 - 700.0 - h / 2.0).abs() < 0.6, "{text}: {b:?}");
+        }
+        // At even distances every character is in its own stretch, all of one size, and a space leaves one empty.
+        let g = of("24 mWi", 100.0, 1000.0, Fit { w: 114.0, h: 19.0, step: 19.0 });
+        let mut full = [false; 6];
+        for s in &g {
+            let b = ihn_core::geom::bounds(&s.xy);
+            let i = (((b[0] + b[2]) / 2.0 - 100.0) / 19.0).floor();
+            assert!(b[0] > 100.0 + i * 19.0 && b[2] < 100.0 + (i + 1.0) * 19.0, "{b:?}");
+            full[i as usize] = true;
+        }
+        assert_eq!(full, [true, true, false, true, true, true]);
+    }
+
+    #[test]
     fn the_tone_is_lighter_than_the_pen() {
         assert_eq!(tone(&Color::Hex(0x002fd9)), Color::Hex(0x8097ec));
         assert_eq!(tone(&Color::Hex(0x000000)), Color::Hex(0x808080));
@@ -313,7 +387,7 @@ mod tests {
     #[test]
     fn text_stays_on_the_page_and_off_other_text() {
         let doc = Doc::default();
-        let text = |x, y| Item::Text { text: "Restas 12 en los dos lados y divides entre tres".into(), x, y };
+        let text = |x, y| Item::Text { text: "Restas 12 en los dos lados y divides entre tres".into(), x, y, fit: None };
         let g = compose(&paper(&doc), &[text(700.0, 1110.0), text(700.0, 1110.0), Item::Path { points: vec![(10.0, 10.0), (100.0, 40.0)], smooth: true, head: true }, Item::Circle([100.0, 100.0, 40.0, 20.0])]).0;
         for s in &g {
             let b = ihn_core::geom::bounds(&s.xy);
@@ -350,7 +424,7 @@ mod tests {
         let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false };
         // Right after the line and just below it, where a model likes to write.
         for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
-            let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y }]).0);
+            let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y, fit: None }]).0);
             for n in &next {
                 assert!(b[0] + 6.0 > n[2] || b[2] - 6.0 < n[0] || b[1] + 6.0 > n[3] || b[3] - 6.0 < n[1], "{b:?} in {n:?}");
             }

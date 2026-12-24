@@ -109,7 +109,10 @@ test('after a pause it answers in a lighter ink that never enters the notebook',
   };
   const before = await cmd(page, 'doc.v5open.doc');
   await sum(page, 560, 300);
-  await expect(page.locator('#btn-agent')).toHaveClass(/thinking/, { timeout: 8000 });
+  // Nobody asked: that it is looking is not shown.
+  await expect.poll(() => chats(mock).length, { timeout: 8000 }).toBe(1);
+  await expect(page.locator('#btn-agent')).not.toHaveClass(/thinking/);
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/);
   await written(page);
   await expect(page.locator('#btn-agent')).not.toHaveClass(/thinking/);
   expect(chats(mock)).toHaveLength(1);
@@ -171,10 +174,9 @@ test('writing again calls the question off; a refused key or no credit is said o
   mock.ai.delay = 1500;
   mock.ai.answer = () => '{"items":[{"text":"tarde","x":200,"y":500}]}';
   await sum(page, 560, 250);
-  await expect(page.locator('#btn-agent')).toHaveClass(/thinking/, { timeout: 8000 });
-  await expect.poll(() => chats(mock).length).toBe(1);
+  await expect.poll(() => chats(mock).length, { timeout: 8000 }).toBe(1);
   await sum(page, 560, 330);
-  await expect(page.locator('#btn-agent')).not.toHaveClass(/thinking/);
+  await expect.poll(async () => (await agent(page)).asking).toBe(false);
   await page.waitForTimeout(1700);
   expect((await agent(page)).answers).toBe(0);
   await written(page);
@@ -421,6 +423,118 @@ test('the microphone stays on until they turn it off: silences, answers, typing,
   expect(await starts()).toBe(0);
   await expect(page.locator('#agent-mic')).toHaveAttribute('aria-pressed', 'false');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).mute)).toBe(true);
+});
+
+test('the microphone\'s button never asks anything, and what is said around them does not hold up an answer', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  await open(page, context, mock, { ...LINK, voice: 'es-ES' });
+  const panel = page.locator('#agent-panel'), say = page.locator('#agent-say'), mic = page.locator('#agent-mic');
+  await mic.click();
+  await expect(panel).toHaveClass(/listening/);
+  // A look of its own is on its way while they turn the microphone off and on.
+  mock.ai.delay = 2500;
+  await sum(page, 560, 300);
+  await expect.poll(() => chats(mock).length, { timeout: 8000 }).toBe(1);
+  for (let i = 0; i < 4; i++) {
+    await mic.click();
+    await page.waitForTimeout(60);
+    await expect(panel).not.toHaveClass(/thinking/);
+    await expect(say).not.toHaveAttribute('placeholder', 'Thinking…');
+  }
+  await idle(page);
+  // Half a sentence stays in the field when they turn it off.
+  await expect(panel).toHaveClass(/listening/);
+  await page.evaluate(() => hear('dibuja un'));
+  await mic.click();
+  await expect(say).toHaveValue('dibuja un');
+  await page.waitForTimeout(400);
+  expect(chats(mock)).toHaveLength(1);
+  await expect(panel).not.toHaveClass(/thinking/);
+  await page.fill('#agent-say', '');
+  // A cough is no question. A question is answered although people go on talking; what they said comes next.
+  await mic.click();
+  await expect(panel).toHaveClass(/listening/);
+  await page.evaluate(() => { hear('eh'); rest(); });
+  await page.waitForTimeout(400);
+  expect(chats(mock)).toHaveLength(1);
+  mock.ai.delay = 5000;
+  mock.ai.answer = () => '{"items":[{"text":"un átomo es","x":300,"y":620}]}';
+  await page.evaluate(() => { hear('qué es un átomo'); rest(); });
+  await expect(panel).toHaveClass(/thinking/);
+  await page.waitForTimeout(3200);
+  await page.evaluate(() => { hear('y ahora el tiempo'); rest(); });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { hear('en toda España'); rest(); });
+  expect(chats(mock)).toHaveLength(2);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 4000 }).toBe(1);
+  await expect.poll(() => chats(mock).length, { timeout: 4000 }).toBe(3);
+  expect(question(mock)).toContain('"y ahora el tiempo en toda España"');
+  await idle(page);
+  await expect(panel).not.toHaveClass(/thinking/);
+});
+
+test('a question that gets nowhere is given up and comes back to its field', async ({ page, context, mock }) => {
+  test.setTimeout(60_000);
+  await open(page, context, mock, { ...LINK, auto: false });
+  await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function () {}; HTMLCanvasElement.prototype.toDataURL = function () { return new Promise(() => {}); }; });
+  await page.click('#btn-agent');
+  await page.fill('#agent-say', 'qué es esto');
+  await page.press('#agent-say', 'Enter');
+  await expect(page.locator('#agent-panel')).toHaveClass(/thinking/);
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/, { timeout: 20_000 });
+  await expect(page.locator('#agent-say')).toHaveValue('qué es esto');
+  expect(chats(mock)).toHaveLength(0);
+});
+
+test('it is told what is on the paper, sees a part from near with rulers, and writes exactly where it says', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false });
+  const shot = async (url, name) => { if (process.env.IHN_SHOTS) fs.writeFileSync(`${process.env.IHN_SHOTS}/${name}.jpg`, Buffer.from(url.split(',')[1], 'base64')); };
+  let box = null, near = null, told = '';
+  const pieces = [];
+  mock.ai.answer = call => {
+    const all = call.body.messages, first = all[1].content;
+    if (all.length === 2) {
+      told = first[0].text;
+      shot(first[1].image_url.url, 'rulers');
+      const c = /columns at x = ([\d.]+) \+ ([\d.]+)·n.*rows at y = ([\d.]+) \+ ([\d.]+)·n/.exec(told).slice(1).map(Number);
+      box = { x: c[0] + c[1] * 10, y: c[2] + c[3] * 8, d: c[1] };
+      return JSON.stringify({ look: { at: [box.x, box.y, box.x + box.d * 6, box.y + box.d * 3] } });
+    }
+    near = all.at(-1).content;
+    shot(near[0].image_url.url, 'near');
+    const items = [{ text: 'A1 bcd', in: [box.x, box.y, box.x + box.d * 6, box.y + box.d], step: box.d }];
+    for (let i = 0; i < 6; i++) items.push({ text: String(i + 4), in: [box.x + box.d * i, box.y + box.d * 2, box.x + box.d * (i + 1), box.y + box.d * 3] });
+    items.push({ text: 'una frase larga que tiene que caber entera', in: [box.x + box.d * 8, box.y, box.x + box.d * 13, box.y + box.d * 3] });
+    return JSON.stringify({ items });
+  };
+  mock.ai.verdict = call => { pieces.push(call.body.messages.at(-1).content); return '{"ok": true}'; };
+  await page.click('#btn-agent');
+  await page.fill('#agent-say', 'pon un carácter en cada hueco');
+  await page.press('#agent-say', 'Enter');
+  await written(page);
+  expect(told).toContain('The paper is A4');
+  expect(told).toContain('two strips of 16 equal boxes');
+  expect(near.at(-1).text).toContain('This is that part, enlarged');
+  // It has its second look by itself, and the picture shows every character inside its place.
+  await expect.poll(() => pieces.length, { timeout: 8000 }).toBe(1);
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/);
+  shot(pieces[0][0].image_url.url, 'check');
+  const inks = await page.evaluate(async ([url, b]) => {
+    const i = new Image(); i.src = url; await i.decode();
+    const c = document.createElement('canvas'); c.width = i.width; c.height = i.height;
+    const x = c.getContext('2d'); x.drawImage(i, 0, 0);
+    const count = (l, t, w, h) => { const d = x.getImageData(Math.round(l), Math.round(t), Math.round(w), Math.round(h)).data; let n = 0; for (let k = 0; k < d.length; k += 4) if (d[k] < 200 && d[k + 2] - d[k] > 25) n++; return n; };
+    const row = n => Array.from({ length: 6 }, (_, k) => count(b.x + b.d * k + 1, b.y + b.d * n + 1, b.d - 2, b.d - 2));
+    // On the lines between two places there is nothing.
+    const edges = Array.from({ length: 7 }, (_, k) => count(b.x + b.d * k - 1, b.y + b.d * 2, 2, b.d));
+    return { one: row(0), two: row(2), between: row(1), edges };
+  }, [pieces[0][0].image_url.url, box]);
+  expect(inks.one.map(n => n > 8)).toEqual([true, true, false, true, true, true]);
+  expect(inks.two.every(n => n > 8)).toBe(true);
+  expect(Math.max(...inks.between, ...inks.edges)).toBeLessThan(6);
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/exact.png` });
+  // Plain notes cost no second look.
+  expect(chats(mock)).toHaveLength(2);
 });
 
 test('it says that it listens only when the microphone is open, and asks for it first', async ({ page, context, mock }) => {
