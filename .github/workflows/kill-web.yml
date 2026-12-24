@@ -42,7 +42,7 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@v4
         with: { name: build, path: build }
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - run: node tests/scorers/kill-web.mjs --kills 100 --seed ${{ matrix.seed }} --out kill-${{ matrix.seed }}.json
       - uses: actions/upload-artifact@v4
         if: always()

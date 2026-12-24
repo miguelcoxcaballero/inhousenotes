@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci --no-audit --no-fund
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
       - run: npm run build
         env: { IHN_SPLIT_PROFILE: 1, IHN_SIZE_REPORT_ONLY: 1 }

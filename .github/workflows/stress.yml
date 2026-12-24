@@ -26,7 +26,7 @@ jobs:
         env:
           IHN_SIZE_REPORT_ONLY: 1
           IHN_PROFILE_NAMES: 1
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - timeout-minutes: 8
         run: node tests/scorers/stress.mjs "$RUNNER_TEMP/stress.pdf" --out stress.json
       - uses: actions/upload-artifact@v4
@@ -55,7 +55,7 @@ jobs:
         env:
           IHN_SIZE_REPORT_ONLY: 1
           IHN_PROFILE_NAMES: 1
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - run: node tests/scorers/web.mjs --profile ${{ matrix.profile }} --runs 2 --out profile.json
       - uses: actions/upload-artifact@v4
         if: always()

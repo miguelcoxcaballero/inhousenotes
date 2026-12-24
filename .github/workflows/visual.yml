@@ -31,7 +31,7 @@ jobs:
         with: { node-version: 22, cache: npm, cache-dependency-path: new/package-lock.json }
       - run: npm ci
         working-directory: new
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
         working-directory: new
       - run: node tests/scorers/visual-diff.mjs --a ../live --b . --out "$RUNNER_TEMP/visual" --width ${{ matrix.width }} | tee -a "$GITHUB_STEP_SUMMARY"
         working-directory: new

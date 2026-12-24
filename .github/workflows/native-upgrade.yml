@@ -51,7 +51,7 @@ jobs:
           rustup default 1.90.0
           sudo apt-get install -y -q tesseract-ocr > /dev/null
           npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium > /dev/null
+          bash .github/scripts/browser.sh > /dev/null
       - run: IHN_SIZE_REPORT_ONLY=1 npm run build 2>&1 | tail -5
         shell: bash -eo pipefail {0}
       - name: Documents written by the real editor without a connection

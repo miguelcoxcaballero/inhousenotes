@@ -26,7 +26,7 @@ jobs:
       - run: npm ci
       - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
       - run: npm run build
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - run: node tests/scorers/web.mjs --profile ${{ matrix.profile }} --runs 5 --out test-results/scores/${{ matrix.profile }}.json
       - name: Accessibility and responsive layouts
         if: matrix.profile == 'desktop'

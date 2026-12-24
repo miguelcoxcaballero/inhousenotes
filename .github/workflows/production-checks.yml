@@ -117,7 +117,7 @@ jobs:
         with:
           name: checks-build
           path: build
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - name: Run browser tests
         run: npm run test:e2e -- --shard=${{ matrix.shard }}/4 --trace off
       - name: Upload reports on failure
@@ -164,7 +164,7 @@ jobs:
         with:
           name: checks-build
           path: build
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - name: Run quick pixel parity against 5.19.0
         env:
           STATES: ${{ matrix.states }}
@@ -212,7 +212,7 @@ jobs:
           npm run build
 
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: bash .github/scripts/browser.sh
 
       - name: Prepare full matrix
         id: states
@@ -270,7 +270,7 @@ jobs:
         with:
           name: parity-build
           path: build
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/browser.sh
       - name: Compare every cell for this state file
         env:
           STATE: ${{ matrix.state }}
