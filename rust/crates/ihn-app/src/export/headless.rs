@@ -50,6 +50,8 @@ pub struct State {
     resume_on_home: bool,
     /// Foreground runs in a row that left something pending.
     unfinished: u32,
+    /// A document was left with something pending while the runner worked on others: look again afterwards.
+    left: bool,
     /// A single handoff per background transition (visibilitychange + pagehide).
     handed_off: bool,
     account: String,
@@ -95,6 +97,7 @@ fn start(app: &mut App, host: &mut dyn Host) {
     (st.running, st.account, st.errors, st.pending, st.who_since) = (true, account, Vec::new(), 0, None);
     st.runs += 1;
     st.late.clear();
+    st.left = false;
     let mut t = StoreTx::new();
     t.docs_status_scan();
     let req = app.req(Mod::ExportHeadless);
@@ -183,7 +186,7 @@ fn stop(app: &mut App, host: &mut dyn Host) {
     } else if shell::view(app) == View::Home {
         // The cards' badges follow the flags the runner cleared.
         crate::home::refresh(app, host);
-        if app.st.export_headless.pending > 0 {
+        if app.st.export_headless.pending > 0 || app.st.export_headless.left {
             again(app, host);
         } else {
             app.st.export_headless.unfinished = 0;
@@ -321,20 +324,24 @@ fn back_online(app: &mut App, host: &mut dyn Host) {
     }
 }
 
-/// Something is still pending although nothing is running: try again without waiting for a reconnect (10 s … 10 min).
+/// Something is still pending although nothing is running: try again without waiting for a reconnect (2 s, 8 s, 32 s … 10 min).
 fn again(app: &mut App, host: &mut dyn Host) {
     if headless(app) || app.st.export_headless.running { return; }
     let st = &mut app.st.export_headless;
     st.resume_on_home = true;
     st.unfinished = (st.unfinished + 1).min(7);
     if shell::view(app) == View::Home {
-        let wait = (5_000.0 * (1u32 << app.st.export_headless.unfinished) as f64).min(600_000.0);
+        let wait = (2_000.0 * (1u32 << (2 * (app.st.export_headless.unfinished - 1))) as f64).min(600_000.0);
         app.sched.timer(host.out(), T_START, wait);
     }
 }
 
-/// The engine of a document that was left could not finish (an upload was refused, or it took too long).
-pub fn left_pending(app: &mut App, host: &mut dyn Host) { again(app, host) }
+/// The engine of a document that was left could not finish (an upload was refused, it took too long),
+/// or the runner opened another document before it had finished.
+pub fn left_pending(app: &mut App, host: &mut dyn Host) {
+    app.st.export_headless.left = true;
+    again(app, host)
+}
 
 /// The native queue persists through process death. Never start another
 /// worker from the headless page itself or on each pen event.
@@ -495,6 +502,23 @@ mod tests {
         assert!(!running(&app));
         shell::signal(&mut app, &mut host, shell::sig::SIGNED_OUT, "");
         assert!(!app.st.export_headless.resume_on_home);
+    }
+
+    #[test]
+    fn a_document_left_while_the_runner_works_is_looked_at_afterwards() {
+        let (mut app, mut host) = boot(0, |_| {});
+        shell::show_view(&mut app, &mut host, View::Home);
+        app.st.export_headless.running = true;
+        left_pending(&mut app, &mut host);
+        assert!(!app.st.export_headless.resume_on_home, "the runner is still busy");
+        stop(&mut app, &mut host);
+        assert!(app.st.export_headless.resume_on_home, "it starts again by itself");
+        // Nothing left: it stays quiet, and the next failure starts with the short wait.
+        let st = &mut app.st.export_headless;
+        (st.running, st.left, st.resume_on_home) = (true, false, false);
+        stop(&mut app, &mut host);
+        assert!(!app.st.export_headless.resume_on_home);
+        assert_eq!(app.st.export_headless.unfinished, 0);
     }
 
     #[test]
