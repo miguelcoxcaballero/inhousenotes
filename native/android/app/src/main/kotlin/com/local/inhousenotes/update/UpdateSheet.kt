@@ -95,13 +95,26 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
     }
 
     private fun text(value: CharSequence, size: Float = 14f, line: Float = 20f, color: Int = p.on, medium: Boolean = false, spacing: Float = .25f) = TextView(activity).apply {
-        text = value; setTextColor(color); textSize = size
+        setTextColor(color); textSize = size
         typeface = if (medium) MEDIUM else Typeface.SANS_SERIF
         letterSpacing = spacing / size
         includeFontPadding = false
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        androidx.core.widget.TextViewCompat.setLineHeight(this, android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, line, resources.displayMetrics).toInt())
+        val h = Math.round(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, line, resources.displayMetrics))
+        // Every text set later gets the line height too.
+        setSpannableFactory(object : android.text.Spannable.Factory() {
+            override fun newSpannable(source: CharSequence) = android.text.SpannableString(source).apply { setSpan(Line(h), 0, length, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE) }
+        })
+        setText(value, TextView.BufferType.SPANNABLE)
         fontFeatureSettings = "tnum"
+    }
+    /** The line height of CSS, on every line: `setLineHeight` leaves the last one, and so each single line, as it is. */
+    private class Line(private val h: Int) : android.text.style.LineHeightSpan {
+        override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
+            val extra = h - (fm.descent - fm.ascent)
+            fm.ascent -= Math.floorDiv(extra, 2); fm.descent = fm.ascent + h
+            fm.top = fm.ascent; fm.bottom = fm.descent
+        }
     }
     private fun LinearLayout.put(v: View, top: Int = 0, w: Int = -1, h: Int = -2, bottom: Int = 0, side: Int = 0, end: Boolean = false): View {
         addView(v, LinearLayout.LayoutParams(if (w > 0) px(w) else w, if (h > 0) px(h) else h).apply { topMargin = px(top); bottomMargin = px(bottom); leftMargin = px(side); rightMargin = px(side); if (end) gravity = Gravity.END })
@@ -144,7 +157,7 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
                 isFocusable = true
                 contentDescription = "Version $name. $note"
                 addView(Radio(on), LinearLayout.LayoutParams(px(20), px(20)))
-                addView(LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; addView(text("Version $name", 16f, 24f, spacing = .5f)); addView(text(note, color = p.variant)) }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = px(16) })
+                addView(LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; addView(text("Version $name", 16f, 24f, spacing = .5f)); addView(text(note, 13.333f, 16f, p.variant)) }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = px(16) })
                 setOnClickListener { updater.select(name) }
                 ViewCompat.setAccessibilityDelegate(this, object : androidx.core.view.AccessibilityDelegateCompat() {
                     override fun onInitializeAccessibilityNodeInfo(v: View, i: androidx.core.view.accessibility.AccessibilityNodeInfoCompat) { super.onInitializeAccessibilityNodeInfo(v, i); i.className = "android.widget.RadioButton"; i.isCheckable = true; @Suppress("DEPRECATION") i.isChecked = on }
@@ -174,7 +187,7 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
 
     override fun warning() {
         val b = shell(Screen.WARNING)
-        b.put(Icon(WARNING, p.warn), w = 24, h = 24, bottom = 16).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL }
+        b.put(Icon(WARNING, p.warn), w = 24, h = 24, bottom = if (parent.width >= px(720)) 16 else 24).apply { (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL }
         b.put(title("Switch to version A?").apply { gravity = Gravity.CENTER })
         b.put(text("Version A gets untested development updates. Expect bugs, crashes or data loss.", color = p.variant), 16)
         val slide = Slide(activity) { updater.consent() }
@@ -211,12 +224,12 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
         }
         fun fact(name: String, value: View) {
             more.put(View(activity).apply { setBackgroundColor(p.outline) }, h = 1)
-            more.put(LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = px(43); addView(text(name, color = p.variant), LinearLayout.LayoutParams(0, -2, 1f)); addView(value) })
+            more.put(LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = px(43); clipChildren = false; addView(text(name, color = p.variant), LinearLayout.LayoutParams(0, -2, 1f)); addView(value) })
         }
         Catalog.date(r.releasedAt)?.let { fact("Released", text(it)) }
         val change = button("Change", height = 32) { updater.settings() }.apply { setPadding(px(8), 0, px(8), 0); contentDescription = "Change channel" }
         idle += change
-        fact("Channel", LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; addView(text("Version ${catalog.channel} ")); addView(change) })
+        fact("Channel", LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; clipChildren = false; addView(text("Version ${catalog.channel} ")); addView(change, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = -px(8) }) })
 
         val arrow = Icon(EXPAND, p.primary)
         val toggle = LinearLayout(activity).apply {

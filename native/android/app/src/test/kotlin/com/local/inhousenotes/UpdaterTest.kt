@@ -169,4 +169,32 @@ class UpdaterTest {
         answer = { catalog("B", release("1.1.0", 31, "Native app.")) }
         u.resume(); idle(); has("Update available"); shot("updater-tablet-dark")
     }
+
+    /** The states of the web captures (test-results/ihn-ui-shots), side by side with them. Chromium draws the text in another font. */
+    @Test @Config(sdk = [36], qualifiers = "w360dp-h800dp-xxhdpi") fun likeTheWebOnAPhone() = pairs("phone-360")
+    @Test @Config(sdk = [36], qualifiers = "w820dp-h1180dp-xhdpi") fun likeTheWebOnATablet() = pairs("tablet-820")
+    private fun pairs(size: String) {
+        val r = release("1.0.30", 31, "Inhouse Notes 6.").put("apkSizeBytes", 6815744)
+        answer = { catalog(if ("/A.json" in it) "A" else "B", r) }
+        fun pair(name: String) {
+            idle()
+            val v = a.window.decorView
+            val got = Stage.hardware(v.width, v.height) { v.draw(it) }
+            val want = Stage.load(File(System.getProperty("ihn.repo")!!, "test-results/ihn-ui-shots/$name.$size.png")) ?: return
+            val both = android.graphics.Bitmap.createBitmap(got.width + want.width + 8, maxOf(got.height, want.height), android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(both).apply { drawBitmap(got, 0f, 0f, null); drawBitmap(want, got.width + 8f, 0f, null) }
+            Stage.save("web-$name.$size", both)
+            // The card's upper and lower edge, on a column without text.
+            fun card(b: android.graphics.Bitmap): Pair<Float, Float> { val d = a.resources.displayMetrics.density; val x = (b.width / 2 - 60 * d).toInt()
+                val rows = (0 until b.height).filter { y -> android.graphics.Color.red(b.getPixel(x, y)) >= 238 }; return rows.first() / d to rows.last() / d }
+            val g = card(got); val w = card(want)
+            assertTrue("$name.$size: $g, the web $w", Math.abs(g.first - w.first) <= 1 && Math.abs(g.second - w.second) <= 1)
+        }
+        u.resume(); pair("updater-offer")
+        assertTrue(u.dismiss()); idle()
+        u.open(); idle(); if (find("Details") != null) { tap("Details"); pair("updater-channels-details") }
+        if (find("Change") != null) tap("Change")
+        pair("updater-channels-settings")
+        tap("Version A"); pair("updater-channels-version-a-warning")
+    }
 }
