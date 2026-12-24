@@ -10,17 +10,17 @@ use std::sync::Mutex;
 const QUOTA: usize = 5 << 20;
 
 #[derive(Default)]
-struct State {
-    map: HashMap<String, String>,
+pub(super) struct State {
+    pub(super) map: HashMap<String, String>,
     dirty: BTreeSet<String>,
     /// Changes whose write failed.
     late: BTreeSet<String>,
-    size: usize,
+    pub(super) size: usize,
 }
 
-pub struct Ls(Mutex<State>);
+pub struct Ls(pub(super) Mutex<State>);
 
-fn units(s: &str) -> usize { s.encode_utf16().count() }
+pub(super) fn units(s: &str) -> usize { s.encode_utf16().count() }
 
 impl Ls {
     pub fn new(rows: Vec<(String, String)>) -> Ls {

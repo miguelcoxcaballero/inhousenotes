@@ -57,6 +57,8 @@ pub struct Core {
     /// The answer of the last `App::event(kind::TEST)`.
     pub test_result: Option<String>,
     pub ready: bool,
+    /// The store is ready for the app.
+    pub start: bool,
     random: std::fs::File,
 }
 
@@ -111,6 +113,7 @@ impl Core {
             shell: Default::default(),
             test_result: None,
             ready: false,
+            start: false,
             random: std::fs::File::open("/dev/urandom")?,
             inbox,
             platform,

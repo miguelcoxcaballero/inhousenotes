@@ -148,7 +148,7 @@ impl Core {
                     }
                     // A new page of this app is a new engine; any other page belongs to the browser.
                     3 | 4 if !url.starts_with(HOME) => self.tell(op::OPEN_URL, Args::new().str(&url)),
-                    3..=5 => self.platform.request(0, op::EXIT, &Args::new().u8(1).0),
+                    3..=5 => self.platform.request(0, op::EXIT, &Args::new().u8(1).str(&url).0),
                     6 => self.open_url(&url),
                     _ => return None,
                 }
