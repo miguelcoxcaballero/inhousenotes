@@ -1,6 +1,7 @@
 //! What the companion and the model say to each other: the requests of the two providers, the instructions, and
 //! the reading of the answers. Nothing here touches the document.
 
+use super::live::{parts, Expr, Live, Shape, Var};
 use crate::shell::json::Json;
 use crate::testapi::json_str;
 
@@ -167,6 +168,14 @@ Each item is one of:
 {\"curve\": [[x, y], [x, y], …]}  one smooth stroke through the points
 {\"arrow\": [[x, y], …, [x, y]]}  a smooth stroke with its head at the last point
 {\"circle\": [centre x, centre y, radius x, radius y]}
+{\"cover\": \"…\", \"label\": \"Solution\", \"x\": 120, \"y\": 340}  text under a cover: they see the label and touch it when they want to read it. Good for solutions, checks and quick questions.
+{\"live\": {…}}  a drawing they can move with the pen, for things that are understood by trying them: graphs, geometry, vectors, waves, motion, areas. For example:
+{\"live\": {\"at\": [120, 340, 420, 280], \"x\": [-5, 5], \"y\": [-3, 3], \"axes\": true, \"vars\": [{\"name\": \"a\", \"from\": -2, \"to\": 2, \"value\": 1, \"step\": 0.1}], \"draw\": [{\"plot\": \"a*x^2\"}, {\"circle\": [\"1\", \"a\", 0.1]}, {\"text\": \"f(1) = {a}\", \"x\": 1.3, \"y\": \"a\"}]}}
+ at: left, top, width and height in the picture. x, y: the ranges of its own units, y upwards. axes: draw them.
+ vars: up to 4 values, each with a slider below the drawing. play: the name of one that moves by itself, in \"seconds\" from end to end.
+ draw, in those units: {\"plot\": f(x)}, {\"trace\": [x(s), y(s), first s, last s]}, line, curve, arrow, {\"circle\": [x, y, r]} and text, which shows a value written as {a*2}.
+ Every number in draw can be a formula of the vars: + - * / ^ ( ) sin cos tan asin acos atan sqrt abs exp ln log floor sign min max pi e. Angles are in radians.
+ Use one when it explains better than a still drawing or when they ask for something to play with, big enough to read, and add a few words beside it on what to try.
 All coordinates are pixels of the picture, from its top left corner.
 Text is plain, without Markdown. Mathematics goes in LaTeX, which is also written by hand: $…$ inside a line, $$…$$ on a line of its own. Fractions, roots, powers, sums, integrals, limits, matrices, cases, aligned, vectors, boxed and braces all work. In JSON every backslash is doubled: \"$x = \\\\frac{3}{4}$\". Simple things need no LaTeX: 2x = 8, x², √12, π. Only Latin and Greek letters, digits and mathematical signs can be written.";
 
@@ -293,6 +302,10 @@ pub enum Item {
     /// Points joined by straight strokes or by a smooth one, with an arrow head at the end or not.
     Path { points: Vec<(f64, f64)>, smooth: bool, head: bool },
     Circle([f64; 4]),
+    /// A drawing with values to move; its corner and size are those of the picture until it is placed.
+    Live(Live),
+    /// Text that shows when its label is touched.
+    Cover { label: String, text: String, x: f64, y: f64 },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -364,6 +377,14 @@ pub fn reply(text: &str) -> Option<Reply> {
     let start = text.find('{')?;
     let json = Json::parse(&backslashes(text.get(start..=text.rfind('}')?)?))?;
     let items = json.get("items")?.items().iter().take(40).filter_map(|i| {
+        if let Some(l) = i.get("live") {
+            return live(l).map(Item::Live);
+        }
+        if let Some(text) = i.get("cover").and_then(Json::as_str) {
+            let label = Some(i.text("label").trim()).filter(|l| !l.is_empty()).unwrap_or("?").chars().take(40).collect();
+            let text: String = text.trim().chars().take(1200).collect();
+            return (!text.is_empty()).then_some(()).and_then(|_| Some(Item::Cover { label, text, x: number(i.get("x")?)?, y: number(i.get("y")?)? }));
+        }
         let path = |key: &str, smooth: bool, head: bool| i.get(key).map(points).filter(|p| p.len() > 1).map(|points| Item::Path { points, smooth, head });
         if let Some(text) = i.get("text").and_then(Json::as_str) {
             let text: String = text.trim().chars().take(1200).collect();
@@ -381,6 +402,63 @@ pub fn reply(text: &str) -> Option<Reply> {
         path("line", false, false).or_else(|| path("curve", true, false)).or_else(|| path("arrow", true, true))
     }).collect();
     Some(Reply { read: json.text("read").chars().take(300).collect(), items })
+}
+
+/// A drawing with values. What cannot be read of it is left out; `None`: nothing is left to draw.
+fn live(j: &Json) -> Option<Live> {
+    let list = |key: &str| j.get(key).map_or(Vec::new(), |v| v.items().iter().filter_map(number).collect::<Vec<f64>>());
+    let range = |key: &str| match list(key)[..] { [a, b, ..] if b - a > 1e-6 => [a, b], _ => [-5.0, 5.0] };
+    let [x, y, w, h] = list("at").try_into().ok()?;
+    let mut vars: Vec<Var> = Vec::new();
+    for v in j.get("vars").map_or(&[][..], |v| v.items()).iter().take(4) {
+        let name = v.text("name").trim();
+        let taken = matches!(name, "" | "x" | "s" | "e" | "pi") || !name.chars().all(char::is_alphanumeric) || vars.iter().any(|o| o.name == name);
+        let (Some(from), Some(to)) = (v.get("from").and_then(number), v.get("to").and_then(number)) else { continue };
+        if taken || name.chars().count() > 8 || to - from < 1e-6 {
+            continue;
+        }
+        let step = v.get("step").and_then(number).filter(|s| *s > 0.0 && *s < to - from).unwrap_or(0.0);
+        vars.push(Var { name: name.into(), from, to, step, value: v.get("value").and_then(number).unwrap_or(from).clamp(from, to) });
+    }
+    let names: Vec<&str> = ["x", "s"].into_iter().chain(vars.iter().map(|v| v.name.as_str())).collect();
+    let expr = |j: &Json| number(j).map(Expr::number).or_else(|| Expr::parse(j.as_str()?, &names));
+    let pair = |p: &Json| match p.items() { [x, y, ..] => Some((expr(x)?, expr(y)?)), _ => None };
+    let mut round = false;
+    let shapes: Vec<Shape> = j.get("draw").map_or(&[][..], |d| d.items()).iter().take(40).filter_map(|d| {
+        if let Some(f) = d.get("plot") {
+            return expr(f).map(Shape::Plot);
+        }
+        if let Some([fx, fy, a, b]) = d.get("trace").map(|t| t.items()) {
+            return Some(Shape::Trace(expr(fx)?, expr(fy)?, expr(a)?.at(&[]), expr(b)?.at(&[])));
+        }
+        if let Some(c) = d.get("circle") {
+            round = true;
+            return match c.items() {
+                [x, y, r] => Some(Shape::Circle([expr(x)?, expr(y)?, expr(r)?, expr(r)?])),
+                [x, y, a, b, ..] => Some(Shape::Circle([expr(x)?, expr(y)?, expr(a)?, expr(b)?])),
+                _ => None,
+            };
+        }
+        if let Some(t) = d.get("text").and_then(Json::as_str) {
+            let t: String = t.trim().chars().take(120).collect();
+            return Some(Shape::Text(parts(&t, &names), expr(d.get("x")?)?, expr(d.get("y")?)?));
+        }
+        let path = |key: &str, smooth: bool, head: bool| {
+            let points: Vec<_> = d.get(key)?.items().iter().take(100).filter_map(pair).collect();
+            (points.len() > 1).then_some(Shape::Path { points, smooth, head })
+        };
+        path("line", false, false).or_else(|| path("curve", true, false)).or_else(|| path("arrow", false, true))
+    }).collect();
+    if shapes.is_empty() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let run = vars.iter().position(|v| v.name == j.text("play"));
+    let seconds = j.get("seconds").and_then(number).unwrap_or(5.0).clamp(1.0, 60.0);
+    let mut live = Live { x, y, w, h, xs: range("x"), ys: range("y"), axes: j.get("axes").is_some_and(Json::truthy), vars, run, seconds, names: 0.0, shapes };
+    if round || j.get("even").is_some_and(Json::truthy) {
+        live.even();
+    }
+    Some(live)
 }
 
 /// What to tell the person when a request fails.
@@ -422,6 +500,17 @@ mod tests {
             assert_eq!(text(&format!("{{\"items\":[{{\"text\":\"{s}\",\"x\":1,\"y\":2}}]}}")), "a\nb \"$\\frac{1}{2} \\times \\sqrt{x} \\neq \\{\\pi\\}$\"");
         }
         assert_eq!(reply("} {"), None);
+    }
+
+    #[test]
+    fn pieces_to_touch() {
+        let one = |s: &str| reply(&format!("{{\"items\":[{s}]}}")).unwrap().items.pop();
+        assert_eq!(one("{\"cover\":\"x = 4\",\"x\":1,\"y\":2}"), Some(Item::Cover { label: "?".into(), text: "x = 4".into(), x: 1.0, y: 2.0 }));
+        let Some(Item::Live(l)) = one("{\"live\":{\"at\":[10,20,300,200],\"x\":[0,6],\"y\":[2,1],\"axes\":true,\"play\":\"t\",\"vars\":[{\"name\":\"t\",\"from\":0,\"to\":6,\"value\":99},{\"name\":\"x\",\"from\":0,\"to\":1},{\"name\":\"b\",\"from\":2,\"to\":1}],\"draw\":[{\"plot\":\"sin(x - t)\"},{\"plot\":\"fetch(1)\"},{\"trace\":[\"cos(s)\",\"sin(s)\",0,\"2pi\"]},{\"line\":[[0,0],[\"t\",1]]},{\"arrow\":[[0,0]]},{\"text\":\"t = {t}\",\"x\":1,\"y\":1}]}}") else { panic!() };
+        assert_eq!((l.xs, l.ys, l.axes, l.run, l.vars.len(), l.vars[0].value, l.shapes.len()), ([0.0, 6.0], [-5.0, 5.0], true, Some(0), 1, 6.0, 4));
+        assert!(matches!(l.shapes[1], Shape::Trace(_, _, a, b) if a == 0.0 && (b - 6.283185).abs() < 1e-5));
+        assert_eq!(one("{\"live\":{\"at\":[10,20,300,200],\"draw\":[]}}"), None);
+        assert_eq!(one("{\"live\":{\"at\":[10,20],\"draw\":[{\"plot\":\"x\"}]}}"), None);
     }
 
     #[test]

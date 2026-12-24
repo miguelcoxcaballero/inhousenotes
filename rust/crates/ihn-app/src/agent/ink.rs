@@ -1,5 +1,6 @@
 //! From an answer to pen strokes on the page: the size and tone of the writing, where it fits, and the strokes.
 
+use super::live::{Kind, Live, Piece};
 use super::talk::Item;
 use ihn_core::doc::Doc;
 use ihn_core::hand;
@@ -137,8 +138,8 @@ pub struct Paper<'a> {
     pub seed: u64,
 }
 
-/// The strokes of an answer whose coordinates are page units.
-pub fn compose(paper: &Paper, items: &[Item]) -> Vec<Ghost> {
+/// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
+pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
     let mut taken = Taken::new(paper.w, paper.h);
     let list = paper.doc.draw_list(paper.page);
     for r in list.strokes {
@@ -152,9 +153,11 @@ pub fn compose(paper: &Paper, items: &[Item]) -> Vec<Ghost> {
         taken.area(r.bounds);
     }
     let mut out: Vec<Ghost> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     let limit = |v: f64, max: f64| v.clamp(2.0, (max - 2.0).max(2.0));
     for (group, item) in items.iter().enumerate() {
         let seed = paper.seed.wrapping_add(group as u64 * 7919);
+        let piece = |kind: Kind, area: [f64; 4]| Piece { group, kind, area, size: paper.size, pen: paper.pen, seed, left: 0.0 };
         let mut push = |s: hand::Stroke| {
             if s.xy.len() >= 4 {
                 out.push(Ghost { group, xy: s.xy, p: s.p, width: paper.pen, shown: 0 });
@@ -204,10 +207,48 @@ pub fn compose(paper: &Paper, items: &[Item]) -> Vec<Ghost> {
                     push(hand::trace(&[a, tip, b], false, seed ^ 3));
                 }
             }
+            Item::Live(live) => {
+                let mut l: Live = live.clone();
+                let rows = l.size().1 - l.h;
+                let k = (l.w.min(paper.w - 24.0).max(170.0) / l.w).min((paper.h - 24.0 - rows) / l.h);
+                (l.w, l.h) = (l.w * k, (l.h * k).max(90.0));
+                l.measure(paper.size);
+                taken.sum();
+                let (w, h) = l.size();
+                let at = place(&taken, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h));
+                (l.x, l.y) = (at.0, at.1);
+                let area = [l.x, l.y, l.x + w, l.y + h];
+                taken.area(area);
+                let p = piece(Kind::Live(l), area);
+                out.extend(p.strokes());
+                pieces.push(p);
+            }
+            Item::Cover { label, text, x, y } => {
+                let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
+                let room = (paper.w - x - 14.0).max((paper.w - 28.0).min(200.0));
+                let (under, over) = (hand::write(text, paper.size, room - 12.0, seed), hand::write(label, paper.size, room - 24.0, seed ^ 11));
+                let (bw, bh) = (over.w + 18.0, over.h + 6.0);
+                taken.sum();
+                let at = place(&taken, (paper.w, paper.h), (x, y), (under.w.max(bw), under.h.max(bh)));
+                let move_to = |written: hand::Written, dx: f64, dy: f64| -> Vec<Ghost> {
+                    written.strokes.into_iter().filter(|s| s.xy.len() >= 4).map(|mut s| {
+                        for q in s.xy.chunks_exact_mut(2) {
+                            q[0] += dx;
+                            q[1] += dy;
+                        }
+                        Ghost { group, xy: s.xy, p: s.p, width: paper.pen, shown: 0 }
+                    }).collect()
+                };
+                taken.area([at.0, at.1, at.0 + under.w.max(bw), at.1 + under.h.max(bh)]);
+                let (x0, y0, x1, y1) = (at.0 + 1.0, at.1 + 1.0, at.0 + bw, at.1 + bh);
+                push(hand::trace(&[(x0 + 6.0, y0), (x1 - 6.0, y0), (x1, y0 + 6.0), (x1, y1 - 6.0), (x1 - 6.0, y1), (x0 + 6.0, y1), (x0, y1 - 6.0), (x0, y0 + 6.0), (x0 + 6.0, y0)], false, seed ^ 7));
+                out.extend(move_to(over, at.0 + 9.0, at.1 + 3.0));
+                pieces.push(piece(Kind::Cover(move_to(under, at.0, at.1)), [x0, y0, x1, y1]));
+            }
             Item::Circle([x, y, a, b]) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
         }
     }
-    out
+    (out, pieces)
 }
 
 /// The box around the strokes, with room for the pen.
@@ -234,7 +275,7 @@ mod tests {
     fn text_stays_on_the_page_and_off_other_text() {
         let doc = Doc::default();
         let text = |x, y| Item::Text { text: "Restas 12 en los dos lados y divides entre tres".into(), x, y };
-        let g = compose(&paper(&doc), &[text(700.0, 1110.0), text(700.0, 1110.0), Item::Path { points: vec![(10.0, 10.0), (100.0, 40.0)], smooth: true, head: true }, Item::Circle([100.0, 100.0, 40.0, 20.0])]);
+        let g = compose(&paper(&doc), &[text(700.0, 1110.0), text(700.0, 1110.0), Item::Path { points: vec![(10.0, 10.0), (100.0, 40.0)], smooth: true, head: true }, Item::Circle([100.0, 100.0, 40.0, 20.0])]).0;
         for s in &g {
             let b = ihn_core::geom::bounds(&s.xy);
             assert!(b[0] > -2.0 && b[1] > -4.0 && b[2] < 796.0 && b[3] < 1127.0, "{b:?}");

@@ -306,6 +306,14 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     }
     app.st.editor_input.events += 1;
     let read_only = view::read_only(app);
+    // A part of the companion's answer that moves or opens: any tool but the eraser, in Read mode too.
+    if app.st.editor_input.contact.is_none() && !contact_tool(&app.st.editor_input, p.ptype, p.raw.buttons).is_eraser() && p.raw.buttons & 1 != 0 {
+        if crate::agent::grab(app, host, page, canvas, p.pointer_id, (p.raw.x, p.raw.y), (w, ht)) {
+            host.out().listen(Ui::CANVAS_CONTAINER, "pointermove", L_MOVE, 0);
+            viewport::claim(app, p.pointer_id);
+            return ret::PREVENT_DEFAULT | ret::STOP_PROPAGATION;
+        }
+    }
     if let Some(c) = app.st.editor_input.contact {
         if p.ptype != ptr::PEN {
             // v5: the canvas ignores it, and so does the viewport (a drawing-tool touch on a canvas).
@@ -359,6 +367,10 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
 
 /// v5: `moveDrawing(e)` (pointermove and pointerrawupdate).
 fn moved(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
+    if crate::agent::holds(app, p.pointer_id) {
+        crate::agent::drag(app, host, p.raw.x, p.raw.y);
+        return ret::PREVENT_DEFAULT | ret::STOP_PROPAGATION;
+    }
     let st = &mut app.st.editor_input;
     let Some(c) = st.contact.filter(|c| c.pointer_id == p.pointer_id) else {
         // W7: the tip touches while the side button is held since the air: Chrome sends a move, not a down.
@@ -393,6 +405,14 @@ fn moved(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
 
 /// v5: `endDrawing(e)` (pointerup, pointercancel, lostpointercapture; the document-level release recovery).
 fn up(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
+    if crate::agent::holds(app, p.pointer_id) {
+        if p.kind == ptr::UP {
+            crate::agent::drag(app, host, p.raw.x, p.raw.y);
+        }
+        host.out().listen(Ui::CANVAS_CONTAINER, "pointermove", L_MOVE, listen::BARREL_START);
+        crate::agent::let_go(app, host, p.kind == ptr::UP);
+        return ret::PREVENT_DEFAULT | ret::STOP_PROPAGATION;
+    }
     let Some(c) = app.st.editor_input.contact.filter(|c| c.pointer_id == p.pointer_id) else { return 0 };
     app.st.editor_input.events += 1;
     if p.kind == ptr::UP && !view::read_only(app) {
@@ -437,6 +457,7 @@ fn finish(app: &mut App, host: &mut dyn Host, pointer_id: i32) {
 
 /// The contact in progress is committed (window blur, v5: `pointercancel` sent to every drawing canvas).
 pub fn cancel_contact(app: &mut App, host: &mut dyn Host) {
+    crate::agent::let_go(app, host, false);
     if let Some(c) = app.st.editor_input.contact {
         finish(app, host, c.pointer_id);
     }

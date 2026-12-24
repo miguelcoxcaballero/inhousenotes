@@ -33,7 +33,8 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // code is in `wasm2`, fetched after boot (+59 KB, +20 KB gzip).
 // 6.4.1: mathematical signs of the alphabet and the names of the LaTeX commands (+8 KB, +4 KB gzip of data).
 // 6.6.0: talking to the companion, its panel, and Google Drive for it (+17 KB, +7 KB gzip in `wasm2`).
-const LIMITS = { wasm: 690000, wasmGzip: 316000, wasm2: 1176000, wasm2Gzip: 528000, js: 127382 };
+// 6.7.0: drawings with values and covers in the companion (their texts for the model are data, which stays in `wasm`).
+const LIMITS = { wasm: 697000, wasmGzip: 320000, wasm2: 1206000, wasm2Gzip: 542000, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set

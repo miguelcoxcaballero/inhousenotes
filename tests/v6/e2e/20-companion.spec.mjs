@@ -219,9 +219,15 @@ test('formulas in LaTeX are written by hand, also when the model forgets to doub
 
 // A recogniser that hears what the test says.
 const EARS = () => {
-  window.ears = { starts: 0, langs: [], on: null };
+  window.ears = { starts: 0, langs: [], on: null, asked: 0, refuse: false, mute: false };
+  navigator.mediaDevices.getUserMedia = async () => {
+    ears.asked++;
+    if (ears.refuse) throw new DOMException('', 'NotAllowedError');
+    return { getTracks: () => [{ stop() {} }] };
+  };
+  navigator.permissions.query = async () => ({ state: 'prompt' });
   window.SpeechRecognition = class {
-    start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; }
+    start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; if (!ears.mute) setTimeout(() => this.onaudiostart?.()); }
     abort() { if (ears.on === this) { ears.on = null; setTimeout(() => { this.onerror?.({ error: 'aborted' }); this.onend?.(); }); } }
   };
   window.hear = text => ears.on.onresult({ results: [[{ transcript: text }]] });
@@ -280,6 +286,49 @@ test('the panel at the top right listens, shows the words, answers on the page a
   expect(await page.evaluate(() => ears.on)).toBe(null);
 });
 
+test('it says that it listens only when the microphone is open, and asks for it first', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  await open(page, context, mock, { ...LINK, auto: false });
+  const panel = page.locator('#agent-panel'), say = page.locator('#agent-say');
+  await page.evaluate(() => { ears.refuse = true; });
+  await page.click('#btn-agent');
+  await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
+  expect(await page.evaluate(() => [ears.asked, ears.starts])).toEqual([1, 0]);
+  await expect(say).toHaveAttribute('placeholder', 'Ask anything');
+  // A recogniser that never starts, and says nothing.
+  await page.evaluate(() => { ears.refuse = false; ears.mute = true; });
+  await page.click('#agent-mic');
+  await expect(say).toHaveAttribute('placeholder', 'Opening the microphone…');
+  await expect.poll(() => page.evaluate(() => ears.starts)).toBe(1);
+  await page.waitForTimeout(800);
+  await expect(panel).not.toHaveClass(/listening/);
+  await expect(page.locator('#soon-toast')).toHaveText("The microphone did not open. Try your keyboard's.", { timeout: 8000 });
+  await expect(say).toHaveAttribute('placeholder', 'Ask anything');
+  await page.evaluate(() => { ears.mute = false; });
+  await page.click('#agent-mic');
+  await expect(say).toHaveAttribute('placeholder', 'Listening…');
+  await expect(panel).toHaveClass(/listening/);
+});
+
+test('the popup can be read at night', async ({ page, context, mock }) => {
+  await context.addInitScript(() => localStorage.setItem('inhouse-theme', 'dark'));
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await page.waitForTimeout(400);
+  const faint = await page.evaluate(() => {
+    const light = c => { const [r, g, b] = c.match(/[\d.]+/g).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const under = light(getComputedStyle(document.getElementById('agent-panel')).backgroundColor);
+    const of = (el, pseudo) => { const v = light(getComputedStyle(el, pseudo).color); return (Math.max(v, under) + 0.05) / (Math.min(v, under) + 0.05); };
+    const all = [...document.querySelectorAll('#agent-panel :is(input:not([type=checkbox]), button, label, a, small, select)')].filter(el => el.offsetWidth).map(el => [el.id || el.tagName, of(el)]);
+    all.push(['placeholder', of(document.getElementById('agent-say'), '::placeholder')]);
+    return all.filter(it => it[1] < 4.5);
+  });
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-dark.png` });
+  expect(faint).toEqual([]);
+});
+
 test('it can be typed to; a failed question comes back; a refused microphone and a browser without one', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
@@ -310,6 +359,7 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-phone.png` });
   await page.evaluate(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
   await page.click('#agent-mic');
+  await expect(page.locator('#soon-toast')).toContainText('Voice does not work here.');
   await expect(page.locator('#agent-mic')).toBeHidden();
 });
 
@@ -360,4 +410,53 @@ test('allowed to read Drive, it finds a file, looks at its pages and only ever r
   expect(words(5)).toContain('F = m·a');
   const ours = sent.filter(([, u]) => /doc-physics|txt-notes|pdf-physics|contains 'Newton'/.test(u));
   expect(ours.map(([m]) => m)).toEqual(['GET', 'GET', 'GET']); // the list, the document once, the text
+});
+
+const PARABOLA = '{"read":"-","items":[{"text":"Mueve a","x":620,"y":330},{"live":{"at":[180,520,520,330],"x":[-4,4],"y":[-3,5],"axes":true,"play":"b","seconds":4,"vars":[{"name":"a","from":-2,"to":2,"value":1},{"name":"b","from":0,"to":4,"value":0}],"draw":[{"plot":"a*x^2 - 1"},{"circle":["b-2","a*(b-2)^2 - 1",0.15]},{"text":"a = {a}","x":1.6,"y":4.6}]}},{"cover":"$x = \\\\pm\\\\frac{1}{\\\\sqrt{a}}$","label":"Solución","x":200,"y":1000}]}';
+
+test('a drawing with values moves under the pen, a finger or by itself, and a cover opens; nothing is saved', async ({ page, context, mock }) => {
+  mock.ai.answer = () => PARABOLA;
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  const before = await cmd(page, 'doc.session.state');
+  await page.click('#btn-agent');
+  await page.fill('#agent-say', 'explícame la parábola');
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(async () => (await agent(page)).pieces?.length, { timeout: 15000 }).toBe(2);
+  await expect.poll(async () => (await agent(page)).pieces[0].values[1], { timeout: 15000 }).toBeGreaterThan(1); // by itself
+  await page.click('#agent-hide');
+  // From the page's units to the window.
+  const at = async (x, y) => page.evaluate(([x, y]) => { const c = document.querySelector('.agent-ink').parentElement.getBoundingClientRect(); const w = document.querySelector('.agent-ink').parentElement.offsetWidth; return { x: c.x + x * c.width / w, y: c.y + y * c.height / document.querySelector('.agent-ink').parentElement.offsetHeight }; }, [x, y]);
+  const row = async i => { const a = (await agent(page)).pieces[0].area; return { a, y: a[3] - 28 * (2 - i) + 14 }; };
+  const { a, y } = await row(0);
+  await page.evaluate(() => { document.querySelector('.agent-ink').scrollIntoView({ block: 'center' }); });
+  await page.waitForTimeout(400);
+  const p1 = await at(a[0] + 60, y), p2 = await at(a[0] + 9, y);
+  await page.mouse.move(p1.x, p1.y); await page.mouse.down(); await page.mouse.move(p2.x, p2.y, { steps: 8 });
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live.png` });
+  await page.mouse.up();
+  await expect.poll(async () => (await agent(page)).pieces[0].values[0]).toBeLessThan(-1.7);
+  expect(await cmd(page, 'doc.session.state')).toEqual(before); // the pen wrote nothing
+  // Its play sign stops it and starts it.
+  const second = await row(1), sign = await at(a[0] + 8, second.y);
+  await page.mouse.click(sign.x, sign.y);
+  await expect.poll(async () => (await agent(page)).pieces[0].moving).toBe(false);
+  await page.mouse.click(sign.x, sign.y);
+  await expect.poll(async () => (await agent(page)).pieces[0].moving).toBe(true);
+  // A finger too, without scrolling the page.
+  const cdp = await context.newCDPSession(page);
+  const top = await page.evaluate(() => document.querySelector('.agent-ink').getBoundingClientRect().top);
+  const f1 = await at(a[0] + 60, y), f2 = await at(a[0] + 160, y + 60);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f1] });
+  for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: f1.x + (f2.x - f1.x) * i / 6, y: f1.y + (f2.y - f1.y) * i / 6 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(async () => (await agent(page)).pieces[0].values[0]).toBeGreaterThan(-0.5);
+  expect(await page.evaluate(() => document.querySelector('.agent-ink').getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  // The cover opens at a touch.
+  const c = (await agent(page)).pieces[1].area;
+  const mid = await at((c[0] + c[2]) / 2, (c[1] + c[3]) / 2);
+  await page.mouse.click(mid.x, mid.y);
+  await expect.poll(async () => (await agent(page)).pieces.length).toBe(1);
+  await expect.poll(async () => { const s = await agent(page); return s.shown === s.points; }, { timeout: 15000 }).toBe(true);
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live-open.png` });
+  expect(await cmd(page, 'doc.session.state')).toEqual(before);
 });
