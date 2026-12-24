@@ -1,5 +1,245 @@
 package com.local.inhousenotes
 
+import android.content.ActivityNotFoundException
+import android.content.ComponentCallbacks2
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.local.inhousenotes.core.Chan
+import com.local.inhousenotes.core.Config
+import com.local.inhousenotes.core.Core
+import com.local.inhousenotes.core.Cores
+import com.local.inhousenotes.core.Life
+import com.local.inhousenotes.core.Writer
+import com.local.inhousenotes.perf.DisplayPerformance
+import com.local.inhousenotes.services.Connectivity
+import com.local.inhousenotes.services.Services
 
-class MainActivity : ComponentActivity()
+class MainActivity : ComponentActivity(), Services.Window {
+    internal lateinit var view: CoreViewHolder
+        private set
+    internal class CoreViewHolder(val core: com.local.inhousenotes.ui.CoreView)
+
+    private val core get() = view.core
+    private lateinit var services: Services
+    private lateinit var display: DisplayPerformance
+    private lateinit var connectivity: Connectivity
+    private var started = false
+    private var link = ""
+    private var picked: ((List<Uri>?) -> Unit)? = null
+    private val many = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { answerPick(it) }
+    private val pickMany = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { answerPick(it) }
+    private val pickOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) { answerPick(listOfNotNull(it)) }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        bars(false)
+        val v = com.local.inhousenotes.ui.CoreView(this)
+        view = CoreViewHolder(v)
+        v.setBackgroundColor(ContextCompat.getColor(this, R.color.ihn_boot_background))
+        setContentView(v)
+        display = DisplayPerformance(this, v)
+        connectivity = Connectivity(this) { on -> v.engine.core?.lifecycle(if (on) Life.ONLINE else Life.OFFLINE) }
+        // The intent of a restored task was already handled before the process died.
+        if (state == null) link = deepLink(intent)
+        v.onViewport = ::viewport
+        v.onFiles = { e ->
+            val permission = requestDragAndDropPermissions(e)
+            services.files(e.clipData, e.x / v.density, e.y / v.density, true) { permission?.release() }
+            true
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(v) { _, i -> insets(i); i }
+        holdFirstFrame()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { if (v.engine.core?.back() != true) moveTaskToBack(true) }
+        })
+        v.requestFocus()
+        if (state == null) handleRedirect(intent)
+    }
+
+    /** Keeps the launch screen until the core has drawn something, but never longer than a moment. */
+    private fun holdFirstFrame() {
+        val since = android.os.SystemClock.uptimeMillis()
+        core.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!core.hasContent && android.os.SystemClock.uptimeMillis() - since < 1500) return false
+                core.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
+        core.onFirstFrame = { core.background = null; reportFullyDrawn() }
+    }
+
+    private fun bars(fullscreen: Boolean) {
+        val color = ContextCompat.getColor(this, R.color.ihn_boot_background)
+        @Suppress("DEPRECATION") if (Build.VERSION.SDK_INT < 35) { window.statusBarColor = color; window.navigationBarColor = color }
+        val light = Color.luminance(color) > 0.5f
+        val c = WindowInsetsControllerCompat(window, window.decorView)
+        c.isAppearanceLightStatusBars = light
+        c.isAppearanceLightNavigationBars = light
+        if (Build.VERSION.SDK_INT < 35) WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (fullscreen) c.hide(WindowInsetsCompat.Type.systemBars()) else c.show(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun insets(i: WindowInsetsCompat) {
+        // Below Android 15 the content already sits between the bars and shrinks with the keyboard.
+        if (Build.VERSION.SDK_INT < 35) return core.insets(if (fullscreen) i.getInsets(WindowInsetsCompat.Type.displayCutout()) else Insets.NONE, 0)
+        core.insets(i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()), i.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+    }
+
+    // --------------------------------------------------------------------------------------------- engine
+    private fun viewport(w: Float, h: Float, safe: FloatArray) {
+        val c = core.engine.core
+        if (c != null) { c.viewport(w, h, core.density, safe[0], safe[1], safe[2], safe[3]); return }
+        if (!started) { started = true; start(w, h, safe) }
+    }
+
+    private fun start(w: Float, h: Float, safe: FloatArray) {
+        services = Services(this, this, core.engine::wake)
+        val media = Config.media(core.dark(), core.reducedMotion(), core.mouse(), core.mouse())
+        val touches = if (packageManager.hasSystemFeature("android.hardware.touchscreen.multitouch.jazzhand")) 5 else 2
+        val flags = Config.APP or (if (Connectivity.online(this)) Config.ONLINE else 0) or if (BuildConfig.DEBUG && intent.getBooleanExtra("ihn.e2e", false)) Config.E2E else 0
+        val c = Cores.create(this, Config(flags, w, h, core.density, safe, touches, media, link), services)
+        link = ""
+        if (c == null) { Log.e("ihn", "the core did not start"); return }
+        core.engine.start(c)
+        services.attach(c)
+        waiting?.let { services.message(Chan.OAUTH, it); waiting = null }
+    }
+
+    private fun stopEngine() {
+        val c = core.engine.core ?: return
+        core.cancelPointers()
+        c.lifecycle(Life.PAGEHIDE)
+        c.lifecycle(Life.FLUSH)
+        services.detach()
+        core.engine.stop()
+    }
+
+    override fun exit(recreate: Boolean) { if (recreate) { stopEngine(); recreate() } else moveTaskToBack(true) }
+
+    // ------------------------------------------------------------------------------------------ lifecycle
+    override fun onStart() {
+        super.onStart()
+        core.engine.visible = true
+        connectivity.start()
+        core.engine.core?.let { it.lifecycle(Life.VISIBILITY, 0.0); it.lifecycle(Life.RESUME) }
+    }
+    override fun onResume() { super.onResume(); display.resume() }
+    override fun onPause() {
+        display.pause()
+        core.cancelPointers()
+        core.engine.core?.lifecycle(Life.BLUR)
+        super.onPause()
+    }
+    override fun onStop() {
+        core.engine.core?.let { it.lifecycle(Life.VISIBILITY, 1.0); it.lifecycle(Life.FLUSH) }
+        core.engine.visible = false
+        connectivity.stop()
+        super.onStop()
+    }
+    override fun onDestroy() { stopEngine(); super.onDestroy() }
+    override fun onWindowFocusChanged(focus: Boolean) {
+        super.onWindowFocusChanged(focus)
+        if (focus) display.refresh()
+        core.engine.core?.lifecycle(if (focus) Life.FOCUS else Life.BLUR)
+    }
+    override fun onConfigurationChanged(c: Configuration) {
+        super.onConfigurationChanged(c)
+        if (!fullscreen) bars(false)
+        core.engine.core?.media(core.dark(), core.reducedMotion(), core.mouse(), core.mouse())
+    }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION") if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) core.presenter.trim()
+        if (started) services.message(Chan.MEMORY, Writer().u8(level).build())
+    }
+
+    // ---------------------------------------------------------------------------------------------- input
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean { display.touch(e); return super.dispatchTouchEvent(e) }
+    override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean { display.hover(e); return super.dispatchGenericMotionEvent(e) }
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e)
+        if (core.key(e)) return true
+        if (e.action == KeyEvent.ACTION_DOWN && e.keyCode == KeyEvent.KEYCODE_V && e.isCtrlPressed && !core.typing) {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip?.let { services.files(it, 0f, 0f, false); return true }
+        }
+        return super.dispatchKeyEvent(e)
+    }
+
+    // -------------------------------------------------------------------------------------------- intents
+    private var waiting: ByteArray? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!handleRedirect(intent)) deepLink(intent).takeIf { it.isNotEmpty() }?.let { core.engine.core?.lifecycle(Life.DEEP_LINK, s = it) }
+    }
+    private fun deepLink(i: Intent?): String = i?.data?.takeIf { it.scheme == "https" || it.scheme == "http" }?.toString() ?: ""
+
+    /** The answer of the Google sign-in page. */
+    private fun handleRedirect(i: Intent?): Boolean {
+        val payload = redirect(i?.data ?: return false, packageName) ?: return false
+        if (core.engine.core != null) services.message(Chan.OAUTH, payload.toByteArray()) else waiting = payload.toByteArray()
+        return true
+    }
+
+    // -------------------------------------------------------------------------------------------- services
+    override fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    override fun oauth(url: String) {
+        val tab = CustomTabsIntent.Builder().setShowTitle(true).build()
+        tab.intent.addFlags(Intent.FLAG_ACTIVITY_NO_HISTORY)
+        try { tab.launchUrl(this, Uri.parse(url)) } catch (_: ActivityNotFoundException) { openUrl(url) }
+    }
+    override fun share(uri: Uri, mime: String, title: String) {
+        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_TITLE, title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = android.content.ClipData.newRawUri(title, uri)
+        startActivity(Intent.createChooser(send, title))
+    }
+    override fun pdfSaved(uri: Uri, name: String) {
+        val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val send = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_TITLE, name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(open, "Abrir o compartir PDF").putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf<android.os.Parcelable>(send)))
+    }
+    override fun pick(types: Array<String>, multiple: Boolean, done: (List<Uri>?) -> Unit) {
+        picked?.invoke(null)
+        picked = done
+        try { if (multiple) pickMany.launch(types) else pickOne.launch(types) }
+        catch (_: ActivityNotFoundException) { try { many.launch(types.first()) } catch (e: ActivityNotFoundException) { picked = null; throw e } }
+    }
+    private fun answerPick(uris: List<Uri>) { val f = picked; picked = null; f?.invoke(uris) }
+    override fun updater(open: Boolean): Boolean = false
+
+    private var fullscreen = false
+    override fun fullscreen(on: Boolean) {
+        fullscreen = on
+        bars(on)
+        core.engine.core?.lifecycle(Life.FULLSCREEN, if (on) 1.0 else 0.0)
+    }
+
+    companion object {
+        /** `?code=…` of the PKCE flow or `#access_token=…` of the old one; null when `uri` is no sign-in answer. */
+        fun redirect(uri: Uri, packageName: String): String? {
+            if (!(uri.scheme == packageName || (uri.scheme == "inhousenotes" && uri.host == "oauth2callback"))) return null
+            return uri.encodedQuery?.takeIf { it.isNotEmpty() } ?: uri.encodedFragment ?: ""
+        }
+    }
+}

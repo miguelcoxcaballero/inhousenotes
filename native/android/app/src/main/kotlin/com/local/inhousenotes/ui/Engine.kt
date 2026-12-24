@@ -1,0 +1,63 @@
+package com.local.inhousenotes.ui
+
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Choreographer
+import com.local.inhousenotes.core.Core
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Drives one [Core] on the UI thread: a frame only when the core asks for one, a pump when something was queued,
+ * nothing at all otherwise.
+ */
+class Engine(private val replay: (java.nio.ByteBuffer) -> Unit) : Choreographer.FrameCallback {
+    private val main: Handler = if (Build.VERSION.SDK_INT >= 28) Handler.createAsync(Looper.getMainLooper()) else Handler(Looper.getMainLooper())
+    private val queued = AtomicBoolean()
+    private val pump = Runnable { queued.set(false); core?.let { settle(it.frame(Core.PUMP)) } }
+    private var waiting = false
+    /** Hidden windows get no vsync; the core keeps its own timers. */
+    var visible = true
+        set(v) { field = v; if (v && wanted) request() }
+    private var wanted = false
+    var core: Core? = null
+        private set
+    var frames = 0L
+        private set
+
+    fun start(c: Core) { core = c; wake(); request() }
+
+    /** Any thread, also from inside a call into the core. */
+    fun wake() { if (queued.compareAndSet(false, true)) main.post(pump) }
+
+    /** Handles the result bits of a call into the core; true when the event was consumed. */
+    fun settle(result: Int): Boolean {
+        if (result and Core.HAS_STREAM != 0) core?.stream()?.let(replay)
+        if (result and Core.WANTS_FRAME != 0) request()
+        return result and Core.CONSUMED != 0
+    }
+
+    private fun request() {
+        wanted = true
+        if (waiting || !visible) return
+        waiting = true
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    override fun doFrame(nanos: Long) {
+        waiting = false
+        if (!visible) return
+        wanted = false
+        frames += 1
+        core?.let { settle(it.frame(nanos / 1e6)) }
+    }
+
+    fun stop() {
+        Choreographer.getInstance().removeFrameCallback(this)
+        main.removeCallbacks(pump)
+        waiting = false
+        val c = core
+        core = null
+        c?.destroy()
+    }
+}

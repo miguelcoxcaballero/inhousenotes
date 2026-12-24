@@ -255,6 +255,12 @@ internal class CanvasEngine(
         return out
     }
 
+    /** Frees every canvas. */
+    fun close() {
+        for (s in (surfaces.values + byKey.values).toSet()) retire(s)
+        surfaces.clear(); byKey.clear(); images.clear(); paths.clear(); cache.clear()
+    }
+
     // --------------------------------------------------------------------------------------------- paint
     private fun execute(j: Job) {
         if (j.work != null) j.work.invoke() else paint(j)

@@ -15,7 +15,11 @@ on:
   workflow_dispatch:
     inputs:
       full_matrix:
-        description: Include pixel parity and performance alongside browser checks
+        description: Every parity cell and the performance report (takes every runner for an hour)
+        type: boolean
+        default: false
+      quick_parity:
+        description: Quick pixel parity in four groups
         type: boolean
         default: true
 
@@ -125,7 +129,7 @@ jobs:
           if-no-files-found: ignore
 
   parity-quick:
-    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.full_matrix)
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.quick_parity)
     needs: build
     strategy:
       fail-fast: false

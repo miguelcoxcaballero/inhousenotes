@@ -26,8 +26,8 @@ class Stage(private val w: Int, private val h: Int, density: Float, private val 
     var invalidations = 0
     override fun complete(req: Int, status: Int, data: ByteArray?) { answers[req] = status to data }
     override fun imageLoaded(image: Int, w: Int, h: Int) { images[image] = w to h }
-    override fun post(r: Runnable) { main.post(r) }
-    override fun postDelayed(r: Runnable, ms: Long) { main.postDelayed(r, ms) }
+    override fun later(r: Runnable) { main.post(r) }
+    override fun later(r: Runnable, ms: Long) { main.postDelayed(r, ms) }
     override fun invalidate() { invalidations++ }
     override fun edit(e: Presenter.Edit) { edits += e }
     override fun cursor(kind: Int) {}
