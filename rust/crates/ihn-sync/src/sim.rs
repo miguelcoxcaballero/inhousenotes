@@ -358,6 +358,8 @@ pub struct Drive {
     pub trace: bool,
     /// PDF revisions by (file, head).
     pub revs: BTreeMap<(String, String), Vec<u8>>,
+    /// What a read of the current content answers (a replica that lags behind the metadata).
+    pub lagging: Option<&'static [u8]>,
     /// `Props` writes allowed per file per window: `(count, window ms)`; more answer 403 `rateLimitExceeded`.
     pub rate_limit: Option<(usize, f64)>,
     pub log: Vec<Logged>,
@@ -527,6 +529,7 @@ impl Drive {
                         None if *rev == f.head_id() => (200, String::new(), f.bytes.clone()),
                         None => err(404, "revisionNotFound"),
                     },
+                    HttpReq::Pdf { .. } if self.lagging.is_some() => (200, f.etag_id(), self.lagging.unwrap().to_vec()),
                     HttpReq::Media { .. } | HttpReq::Pdf { .. } => (200, f.etag_id(), f.bytes.clone()),
                     _ if !can_edit => err(403, "insufficientFilePermissions"),
                     HttpReq::Update { bytes, .. } => {

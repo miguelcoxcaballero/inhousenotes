@@ -515,6 +515,32 @@ fn b27_a_goodbye_that_was_not_sent_dies_when_the_tab_is_visible_again() {
     }
 }
 
+/// B29: Drive does not know the new revision yet, and its lagging replica would serve the old content instead. What the
+/// old one holds must not be taken for what the new one holds: the dot would be green over somebody else's file.
+#[test]
+fn b29_old_content_is_not_recorded_as_a_new_revision() {
+    let (mut sim, doc) = world(21, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let old = sim.drive.files[&doc].bytes.clone();
+    sim.drive.overwrite(&doc, b"%PDF-other app", sim.now);
+    let head = sim.drive.files[&doc].head_id();
+    sim.drive.inject(|r| matches!(r, HttpReq::Pdf { rev, .. } if !rev.is_empty()), 404, "revisionNotFound", 2);
+    let body: &'static [u8] = Box::leak(old.into_boxed_slice());
+    sim.drive.lagging = Some(body);
+    for _ in 0..200 {
+        go(&mut sim, 500.0);
+        let now = &sim.drive.files[&doc];
+        assert!(now.head_id() != head || !green(&sim, 0) || sim.core(0).head.as_ref() != Some(&head), "green over a file without our strokes");
+        if now.head_id() != head {
+            break;
+        }
+    }
+    assert_ne!(sim.drive.files[&doc].head_id(), head, "our strokes are written again");
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+}
+
 /// B28: a new relay file is planned while the list of old files is on its way: the file our record in Drive still
 /// names must stay until the record names the new one.
 #[test]
@@ -544,4 +570,43 @@ fn b28_the_file_a_record_names_is_never_swept() {
     go(&mut sim, 30_000.0);
     let relays = sim.drive.files.values().filter(|f| f.app.get("ihn6Kind").is_some_and(|k| k == "relay")).count();
     assert_eq!(relays, 1, "old files stay");
+}
+
+/// B30: what a sibling tab writes after our last relay write is relayed too (its batches do not pass `local_batch`).
+#[test]
+fn b30_a_later_edit_of_a_sibling_tab_is_sealed() {
+    let (mut sim, doc) = world(22, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    sim.open(tab, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && s.sync(0).status().unsealed_local == 0));
+    go(&mut sim, 60_000.0);
+    // A finished PDF would write the relay file by itself.
+    sim.drive.inject(|r| matches!(r, HttpReq::Put { .. }), 503, "backendError", 1_000_000);
+    for _ in 0..3 {
+        sim.edit(tab);
+        assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, tab]) && s.sync(0).status().unsealed_local == 0), "the sibling's strokes stay out of the relay");
+        go(&mut sim, 60_000.0);
+    }
+}
+
+/// B31: the relay state is lost and the journal no longer has the batches the PDF covers: they are in Drive, so they
+/// do not count as unsealed for ever, and the relay file is not written again and again.
+#[test]
+fn b31_batches_only_the_pdf_has_are_sealed() {
+    let (mut sim, doc) = world(23, false);
+    sim.open(0, &doc);
+    for _ in 0..4 {
+        sim.edit(0);
+    }
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && s.sync(0).status().unsealed_local == 0));
+    sim.crash(0);
+    sim.devs[0].replica.journal.clear();
+    sim.devs[0].stored.sealed.clear();
+    sim.open(0, &doc);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let t = sim.now - T0;
+    go(&mut sim, 600_000.0);
+    assert_eq!(sim.drive.log.iter().filter(|l| l.at >= t && matches!(l.kind, "update" | "create" | "props")).count(), 0, "the relay file is written for nothing");
 }

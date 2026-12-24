@@ -31,6 +31,8 @@ pub const TAKEOVER_MS: f64 = 90_000.0;
 /// `appProperties` key: images the exporter did not have (first 8 bytes in hex, comma separated).
 pub const LACK_KEY: &str = "ihn6_lack";
 const LACK_LISTED: usize = 5;
+/// Reads of a revision Drive says it does not have, before its current content is taken instead.
+const UNLISTED_MAX: u32 = 4;
 /// An asset that this many complete revisions did not bring is gone.
 const ABSENT_MAX: u8 = 3;
 const UNWRITTEN_ASSET_MS: f64 = 15_000.0;
@@ -170,8 +172,11 @@ pub struct Export {
     lack_since: Option<f64>,
     /// The head and since when it is current (nobody takes over from an editor whose uploads arrive).
     fresh: (String, f64),
-    /// Images missing in the current build.
+    /// Images missing in the current build, and what was held when it was asked for.
     lack: String,
+    held: Vec<Hash>,
+    /// How often Drive did not know the revision its own metadata named.
+    unlisted: u32,
     /// Local additions (`Replica::assets_added`) confirmed by our uploads.
     assets_put: u32,
     assets_built: u32,
@@ -206,6 +211,8 @@ impl Default for Export {
             lack_since: None,
             fresh: (String::new(), f64::NEG_INFINITY),
             lack: String::new(),
+            held: Vec::new(),
+            unlisted: 0,
             assets_put: 0,
             assets_built: 0,
         }
@@ -213,6 +220,8 @@ impl Default for Export {
 }
 
 fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).collect() }
+
+fn lack_text(missing: &[Hash]) -> String { missing.iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",") }
 
 fn vv_sum(vv: &VersionVector) -> u64 { vv.iter().map(|(_, s)| s as u64).sum::<u64>() + vv.extras().count() as u64 }
 
@@ -276,7 +285,8 @@ impl Export {
     }
 
     fn build(&mut self, cx: &mut Core, r: &dyn Replica) {
-        self.lack = r.missing_visible().iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",");
+        self.lack = lack_text(&r.missing_visible());
+        self.held = r.held_assets();
         self.assets_built = r.assets_added();
         self.job += 1;
         self.base = Self::head(cx).unwrap_or_default();
@@ -479,6 +489,13 @@ impl Export {
 }
 
 impl Part for Export {
+    #[cfg(test)]
+    fn debug(&self) -> String {
+        format!(
+            "   export {:?} {:?} unknown {:?} gap {:?} looked {:?} wanted {:?} searched {} behind {} absent {:?} lack {:?} since {:?} assets {}/{}\n",
+            self.st, self.why, self.unknown, self.gap, self.looked, self.wanted_at, self.searched, self.behind, self.absent.iter().map(|(h, n)| (lack_tag(h), *n)).collect::<Vec<_>>(), self.lack, self.lack_since, self.assets_put, self.assets_built
+        )
+    }
     fn local_batch(&mut self, _cx: &mut Core, _b: &EncodedBatch, _r: &mut dyn Replica) { self.seen += 1 }
 
     fn meta(&mut self, cx: &mut Core, _r: &mut dyn Replica) {
@@ -532,12 +549,21 @@ impl Part for Export {
                 self.head_answer(cx, &meta, etag);
             }
             St::Fetch { req, head, modified, exact } if req == id => {
+                if exact && status == 404 && self.unlisted < UNLISTED_MAX {
+                    // A Drive replica that does not know this revision yet would answer with the content of an older
+                    // one, and that would be recorded as this one. Ask again instead.
+                    self.unlisted += 1;
+                    self.retry_at = cx.now + 500.0 * (1u32 << self.unlisted) as f64;
+                    cx.wake(self.retry_at);
+                    return self.idle(cx);
+                }
                 if exact && matches!(status, 400 | 403 | 404) && !rate_limited(status, body) {
                     return self.fetch_as(cx, head, modified, false);
                 }
                 if status != 200 {
                     return self.fail(cx, &status.to_string());
                 }
+                self.unlisted = 0;
                 self.job += 1;
                 cx.export.merge = Some((self.job, head.clone(), modified, body.to_vec()));
                 cx.export.merged = None;
@@ -633,6 +659,16 @@ impl Part for Export {
                         Some((pdf, vv)) => {
                             cx.export.upload = Some(pdf);
                             self.vv = vv;
+                            // The PDF shows the document of a later moment: images placed or received since then may
+                            // or may not be in it. Listed ones only cost one more export.
+                            let mut lack: Vec<String> = self.lack.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+                            let held = r.held_assets();
+                            for tag in r.missing_visible().iter().chain(held.iter().filter(|h| !self.held.contains(h))).map(lack_tag) {
+                                if lack.len() < LACK_LISTED && !lack.contains(&tag) {
+                                    lack.push(tag);
+                                }
+                            }
+                            self.lack = lack.join(",");
                             self.check(cx);
                         }
                         None => self.fail(cx, "build"),

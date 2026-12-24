@@ -290,6 +290,8 @@ struct Write {
     archives: Vec<ArchiveRef>,
     /// Own versions the relay holds after this write, without gaps.
     through: VecMap<ActorId, u32>,
+    /// Where the tail starts: what is below is in the archives or in the PDF this file names.
+    floor: VecMap<ActorId, u32>,
     /// This write leaves files behind (an old epoch, archives the PDF covers): sweep after the seal.
     leftovers: bool,
     rotate: bool,
@@ -624,10 +626,8 @@ impl Relay {
             }
             f
         };
-        let tail = Self::own_batches(cx, r, &floor)
-            .or_else(|| Self::own_batches(cx, r, &raised(pdf.as_ref(), false)))
-            .or_else(|| Self::own_batches(cx, r, &raised(None, true)));
-        let Some(tail) = tail else { return };
+        let from = [floor.clone(), raised(pdf.as_ref(), false), raised(None, true)];
+        let Some((tail, from)) = from.into_iter().find_map(|f| Some((Self::own_batches(cx, r, &f)?, f))) else { return };
         // Archives an export covers are dropped from the header and deleted after the seal (§8.7).
         let (mut archives, mut leftovers) = (Vec::new(), false);
         for a in cx.stored.archives.clone() {
@@ -659,6 +659,7 @@ impl Relay {
             arch_bytes: Vec::new(),
             arch_digest: [0; 12],
             archives,
+            floor: from,
             through: r.version_vector().iter().filter(|(a, _)| cx.relays(*a)).collect(),
             leftovers,
             rotate,
@@ -742,7 +743,9 @@ impl Relay {
         // The gen is in the payload: build again with it (sizes do not change by more than a few bytes).
         let payload = self.file_of(cx).payload();
         let w = self.w.as_mut().expect("write");
-        let mut sealed: VecMap<ActorId, u32> = VecMap::new();
+        // What the tail leaves to the PDF is in Drive too: without it here, those batches would count as unsealed for
+        // ever, and be written again and again.
+        let mut sealed: VecMap<ActorId, u32> = w.floor.iter().filter(|(a, _)| cx.relays(**a)).map(|(&a, &s)| (a, s)).collect();
         for g in w.archives.iter().flat_map(|a| &a.ranges).chain(&ranges_of(&w.tail)) {
             let e = sealed.entry(g.actor).or_insert(0);
             *e = (*e).max(g.last);
@@ -991,6 +994,10 @@ impl Relay {
                 cx.flush = Flush::None;
             }
             return;
+        }
+        // Batches of another tab do not pass `local_batch`: their wait starts here.
+        if self.pending_since.is_none() && Self::unsealed(cx, r) {
+            self.pending_since = Some(cx.now);
         }
         let Some(due) = self.due(cx, r) else {
             if cx.flush != Flush::None && !Self::unsealed(cx, r) && !cx.mail_changed {
@@ -1289,6 +1296,14 @@ impl Relay {
 }
 
 impl Part for Relay {
+    #[cfg(test)]
+    fn debug(&self) -> String {
+        format!(
+            "   relay write {:?} fails {} retry {:.0} left {}/{} demoted {} rotate {}/{} ids {} pending {:?} wrote {:.0} reads {:?} stale {:?}\n",
+            self.w.as_ref().map(|w| (w.stage, w.gen, w.left, w.sealed.clone(), w.file_ok, w.rec_ok)), self.fails, self.retry_at, self.left, self.want_left, self.demoted, self.force_rotate, self.rotate_next, self.ids.len(), self.pending_since, self.wrote_at,
+            self.reads.iter().map(|(i, j)| (*i, j.stage, j.at, j.tries, j.slow)).collect::<Vec<_>>(), self.stale
+        )
+    }
     fn local_batch(&mut self, cx: &mut Core, b: &EncodedBatch, _r: &mut dyn Replica) {
         if !b.header().is_some_and(|(a, _, _)| cx.relays(a)) {
             return;

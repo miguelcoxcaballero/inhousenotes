@@ -752,6 +752,9 @@ pub trait Part {
     /// A decoded frame from a peer or a tab (`Part`s already reassembled).
     fn frame(&mut self, cx: &mut Core, from: PeerRef, f: &Frame, r: &mut dyn Replica) {}
     fn change(&mut self, cx: &mut Core, c: Change, r: &mut dyn Replica) {}
+    /// What the failure reports of the simulator print.
+    #[cfg(test)]
+    fn debug(&self) -> String { String::new() }
     /// Runs after dispatch when the session pumps. Live points alone can keep the existing wakeup.
     fn tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {}
 }
@@ -776,6 +779,8 @@ pub struct Sync {
 impl Sync {
     pub fn new(cfg: Config) -> Sync { Sync::with_parts(cfg, parts()) }
 
+    #[cfg(test)]
+    pub fn debug(&self) -> String { self.parts.iter().map(|p| p.debug()).collect() }
     pub fn with_parts(cfg: Config, parts: Vec<Box<dyn Part>>) -> Sync {
         let core = Core {
             now: 0.0,
