@@ -144,7 +144,7 @@ class Speech(private val context: Context) {
                     if (tries >= 8) return end("no-speech")
                     if (code != SpeechRecognizer.ERROR_NO_MATCH && code != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) own?.let { own = null; it.destroy() }
                     if (tries >= 3) segments = false
-                    next(if (tries < 2) 30L else 150L shl minOf(tries, 4))
+                    next(if (tries < 2) 30L else 150L shl minOf(tries, 3))
                 }
                 else -> end(why)
             }
