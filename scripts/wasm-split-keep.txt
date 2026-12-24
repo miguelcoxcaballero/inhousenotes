@@ -9,12 +9,16 @@ _ZN102_$LT$core..str..iter..CharIndices$u20$as$u20$core..iter..traits..double_en
 _ZN104_$LT$core..iter..adapters..cloned..Cloned$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN104_$LT$core..iter..adapters..cloned..Cloned$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$9size_hintE
 _ZN106_$LT$core..iter..adapters..chain..Chain$LT$A$C$B$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$8try_foldE
+_ZN106_$LT$core..iter..adapters..chain..Chain$LT$A$C$B$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$9size_hintE
 _ZN108_$LT$core..iter..adapters..filter..Filter$LT$I$C$P$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN110_$LT$core..iter..adapters..enumerate..Enumerate$LT$I$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN110_$LT$core..ops..range..RangeFrom$LT$usize$GT$$u20$as$u20$core..slice..index..SliceIndex$LT$$u5b$T$u5d$$GT$$GT$5indexE
 _ZN113_$LT$core..iter..adapters..map_while..MapWhile$LT$I$C$P$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
+_ZN114_$LT$core..iter..adapters..flatten..FlatMap$LT$I$C$U$C$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
+_ZN114_$LT$core..iter..adapters..flatten..FlatMap$LT$I$C$U$C$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$9size_hintE
 _ZN115_$LT$core..iter..adapters..filter_map..FilterMap$LT$I$C$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$4nextE
 _ZN118_$LT$$u5b$core..mem..maybe_uninit..MaybeUninit$LT$T$GT$$u5d$$u20$as$u20$core..array..iter..iter_inner..PartialDrop$GT$12partial_dropE
+_ZN120_$LT$alloc..collections..vec_deque..iter..Iter$LT$T$GT$$u20$as$u20$core..iter..traits..exact_size..ExactSizeIterator$GT$3lenE
 _ZN132_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$alloc..vec..spec_extend..SpecExtend$LT$$RF$T$C$core..slice..iter..Iter$LT$T$GT$$GT$$GT$11spec_extendE
 _ZN136_$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$alloc..vec..spec_extend..SpecExtend$LT$T$C$alloc..vec..into_iter..IntoIter$LT$T$GT$$GT$$GT$11spec_extendE
 _ZN17compiler_builtins4math9libm_math3fma3fmaE
@@ -129,6 +133,7 @@ _ZN4core4iter5range101_$LT$impl$u20$core..iter..traits..iterator..Iterator$u20$f
 _ZN4core4iter6traits8iterator8Iterator5countE
 _ZN4core4iter6traits8iterator8Iterator7collectE
 _ZN4core4iter8adapters3map8map_fold28_$u7b$$u7b$closure$u7d$$u7d$E
+_ZN4core4iter8adapters7flatten17and_then_or_clearE
 _ZN4core5array4iter10iter_inner78PolymorphicIter$LT$$u5b$core..mem..maybe_uninit..MaybeUninit$LT$T$GT$$u5d$$GT$4nextE
 _ZN4core5slice29_$LT$impl$u20$$u5b$T$u5d$$GT$11starts_withE
 _ZN4core5slice29_$LT$impl$u20$$u5b$T$u5d$$GT$13binary_searchE
@@ -167,7 +172,9 @@ _ZN5alloc3vec16Vec$LT$T$C$A$GT$11swap_removeE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$14extend_trustedE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$4pushE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$6removeE
+_ZN5alloc3vec16Vec$LT$T$C$A$GT$6retain28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$7reserveE
+_ZN5alloc3vec16Vec$LT$T$C$A$GT$8push_mutE
 _ZN5alloc3vec6splice55_$LT$impl$u20$alloc..vec..drain..Drain$LT$T$C$A$GT$$GT$4fillE
 _ZN5alloc3vec9from_elemE
 _ZN5alloc3vec9into_iter21IntoIter$LT$T$C$A$GT$32forget_allocation_drop_remainingE
@@ -448,6 +455,7 @@ _ZN7ihn_app5store2tx2Tx13status_fieldsE
 _ZN7ihn_app5store2tx2Tx16docs_status_scanE
 _ZN7ihn_app5store2tx2Tx2opE
 _ZN7ihn_app5store2tx2Tx3getE
+_ZN7ihn_app5store2tx2Tx4usesE
 _ZN7ihn_app5store2tx2Tx5patchE
 _ZN7ihn_app5store2tx2Tx6kv_getE
 _ZN7ihn_app5store2tx2Tx6kv_putE
@@ -467,8 +475,10 @@ _ZN7ihn_app5store5eventE
 _ZN7ihn_app5store5flushE
 _ZN7ihn_app5store5locks7releaseE
 _ZN7ihn_app5store5locks7requestE
+_ZN7ihn_app5store6settleE
 _ZN7ihn_app5store6submitE
 _ZN7ihn_app5store7forwardE
+_ZN7ihn_app5store7releaseE
 _ZN7ihn_app5store7stalledE
 _ZN7ihn_app5store8dispatchE
 _ZN7ihn_app6collab4initE
