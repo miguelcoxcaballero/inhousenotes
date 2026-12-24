@@ -167,6 +167,12 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | W10-13 | The microphone closed after every sentence and silence, while the companion answered and when they typed. | It stays on until its button turns it off, also for the next time. It rests while the panel is closed, the notebook is out of sight or its settings are open. What is said before an answer comes goes with the question. | Requested. | yes |
 | W10-14 | The companion saw only the part of the page around what is on the screen, and each earlier answer was cut to 300 characters: it forgot an exercise that it had given. | It always gets the whole page they are on and the list of written pages, and looks at up to 4 pages at a time by itself (`agent/leaves.rs`; also without Drive). Its answers are kept word for word (12,000 characters a notebook), also the text under a cover, and a look without an answer pushes none of them out. | Requested. | yes |
 | W10-15 | An answer took the place where they were about to write. | The rest of their last line and the lines below it stay free (`ink::next`): the model is told so, and whatever it says, the writing moves to another empty part of the page when there is one. | Requested. | yes |
+| W10-16 | The companion answered by itself also with its panel closed. | It speaks by itself only while its panel is open; closing it calls off what is on its way. What is written already stays; a draft goes. | Requested. | yes |
+| W10-17 | It could never write into the document. | When they ask for it in words, it shows a draft in its light ink with a question in the panel. "Sí" or ✓ makes it strokes of their pen (one undo step); "no" drops it; "un poco más abajo" moves it. Never by itself. | Requested. | yes |
+| W10-18 | "Borra todo" was a question for the model, which could not rub out its notes on the file beside. | Understood on the device at once (`agent/words.rs`), on the page and on the file; the model can rub out its own writing too. | Requested. | yes |
+| W10-19 | The file beside had one size. | Two fingers, Ctrl and the wheel, a double tap or the model make it up to five times as large. | Requested. | yes |
+| W10-20 | Each notebook had its memory. | There is one for all notebooks of the account too, on this device: listed in the menu with a button to forget. It can ask when a notebook is edited, and what goes on every page is written on each new one. | Requested. | yes |
+| W10-21 | The microphone expected the language of the device until another was chosen. | The model names the language they speak, once, while none is chosen. | Requested: better recognition. | yes |
 | W8-1 | On phones a document card reserves the full 40 px menu target, so "Shared plan" breaks inside a word ("Share / d plan") and dates lose their day. | The label uses 12 px of the empty side of the target and words never break inside when they fit a line. The menu target keeps its size. | Polish; same look. |  |
 
 ## 8. Saving (`docs/native/SYNC-AUDIT.md`)
@@ -177,3 +183,10 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | S-2 | A document with images or versions, reopened without a connection, can be green although nobody has checked them. | "Offline" until Drive has been asked. | Green must be confirmed. | dot |
 | S-3 | Unsent edits are only in IndexedDB. | A second copy in `localStorage` until they are sent. | A browser can drop its database. | no |
 | S-4 | A new version entry causes no upload of its own beside another device. | It can cause one more PDF upload. | S-1 | no |
+| S-5 | A large PDF waited up to 60 s after the upload before it, also when they had stopped. | Six seconds after their last stroke it is sent, at most once every 10 s. | The dot turned green late. | dot, sooner |
+
+## 9. Opening
+
+| Id | 6.10.1 | Now | Why | Visible |
+|---|---|---|---|---|
+| O-1 | A notebook opened at the top of its first page. | It opens where it was left on this device (`notebook-places-v1`), with its zoom. One left at its top opens there. | Requested. | yes |

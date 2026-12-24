@@ -4,7 +4,7 @@
 
 ## Inhouse Notes 6
 
-6.11.0 · La IA ve toda la libreta y te deja sitio
+6.11.0 · La IA pregunta antes de escribir y recuerda lo que siempre quieres
 
 6.2.131 · Agiliza el guardado de trazos sincronizados.
 

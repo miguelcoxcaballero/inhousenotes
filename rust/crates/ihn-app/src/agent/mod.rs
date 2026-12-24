@@ -1519,7 +1519,7 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         out.listen(node, event, l, 0);
     }
     out.listen(Ui::BESIDE_PAGES, "scroll", beside::L_SCROLL, crate::abi::listen::PASSIVE);
-    for (event, l, flags) in [("wheel", beside::L_WHEEL, crate::abi::listen::ACTIVE), ("touchstart", beside::L_TOUCH, crate::abi::listen::PASSIVE), ("touchmove", beside::L_TOUCH_MOVE, crate::abi::listen::ACTIVE), ("touchend", beside::L_TOUCH_END, 0), ("touchcancel", beside::L_TOUCH_END, 0), ("dblclick", beside::L_DOUBLE, 0)] {
+    for (event, l, flags) in [("wheel", beside::L_WHEEL, crate::abi::listen::ACTIVE), ("touchstart", beside::L_TOUCH, crate::abi::listen::ACTIVE), ("touchmove", beside::L_TOUCH_MOVE, crate::abi::listen::ACTIVE), ("touchend", beside::L_TOUCH_END, 0), ("touchcancel", beside::L_TOUCH_END, 0), ("dblclick", beside::L_DOUBLE, 0)] {
         out.listen(Ui::BESIDE_PAGES, event, l, flags);
     }
 }

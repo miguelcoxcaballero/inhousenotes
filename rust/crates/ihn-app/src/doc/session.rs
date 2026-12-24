@@ -1311,7 +1311,9 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
 
 /// Ends the open session: releases the network lock and the asset handles.
 pub fn close(app: &mut App, host: &mut dyn Host) {
-    crate::editor::viewport::remember(app, host);
+    if crate::shell::view(app) == crate::shell::View::Editor {
+        crate::editor::viewport::remember(app, host);
+    }
     if get(app).is_some_and(|s| s.unsent_armed) {
         unsent(app, host, true);
         app.sched.clear(host.out(), T_UNSENT);
