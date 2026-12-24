@@ -26,7 +26,8 @@ jobs:
         env:
           IHN_SIZE_REPORT_ONLY: 1
       - run: npx playwright install --with-deps chromium
-      - run: node tests/scorers/stress.mjs "$RUNNER_TEMP/stress.pdf" --out stress.json
+      - timeout-minutes: 8
+        run: node tests/scorers/stress.mjs "$RUNNER_TEMP/stress.pdf" --out stress.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

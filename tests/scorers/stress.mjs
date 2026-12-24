@@ -16,7 +16,7 @@ import { chromiumExecutable } from '../v6/parity/matrix.mjs';
 const opt = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? fallback : process.argv[i + 1]; };
 const root = path.resolve(opt('root', new URL('../..', import.meta.url).pathname)), data = fs.readFileSync(process.argv[2]);
 const sleep = ms => new Promise(r => setTimeout(r, ms)), out = { pdfMb: +(data.length / 1048576).toFixed(1) }, t0 = Date.now();
-const log = (k, v) => { out[k] = v; console.log(`${((Date.now() - t0) / 1000).toFixed(1)} s  ${k}: ${JSON.stringify(v)}`); };
+const log = (k, v) => { out[k] = v; if (opt('out')) fs.writeFileSync(opt('out'), JSON.stringify(out, null, 1)); console.log(`${((Date.now() - t0) / 1000).toFixed(1)} s  ${k}: ${JSON.stringify(v)}`); };
 const server = await startServer({ root, overlay: path.join(root, 'build') });
 const browser = await chromium.launch({ executablePath: chromiumExecutable() });
 try {
@@ -65,9 +65,11 @@ try {
   log('state2', await items(page));
   for (let n = 0; n < 6; n++) await stroke(page, cdp, 230 + n * 30);
   await sleep(300);
-  await cdp.send('Page.crash').catch(() => {}); await page.close().catch(() => {});
+  await Promise.race([cdp.send('Page.crash').catch(() => {}), sleep(2000)]); // never answers
+  await Promise.race([page.close().catch(() => {}), sleep(5000)]);
   errors.splice(0, errors.length, ...errors.filter(e => e !== 'CRASH'));
   [page, ms] = await open(); log('reopenMs', ms); await sleep(4000);
   log('state3', await items(page)); log('reopenLongTasks', await longest(page)); log('errors', errors);
 } finally { await browser.close(); await server.close?.(); }
+setTimeout(() => process.exit(0), 5000).unref();
 if (opt('out')) fs.writeFileSync(opt('out'), JSON.stringify(out, null, 1));
