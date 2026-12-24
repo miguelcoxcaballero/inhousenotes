@@ -316,7 +316,7 @@ test('the microphone stays on until they turn it off: silences, answers, typing,
   await page.evaluate(() => { hear('un átomo'); rest(); });
   await expect.poll(() => chats(mock).length && question(mock)).toContain('"qué es un átomo"');
   await idle(page);
-  await expect(toast).not.toHaveText('Nothing to add here.'); // it was not for the companion: not a word
+  await expect(page.getByText('Nothing to add here.')).toHaveCount(0); // it was not for the companion: not a word
   await expect(panel).toHaveClass(/listening/);
   // Typing leaves it on, and the words that it hears meanwhile do not mix with the typed ones.
   await page.fill('#agent-say', 'dibuja');
