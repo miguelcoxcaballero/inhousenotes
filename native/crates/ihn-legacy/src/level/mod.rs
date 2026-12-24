@@ -151,7 +151,12 @@ pub(super) fn read(dir: &std::path::Path, issues: &mut Vec<Error>) -> Result<Ent
         if m.tables.keys().any(|id| !files.contains_key(&(true, *id))) {
             report(issues, Error::Invalid("missing live table"));
         }
-        if m.min_log != 0 && !files.contains_key(&(false, m.min_log)) {
+        // The initial Chromium manifest can say log 0 even after records
+        // have been flushed to 000003.log. No WAL and no table must not be
+        // mistaken for a fresh empty profile after a failed file copy.
+        if (m.min_log != 0 && !files.contains_key(&(false, m.min_log)))
+            || (m.min_log == 0 && m.tables.is_empty() && !files.keys().any(|(table, _)| !table))
+        {
             report(issues, Error::Invalid("missing active log"));
         }
     }
@@ -297,6 +302,21 @@ mod file_tests {
             let entries = read(dir, &mut issues).unwrap();
             assert!(!issues.is_empty());
             assert_eq!(entries.rows.len(), 1);
+        });
+    }
+
+    #[test]
+    fn lost_initial_log_never_looks_like_a_new_install() {
+        test_dir("initial-log", |dir| {
+            create(dir);
+            fs::write(
+                dir.join("MANIFEST-000002"),
+                physical(1, b"\x01\x08idb_cmp1\x02\x00\x03\x02\x04\x00"),
+            )
+            .unwrap();
+            let mut issues = vec![];
+            read(dir, &mut issues).unwrap();
+            assert!(issues.contains(&Error::Invalid("missing active log")));
         });
     }
 
