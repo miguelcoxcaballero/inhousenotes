@@ -209,7 +209,10 @@ impl Default for Geom {
 /// `naturalWidth` and `naturalHeight` of an SVG that needs no platform: 300 px wide when only its proportions are given.
 fn natural(url: &str) -> Option<(u32, u32)> {
     if !url.contains("svg") { return None }
-    let d = crate::svg::Doc::parse(&crate::svg::source(url)?)?;
+    // The opening tag says it; the rest is read when it is drawn.
+    let s = crate::svg::source(url)?;
+    let s = &s[s.find("<svg")?..];
+    let d = crate::svg::Doc::parse(&format!("{}/>", s[..s.find('>')?].trim_end_matches('/')))?;
     let (w, h) = if d.sized() || d.size.0 <= 0.0 { d.size } else { (300.0, 300.0 * d.size.1 / d.size.0) };
     Some((w.round() as u32, h.round() as u32))
 }

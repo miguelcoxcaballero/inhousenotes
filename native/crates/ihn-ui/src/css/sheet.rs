@@ -37,6 +37,8 @@ pub struct Sheets {
     pub keyframes: HashMap<Atom, Rc<[Keyframe]>>,
     pub registered: Vec<Registered>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Declarations read so far, by the hash of their text; only while parsing.
+    seen: crate::hash::Map<u64, (Box<str>, Box<str>, Decl)>,
 }
 
 /// A media query list: any alternative with every condition true.
@@ -145,6 +147,7 @@ impl Sheets {
     pub fn new(css: &[&str]) -> Sheets {
         let mut s = Sheets { media: vec![Query(vec![vec![]])], ..Default::default() };
         for c in css { s.block(c, 0) }
+        s.seen = Default::default();
         s
     }
     fn report(&mut self, text: String, reason: Option<&'static str>) {
@@ -209,11 +212,14 @@ impl Sheets {
         let mut out: Vec<Decl> = vec![];
         let mut bad = vec![];
         declarations(body, |k, v| {
+            // Two thirds of the declarations of the stylesheets repeat an earlier one, letter by letter.
+            let hash = { use std::hash::Hasher; let mut h = crate::hash::Fx::default(); h.write(k.as_bytes()); h.write_u8(0); h.write(v.as_bytes()); h.finish() };
+            if let Some((_, _, d)) = self.seen.get(&hash).filter(|s| &*s.0 == k && &*s.1 == v) { out.push(d.clone()); return }
             let Some(d) = decl(k, v) else { return };
             match d.name {
                 Name::Unknown => bad.push((format!("{head} {{ {k}:{v} }}"), None)),
                 Name::Ignored => bad.push((k.to_string(), IGNORED.iter().find(|i| i.0 == k).map(|i| i.1))),
-                _ => if d.sub || valid(&d) { out.push(d) } else { bad.push((format!("{head} {{ {k}:{v} }}"), None)) },
+                _ => if d.sub || valid(&d) { self.seen.insert(hash, (k.into(), v.into(), d.clone())); out.push(d) } else { bad.push((format!("{head} {{ {k}:{v} }}"), None)) },
             }
         });
         for (t, r) in bad { self.report(t, r) }
