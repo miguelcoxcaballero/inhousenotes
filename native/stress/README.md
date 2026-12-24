@@ -464,3 +464,5 @@ With the same build and Chromium setup as `node native/stress/cross.mjs --offlin
 ### Download verification
 
 Run `node native/stress/cross.mjs --download-current` after building the web app. Repeat with `--download-stale`, `--download-short` and `--download-empty`. The two independent exports each receive one controlled GET response after the native PDF and its latest local edit have been confirmed. The tests compare the user-visible file with the old and new Drive bytes and inspect complete PDFs through PDF.js and the Rust decoder. An explicit error without delivering broken bytes is safe in a fault case. The regular response must succeed.
+
+For another local checkout, set `export IHN_WEB_REFERENCE=/path/to/clean/checkout` and build that checkout with `npm --prefix "$IHN_WEB_REFERENCE" ci && npm --prefix "$IHN_WEB_REFERENCE" run build`. Run the same `node native/stress/web-account.mjs reader` etc. from this repository. No merge is required. The report names both the revision serving the app and the revision providing the test and its synthetic Drive and GIS services.

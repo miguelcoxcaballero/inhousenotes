@@ -14,18 +14,24 @@ const mobile = process.argv[3] === '--mobile';
 assert.equal(process.argv.length, mobile ? 4 : 3);
 const layout = mobile ? devices['Pixel 7'] : {viewport:{width:1280,height:800}};
 assert.ok(['reader','writer','control'].includes(role));
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-const overlay = process.env.IHN_TEST_BUILD || path.join(root,'build');
+const harness = fileURLToPath(new URL('../../', import.meta.url));
+const reference = process.env.IHN_WEB_REFERENCE;
+const root = reference ? path.resolve(reference) : harness;
+const git = (cwd,...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+// Always serve the reference's own build and assets together. Keep the
+// synthetic Drive/GIS fixture identical across the runs.
+const overlay = !reference && process.env.IHN_TEST_BUILD || path.join(root,'build');
 const mock = createMock();
 const { id } = addScene(mock,'inline-images',{ permissions: [{
   type: 'user', role: role === 'writer' ? 'writer' : 'reader', emailAddress: BEN
 }] });
 assert.equal(mock.drive.rank(mock.drive.file(id),BEN), role === 'writer' ? 3 : 1);
 const remote = () => Buffer.from(mock.drive.content(id));
-const info = { command: 'npm run build && node native/stress/web-account.mjs ' + role + (mobile ? ' --mobile' : ''),
+const prepare = reference ? 'npm --prefix "$IHN_WEB_REFERENCE" run build' : 'npm run build';
+const info = { command: prepare + ' && node native/stress/web-account.mjs ' + role + (mobile ? ' --mobile' : ''),
   layout: mobile ? 'Pixel 7 emulation' : 'desktop',
-  commit: git('rev-parse','HEAD'), dirty: !!git('status','--porcelain'),
+  commit: git(root,'rev-parse','HEAD'), dirty: !!git(root,'status','--porcelain'),
+  ...(reference ? { harness: git(harness,'rev-parse','HEAD'), harnessDirty: !!git(harness,'status','--porcelain') } : {}),
   date: new Date().toISOString(), role, scope: 'Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.' };
 const trace = (label, data) => {
   info[label] = data;
