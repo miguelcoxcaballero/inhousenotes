@@ -29,7 +29,7 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 const LIMITS = { wasm: 599805, wasmGzip: 274040, wasm2: 859064, wasm2Gzip: 384125, js: 127382 };
 
 function run(command, args, env = {}) {
-  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } });
+  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set
   if (result.error) throw result.error;
   if (result.status) process.exit(result.status);
 }

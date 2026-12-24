@@ -1,0 +1,28 @@
+name: Wasm split profile
+
+# Regenerates scripts/wasm-split-keep.txt (which functions the boot needs) on a clean machine. A stale list makes the
+# first visit wait for the second part of the module.
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/split]
+
+permissions: { contents: read }
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: npm run build
+        env: { IHN_SPLIT_PROFILE: 1, IHN_SIZE_REPORT_ONLY: 1 }
+      - run: npx playwright test zz-split-profile --workers=1 --trace off --reporter=line
+        env: { IHN_SPLIT_PROFILE: 1 }
+      - run: git diff --stat scripts/wasm-split-keep.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: split-keep, path: scripts/wasm-split-keep.txt }
