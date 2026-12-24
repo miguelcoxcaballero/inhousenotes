@@ -855,7 +855,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 host.out().obj_release(io.obj);
             }
         }
-        Event::Msg(m) if m.chan == shell::sig::NETWORK && m.data == b"1" => {
+        Event::Msg(m) if m.chan == shell::sig::NETWORK && m.data == b"1" && !app.st.drive_queue.account.is_empty() => {
             let s = st(app);
             (s.fails, s.retry_armed) = (0, false);
             app.sched.clear(host.out(), T_RETRY);
