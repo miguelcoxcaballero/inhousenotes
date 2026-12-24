@@ -31,6 +31,7 @@ class Headless(context: Context, private val handler: Handler, done: (String) ->
     fun start(): Boolean {
         if (!NativeCore.available) return false
         val config = Config(Config.APP or Config.HEADLESS or Config.ONLINE or Config.HIDDEN, 412f, 915f, 1f, FloatArray(4), 0, 0, "")
+        Cores.prepare(app)?.let { android.util.Log.e("ihn", it); return false }
         val c = Cores.create(app, config, services) ?: return false
         core = c
         services.attach(c)

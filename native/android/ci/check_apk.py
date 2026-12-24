@@ -4,6 +4,8 @@ import argparse, os, re, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 FORBIDDEN = re.compile(r"L(?:android/webkit|androidx/webkit|com/getcapacitor|org/apache/cordova|org/mozilla/geckoview|com/facebook/(?:react|hermes)|org/liquidplayer|app/cash/quickjs|com/eclipsesource/v8)/[\w/$]*;")
+# A table of file types that androidx.core.content.FileProvider reads; no part of a web view.
+ALLOWED = {"Landroid/webkit/MimeTypeMap;"}
 WEB_FILES = re.compile(r"\.(?:js|mjs|cjs|html?|wasm|css|jsbundle|hbc)$", re.I)
 WEB_LIBS = re.compile(r"(?:webview|chromium|cronet|hermes|jsc|v8|quickjs|capacitor)", re.I)
 
@@ -18,12 +20,12 @@ def main() -> int:
     with zipfile.ZipFile(a.apk) as z, tempfile.TemporaryDirectory() as tmp:
         names = z.namelist()
         bad += [f"web file {n}" for n in names if WEB_FILES.search(n)]
-        bad += [f"web library {n}" for n in names if n.startswith("lib/") and WEB_LIBS.search(n)]
+        bad += [f"web library {n}" for n in names if n.startswith("lib/") and WEB_LIBS.search(n.rsplit("/", 1)[1])]
         for n in (n for n in names if re.fullmatch(r"classes\d*\.dex", n)):
             f = Path(tmp) / n
             f.write_bytes(z.read(n))
             text = subprocess.run([dexdump, "-d", f], capture_output=True, text=True, errors="replace", check=True).stdout
-            for m in sorted(set(FORBIDDEN.findall(text)) | {m.group(0) for m in FORBIDDEN.finditer(text)}):
+            for m in sorted({m.group(0) for m in FORBIDDEN.finditer(text)} - ALLOWED):
                 users = sorted({c for c in re.findall(r"Class descriptor\s+: '([^']+)'", text) if m in text.split(f"'{c}'", 1)[1].split("Class descriptor", 1)[0]})
                 bad.append(f"{n}: {m} used by {', '.join(users[:5])}")
         libs = {}

@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity(), Services.Window {
         }
         ViewCompat.setOnApplyWindowInsetsListener(v) { _, i -> insets(i); i }
         holdFirstFrame()
+        prepare()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { if (::updates.isInitialized && updates.dismiss()) return; if (v.engine.core?.back() != true) moveTaskToBack(true) }
         })
@@ -111,7 +112,27 @@ class MainActivity : ComponentActivity(), Services.Window {
     private fun viewport(w: Float, h: Float, safe: FloatArray) {
         val c = core.engine.core
         if (c != null) { c.viewport(w, h, core.density, safe[0], safe[1], safe[2], safe[3]); return }
-        if (!started) { started = true; start(w, h, safe) }
+        size = Triple(w, h, safe)
+        startWhenReady()
+    }
+
+    private var size: Triple<Float, Float, FloatArray>? = null
+    private var ready = false
+
+    /** Opens the store while the window comes up: the first start brings the documents of the 5.x app over. */
+    private fun prepare() = Services.io.execute {
+        val problem = Cores.prepare(this)
+        runOnUiThread { if (problem == null) { ready = true; startWhenReady() } else failed(problem) }
+    }
+    private fun startWhenReady() {
+        val (w, h, safe) = size ?: return
+        if (ready && !started && !isDestroyed) { started = true; start(w, h, safe) }
+    }
+    private fun failed(why: String) {
+        Log.e("ihn", why)
+        if (isDestroyed) return
+        android.app.AlertDialog.Builder(this).setTitle("Inhouse Notes could not open its storage").setMessage(why)
+            .setPositiveButton("Try again") { _, _ -> prepare() }.setNegativeButton("Close") { _, _ -> finish() }.setCancelable(false).show()
     }
 
     private fun start(w: Float, h: Float, safe: FloatArray) {
@@ -121,7 +142,7 @@ class MainActivity : ComponentActivity(), Services.Window {
         val flags = Config.APP or (if (Connectivity.online(this)) Config.ONLINE else 0) or if (BuildConfig.DEBUG && intent.getBooleanExtra("ihn.e2e", false)) Config.E2E else 0
         val c = Cores.create(this, Config(flags, w, h, core.density, safe, touches, media, link), services)
         link = ""
-        if (c == null) { Log.e("ihn", "the core did not start"); return }
+        if (c == null) { failed("The app could not start."); started = false; return }
         core.engine.start(c)
         services.attach(c)
         waiting?.let { services.message(Chan.OAUTH, it); waiting = null }

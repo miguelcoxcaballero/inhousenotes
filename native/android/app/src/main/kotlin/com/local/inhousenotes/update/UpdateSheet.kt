@@ -115,7 +115,7 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
         gravity = Gravity.CENTER
         isClickable = true; isFocusable = true
         setPadding(px(if (filled) 24 else 12), 0, px(if (filled) 24 else 12), 0)
-        minHeight = px(height); this.height = px(height); isSingleLine = true
+        isSingleLine = true; this.height = px(height)
         ViewCompat.setAccessibilityDelegate(this, BUTTON)
         if (filled) { setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(alpha(p.on, .38f), p.onPrimary))); background = ripple(p.onPrimary, 20f, p.primary) }
         else { setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(alpha(p.on, .38f), p.primary))); background = ripple(p.primary, height / 2f) }

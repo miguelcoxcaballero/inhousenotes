@@ -75,6 +75,8 @@ android {
             test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             test.systemProperty("ihn.repo", repo.path)
             test.systemProperty("ihn.shots", layout.buildDirectory.dir("shots").get().asFile.path)
+            // `native/build-android.sh --host`, then `-Pihn.host=true --tests '*RealCoreTest'`: the real core in these tests.
+            if ((findProperty("ihn.host") as String?) == "true") test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
             test.jvmArgs("-XX:+EnableDynamicAgentLoading", "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED")
             test.testLogging {
                 events("failed")
