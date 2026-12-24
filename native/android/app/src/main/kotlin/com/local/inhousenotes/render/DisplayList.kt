@@ -105,7 +105,14 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
             return PathItem(m, listOf(path), f, s)
         }
 
-        private fun text(): Item {
+        /** `text-shadow`: the text of the next item, blurred. */
+        private fun blurred(): Item {
+            val blur = px()
+            val code = r.u8()
+            check(code == 5) { "ihn: blur before item $code" }
+            return text(blur)
+        }
+        private fun text(blur: Float = 0f): Item {
             val x = px(); val y = px()
             val family = r.u8(); val weight = r.u16(); val italic = r.u8() != 0
             val size = px(); val spacing = px()
@@ -115,7 +122,7 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
             val width = px()
             val text = r.str()
             fonts.apply(p, family, weight, italic, size, spacing)
-            return TextItem(x, y, p, size, spacing, decoration, width, text, family <= Fonts.DM_SANS)
+            return TextItem(x, y, p, size, spacing, decoration, width, text, family <= Fonts.DM_SANS, blur)
         }
 
         fun run(): DisplayList {
@@ -143,6 +150,7 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
                     14 -> MaskItem(rect(), fill()).also { saves += it }
                     15 -> RestoreItem(saves.removeAt(saves.size - 1))
                     16 -> { saves += null; ColourItem(FloatArray(20) { i -> r.f32() * if (i % 5 == 4) 255f else 1f }) }
+                    17 -> blurred()
                     else -> error("ihn: display item $code at ${r.pos}")
                 }
                 items += item

@@ -303,7 +303,7 @@ internal class ShadowItem(private val box: RRect, private val dx: Float, private
 }
 
 internal class TextItem(private val x: Float, private val y: Float, private val p: Paint, private val size: Float, private val spacing: Float,
-                        private val decoration: Int, val width: Float, val text: String, bundled: Boolean) : Item() {
+                        private val decoration: Int, val width: Float, val text: String, bundled: Boolean, private val blur: Float = 0f) : Item() {
     /** Every glyph comes from a font of this APK, so its width is known to Rust exactly. */
     val bundled = bundled && text.all { it.code < 0x250 }
     /** What this device lays out minus what Rust measured, px. Bundled fonts must stay below half a CSS px. */
@@ -317,9 +317,20 @@ internal class TextItem(private val x: Float, private val y: Float, private val 
         // A fallback font of the device (emoji, CJK) may differ from the one Rust knows: fit the reserved width.
         if (abs(drift) > 0.5f && width > 0 && own > 0 && width / own in 0.8f..1.25f) p.textScaleX = width / own
         left = x - spacing * Fonts.spacingLead
+        // Chrome blurs with a Gaussian of sigma = blur / 2.
+        ShadowItem.sigmaRadius(blur / 2)?.let { p.maskFilter = BlurMaskFilter(it, BlurMaskFilter.Blur.NORMAL) }
     }
+    private var baked: Bitmap? = null
 
     override fun draw(c: Canvas, h: ItemHost) {
+        // Before API 28 the hardware canvas ignores mask filters: the blurred text becomes a mask once.
+        if (p.maskFilter != null && c.isHardwareAccelerated && Build.VERSION.SDK_INT < 28) {
+            val at = Bounds().also(::bounds).rect(); val l = floor(at.left); val t = floor(at.top)
+            val b = baked ?: Bitmap.createBitmap(ceil(at.right - l).toInt(), ceil(at.bottom - t).toInt(), Bitmap.Config.ALPHA_8).also { baked = it; paint(Canvas(it).apply { translate(-l, -t) }, Paint(p).apply { alpha = 255 }) }
+            c.drawBitmap(b, l, t, Paint().apply { color = p.color })
+        } else paint(c, p)
+    }
+    private fun paint(c: Canvas, p: Paint) {
         c.drawText(text, left, y, p)
         if (decoration == 0) return
         // Chrome's automatic thickness and offsets, on whole px.
@@ -330,7 +341,7 @@ internal class TextItem(private val x: Float, private val y: Float, private val 
         c.drawRect(x, top, x + width, top + thick, p)
     }
 
-    override fun bounds(out: Bounds) = out.add(x - size / 2, y - size * 1.3f, x + width + size / 2, y + size * 0.5f)
+    override fun bounds(out: Bounds) { val e = if (blur > 0f) blur * 1.5f + 1 else 0f; out.add(x - size / 2 - e, y - size * 1.3f - e, x + width + size / 2 + e, y + size * 0.5f + e) }
     fun box(ascent: Float = 1f, descent: Float = 0.3f) = RectF(x, y - size * ascent, x + width, y + size * descent)
 }
 

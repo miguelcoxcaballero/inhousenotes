@@ -50,6 +50,8 @@ class DisplayWriter {
     fun text(x: Float, y: Float, family: Int, weight: Int, size: Float, spacing: Float, argb: Int, width: Float, s: String, decoration: Int = 0, italic: Boolean = false) {
         o.u8(5).f32(x).f32(y).u8(family).u16(weight).u8(if (italic) 1 else 0).f32(size).f32(spacing).i32(argb).u8(decoration).f32(width).str(s)
     }
+    /** Applies to the text that follows. */
+    fun textBlur(blur: Float) { o.u8(17).f32(blur) }
     /** `verbs`: "M x y L x y Q … C … Z". */
     fun path(m: FloatArray, fill: Int?, stroke: Int?, width: Float, cap: Int, join: Int, verbs: String, evenOdd: Boolean = false, dash: FloatArray = FloatArray(0)) {
         o.u8(6); m.forEach(o::f32)

@@ -89,6 +89,34 @@ class RenderTest {
     @Test fun hardware() = check("hw", true)
     @Test fun software() = check("sw", false)
 
+    /** `text-shadow`, against src/test/chrome/text-shadow.html. */
+    @Test fun textShadows() {
+        val s = Stream()
+        s.root(1, c(0xff7788aa))
+        s.layer(1, 400f, 600f) {
+            fun line(x: Float, y: Float, family: Int, weight: Int, size: Float, spacing: Float, color: Long, dx: Float, dy: Float, blur: Float, shadow: Long, t: String) {
+                if (blur > 0) textBlur(blur)
+                text(x + dx, y + dy, family, weight, size, spacing, c(shadow), 0f, t); text(x, y, family, weight, size, spacing, c(color), 0f, t)
+            }
+            line(20f, 35f, 1, 600, 14f, 0f, 0xff1a1a1a, 0f, 0f, 2f, 0x8cffffff, "Document 120 — one")
+            line(20f, 78f, 0, 600, 20f, 0f, 0xffffffff, 2f, 3f, 8f, 0xcc000000, "Inhouse Notes 1234567890")
+            line(20f, 125f, 1, 400, 14f, .6f, 0xff1a1a1a, 0f, 1f, 0f, 0xffffffff, "No blur, moved by one")
+            line(20f, 187f, 0, 700, 40f, 0f, 0xffffdd00, 0f, 0f, 16f, 0xff000000, "Large")
+        }
+        for (nodes in listOf(true, false)) {
+            val stage = Stage(800, 1200, 2f, nodes)
+            stage.play(s.bytes())
+            val got = stage.picture()
+            Stage.save("text-shadow-${if (nodes) "hw" else "sw"}", got)
+            val want = Stage.load(File(Stage.chrome, "text-shadow.png")) ?: continue
+            for ((k, y) in listOf(20, 60, 110, 140).withIndex()) {
+                val (mean, far) = Stage.compare(got, want, 0, 2 * y, 800, if (k == 3) 140 else 70)
+                println("text-shadow $nodes line $k mean %.3f far %.3f%%".format(mean, far * 100))
+                assertTrue("line $k: mean $mean far $far", mean < 1.0 && far < 0.01)
+            }
+        }
+    }
+
     /** A list of cards, each with a blurred label over its own sheet and one bar over all of them. */
     private fun cards(s: Stream, n: Int, scroll: Float) {
         s.root(1, c(0xfff5f5f0))
