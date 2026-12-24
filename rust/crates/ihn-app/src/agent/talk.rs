@@ -26,12 +26,6 @@ impl Provider {
             Provider::Claude => "https://platform.claude.com/settings/keys",
         }
     }
-    pub fn placeholder(self) -> &'static str {
-        match self {
-            Provider::OpenRouter => "sk-or-v1-…",
-            Provider::Claude => "sk-ant-api03-…",
-        }
-    }
     /// A request that only succeeds with a good key.
     pub fn check_url(self) -> &'static str {
         match self {

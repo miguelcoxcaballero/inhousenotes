@@ -634,6 +634,7 @@ fn open_settings(app: &mut App, host: &mut dyn Host) {
     out.class(Ui::MODAL_AGENT, "visible", true);
     pick_provider(app, host, app.st.agent.draft);
     if link.is_some() {
+        show_models(app, host, true);
         list_models(app, host);
     } else {
         host.out().focus(Ui::AGENT_KEY, true);
@@ -669,7 +670,6 @@ fn pick_provider(app: &mut App, host: &mut dyn Host, p: Provider) {
         out.class(node, "active", of == p);
         out.attr(node, "aria-pressed", Some(if of == p { "true" } else { "false" }));
     }
-    out.prop(Ui::AGENT_KEY, "placeholder", Prop::Str(p.placeholder()));
     out.attr(Ui::AGENT_KEY_LINK, "href", Some(p.keys_url()));
     show_models(app, host, false);
     say(host, "", false);
@@ -677,6 +677,8 @@ fn pick_provider(app: &mut App, host: &mut dyn Host, p: Provider) {
 
 fn show_models(app: &mut App, host: &mut dyn Host, on: bool) {
     let out = host.out();
+    out.text(Ui::AGENT_TITLE, if on { "Model" } else { "Connect AI" });
+    out.class(Ui::AGENT_STEP_KEY, "hidden", on);
     out.class(Ui::AGENT_STEP_MODEL, "hidden", !on);
     out.class(Ui::BTN_AGENT_CONNECT, "hidden", on);
     if !on {
@@ -709,13 +711,13 @@ fn connect(app: &mut App, host: &mut dyn Host) {
     if st.draft == Provider::Claude {
         return list_models(app, host); // its list needs the key
     }
-    say(host, "Checking the key…", false);
+    say(host, "Checking…", false);
     let url = st.draft.check_url();
     app.st.agent.check_req = get(app, host, url);
 }
 
 fn list_models(app: &mut App, host: &mut dyn Host) {
-    say(host, "Loading the models…", false);
+    say(host, "Loading…", false);
     let url = app.st.agent.draft.models_url();
     app.st.agent.list_req = get(app, host, url);
 }
@@ -724,6 +726,7 @@ fn checked(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8], list: b
     let json = if status > 0 { Json::parse(Response::parse(data).text()) } else { None };
     let json = json.unwrap_or(Json::Null);
     if !(200..300).contains(&status) {
+        show_models(app, host, false);
         return say(host, &talk::failure(status, &json), true);
     }
     if !list {
@@ -733,9 +736,10 @@ fn checked(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8], list: b
     st.models = talk::models(st.draft, &json);
     st.query.clear();
     if st.models.is_empty() {
-        return say(host, "This key has no model that can see pictures.", true);
+        show_models(app, host, false);
+        return say(host, "No model here can see pictures.", true);
     }
-    say(host, "Choose the model that will answer.", false);
+    say(host, "", false);
     host.out().prop(Ui::AGENT_SEARCH, "value", Prop::Str(""));
     show_models(app, host, true);
     fill_models(app, host);
@@ -760,7 +764,7 @@ fn fill_models(app: &mut App, host: &mut dyn Host) {
     let shown: Vec<usize> = order.filter(|&i| st.models.get(i).is_some_and(matches)).take(60).collect();
     for i in shown {
         let m = &st.models[i];
-        let note = if current == Some(i) { "In use" } else { &m.price };
+        let note = if current == Some(i) { "✓" } else if m.price == "free" { "Free" } else { "" };
         let html = format!("<button type=\"button\" class=\"agent-model{}\"><span>{}</span><small>{}</small></button>", if current == Some(i) { " active" } else { "" }, esc(&m.name), esc(note));
         st.rows.push((out.insert_html(Ui::AGENT_MODELS, Node::NONE, &html), i));
     }
@@ -770,14 +774,13 @@ fn choose(app: &mut App, host: &mut dyn Host, i: usize) {
     let st = &mut app.st.agent;
     let Some(model) = st.models.get(i).cloned() else { return };
     let auto = st.link.as_ref().is_none_or(|l| l.auto);
-    let name = model.name.clone();
     st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, auto });
     st.halted = false;
     st.told.clear();
     save(app, host);
     show_link(app, host);
     close_settings(app, host);
-    shell::toast(app, host, &format!("{name} is ready. Write something and pause."));
+    shell::toast(app, host, "Ready. Write something and pause.");
 }
 
 fn disconnect(app: &mut App, host: &mut dyn Host) {
@@ -872,6 +875,20 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
 }
 
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
+    // The messages of the boot reach every module: only what concerns this one leads to its code (fetched after boot).
+    let ours = match event {
+        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT,
+        Event::Dom(_) | Event::Pointer(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
+        _ => false,
+    };
+    if ours {
+        act(app, host, event);
+    }
+    0
+}
+
+#[inline(never)]
+fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
     match event {
         Event::Dom(d) => dom(app, host, d),
         Event::Pointer(p) if p.listener == L_OUTSIDE => {
@@ -906,7 +923,6 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Msg(m) if m.chan == sig::SIGNED_OUT => disconnect(app, host),
         _ => {}
     }
-    0
 }
 
 /// `agent.state` → `{ghosts, shown, points, color, asking, answers, page, box}`.

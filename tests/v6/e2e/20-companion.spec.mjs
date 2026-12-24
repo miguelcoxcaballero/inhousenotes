@@ -50,14 +50,15 @@ test('connecting a model: a bad key is refused, a good one lists the models that
   await open(page, context, mock, null);
   await page.click('#btn-agent');
   await expect(page.locator('#modal-agent')).toHaveClass(/visible/);
-  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/connect.png` });
+  if (process.env.IHN_SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: `${process.env.IHN_SHOTS}/connect.png` }); };
   await page.fill('#agent-key', ' sk-or-v1-bad ');
   await page.click('#btn-agent-connect');
   await expect(page.locator('#agent-status')).toHaveText('The key was not accepted.');
   await page.fill('#agent-key', 'sk-or-v1-good');
   await page.press('#agent-key', 'Enter');
   await expect(page.locator('.agent-model')).toHaveCount(2);
-  await expect(page.locator('.agent-model').last()).toContainText('Zeta: Look & Learn');
+  await expect(page.locator('.agent-model').last()).toHaveText('Zeta: Look & LearnFree');
+  await expect(page.locator('#agent-key')).toBeHidden();
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/models.png` });
   await page.fill('#agent-search', 'zeta');
   await expect(page.locator('.agent-model')).toHaveCount(1);

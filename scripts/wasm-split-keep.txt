@@ -91,6 +91,7 @@ _ZN4core3ptr67drop_in_place$LT$alloc..vec..Vec$LT$$LP$u32$C$u32$C$u32$RP$$GT$$GT
 _ZN4core3ptr68drop_in_place$LT$alloc..vec..Vec$LT$ihn_core..catalog..Entry$GT$$GT$E
 _ZN4core3ptr68drop_in_place$LT$core..option..Option$LT$ihn_app..home..Card$GT$$GT$E
 _ZN4core3ptr69drop_in_place$LT$alloc..vec..Vec$LT$ihn_app..store..sv..Value$GT$$GT$E
+_ZN4core3ptr69drop_in_place$LT$core..option..Option$LT$ihn_app..agent..Link$GT$$GT$E
 _ZN4core3ptr70drop_in_place$LT$alloc..vec..Vec$LT$ihn_app..shell..json..Json$GT$$GT$E
 _ZN4core3ptr70drop_in_place$LT$core..option..Option$LT$ihn_app..migrate..Cur$GT$$GT$E
 _ZN4core3ptr71drop_in_place$LT$core..option..Option$LT$ihn_app..auth..Profile$GT$$GT$E
@@ -145,6 +146,7 @@ _ZN4core5slice6memchr6memchrE
 _ZN4core6option15Option$LT$T$GT$11is_some_andE
 _ZN4core6option15Option$LT$T$GT$2orE
 _ZN4core6option15Option$LT$T$GT$6map_orE
+_ZN4core6option15Option$LT$T$GT$8and_thenE
 _ZN4core6option15Option$LT$T$GT$8as_derefE
 _ZN4core6result19Result$LT$T$C$E$GT$2okE
 _ZN52_$LT$char$u20$as$u20$core..str..pattern..Pattern$GT$13into_searcherE
@@ -354,6 +356,9 @@ _ZN7ihn_app4home7refreshE
 _ZN7ihn_app4home7stringsE
 _ZN7ihn_app4host4Host5mediaE
 _ZN7ihn_app4host4Host5styleE
+_ZN7ihn_app5agent4initE
+_ZN7ihn_app5agent4talk9clean_keyE
+_ZN7ihn_app5agent5eventE
 _ZN7ihn_app5drive4home10crawl_pageE
 _ZN7ihn_app5drive4home11entry_valueE
 _ZN7ihn_app5drive4home14directory_pageE

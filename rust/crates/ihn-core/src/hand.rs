@@ -163,7 +163,7 @@ fn tidy(text: &str) -> String {
 }
 
 fn width_of(word: &str) -> f64 {
-    word.chars().map(|c| shape(c).map_or(0.0, |s| (alphabet()[&s.glyph][0].advance + GAP) * s.size)).sum()
+    word.chars().map(|c| if c == ' ' { SPACE } else { 0.0 } + shape(c).map_or(0.0, |s| (alphabet()[&s.glyph][0].advance + GAP) * s.size)).sum()
 }
 
 /// Space after a letter and between words, in glyph units.
@@ -172,10 +172,25 @@ const SPACE: f64 = 62.0;
 
 /// Breaks `text` into lines at most `max` glyph units wide (a longer word keeps a line of its own).
 fn lines(text: &str, max: f64) -> Vec<String> {
+    // A formula stays on one line when it fits: its operators hold on to both neighbours.
+    let binds = |w: &str| w.chars().count() <= 2 && w.chars().all(|c| "=+-−–×÷*/·≈≠≤≥<>±→⇒∈".contains(c));
     let mut out = Vec::new();
     for paragraph in text.split('\n') {
-        let (mut line, mut w) = (String::new(), 0.0);
+        let mut words: Vec<String> = Vec::new();
+        let mut held = false;
         for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
+            let binding = binds(word);
+            match words.last_mut() {
+                Some(last) if (held || binding) && width_of(last) + 2.0 * SPACE + width_of(word) < max * 0.8 => {
+                    last.push(' ');
+                    last.push_str(word);
+                }
+                _ => words.push(word.into()),
+            }
+            held = binding;
+        }
+        let (mut line, mut w) = (String::new(), 0.0);
+        for word in &words {
             let ww = width_of(word);
             if !line.is_empty() && w + SPACE + ww > max {
                 out.push(std::mem::take(&mut line));
@@ -363,13 +378,14 @@ pub fn trace(pts: &[(f64, f64)], smooth: bool, seed: u64) -> Stroke {
 
 /// A circle or an oval as a hand draws it: not quite round, its end passing its start.
 pub fn oval(cx: f64, cy: f64, rx: f64, ry: f64, seed: u64) -> Stroke {
-    const D: f64 = std::f64::consts::FRAC_1_SQRT_2;
-    // From the top left, anticlockwise; the last point is half a step past the start.
-    const AT: [(f64, f64); 10] = [(-D, -D), (-1.0, 0.0), (-D, D), (0.0, 1.0), (D, D), (1.0, 0.0), (D, -D), (0.0, -1.0), (-D, -D), (-0.924, -0.383)];
+    // Sixteen steps round, from the top left and anticlockwise, and one more past the start.
+    const Q: [f64; 5] = [0.0, 0.382_683, 0.707_107, 0.923_880, 1.0];
+    let sin = |i: usize| match i % 16 { i @ 0..=4 => Q[i], i @ 5..=8 => Q[8 - i], i @ 9..=12 => -Q[i - 8], i => -Q[16 - i] };
     let r = &mut Rng(seed);
-    let pts: Vec<(f64, f64)> = AT.iter().enumerate().map(|(i, a)| {
-        let grow = 0.985 + 0.005 * i as f64 + 0.015 * r.swing();
-        (cx + rx * grow * a.0, cy + ry * grow * a.1)
+    let wave = Wave::new(r);
+    let pts: Vec<(f64, f64)> = (0..18).map(|i| {
+        let grow = 0.985 + 0.0025 * i as f64 + 0.02 * wave.at(i as f64 / 3.6);
+        (cx - rx * grow * sin(6 + i), cy - ry * grow * sin(18 - i))
     }).collect();
     trace(&pts, true, seed ^ 0x51)
 }
@@ -424,6 +440,7 @@ mod tests {
     #[test]
     fn powers_and_markdown() {
         assert_eq!(tidy("x^2 + **y**_1 = 2^(n+1) `ok` 10^-3"), "x² + y₁ = 2ⁿ⁺¹ ok 10⁻³");
+        assert_eq!(lines("la solución es x = ±√12", 1250.0), ["la solución es", "x = ±√12"]);
         assert!(write("日本", 9.0, 100.0, 1).strokes.is_empty());
     }
 

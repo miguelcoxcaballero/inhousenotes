@@ -84,6 +84,7 @@ test.describe('touch startup', () => {
     await page.route('https://accounts.google.com/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
     await page.addInitScript(() => {
       localStorage.setItem('drive-remember-v1', '1');
+      localStorage.setItem('inhouse_agent', '{"provider":"openrouter","key":"sk-or-v1-x","model":"acme/see-1","name":"Acme","effort":true,"auto":true}');
       window.syncEditorRequests = [];
       const open = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function (method, url, async, ...rest) {

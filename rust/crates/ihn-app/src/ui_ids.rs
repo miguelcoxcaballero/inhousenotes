@@ -150,76 +150,77 @@ impl Ui {
     pub const NEW_FOLDER_CONFIRM: Node = Node(153);
     pub const MODAL_AGENT: Node = Node(154);
     pub const AGENT_TITLE: Node = Node(155);
-    pub const AGENT_PROVIDER_OPENROUTER: Node = Node(156);
-    pub const AGENT_PROVIDER_CLAUDE: Node = Node(157);
-    pub const AGENT_KEY: Node = Node(158);
-    pub const AGENT_KEY_LINK: Node = Node(159);
-    pub const AGENT_STATUS: Node = Node(160);
+    pub const AGENT_STEP_KEY: Node = Node(156);
+    pub const AGENT_PROVIDER_OPENROUTER: Node = Node(157);
+    pub const AGENT_PROVIDER_CLAUDE: Node = Node(158);
+    pub const AGENT_KEY: Node = Node(159);
+    pub const AGENT_KEY_LINK: Node = Node(160);
     pub const AGENT_STEP_MODEL: Node = Node(161);
     pub const AGENT_SEARCH: Node = Node(162);
     pub const AGENT_MODELS: Node = Node(163);
-    pub const BTN_AGENT_DISCONNECT: Node = Node(164);
-    pub const BTN_AGENT_CLOSE: Node = Node(165);
-    pub const BTN_AGENT_CONNECT: Node = Node(166);
-    pub const MODAL_CONFIRM_SLIDER: Node = Node(167);
-    pub const CONFIRM_SLIDER_TITLE: Node = Node(168);
-    pub const CONFIRM_SLIDER_MESSAGE: Node = Node(169);
-    pub const CONFIRM_SLIDER: Node = Node(170);
-    pub const CONFIRM_SLIDER_FILL: Node = Node(171);
-    pub const CONFIRM_SLIDER_TEXT: Node = Node(172);
-    pub const CONFIRM_SLIDER_HANDLE: Node = Node(173);
-    pub const CONFIRM_SLIDER_CANCEL: Node = Node(174);
-    pub const MODAL_TRASH_FILE: Node = Node(175);
-    pub const TRASH_FILE_NAME: Node = Node(176);
-    pub const TRASH_SLIDER: Node = Node(177);
-    pub const TRASH_SLIDER_FILL: Node = Node(178);
-    pub const TRASH_SLIDER_HANDLE: Node = Node(179);
-    pub const TRASH_FILE_CANCEL: Node = Node(180);
-    pub const MODAL_DRIVE_BIN: Node = Node(181);
-    pub const DRIVE_BIN_LOADING: Node = Node(182);
-    pub const DRIVE_BIN_LIST: Node = Node(183);
-    pub const DRIVE_BIN_EMPTY: Node = Node(184);
-    pub const DRIVE_BIN_CLOSE: Node = Node(185);
-    pub const PANEL_OVERLAY: Node = Node(186);
-    pub const PAGES_PANEL: Node = Node(187);
-    pub const PANEL_CLOSE: Node = Node(188);
-    pub const BTN_OPEN_TIMELINE: Node = Node(189);
-    pub const BTN_SET_COVER: Node = Node(190);
-    pub const BTN_SCAN_PAGE: Node = Node(191);
-    pub const BTN_IMPORT_PDF: Node = Node(192);
-    pub const BTN_EXPORT_PDF: Node = Node(193);
-    pub const PAGES_DEFAULT_SIZE: Node = Node(194);
-    pub const PAGES_LIST: Node = Node(195);
-    pub const MODAL_DOWNLOAD_APP: Node = Node(196);
-    pub const DOWNLOAD_APP_CLOSE: Node = Node(197);
-    pub const DOWNLOAD_APP_LINK: Node = Node(198);
-    pub const LOADING_OVERLAY: Node = Node(199);
-    pub const LOADING_TEXT: Node = Node(200);
-    pub const PDF_INPUT: Node = Node(201);
-    pub const COVER_IMAGE_INPUT: Node = Node(202);
-    pub const TIMELINE_PANEL: Node = Node(203);
-    pub const TIMELINE_PANEL_TITLE: Node = Node(204);
-    pub const BTN_CLOSE_TIMELINE: Node = Node(205);
-    pub const TIMELINE_PREVIEW_WRAP: Node = Node(206);
-    pub const TIMELINE_PREVIEW_EMPTY: Node = Node(207);
-    pub const TIMELINE_PREVIEW_META: Node = Node(208);
-    pub const BTN_REVERT_TO_VERSION: Node = Node(209);
-    pub const TIMELINE_EMPTY: Node = Node(210);
-    pub const TIMELINE_LIST: Node = Node(211);
-    pub const SHARE_MODAL_OVERLAY: Node = Node(212);
-    pub const SHARE_MODAL_TITLE: Node = Node(213);
-    pub const BTN_CLOSE_SHARE_MODAL: Node = Node(214);
-    pub const SHARE_MODAL_LOADING: Node = Node(215);
-    pub const SHARE_OWNER_INFO: Node = Node(216);
-    pub const SHARE_ACCESS_LIST: Node = Node(217);
-    pub const SHARE_INVITE_FORM: Node = Node(218);
-    pub const SHARE_EMAIL_INPUT: Node = Node(219);
-    pub const SHARE_ROLE_SELECT: Node = Node(220);
-    pub const BTN_SEND_SHARE: Node = Node(221);
-    pub const SHARE_LINK_ACCESS_SELECT: Node = Node(222);
-    pub const SHARE_LINK_ROLE_SELECT: Node = Node(223);
-    pub const BTN_COPY_SHARE_LINK: Node = Node(224);
-    pub const IDS: [&'static str; 209] = [
+    pub const AGENT_STATUS: Node = Node(164);
+    pub const BTN_AGENT_DISCONNECT: Node = Node(165);
+    pub const BTN_AGENT_CLOSE: Node = Node(166);
+    pub const BTN_AGENT_CONNECT: Node = Node(167);
+    pub const MODAL_CONFIRM_SLIDER: Node = Node(168);
+    pub const CONFIRM_SLIDER_TITLE: Node = Node(169);
+    pub const CONFIRM_SLIDER_MESSAGE: Node = Node(170);
+    pub const CONFIRM_SLIDER: Node = Node(171);
+    pub const CONFIRM_SLIDER_FILL: Node = Node(172);
+    pub const CONFIRM_SLIDER_TEXT: Node = Node(173);
+    pub const CONFIRM_SLIDER_HANDLE: Node = Node(174);
+    pub const CONFIRM_SLIDER_CANCEL: Node = Node(175);
+    pub const MODAL_TRASH_FILE: Node = Node(176);
+    pub const TRASH_FILE_NAME: Node = Node(177);
+    pub const TRASH_SLIDER: Node = Node(178);
+    pub const TRASH_SLIDER_FILL: Node = Node(179);
+    pub const TRASH_SLIDER_HANDLE: Node = Node(180);
+    pub const TRASH_FILE_CANCEL: Node = Node(181);
+    pub const MODAL_DRIVE_BIN: Node = Node(182);
+    pub const DRIVE_BIN_LOADING: Node = Node(183);
+    pub const DRIVE_BIN_LIST: Node = Node(184);
+    pub const DRIVE_BIN_EMPTY: Node = Node(185);
+    pub const DRIVE_BIN_CLOSE: Node = Node(186);
+    pub const PANEL_OVERLAY: Node = Node(187);
+    pub const PAGES_PANEL: Node = Node(188);
+    pub const PANEL_CLOSE: Node = Node(189);
+    pub const BTN_OPEN_TIMELINE: Node = Node(190);
+    pub const BTN_SET_COVER: Node = Node(191);
+    pub const BTN_SCAN_PAGE: Node = Node(192);
+    pub const BTN_IMPORT_PDF: Node = Node(193);
+    pub const BTN_EXPORT_PDF: Node = Node(194);
+    pub const PAGES_DEFAULT_SIZE: Node = Node(195);
+    pub const PAGES_LIST: Node = Node(196);
+    pub const MODAL_DOWNLOAD_APP: Node = Node(197);
+    pub const DOWNLOAD_APP_CLOSE: Node = Node(198);
+    pub const DOWNLOAD_APP_LINK: Node = Node(199);
+    pub const LOADING_OVERLAY: Node = Node(200);
+    pub const LOADING_TEXT: Node = Node(201);
+    pub const PDF_INPUT: Node = Node(202);
+    pub const COVER_IMAGE_INPUT: Node = Node(203);
+    pub const TIMELINE_PANEL: Node = Node(204);
+    pub const TIMELINE_PANEL_TITLE: Node = Node(205);
+    pub const BTN_CLOSE_TIMELINE: Node = Node(206);
+    pub const TIMELINE_PREVIEW_WRAP: Node = Node(207);
+    pub const TIMELINE_PREVIEW_EMPTY: Node = Node(208);
+    pub const TIMELINE_PREVIEW_META: Node = Node(209);
+    pub const BTN_REVERT_TO_VERSION: Node = Node(210);
+    pub const TIMELINE_EMPTY: Node = Node(211);
+    pub const TIMELINE_LIST: Node = Node(212);
+    pub const SHARE_MODAL_OVERLAY: Node = Node(213);
+    pub const SHARE_MODAL_TITLE: Node = Node(214);
+    pub const BTN_CLOSE_SHARE_MODAL: Node = Node(215);
+    pub const SHARE_MODAL_LOADING: Node = Node(216);
+    pub const SHARE_OWNER_INFO: Node = Node(217);
+    pub const SHARE_ACCESS_LIST: Node = Node(218);
+    pub const SHARE_INVITE_FORM: Node = Node(219);
+    pub const SHARE_EMAIL_INPUT: Node = Node(220);
+    pub const SHARE_ROLE_SELECT: Node = Node(221);
+    pub const BTN_SEND_SHARE: Node = Node(222);
+    pub const SHARE_LINK_ACCESS_SELECT: Node = Node(223);
+    pub const SHARE_LINK_ROLE_SELECT: Node = Node(224);
+    pub const BTN_COPY_SHARE_LINK: Node = Node(225);
+    pub const IDS: [&'static str; 210] = [
         "app-theme-color",
         "inhouse-app-version",
         "inhouse-native-assets",
@@ -360,14 +361,15 @@ impl Ui {
         "new-folder-confirm",
         "modal-agent",
         "agent-title",
+        "agent-step-key",
         "agent-provider-openrouter",
         "agent-provider-claude",
         "agent-key",
         "agent-key-link",
-        "agent-status",
         "agent-step-model",
         "agent-search",
         "agent-models",
+        "agent-status",
         "btn-agent-disconnect",
         "btn-agent-close",
         "btn-agent-connect",
