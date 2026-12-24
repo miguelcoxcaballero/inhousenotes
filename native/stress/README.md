@@ -86,3 +86,12 @@ cargo test --manifest-path native/stress/Cargo.toml --release --locked -- recove
 ```
 
 The tests operate only on disposable synthetic profiles. They check a first upgrade from 5.x, incomplete schema recovery and one damaged setting, with clean controls. Each test asserts the desired behaviour. Open issues are individually marked ignored until their implementation lands. The explicit command above includes them and returns failure while a regression remains.
+
+## Offline upgrade across two starts
+
+```sh
+npm run build
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture
+```
+
+This test drives Chromium with synthetic Notes data and both Android origins. It passes both the clean and interrupted profiles to the native engine via its startup options. It opens the document offline, checks the exact editable snapshot and version vector, writes another stroke, leaves the editor, and repeats the cold start. It checks the stored upload obligation and compares the source bytes, modification times and link counts after each run. The web and native reference revisions are taken after closing the editor so that they include the last history entry.

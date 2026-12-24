@@ -45,20 +45,34 @@ async function offlineEdit(context, mock) {
   await page.goto(shell + '/?drive=' + id + '&e2e=1');
   await page.waitForFunction(id => window.__IHN_TEST_API__?.cmd('doc.open.state').log.some(e => e[0] === id && e[1]), id);
   await page.click('#mode-toggle-btn');
+  await page.waitForFunction(() => !window.__IHN_TEST_API__.cmd('editor.view.state').readOnly);
   const cdp = await context.newCDPSession(page);
   async function stroke(index, y) {
-    const canvas = page.locator('canvas.page-canvas[data-page="' + index + '"]');
-    await canvas.scrollIntoViewIfNeeded();
-    const box = await canvas.boundingBox();
+    const selector = 'canvas.page-canvas[data-page="' + index + '"]';
+    await page.locator(selector).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    // Wait for the requested page to accept input after the viewport moves.
+    const target = await page.waitForFunction(([selector, y]) => {
+      const canvas = document.querySelector(selector);
+      if (!canvas) return false;
+      const box = canvas.getBoundingClientRect();
+      const top = Math.max(175, Math.min(540, box.y + y * box.height / 1123));
+      const x = box.x + 100 * box.width / 794;
+      if (document.elementFromPoint(x, top) !== canvas) return false;
+      return { x, top, step: 14 * box.width / 794 };
+    }, [selector, y], { timeout: 5000 });
+    const { x, top, step } = await target.jsonValue();
     const send = (type, i, buttons) => cdp.send('Input.dispatchMouseEvent', {
-      type, x: box.x + (100 + i * 14) * box.width / 794,
-      y: Math.min(600, box.y + (y + (i % 2) * 7) * box.height / 1123),
+      type, x: x + i * step,
+      y: top + (i % 2) * 7,
       button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5
     });
     await send('mousePressed', 0, 1);
     for (let i = 1; i < 8; ++i) await send('mouseMoved', i, 1);
     await send('mouseReleased', 7, 0);
+    await page.waitForFunction(count =>
+      window.__IHN_TEST_API__.cmd('doc.session.state').live === count, before + index + 1, { timeout: 5000 });
   }
+  const before = await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state').live);
   mock.offline = true;
   await context.setOffline(true);
   await stroke(0, 300);
@@ -67,6 +81,12 @@ async function offlineEdit(context, mock) {
   await page.click('#btn-drive-home svg');
   await page.locator('#drive-home .document-sync-status', { hasText: 'Saved offline' }).first().waitFor();
   assert.equal(await page.evaluate(() => navigator.onLine), false);
+  // Leaving the editor adds a timeline entry. Compare the final revision,
+  // including that entry, against the cold native session.
+  await page.waitForFunction(() => window.__IHN_TEST_API__.cmd('doc.session.state').uncommitted === 0);
+  const state = await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state'));
+  assert.equal(state.live, before + 2, 'both fixture strokes must be committed');
+  await fs.writeFile(path.join(dir, 'offline.json'), JSON.stringify(state), { flag: 'wx' });
   // Close the editor while still offline. Read the resulting DB from a blank
   // same-origin page, so background work cannot race the comparison.
   await page.close();
