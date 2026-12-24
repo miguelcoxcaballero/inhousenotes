@@ -119,6 +119,23 @@ async function extraTypes(page) {
     }
     compound.add({ tag: 'wrapped', id: 2, bytes, blob: new Blob([bytes.subarray(9, 86)]) });
     await new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = () => no(tx.error); });
+    if (location.hostname === 'localhost') {
+      // Push the original Notes rows out of the LevelDB memtable so one
+      // origin exercises real SSTables + a WAL and the other only a WAL.
+      const bytes = crypto.getRandomValues(new Uint8Array(24576));
+      for (let i = 0; i < 13; ++i) {
+        const batch = db.transaction('plain', 'readwrite');
+        const values = batch.objectStore('plain');
+        for (let j = 0; j < 20; ++j) values.put(bytes, 'scratch-' + (i * 20 + j));
+        await new Promise((ok, no) => { batch.oncomplete = ok; batch.onabort = () => no(batch.error); });
+      }
+      const cleanup = db.transaction('plain', 'readwrite');
+      const values = cleanup.objectStore('plain');
+      for (let i = 0; i < 260; ++i) values.delete('scratch-' + i);
+      values.put('from WAL', 'overwrite');
+      values.delete('aa');
+      await new Promise((ok, no) => { cleanup.oncomplete = ok; cleanup.onabort = () => no(cleanup.error); });
+    }
     db.close();
     localStorage.setItem('z', location.origin);
     localStorage.setItem('¿?', 'áé');
