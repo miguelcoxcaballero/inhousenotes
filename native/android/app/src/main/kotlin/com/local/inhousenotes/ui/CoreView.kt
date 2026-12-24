@@ -20,6 +20,8 @@ import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import androidx.core.graphics.Insets
 import com.local.inhousenotes.core.Core
+import com.local.inhousenotes.lab.Lab
+import com.local.inhousenotes.render.FrontInk
 import com.local.inhousenotes.render.Presenter
 import com.local.inhousenotes.services.Http
 
@@ -36,7 +38,9 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
         private set
     val presenter = Presenter(context.assets, this, { Http.get(it) }, maxImagePixels = resources.displayMetrics.let { (it.widthPixels.toLong() * it.heightPixels * 3 / 2).coerceIn(1_500_000L, 8_000_000L) }).also { it.density(density) }
     val engine = Engine(::replay)
-    private val pointers = Pointers({ density }) { b, n -> engine.core?.let { engine.settle(it.pointer(b, n)) } }
+    private val pointers = Pointers({ density }) { b, n ->
+        engine.core?.let { val from = System.nanoTime(); val r = it.pointer(b, n); Lab.part(Lab.INPUT, System.nanoTime() - from); engine.settle(r) }
+    }
     private val edit = EditOverlay(context, presenter.fonts, { density }) { k, v, a, b, what -> engine.core?.let { engine.settle(it.textEdit(k, v, a, b, what)) } }
     private val main = Handler(Looper.getMainLooper())
     private var safe = Insets.NONE
@@ -55,8 +59,11 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
 
     // ------------------------------------------------------------------------------------------- picture
     override fun onDraw(canvas: Canvas) {
+        val from = System.nanoTime()
         presenter.draw(canvas)
         presenter.frameDrawn()
+        Lab.drew(System.nanoTime() - from)
+        Lab.ink()
         if (presenter.tree.root != 0) onFirstFrame?.let { onFirstFrame = null; it() }
     }
     val hasContent: Boolean get() = presenter.tree.root != 0
@@ -99,9 +106,15 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
     override fun onInterceptTouchEvent(e: MotionEvent) = false
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        pen(e)
+        if (Pointers.type(e, 0) == Pointers.PEN) Lab.pen()
         return pointers.event(e)
     }
-    override fun onHoverEvent(e: MotionEvent): Boolean = pointers.event(e)
+    private val frontInk: FrontInk? = if (Build.VERSION.SDK_INT >= 33 && FrontInk.supported()) FrontInk(this, presenter).also { presenter.ink = it } else null
+    private fun pen(e: MotionEvent) { if (Build.VERSION.SDK_INT >= 33 && Pointers.type(e, 0) == Pointers.PEN) frontInk?.warm() }
+    /** The window is hidden: nothing of it may stay on top of other apps. */
+    fun hidden() { if (Build.VERSION.SDK_INT >= 33) frontInk?.close() }
+    override fun onHoverEvent(e: MotionEvent): Boolean { pen(e); return pointers.event(e) }
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             val v = ViewConfiguration.get(context)

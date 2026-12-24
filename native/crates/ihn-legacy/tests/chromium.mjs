@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const dir = path.resolve(process.argv[2]);
 const overlay = process.env.IHN_TEST_BUILD || path.join(root, 'build');
 const profile = path.join(dir, 'profile');
+const sqlite = process.argv[3] === '--sqlite';
 const shell = 'https://localhost', app = 'https://inhousenotes.com';
 const source = await fs.readFile(path.join(root, 'host/idb.js'), 'utf8');
 const encoder = source.slice(source.indexOf('const VIEWS ='), source.indexOf('const isObject ='));
@@ -24,6 +25,7 @@ const server = await startServer({ root, overlay });
 async function browser() {
   const context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.IHN_CHROMIUM || undefined,
+    args: [sqlite ? '--enable-features=IdbSqliteBackingStore' : '--disable-features=IdbSqliteBackingStore,IdbSqliteOnDiskRollout'],
     serviceWorkers: 'block', viewport: { width: 1280, height: 800 }
   });
   const mock = createMock();
@@ -45,20 +47,58 @@ async function offlineEdit(context, mock) {
   await page.goto(shell + '/?drive=' + id + '&e2e=1');
   await page.waitForFunction(id => window.__IHN_TEST_API__?.cmd('doc.open.state').log.some(e => e[0] === id && e[1]), id);
   await page.click('#mode-toggle-btn');
+  await page.waitForFunction(() => !window.__IHN_TEST_API__.cmd('editor.view.state').readOnly);
   const cdp = await context.newCDPSession(page);
   async function stroke(index, y) {
-    const canvas = page.locator('canvas.page-canvas[data-page="' + index + '"]');
-    await canvas.scrollIntoViewIfNeeded();
-    const box = await canvas.boundingBox();
+    const selector = 'canvas.page-canvas[data-page="' + index + '"]';
+    // The Rust viewport applies a transform. DOM scrollIntoView can move
+    // an ancestor while the editor still considers this page offscreen.
+    const canvas = page.locator(selector);
+    await page.mouse.move(640, 410);
+    for (let i = 0; i < 32; ++i) {
+      const box = await canvas.boundingBox();
+      assert.ok(box?.height > 0);
+      const to = box.y + y * box.height / 1123;
+      if (to >= 228 && to <= 474) break;
+      await page.mouse.wheel(0, Math.max(-130, Math.min(130, to - 350)));
+      await page.evaluate(() => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok))));
+    }
+    // Wait for the requested page to accept input after the viewport moves.
+    const target = await page.waitForFunction(([selector, y]) => {
+      const canvas = document.querySelector(selector);
+      if (!canvas) return false;
+      const box = canvas.getBoundingClientRect();
+      const top = Math.max(175, Math.min(540, box.y + y * box.height / 1123));
+      const x = box.x + 100 * box.width / 794;
+      const step = 14 * box.width / 794;
+      if (document.elementFromPoint(x, top) !== canvas ||
+          document.elementFromPoint(x + 7 * step, top + 7) !== canvas) return false;
+      return { x, top, step };
+    }, [selector, y], { timeout: 5000 }).catch(async error => {
+      const problem = await page.evaluate(([selector, y]) => {
+        const c = document.querySelector(selector);
+        if (!c) return { selector, missing: true };
+        const box = c.getBoundingClientRect();
+        const top = Math.max(175, Math.min(540, box.y + y * box.height / 1123));
+        const hits = document.elementsFromPoint(box.x + 100 * box.width / 794, top).slice(0, 5);
+        return { selector, box: box.toJSON(), hits: hits.map(e => [e.tagName, e.id, e.className, e.dataset.page]) };
+      }, [selector, y]);
+      console.error('Targeting diagnostic', JSON.stringify(problem));
+      throw error;
+    });
+    const { x, top, step } = await target.jsonValue();
     const send = (type, i, buttons) => cdp.send('Input.dispatchMouseEvent', {
-      type, x: box.x + (100 + i * 14) * box.width / 794,
-      y: Math.min(600, box.y + (y + (i % 2) * 7) * box.height / 1123),
+      type, x: x + i * step,
+      y: top + (i % 2) * 7,
       button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5
     });
     await send('mousePressed', 0, 1);
     for (let i = 1; i < 8; ++i) await send('mouseMoved', i, 1);
     await send('mouseReleased', 7, 0);
+    await page.waitForFunction(count =>
+      window.__IHN_TEST_API__.cmd('doc.session.state').live === count, before + index + 1, { timeout: 5000 });
   }
+  const before = await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state').live);
   mock.offline = true;
   await context.setOffline(true);
   await stroke(0, 300);
@@ -67,6 +107,12 @@ async function offlineEdit(context, mock) {
   await page.click('#btn-drive-home svg');
   await page.locator('#drive-home .document-sync-status', { hasText: 'Saved offline' }).first().waitFor();
   assert.equal(await page.evaluate(() => navigator.onLine), false);
+  // Leaving the editor adds a timeline entry. Compare the final revision,
+  // including that entry, against the cold native session.
+  await page.waitForFunction(() => window.__IHN_TEST_API__.cmd('doc.session.state').uncommitted === 0);
+  const state = await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state'));
+  assert.equal(state.live, before + 2, 'both fixture strokes must be committed');
+  await fs.writeFile(path.join(dir, 'offline.json'), JSON.stringify(state), { flag: 'wx' });
   // Close the editor while still offline. Read the resulting DB from a blank
   // same-origin page, so background work cannot race the comparison.
   await page.close();
@@ -189,12 +235,19 @@ async function reference(page, output) {
 // intermediate batches. The copy represents a kill before the commit marker.
 // It must have exactly the pre-transaction values, including deleted rows.
 async function interrupt(page) {
-  await page.evaluate(async () => {
+  await page.evaluate(async sqlite => {
     const open = indexedDB.open('Astra-ñ🌵');
     const db = await new Promise((ok, no) => {
       open.onsuccess = () => ok(open.result);
       open.onerror = () => no(open.error);
     });
+    if (sqlite) {
+      // Force a committed frame immediately before an interrupted
+      // transaction, even if a checkpoint just ran after reference().
+      const before = db.transaction('plain', 'readwrite', { durability: 'strict' });
+      before.objectStore('plain').put('latest', 'overwrite');
+      await new Promise((ok, no) => { before.oncomplete = ok; before.onabort = () => no(before.error); });
+    }
     const tx = db.transaction('plain', 'readwrite');
     const rows = tx.objectStore('plain');
     const aborted = new Promise(ok => { tx.onabort = ok; });
@@ -202,7 +255,7 @@ async function interrupt(page) {
     rows.put('must never be visible', 'overwrite');
     rows.delete('aa');
     const bytes = crypto.getRandomValues(new Uint8Array(24576));
-    for (let i = 0; i < 80; ++i) rows.put(bytes, 'in-flight-' + i);
+    for (let i = 0; i < (sqlite ? 260 : 80); ++i) rows.put(bytes, 'in-flight-' + i);
     await new Promise((ok, no) => {
       const pump = () => {
         const r = rows.get('overwrite');
@@ -215,12 +268,22 @@ async function interrupt(page) {
       };
       pump();
     });
-  });
+  }, sqlite);
   const name = 'https_inhousenotes.com_0.indexeddb.';
   const source = path.join(profile, 'Default', 'IndexedDB');
   const pending = path.join(dir, 'pending', 'IndexedDB');
   try {
     await fs.mkdir(pending, { recursive: true });
+    if (sqlite) {
+      const bucket = 'https_inhousenotes.com_0';
+      const dst = path.join(pending, bucket);
+      await fs.cp(path.join(source, bucket), dst, { recursive: true });
+      const logs = (await fs.readdir(dst)).filter(f => f.endsWith('-wal'));
+      const bytes = await Promise.all(logs.map(f => fs.readFile(path.join(dst, f))));
+      assert.ok(bytes.some(x => x.length > 32), 'fixture lacks a SQLite WAL');
+      assert.ok(bytes.some(x => x.includes(Buffer.from('must never be visible'))), 'missing uncommitted SQLite pages');
+      return;
+    }
     for (const suffix of ['leveldb', 'blob']) {
       await fs.cp(path.join(source, name + suffix), path.join(pending, name + suffix), { recursive: true });
     }
@@ -245,7 +308,9 @@ async function run() {
       await page.close();
     }
   } finally { await context.close(); }
-  for (const sub of ['IndexedDB/https_localhost_0.indexeddb.leveldb', 'IndexedDB/https_localhost_0.indexeddb.blob', 'Local Storage']) {
+  const buckets = sqlite ? ['IndexedDB/https_localhost_0'] :
+    ['IndexedDB/https_localhost_0.indexeddb.leveldb', 'IndexedDB/https_localhost_0.indexeddb.blob'];
+  for (const sub of [...buckets, 'Local Storage']) {
     await fs.cp(path.join(profile, 'Default', sub), path.join(dir, 'pending', sub), { recursive: true });
   }
 }

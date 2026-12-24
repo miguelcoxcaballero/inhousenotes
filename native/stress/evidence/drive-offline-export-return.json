@@ -1,0 +1,502 @@
+{
+  "variant": "--offline-export-return",
+  "commit": "3517ee4d2b52e69b44b2ea1866f3838179efeba1",
+  "dirty": false,
+  "date": "2026-12-24T05:45:23.454Z",
+  "scope": "Local Drive mock. Offline mobile and browser pen edits, explicit PDF requests, then reconnect. All times in ms from export.",
+  "reconnect": 450,
+  "joinedAt": 2980,
+  "deliveredAt": 760,
+  "receivedAt": 784,
+  "elapsed": 8081,
+  "finished": true,
+  "errors": [],
+  "forcedConflicts": 0,
+  "ackAt": [
+    7281,
+    810
+  ],
+  "firstSaved": [
+    {
+      "revision": 4,
+      "duringWrite": false,
+      "live": 4,
+      "fingerprint": "850e8e44fa31f05bd8f3011054502b33"
+    },
+    {
+      "revision": 3,
+      "duringWrite": false,
+      "live": 4,
+      "fingerprint": "f7c95550d3cfc3627da182bb157f45da"
+    }
+  ],
+  "confirmed": [
+    true,
+    true
+  ],
+  "deliveries": [
+    {
+      "dark": 142,
+      "pages": 1,
+      "live": 3,
+      "coverage": [
+        true,
+        false
+      ],
+      "strokes": [
+        2,
+        1,
+        0
+      ],
+      "fingerprint": "49e8879bc821b66796dc3da070647e3b"
+    },
+    {
+      "dark": 160,
+      "pages": 1,
+      "live": 4,
+      "coverage": [
+        true,
+        true
+      ],
+      "strokes": [
+        2,
+        1,
+        1
+      ],
+      "fingerprint": "f7c95550d3cfc3627da182bb157f45da"
+    }
+  ],
+  "saved": [
+    {
+      "dark": 142,
+      "pages": 1,
+      "live": 4,
+      "coverage": [
+        true,
+        true
+      ],
+      "strokes": [
+        2,
+        1,
+        1
+      ],
+      "fingerprint": "850e8e44fa31f05bd8f3011054502b33",
+      "visibleCovered": true,
+      "sameSnapshot": true
+    },
+    {
+      "dark": 160,
+      "pages": 1,
+      "live": 4,
+      "coverage": [
+        true,
+        true
+      ],
+      "strokes": [
+        2,
+        1,
+        1
+      ],
+      "fingerprint": "f7c95550d3cfc3627da182bb157f45da",
+      "visibleCovered": true,
+      "sameSnapshot": true
+    }
+  ],
+  "final": {
+    "dark": 142,
+    "pages": 1,
+    "live": 4,
+    "coverage": [
+      true,
+      true
+    ],
+    "strokes": [
+      2,
+      1,
+      1
+    ],
+    "fingerprint": "850e8e44fa31f05bd8f3011054502b33"
+  },
+  "events": [
+    {
+      "at": 8,
+      "state": [
+        {
+          "busy": true,
+          "error": false,
+          "save": "paused",
+          "live": 3,
+          "offline": true
+        },
+        {
+          "busy": true,
+          "error": false,
+          "save": "paused",
+          "live": 3,
+          "offline": true
+        }
+      ]
+    },
+    {
+      "at": 517,
+      "state": [
+        {
+          "busy": true,
+          "error": false,
+          "save": "building",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": true,
+          "error": false,
+          "save": "building",
+          "live": 3,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 626,
+      "state": [
+        {
+          "busy": true,
+          "error": false,
+          "save": "uploading",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": true,
+          "error": false,
+          "save": "building",
+          "live": 3,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 715,
+      "state": [
+        {
+          "busy": true,
+          "error": false,
+          "save": "uploading",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": true,
+          "error": false,
+          "save": "building",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 760,
+      "state": [
+        {
+          "busy": true,
+          "error": false,
+          "save": "uploading",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": true,
+          "error": false,
+          "save": "uploading",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 809,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "saving",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "saved",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 1027,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "saved",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 1536,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 2728,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "uploading",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 2832,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 2870,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "syncing",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 2907,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "uploading",
+          "live": 3,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 2980,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 4745,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "uploading",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 4822,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 6995,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "uploading",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 7069,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "building",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 7205,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "uploading",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 7281,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "saved",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "paused",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    },
+    {
+      "at": 7481,
+      "state": [
+        {
+          "busy": false,
+          "error": false,
+          "save": "saved",
+          "live": 4,
+          "offline": false
+        },
+        {
+          "busy": false,
+          "error": false,
+          "save": "saved",
+          "live": 4,
+          "offline": false
+        }
+      ]
+    }
+  ]
+}

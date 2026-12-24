@@ -1,0 +1,50 @@
+{
+  "variant": "--download-empty",
+  "commit": "8821473a0f61fb285f54411f182754b3afa7893c",
+  "dirty": false,
+  "date": "2026-12-24T05:49:27.296Z",
+  "uploaded": {
+    "bytes": 7191,
+    "darkPixels": 142,
+    "pages": 1,
+    "liveItems": 3
+  },
+  "shape": "empty",
+  "android": {
+    "outcome": "error",
+    "triggered": 1,
+    "ms": 11,
+    "bytes": 0,
+    "inputBytes": 0,
+    "sameAsCurrent": false,
+    "sameAsPrior": false,
+    "sameAsShort": false,
+    "protected": true,
+    "correct": false
+  },
+  "web": {
+    "outcome": "error",
+    "triggered": 1,
+    "ms": 55,
+    "bytes": 0,
+    "inputBytes": 0,
+    "sameAsCurrent": false,
+    "sameAsPrior": false,
+    "sameAsShort": false,
+    "protected": true,
+    "correct": false
+  },
+  "final": {
+    "dark": 142,
+    "pages": 1,
+    "live": 3,
+    "coverage": [],
+    "strokes": [
+      2,
+      1,
+      0
+    ],
+    "fingerprint": "4d5563c2a568640ec9d86ea9dd94feaf"
+  },
+  "scope": "One response on local Drive after a confirmed automatic save. Rust Android export bridge and isolated Chromium browser, synthetic data."
+}

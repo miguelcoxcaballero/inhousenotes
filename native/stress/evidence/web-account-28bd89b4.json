@@ -1,0 +1,400 @@
+[
+  {
+    "command": "npm --prefix \"$IHN_WEB_REFERENCE\" run build && node native/stress/web-account.mjs control",
+    "layout": "desktop",
+    "commit": "28bd89b4a7918754dcad7671c38d5aacab257b33",
+    "dirty": false,
+    "harness": "cc6750fe3b31638d3b964f15204b646dece5214f",
+    "harnessDirty": false,
+    "date": "2026-12-24T05:57:35.044Z",
+    "role": "control",
+    "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+    "browser": "156.0.8078.79",
+    "local": {
+      "base": 4,
+      "edited": 5,
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      }
+    },
+    "signedOut": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "switched": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "after": {
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      },
+      "cloudUnchanged": true
+    },
+    "restored": {
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": false,
+      "newRuns": 1,
+      "ownerCompleted": true,
+      "errors": 0
+    },
+    "fresh": {
+      "live": 5,
+      "exact": true
+    },
+    "pass": true
+  },
+  {
+    "command": "npm --prefix \"$IHN_WEB_REFERENCE\" run build && node native/stress/web-account.mjs reader",
+    "layout": "desktop",
+    "commit": "28bd89b4a7918754dcad7671c38d5aacab257b33",
+    "dirty": false,
+    "harness": "cc6750fe3b31638d3b964f15204b646dece5214f",
+    "harnessDirty": false,
+    "date": "2026-12-24T05:57:19.258Z",
+    "role": "reader",
+    "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+    "browser": "156.0.8078.79",
+    "local": {
+      "base": 4,
+      "edited": 5,
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      }
+    },
+    "signedOut": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "switched": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "editor": {
+      "live": 5,
+      "matchesUnsent": true,
+      "canEdit": false,
+      "writable": false
+    },
+    "after": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true
+    },
+    "restored": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true,
+      "newRuns": 0,
+      "ownerCompleted": false,
+      "errors": 0
+    },
+    "pass": false
+  },
+  {
+    "command": "npm --prefix \"$IHN_WEB_REFERENCE\" run build && node native/stress/web-account.mjs writer",
+    "layout": "desktop",
+    "commit": "28bd89b4a7918754dcad7671c38d5aacab257b33",
+    "dirty": false,
+    "harness": "cc6750fe3b31638d3b964f15204b646dece5214f",
+    "harnessDirty": false,
+    "date": "2026-12-24T05:57:26.940Z",
+    "role": "writer",
+    "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+    "browser": "156.0.8078.79",
+    "local": {
+      "base": 4,
+      "edited": 5,
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      }
+    },
+    "signedOut": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "switched": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "editor": {
+      "live": 5,
+      "matchesUnsent": true,
+      "canEdit": true,
+      "writable": true
+    },
+    "after": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": true,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true
+    },
+    "restored": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": true,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true,
+      "newRuns": 0,
+      "ownerCompleted": false,
+      "errors": 0
+    },
+    "pass": false
+  },
+  {
+    "command": "npm --prefix \"$IHN_WEB_REFERENCE\" run build && node native/stress/web-account.mjs control --mobile",
+    "layout": "Pixel 7 emulation",
+    "commit": "28bd89b4a7918754dcad7671c38d5aacab257b33",
+    "dirty": false,
+    "harness": "cc6750fe3b31638d3b964f15204b646dece5214f",
+    "harnessDirty": false,
+    "date": "2026-12-24T05:58:02.578Z",
+    "role": "control",
+    "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+    "browser": "156.0.8078.79",
+    "local": {
+      "base": 4,
+      "edited": 5,
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      }
+    },
+    "signedOut": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "switched": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "after": {
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      },
+      "cloudUnchanged": true
+    },
+    "restored": {
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": false,
+      "newRuns": 1,
+      "ownerCompleted": true,
+      "errors": 0
+    },
+    "fresh": {
+      "live": 5,
+      "exact": true
+    },
+    "pass": true
+  },
+  {
+    "command": "npm --prefix \"$IHN_WEB_REFERENCE\" run build && node native/stress/web-account.mjs reader --mobile",
+    "layout": "Pixel 7 emulation",
+    "commit": "28bd89b4a7918754dcad7671c38d5aacab257b33",
+    "dirty": false,
+    "harness": "cc6750fe3b31638d3b964f15204b646dece5214f",
+    "harnessDirty": false,
+    "date": "2026-12-24T05:57:41.737Z",
+    "role": "reader",
+    "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+    "browser": "156.0.8078.79",
+    "local": {
+      "base": 4,
+      "edited": 5,
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      }
+    },
+    "signedOut": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "switched": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "editor": {
+      "live": 5,
+      "matchesUnsent": true,
+      "canEdit": true,
+      "writable": true
+    },
+    "after": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true
+    },
+    "restored": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true,
+      "newRuns": 0,
+      "ownerCompleted": false,
+      "errors": 0
+    },
+    "pass": false
+  },
+  {
+    "command": "npm --prefix \"$IHN_WEB_REFERENCE\" run build && node native/stress/web-account.mjs writer --mobile",
+    "layout": "Pixel 7 emulation",
+    "commit": "28bd89b4a7918754dcad7671c38d5aacab257b33",
+    "dirty": false,
+    "harness": "cc6750fe3b31638d3b964f15204b646dece5214f",
+    "harnessDirty": false,
+    "date": "2026-12-24T05:57:51.332Z",
+    "role": "writer",
+    "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+    "browser": "156.0.8078.79",
+    "local": {
+      "base": 4,
+      "edited": 5,
+      "queue": {
+        "firstAccount": true,
+        "secondAccount": false,
+        "pendingPdf": true,
+        "pendingInk": true,
+        "created": true
+      }
+    },
+    "signedOut": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "switched": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    },
+    "editor": {
+      "live": 5,
+      "matchesUnsent": true,
+      "canEdit": true,
+      "writable": true
+    },
+    "after": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true
+    },
+    "restored": {
+      "queue": {
+        "firstAccount": false,
+        "secondAccount": true,
+        "pendingPdf": false,
+        "pendingInk": false,
+        "created": true
+      },
+      "cloudUnchanged": true,
+      "newRuns": 0,
+      "ownerCompleted": false,
+      "errors": 0
+    },
+    "pass": false
+  }
+]

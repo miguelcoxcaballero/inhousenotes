@@ -21,6 +21,9 @@ use ihn_core::doc::{ExportPhase, SyncEngine, SyncStatus};
 
 const T_POLL: u32 = tag(Mod::ExportHeadless, 1);
 const T_START: u32 = tag(Mod::ExportHeadless, 2);
+const T_WHO: u32 = tag(Mod::ExportHeadless, 3);
+/// Drive has this long to say whose token this is.
+const WHO_LIMIT_MS: f64 = 30_000.0;
 // Safety net for changes outside the engine, e.g. a delayed write lease.
 const WATCHDOG_MS: f64 = 5_000.0;
 /// One document may take this long before the runner gives up on it.
@@ -53,6 +56,8 @@ pub struct State {
     discarded_scans: Vec<u32>,
     queue: Vec<String>,
     cur: Option<Current>,
+    /// Since when the run waits to know whose token it has.
+    who_since: Option<f64>,
     errors: Vec<String>,
     pending: u32,
     /// Test: documents finished, in order.
@@ -83,7 +88,7 @@ fn start(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let st = &mut app.st.export_headless;
-    (st.running, st.account, st.errors, st.pending) = (true, account, Vec::new(), 0);
+    (st.running, st.account, st.errors, st.pending, st.who_since) = (true, account, Vec::new(), 0, None);
     st.runs += 1;
     let mut t = StoreTx::new();
     t.docs_status_scan();
@@ -110,7 +115,7 @@ fn scanned(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
         handles.iter().for_each(|h| host.out().obj_release(*h));
         let r = DocRecord::from_value(value);
         if r.account == account && needs_work(&r) {
-            queue.push(key.text());
+            queue.push(StoreTx::doc_of(&key.text()).to_string());
         }
     }
     // Pop in original key order without shifting every remaining entry.
@@ -126,6 +131,9 @@ fn next(app: &mut App, host: &mut dyn Host) {
     if !headless(app) && (shell::view(app) != View::Home || shell::offline(app)) {
         return stop(app, host);
     }
+    if !app.st.export_headless.queue.is_empty() && !identified(app, host) {
+        return;
+    }
     let st = &mut app.st.export_headless;
     let Some(doc) = st.queue.pop() else { return stop(app, host) };
     let account = st.account.clone();
@@ -133,6 +141,29 @@ fn next(app: &mut App, host: &mut dyn Host) {
     let req = app.req(Mod::ExportHeadless);
     app.st.export_headless.cur = Some(Current { doc: doc.clone(), started: now, load_req: req, loaded: false, forced: false, queued: false });
     session::load(app, host, &account, &doc, req);
+}
+
+/// The remembered address says whose documents these are; only Drive says whose token this is. Nothing is sent before
+/// both are the same account.
+fn identified(app: &mut App, host: &mut dyn Host) -> bool {
+    let account = app.st.export_headless.account.clone();
+    if auth::confirmed(app, &account) {
+        app.st.export_headless.who_since = None;
+        return true;
+    }
+    let now = host.now();
+    let since = *app.st.export_headless.who_since.get_or_insert(now);
+    let other = auth::known_account(host) != account;
+    if other || now - since >= WHO_LIMIT_MS {
+        app.st.export_headless.errors.push("The signed-in account could not be confirmed".into());
+        app.st.export_headless.who_since = None;
+        stop(app, host);
+        if other { back_online(app, host); }
+        return false;
+    }
+    auth::load_profile(app, host);
+    app.sched.timer(host.out(), T_WHO, 1_000.0);
+    false
 }
 
 fn stop(app: &mut App, host: &mut dyn Host) {
@@ -326,6 +357,18 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
         }
         Event::Timer(T_POLL) => poll(app, host),
+        Event::Timer(T_WHO) if app.st.export_headless.running && app.st.export_headless.who_since.is_some() => next(app, host),
+        Event::Msg(m) if m.chan == shell::sig::ACCOUNT && app.st.export_headless.running => {
+            if app.st.export_headless.who_since.is_some() {
+                next(app, host);
+            } else if !auth::confirmed(app, &app.st.export_headless.account) && app.st.export_headless.cur.is_some() {
+                // Another account signed in while a document was being sent.
+                app.st.export_headless.pending += 1;
+                session::close(app, host);
+                stop(app, host);
+                back_online(app, host);
+            }
+        }
         Event::Io(io) if app.st.export_headless.discarded_scans.contains(&io.req) => {
             app.st.export_headless.discarded_scans.retain(|req| *req != io.req);
             let mut reply = Reply::new(&io);

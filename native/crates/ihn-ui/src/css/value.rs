@@ -75,6 +75,9 @@ fn pick(v: Vec<V>, max: bool) -> Option<V> {
             let c: Vec<Calc> = v.into_iter().filter_map(|x| if let V::Len(c) = x { Some(c) } else { None }).collect();
             if c.iter().all(|c| matches!(c, Calc::Linear { pct, .. } if *pct == 0.0)) {
                 linear(fold(&mut c.iter().map(|c| c.resolve(0.0) as f64))?, 0.0)
+            } else if c.iter().all(|c| matches!(c, Calc::Linear { px, .. } if *px == 0.0)) {
+                // Only percentages: reference sizes are not negative.
+                linear(0.0, fold(&mut c.iter().map(|c| c.resolve(1.0) as f64))?)
             } else { V::Len(if max { Calc::Max(c) } else { Calc::Min(c) }) }
         }
     })
@@ -185,6 +188,8 @@ impl<'a> Cur<'a> {
     pub fn ms(&mut self) -> Option<f64> { self.attempt(|c| if let V::Ms(v) = c.atom()? { Some(v) } else { None }) }
     /// `<length-percentage>`; `0` without a unit is a length.
     pub fn len(&mut self) -> Option<Len> {
+        // `0%` stays a percentage: against an unknown height it is not zero.
+        if let Some(Tok::Pct(p)) = self.peek() { self.i += 1; return Some(Len::Pct((*p / 100.0) as f32)) }
         self.attempt(|c| match c.atom()? { V::Len(v) => Some(intern(v)), V::Num(0.0) => Some(Len::ZERO), _ => None })
     }
     pub fn px(&mut self) -> Option<f32> { self.attempt(|c| if let Len::Px(v) = c.len()? { Some(v) } else { None }) }
@@ -217,6 +222,13 @@ impl<'a> Cur<'a> {
                         let m = s * l.min(1.0 - l);
                         let ch = |n: f64| (l - m * (k(n) - 3.0).min(9.0 - k(n)).clamp(-1.0, 1.0)) * 255.0;
                         a.done().then(|| rgba(ch(0.0), ch(8.0), ch(4.0), alpha))
+                    }
+                    // As `getComputedStyle` prints mixed colours.
+                    "color" => {
+                        if !a.is("srgb") { return None }
+                        let v = [a.num()?, a.num()?, a.num()?];
+                        let alpha = if a.eat(&Tok::Slash) { a.frac()? } else { 1.0 };
+                        a.done().then(|| rgba(v[0] * 255.0, v[1] * 255.0, v[2] * 255.0, alpha))
                     }
                     "color-mix" => {
                         if !(a.is("in") && a.is("srgb") && a.comma()) { return None }
@@ -303,6 +315,12 @@ impl<'a> Cur<'a> {
                 "rotate" | "rotateZ" | "rotatez" => Xf::RotateZ(a.deg()? as f32),
                 "rotateX" | "rotatex" => Xf::RotateX(a.deg()? as f32),
                 "rotateY" | "rotatey" => Xf::RotateY(a.deg()? as f32),
+                "rotate3d" => {
+                    let mut v = [0.0; 3];
+                    for v in &mut v { *v = a.num()?; sep(&mut a); }
+                    let d = a.deg()? as f32;
+                    match v { [x, 0.0, 0.0] if x != 0.0 => Xf::RotateX(d * x.signum() as f32), [0.0, y, 0.0] if y != 0.0 => Xf::RotateY(d * y.signum() as f32), [0.0, 0.0, z] if z != 0.0 => Xf::RotateZ(d * z.signum() as f32), _ => return None }
+                }
                 "skew" => { let x = a.deg()? as f32; Xf::Skew(x, if sep(&mut a) { a.deg()? as f32 } else { 0.0 }) }
                 "skewX" | "skewx" => Xf::Skew(a.deg()? as f32, 0.0),
                 "skewY" | "skewy" => Xf::Skew(0.0, a.deg()? as f32),
@@ -349,12 +367,35 @@ impl<'a> Cur<'a> {
             }
             c.len().map(P::Any)
         };
-        let a = one(self)?;
         let half = Len::Pct(0.5);
-        let v = |p: P| match p { P::X(l) | P::Y(l) | P::Any(l) => l, P::Center => half };
-        Some(match one(self) {
-            None => match a { P::Y(l) => (half, l), a => (v(a), half) },
-            Some(b) => { self.px(); match (a, b) { (P::Y(_), _) | (_, P::X(_)) => (v(b), v(a)), _ => (v(a), v(b)) } }
+        let mut v = vec![one(self)?];
+        while v.len() < 4 { match one(self) { Some(p) => v.push(p), None => break } }
+        let edge = |p: P| matches!(p, P::X(_) | P::Y(_));
+        if v.len() > 2 && !v.iter().all(|p| matches!(p, P::Any(_))) {
+            // `right 8px center`: offsets from the named edges.
+            let from_end = |off: Len| Some(match off {
+                Len::Px(p) => intern(Calc::Linear { px: -p, pct: 1.0 }), Len::Pct(p) => Len::Pct(1.0 - p),
+                Len::Calc(c) => intern(Calc::Add(Box::new(Calc::Linear { px: 0.0, pct: 1.0 }), Box::new(Calc::Mul(Box::new(c.clone()), -1.0)))), _ => return None,
+            });
+            let (mut x, mut y, mut i) = (None, None, 0);
+            while i < v.len() {
+                let k = v[i];
+                i += 1;
+                let off = match v.get(i) { Some(P::Any(l)) if edge(k) => { i += 1; *l } _ => Len::ZERO };
+                let at = |e: Len| if e == Len::ZERO { Some(off) } else { from_end(off) };
+                match k {
+                    P::X(e) => x = Some(at(e)?), P::Y(e) => y = Some(at(e)?),
+                    P::Center => if x.is_none() && !v[i..].iter().any(|p| matches!(p, P::X(_))) { x = Some(half) } else { y = Some(half) },
+                    P::Any(_) => return None,
+                }
+            }
+            return Some((x.unwrap_or(half), y.unwrap_or(half)));
+        }
+        let one = |p: P| match p { P::X(l) | P::Y(l) | P::Any(l) => l, P::Center => half };
+        Some(match (v[0], v.get(1).copied()) {
+            (P::Y(l), None) => (half, l), (a, None) => (one(a), half),
+            (a @ P::Y(_), Some(b)) | (a, Some(b @ P::X(_))) => (one(b), one(a)),
+            (a, Some(b)) => (one(a), one(b)),
         })
     }
 
@@ -489,8 +530,9 @@ mod tests {
         assert_eq!(l("5"), None);
         assert_eq!(l("clamp(4px, 1.2vw, 8px)"), Some(Len::Px(4.8)));
         assert_eq!(l("calc(-1px - (14px / 2))"), Some(Len::Px(-8.0)));
-        let Some(Len::Calc(c)) = l("max(0%, (141.42% - 100% / 0.7071) / 2)") else { panic!() };
-        assert!(c.resolve(100.0).abs() < 0.01);
+        assert_eq!(l("max(0%, (141.42% - 100% / 0.7071) / 2)").unwrap().resolve(100.0), Some(0.0));
+        assert_eq!(l("min(100%, 141.42%)"), Some(Len::Pct(1.0)));
+        assert!(matches!(l("max(10px, 50%)"), Some(Len::Calc(_))));
         assert_eq!(l("min(520px, 100%)").unwrap().resolve(300.0), Some(300.0));
         assert_eq!(l("calc(100% - 34px)").unwrap().resolve(300.0), Some(266.0));
         assert_eq!(l("calc(50% * 2)"), Some(Len::Pct(1.0)));

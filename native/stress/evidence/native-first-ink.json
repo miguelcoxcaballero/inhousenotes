@@ -1,0 +1,380 @@
+{
+  "stress.nativeFirstInkLosses": {
+    "value": 12,
+    "date": "2026-12-24T04:35:35.898Z",
+    "commit": "5815fe014c2fdb7f9a04549e582e1310ffc463d1",
+    "dirty": false,
+    "command": "npm run build && node native/stress/first-ink.mjs 12 --native",
+    "scope": "Rust Android pointer ABI on Linux. New session and first active page, 150 ms mock delay, synthetic data only. No Android hardware timing.",
+    "details": {
+      "mode": "--first-native",
+      "rounds": 12,
+      "missedImmediately": 12,
+      "missedAfterDelay": 0,
+      "missedDuringFade": 12,
+      "acceptedDuringFade": 0,
+      "trials": [
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 450,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": false,
+          "loading": false,
+          "modal": false,
+          "downConsumed": true,
+          "events": 14,
+          "accepted": true
+        },
+        {
+          "wait": 0,
+          "canvas": [
+            3,
+            105,
+            794,
+            1123
+          ],
+          "fade": true,
+          "loading": false,
+          "modal": false,
+          "downConsumed": false,
+          "events": 0,
+          "accepted": false
+        }
+      ]
+    }
+  }
+}

@@ -516,7 +516,7 @@ fn scanned(app: &mut App, host: &mut dyn Host, io: &Io) {
             v.handles(&mut handles);
             let r = DocRecord::from_value(v);
             if r.account == account && !r.flags.created {
-                waiting.push(key.text());
+                waiting.push(Tx::doc_of(&key.text()).to_string());
             }
         }
         handles.into_iter().for_each(|h| host.out().obj_release(h));

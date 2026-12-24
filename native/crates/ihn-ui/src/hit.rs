@@ -77,9 +77,14 @@ impl<'a> Space<'a> {
     /// `getBoundingClientRect`: x, y, width, height.
     pub fn rect(&mut self, id: Id) -> Option<[f64; 4]> {
         let g = *self.l.geom(id)?;
+        self.area(id, 0.0, 0.0, g.w, g.h)
+    }
+    /// The bounds on the screen of a rectangle in the border box of `id`.
+    pub fn area(&mut self, id: Id, x: f32, y: f32, w: f32, h: f32) -> Option<[f64; 4]> {
+        self.l.geom(id)?;
         let m = self.view(id, None).m;
         let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-        for (x, y) in [(0.0, 0.0), (g.w, 0.0), (0.0, g.h), (g.w, g.h)] {
+        for (x, y) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
             let (x, y) = matrix::map(&m, x, y);
             b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         }

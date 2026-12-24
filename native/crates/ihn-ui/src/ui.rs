@@ -123,7 +123,7 @@ impl Ui {
     pub fn take_requests(&mut self) -> Vec<Request> { std::mem::take(&mut self.requests) }
     pub fn viewport(&self) -> Viewport { self.vp }
     /// The key a canvas handle has in the render stream (`CANVAS`, `BIND`); 0: no such element.
-    pub fn canvas_key(&self, n: Node) -> u32 { self.doc.node(n.0).0 }
+    pub fn canvas_key(&self, n: Node) -> u32 { crate::paint::canvas_key(&self.doc.tree, self.doc.node(n.0)) }
 
     // --- ops --------------------------------------------------------------------------------------------------------
 
@@ -426,7 +426,8 @@ impl Ui {
         self.timers(sink);
         for n in std::mem::take(&mut self.doc.loaded) {
             let Some(e) = self.doc.tree.element(n) else { continue };
-            let ok = self.doc.tree.images.get(e.image).is_some_and(|i| i.size.is_some());
+            // Meanwhile it may have another source, which is still on its way.
+            let Some(ok) = self.doc.tree.images.get(e.image).filter(|i| i.size.is_some() || i.failed).map(|i| i.size.is_some()) else { continue };
             self.fire(Some(sink), Event::quiet(if ok { ety::LOAD } else { ety::ERROR }, Obj::Node(n), self.now));
         }
         self.scroll_frame(sink);

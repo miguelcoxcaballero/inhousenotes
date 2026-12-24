@@ -1,0 +1,296 @@
+{
+  "date": "2026-12-24T03:06:19.188Z",
+  "commit": "f11676ed326aed190ff016a846fc525f7d7efa78",
+  "dirty": false,
+  "command": "npm run build && node native/stress/cross.mjs --historical",
+  "scope": "Rust native engine and Chromium on committed v5 PDFs with mock Drive. Editable state, cold native reopen offline and original bytes. Android display excluded.",
+  "passed": 15,
+  "total": 15,
+  "results": [
+    {
+      "name": "agenda-diary",
+      "bytes": 355461,
+      "native": {
+        "live": 3,
+        "pages": 3,
+        "assets": 1,
+        "snapshot": "a89473c39355b5c33a28d95389c372e6"
+      },
+      "covers": 0,
+      "web": {
+        "live": 3,
+        "pages": 3,
+        "assets": 1,
+        "snapshot": "a89473c39355b5c33a28d95389c372e6"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "dense-20",
+      "bytes": 1654829,
+      "native": {
+        "live": 2400,
+        "pages": 20,
+        "assets": 1,
+        "snapshot": "2fcb2782f0d062d6d35791b6379c3cc7"
+      },
+      "covers": 0,
+      "web": {
+        "live": 2400,
+        "pages": 20,
+        "assets": 1,
+        "snapshot": "2fcb2782f0d062d6d35791b6379c3cc7"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "dense-page",
+      "bytes": 2149033,
+      "native": {
+        "live": 2400,
+        "pages": 1,
+        "assets": 1,
+        "snapshot": "39ff30f7ce692413a665ffbe0df79390"
+      },
+      "covers": 0,
+      "web": {
+        "live": 2400,
+        "pages": 1,
+        "assets": 1,
+        "snapshot": "39ff30f7ce692413a665ffbe0df79390"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "imported-overlays",
+      "bytes": 104566,
+      "native": {
+        "live": 3,
+        "pages": 2,
+        "assets": 2,
+        "snapshot": "a233dd55a7cc5f3b6687d357c0f346a5"
+      },
+      "covers": 0,
+      "web": {
+        "live": 3,
+        "pages": 2,
+        "assets": 2,
+        "snapshot": "a233dd55a7cc5f3b6687d357c0f346a5"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "inline-images",
+      "bytes": 189927,
+      "native": {
+        "live": 4,
+        "pages": 2,
+        "assets": 3,
+        "snapshot": "b1e2ec0fdec0a6715fa48d77878c0029"
+      },
+      "covers": 0,
+      "web": {
+        "live": 4,
+        "pages": 2,
+        "assets": 3,
+        "snapshot": "b1e2ec0fdec0a6715fa48d77878c0029"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "legacy-no-norm",
+      "bytes": 176809,
+      "native": {
+        "live": 9,
+        "pages": 2,
+        "assets": 0,
+        "snapshot": "b679fdf24e4c3b900e56dd96020dc2f2"
+      },
+      "covers": 0,
+      "web": {
+        "live": 9,
+        "pages": 2,
+        "assets": 0,
+        "snapshot": "b679fdf24e4c3b900e56dd96020dc2f2"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "photo-page",
+      "bytes": 175081,
+      "native": {
+        "live": 2,
+        "pages": 2,
+        "assets": 2,
+        "snapshot": "dfebc425d94ba195c0c832349ab18d28"
+      },
+      "covers": 0,
+      "web": {
+        "live": 2,
+        "pages": 2,
+        "assets": 2,
+        "snapshot": "dfebc425d94ba195c0c832349ab18d28"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "plain",
+      "bytes": 1696,
+      "native": {
+        "live": 0,
+        "pages": 2,
+        "assets": 1,
+        "snapshot": "ab9797cf81a8215b31e7baeff5e01897"
+      },
+      "covers": 0,
+      "web": {
+        "live": 0,
+        "pages": 2,
+        "assets": 1,
+        "snapshot": "ab9797cf81a8215b31e7baeff5e01897"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "r0",
+      "bytes": 175271,
+      "native": {
+        "live": 9,
+        "pages": 2,
+        "assets": 1,
+        "snapshot": "f124d461f3a180f23fdbe08962f3bcb3"
+      },
+      "covers": 0,
+      "web": {
+        "live": 9,
+        "pages": 2,
+        "assets": 1,
+        "snapshot": "f124d461f3a180f23fdbe08962f3bcb3"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "r1",
+      "bytes": 289430,
+      "native": {
+        "live": 8,
+        "pages": 2,
+        "assets": 1,
+        "snapshot": "67067dd5812a3ef5a87506537956dde1"
+      },
+      "covers": 0,
+      "web": {
+        "live": 8,
+        "pages": 2,
+        "assets": 1,
+        "snapshot": "67067dd5812a3ef5a87506537956dde1"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "raster-cover",
+      "bytes": 41032,
+      "native": {
+        "live": 4,
+        "pages": 2,
+        "assets": 2,
+        "snapshot": "98c8d61f2221ba658a45cc310d29200c"
+      },
+      "covers": 2,
+      "web": {
+        "live": 4,
+        "pages": 2,
+        "assets": 2,
+        "snapshot": "98c8d61f2221ba658a45cc310d29200c"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "strokes-data",
+      "bytes": 200089,
+      "native": {
+        "live": 4,
+        "pages": 1,
+        "assets": 1,
+        "snapshot": "b9d9ff06fe4d392874a0b42cf0330158"
+      },
+      "covers": 0,
+      "web": {
+        "live": 4,
+        "pages": 1,
+        "assets": 1,
+        "snapshot": "b9d9ff06fe4d392874a0b42cf0330158"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "structure-changed",
+      "bytes": 62674,
+      "native": {
+        "live": 3,
+        "pages": 3,
+        "assets": 2,
+        "snapshot": "e89584d86b4252f7dc49db871a379c1e"
+      },
+      "covers": 1,
+      "web": {
+        "live": 3,
+        "pages": 3,
+        "assets": 2,
+        "snapshot": "e89584d86b4252f7dc49db871a379c1e"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "template",
+      "bytes": 241377,
+      "native": {
+        "live": 18,
+        "pages": 3,
+        "assets": 1,
+        "snapshot": "09952b1986592dc9608a2f8e38fda6ed"
+      },
+      "covers": 0,
+      "web": {
+        "live": 18,
+        "pages": 3,
+        "assets": 1,
+        "snapshot": "09952b1986592dc9608a2f8e38fda6ed"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    },
+    {
+      "name": "versions-30",
+      "bytes": 182983,
+      "native": {
+        "live": 30,
+        "pages": 1,
+        "assets": 31,
+        "snapshot": "48188bc4ae191484244dda5d13a2730f"
+      },
+      "covers": 0,
+      "web": {
+        "live": 30,
+        "pages": 1,
+        "assets": 31,
+        "snapshot": "48188bc4ae191484244dda5d13a2730f"
+      },
+      "offline": true,
+      "sourceUnchanged": true
+    }
+  ]
+}

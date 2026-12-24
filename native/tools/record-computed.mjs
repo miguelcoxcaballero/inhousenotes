@@ -77,6 +77,7 @@ for (const c of cases) {
     return { els, before, after };
   }, PROPS);
   const map = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, sty(v)]));
+  c.page = fx.html.length;
   c.els = got.els.map(sty); c.before = map(got.before); c.after = map(got.after);
   console.log(c.name, c.theme, c.force.join('+'), c.els.length, 'styles', styles.length, 'values', values.length);
   await context.close();

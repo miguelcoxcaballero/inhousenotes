@@ -166,6 +166,8 @@ pub struct Export {
     looked: (String, u64, bool),
     wanted_at: Option<f64>,
     searched: String,
+    /// The last `Replica::assets_lost`.
+    lost: u32,
     /// Downloads of the current head that returned an older revision.
     behind: u32,
     /// Assets a download did not bring, and how often.
@@ -210,6 +212,7 @@ impl Default for Export {
             wanted_at: None,
             behind: 0,
             searched: String::new(),
+            lost: 0,
             absent: Vec::new(),
             lack_since: None,
             fresh: (String::new(), f64::NEG_INFINITY),
@@ -425,6 +428,13 @@ impl Export {
         // Downloads: a relay gap (§8.6 step 3) or an unknown head after its grace (§14.3).
         if head.as_ref().is_some_and(|h| *h != self.fresh.0) {
             self.fresh = (head.clone().unwrap_or_default(), cx.now);
+        }
+        if r.assets_lost() != self.lost {
+            // The current revision may have a whole copy of what this device had until now.
+            self.lost = r.assets_lost();
+            self.searched.clear();
+            self.absent.clear();
+            self.looked = Default::default();
         }
         let vv = r.version_vector();
         match head.as_ref().filter(|h| Self::known(cx, h).is_some_and(|k| !vv.covers(&k))) {

@@ -1,0 +1,101 @@
+name: Native Android installed upgrade
+
+# Only consume an existing signed build. No credentials for signing or publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Completed successful run of Build and verify native Android (A), version 1.1.0 / 31
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: native-upgrade-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  installed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - trial: clean
+            flag: ''
+          - trial: interrupted
+            flag: --kill
+    env:
+      IHN_SOURCE_RUN: ${{ inputs.run_id }}
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - name: Require a signed artifact from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $IHN_SOURCE_RUN =~ ^[1-9][0-9]{0,18}$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IHN_SOURCE_RUN")
+          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.head_repository.full_name == $repo and
+                   (.head_branch == "work/unified" or .head_branch == "work/release" or .head_branch == "main")
+                   and .path == ".github/workflows/build-android-native.yml" and .event == "workflow_dispatch"
+                   and .status == "completed" and .conclusion == "success")
+            | .head_sha | select(test("^[a-f0-9]{40}$"))' <<<"$run")
+          echo "IHN_APK_COMMIT=$sha" >> "$GITHUB_ENV"
+          echo "IHN_DEVICE_FIXTURE=$RUNNER_TEMP/fixture" >> "$GITHUB_ENV"
+          gh release download android-v1.0.29 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'inhouse-notes-release-v1.0.29.apk' --dir "$RUNNER_TEMP/previous"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-android-v1.1.0
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare offline Notes documents and check the profile
+        run: |
+          set -euo pipefail
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0' > /dev/null
+          rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+          npm ci --no-fund --no-audit
+          npx playwright install --with-deps chromium
+          npm run build
+          node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 30000
+          cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exact device::fixture_import --ignored --nocapture
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Upgrade the real installation, then restart offline and online
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 4
+          ram-size: 4096M
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 -B native/stress/upgrade.py --fixture "$IHN_DEVICE_FIXTURE" --old "$RUNNER_TEMP/previous/inhouse-notes-release-v1.0.29.apk" --new "$RUNNER_TEMP/candidate/inhouse-notes-release-v1.1.0.apk" --output "$RUNNER_TEMP/proof" ${{ matrix.flag }}
+      - name: Keep only the test report and synthetic screen captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-${{ inputs.run_id }}-${{ matrix.trial }}
+          path: |
+            ${{ runner.temp }}/proof/upgrade.json
+            ${{ runner.temp }}/proof/offline.png
+            ${{ runner.temp }}/proof/online.png
+          if-no-files-found: warn
+          retention-days: 7

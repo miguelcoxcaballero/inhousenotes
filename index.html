@@ -2829,6 +2829,11 @@
             visibility: visible;
         }
 
+        /* The document is there while the cover fades: the first stroke counts. */
+        #loading-overlay.fading-out:not(.visible) {
+            pointer-events: none;
+        }
+
         #loading-overlay.home-save-transition {
             background: var(--bg-primary);
             transition: opacity 0.16s ease, visibility 0.16s ease;

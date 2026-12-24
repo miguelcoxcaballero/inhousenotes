@@ -28,6 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_el
 
 /// Blobs of the store that are files: `<dir>/blobs/<id>`.
 pub struct Blobs {
+    /// Counts the changes of the tables, for both connections.
+    pub(super) schema: AtomicU64,
     dir: PathBuf,
     live: Mutex<HashMap<i64, Weak<BlobFile>>>,
 }
@@ -49,7 +52,7 @@ pub struct Blobs {
 impl Blobs {
     pub fn open(dir: PathBuf) -> io::Result<Arc<Blobs>> {
         std::fs::create_dir_all(&dir)?;
-        Ok(Arc::new(Blobs { dir, live: Mutex::default() }))
+        Ok(Arc::new(Blobs { schema: AtomicU64::new(0), dir, live: Mutex::default() }))
     }
     pub fn path(&self, id: i64) -> PathBuf { self.dir.join(format!("{id:x}")) }
     /// The shared handle of a stored file.
@@ -181,8 +184,6 @@ pub struct Shared {
     pub salvaged: Option<salvage::Report>,
     core: Arc<Core>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// Holds the directory for this process.
-    _process: File,
 }
 
 impl std::ops::Deref for Shared {
@@ -228,12 +229,22 @@ impl Shared {
         let blobs = Blobs::open(dir.join("blobs"))?;
         let temp = Temp::open(cache.join("ihn"))?;
         let file = dir.join("store.db");
-        let (mut db, salvaged) = salvage::open(&file, &blobs)?;
+        let (mut db, mut salvaged) = salvage::open(&file, &blobs)?;
+        let settings = match db.ls_all() {
+            Err(e) if salvage::damaged(&e) && salvaged.is_none() => {
+                drop(db);
+                salvage::request(&file);
+                (db, salvaged) = salvage::open(&file, &blobs)?;
+                db.ls_all()?
+            }
+            other => other?,
+        };
+        db.report_damage();
         blobs.collect(&db.file_ids()?, salvage::happened(&file))?;
         db.checkpoint(true);
         let reader = Db::open(&file, blobs.clone(), true)?;
         let core = Arc::new(Core {
-            ls: ls::Ls::new(db.ls_all()?),
+            ls: ls::Ls::new(settings, db.import_pending()?),
             blobs,
             sched: Mutex::default(),
             wake_writer: Condvar::new(),
@@ -241,9 +252,14 @@ impl Shared {
             conns: Arc::default(),
         });
         let mut threads = Vec::new();
+        let process = Arc::new(process);
         for (name, db, writer) in [("ihn-store-write", db, true), ("ihn-store-read", reader, false)] {
-            let core = core.clone();
-            threads.push(std::thread::Builder::new().name(name.into()).spawn(move || core.run(db, writer))?);
+            let (core, process) = (core.clone(), process.clone());
+            threads.push(std::thread::Builder::new().name(name.into()).spawn(move || {
+                // The directory belongs to this process until both connections are closed.
+                let _process = process;
+                core.run(db, writer)
+            })?);
         }
         let shared = Arc::new(Shared {
             dir: dir.clone(),
@@ -253,7 +269,6 @@ impl Shared {
             salvaged,
             core,
             threads: Mutex::new(threads),
-            _process: process,
         });
         open.push((dir, Arc::downgrade(&shared)));
         Ok(shared)
@@ -292,6 +307,12 @@ impl Core {
         let (tx, rx) = std::sync::mpsc::channel();
         self.call(move |_| tx.send(()).unwrap_or(()));
         rx.recv_timeout(limit).is_ok()
+    }
+
+    /// What the threads do, for the log.
+    pub fn describe(&self) -> String {
+        let s = lock(&self.sched);
+        format!("writing {:?}, reading {:?}, waiting {} + {}", s.writing, s.reading, s.writer.len(), s.reader.len())
     }
 
     // ---- connections (`host/idb.js`, 0x20..0x25) ----
@@ -394,6 +415,7 @@ impl Core {
                 Next::Idle => db.checkpoint(true),
                 Next::Stop => return,
             }
+            db.report_damage();
             let mut s = lock(&self.sched);
             if writer {
                 s.writing = None;

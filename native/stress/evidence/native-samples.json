@@ -1,0 +1,21 @@
+{
+  "native.penSampleErrors": {
+    "value": 0,
+    "command": "native/stress/android.sh samples",
+    "commit": "c3b988a3d9acdecb667f2a8ace4089540ab44ff1",
+    "date": "2026-12-24T01:17:02Z",
+    "scope": "Robolectric API 36 MotionEvent history → production Pointers → Rust engine pointer ABI → native SQLite reopen. Accelerated, no digitizer or JNI timing. One calibrated page transform, exact ordered pressures including carry on lift.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "samples": 1000000,
+      "strokes": 1000,
+      "storedStrokes": 1000,
+      "batches": 18001,
+      "maxSamplesPerBatch": 256,
+      "tolerancePagePx": 0.0001,
+      "maxCoordinateErrorPagePx": 0.0,
+      "viewportZoom": 1.0
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "command": "python3 native/stress/upgrade.py --fixture <fixture> --old <v1.0.29> --new <signed> --output <new> --check-home",
+  "sourceRun": "51488761532",
+  "candidateCommit": "10769abe4e5b8532ed7800a2119f51c3a36f79a7",
+  "verifierCommit": "0633da17df85f43137c8c3f7c700d43186180b34",
+  "verifierDirty": false,
+  "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+  "priorSha256": "11263a277e03941cb884cea8a1e079b42a4d94a3fc98cbe11de3c25bad30efcc",
+  "referenceSha256": "ea5628ff568c061ad51577f7d318c8bf7b97a6c1802b2e9c16cf661de36c1bd2",
+  "chromium": "156.0.8078.79",
+  "androidApi": "34",
+  "scope": "Real install -r over v1.0.29. Prepared synthetic Chromium data. Reopen offline and online. No real account or Drive upload.",
+  "homeTitlesVerified": true,
+  "firstDrawVerified": true,
+  "uidPreserved": true,
+  "sourceUnchanged": true,
+  "sourceFiles": 18,
+  "checkedAfter": [
+    "offline",
+    "online"
+  ],
+  "interrupted": false,
+  "unitsCommittedBeforeKill": null,
+  "documents": 2,
+  "addedStrokes": 8,
+  "distinctImages": 2,
+  "batchKeys": 30000,
+  "installVerifierCommit": "1ab8a790324293d0d2f18ef7af072b6b316dd044",
+  "fixtureCommit": "775bab1724a02dffc13e82f468e65727c64a130f",
+  "fixtureCommand": "npm run build && node native/stress/upgrade-profile.mjs <fixture> 30000",
+  "invocation": "Uninterrupted initial import. Offline verification passed. Standalone networking required restarting the emulator. Repeated verify() offline and online on the same installation against its original install manifest with --check-home."
+}

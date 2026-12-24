@@ -247,6 +247,113 @@ mod file_tests {
     }
 
     #[test]
+    fn unrelated_default_directory_cannot_hide_a_flat_profile() {
+        test_dir("flat", |root| {
+            let storage = root.join("Local Storage/leveldb");
+            create(&storage);
+            let log = item(7, APP, "ink-color", Some("blue"));
+            fs::write(storage.join("000004.log"), &log).unwrap();
+            fs::create_dir_all(root.join("Default/Cache")).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete());
+            assert_eq!(
+                p.local_storage
+                    .get(APP)
+                    .and_then(|s| s.get("ink-color"))
+                    .map(String::as_str),
+                Some("blue")
+            );
+            assert_eq!(fs::read(storage.join("000004.log")).unwrap(), log);
+            assert!(!storage.join("LOCK").exists());
+            assert!(!root.join("Default/Local Storage").exists());
+        });
+    }
+
+    #[test]
+    fn nested_scaffolding_does_not_hide_flat_data() {
+        test_dir("storage-directories", |root| {
+            let outer = root.join("Local Storage/leveldb");
+            create(&outer);
+            let log = item(7, APP, "ink-color", Some("blue"));
+            fs::write(outer.join("000004.log"), &log).unwrap();
+            let inner = root.join("Default");
+            let unrelated = inner.join("IndexedDB/https_example.org_0.indexeddb.leveldb");
+            create(&unrelated);
+            fs::write(
+                unrelated.join("000004.log"),
+                item(8, APP, "ink-color", Some("wrong")),
+            )
+            .unwrap();
+            for name in [
+                "IndexedDB/https_localhost_0",
+                "IndexedDB/https_inhousenotes.com_0.indexeddb.blob",
+                "IndexedDB/https_inhousenotes.com_0.indexeddb.leveldb",
+                "Local Storage/leveldb",
+            ] {
+                fs::create_dir_all(inner.join(name)).unwrap();
+                let p = read_profile(root).unwrap();
+                assert!(p.is_complete());
+                assert_eq!(
+                    p.local_storage
+                        .get(APP)
+                        .and_then(|r| r.get("ink-color"))
+                        .map(String::as_str),
+                    Some("blue")
+                );
+                assert_eq!(fs::read(outer.join("000004.log")).unwrap(), log);
+            }
+        });
+    }
+
+    #[test]
+    fn empty_nested_database_with_manifest_wins_over_stale_flat_data() {
+        test_dir("empty-db", |root| {
+            let outer = root.join("Local Storage/leveldb");
+            create(&outer);
+            fs::write(
+                outer.join("000004.log"),
+                item(7, APP, "drive-hint-email", Some("old@example.test")),
+            )
+            .unwrap();
+            let inner = root.join("Default/Local Storage/leveldb");
+            create(&inner);
+            fs::write(inner.join("000004.log"), []).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete() && p.local_storage.is_empty());
+            fs::remove_file(inner.join("000004.log")).unwrap();
+            let partial = read_profile(root).unwrap();
+            assert!(!partial.is_complete() && partial.local_storage.is_empty());
+        });
+    }
+
+    #[test]
+    fn default_profile_never_borrows_a_flat_session() {
+        test_dir("separate-layouts", |root| {
+            let old = root.join("Local Storage/leveldb");
+            let current = root.join("Default/Local Storage/leveldb");
+            create(&old);
+            create(&current);
+            fs::write(
+                old.join("000004.log"),
+                item(10, APP, "drive-hint-email", Some("old@example.test")),
+            )
+            .unwrap();
+            fs::write(
+                current.join("000004.log"),
+                item(4, APP, "ink-color", Some("blue")),
+            )
+            .unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete());
+            assert_eq!(p.local_storage[APP].len(), 1);
+            assert_eq!(p.local_storage[APP]["ink-color"], "blue");
+            assert!(!p.local_storage[APP].contains_key("drive-hint-email"));
+            assert!(!old.join("LOCK").exists());
+            assert!(!current.join("LOCK").exists());
+        });
+    }
+
+    #[test]
     fn selects_only_live_files_origins_and_latest_sequences() {
         test_dir("storage", |root| {
             let dir = root.join("Default/Local Storage/leveldb");
@@ -368,6 +475,56 @@ mod file_tests {
                 .contains(&Error::Invalid("profile file")));
             std::os::unix::fs::symlink(&dir, root.join("Default")).unwrap();
             assert!(read_profile(root).is_err());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsafe_nested_storage_never_selects_an_old_session() {
+        test_dir("nested-link", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            fs::write(
+                dir.join("000004.log"),
+                item(6, APP, "drive-hint-email", Some("old@example.test")),
+            )
+            .unwrap();
+            fs::create_dir(root.join("Default")).unwrap();
+            std::os::unix::fs::symlink(&dir, root.join("Default/IndexedDB")).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.issues.contains(&Error::Invalid("profile subdirectory")));
+            assert!(p.local_storage.is_empty());
+            assert!(!dir.join("LOCK").exists());
+        });
+    }
+
+    #[test]
+    fn local_storage_bad_value_is_attributable_even_when_repeated() {
+        test_dir("local-issues", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            let mut wal = item(5, APP, "kept", Some("saved"));
+            for i in 0..180 {
+                let key = format!("bad-{i}");
+                let mut row = item(6 + i, APP, &key, Some("x"));
+                let at = if i == 0 {
+                    7 + 12 + 2 + 1 + APP.len() + 1
+                } else {
+                    row.len() - 2
+                };
+                row[at] = 2; // unsupported encoding, but a checksum-valid batch
+                wal.extend(physical(1, &row[7..]));
+            }
+            fs::write(dir.join("000004.log"), wal).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.issues.is_empty());
+            assert!(!p.is_complete());
+            assert_eq!(p.unread_local.len(), 180);
+            assert!(p
+                .unread_local
+                .contains(&(APP.to_owned(), Some("bad-179".into()))));
+            assert!(p.unread_local.contains(&(APP.to_owned(), None)));
+            assert_eq!(&p.local_storage[APP]["kept"], "saved");
         });
     }
 }

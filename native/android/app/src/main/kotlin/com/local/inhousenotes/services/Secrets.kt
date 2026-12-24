@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.inhouse.services.oauth.GoogleSessionAccess
+import com.local.inhousenotes.lab.Lab
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -16,7 +17,7 @@ internal class Secrets(private val context: Context) {
     private val store = context.getSharedPreferences("ihn-secrets", Context.MODE_PRIVATE)
 
     @Synchronized fun get(name: String): String {
-        if (name == GOOGLE) return GoogleSessionAccess.discover(context)
+        if (name == GOOGLE) return Lab.grant() ?: GoogleSessionAccess.discover(context)
         val text = store.getString(name, null) ?: return ""
         return try {
             val b = Base64.decode(text, Base64.NO_WRAP)
@@ -31,14 +32,14 @@ internal class Secrets(private val context: Context) {
         }
     }
     @Synchronized fun set(name: String, value: String) {
-        if (name == GOOGLE) return GoogleSessionAccess.write(context, value)
+        if (name == GOOGLE) return if (Lab.grant() == null) GoogleSessionAccess.write(context, value) else Unit
         val c = Cipher.getInstance(AES)
         c.init(Cipher.ENCRYPT_MODE, key())
         c.updateAAD(name.toByteArray())
         check(store.edit().putString(name, Base64.encodeToString(c.iv + c.doFinal(value.toByteArray()), Base64.NO_WRAP)).commit()) { "Could not store $name" }
     }
     @Synchronized fun delete(name: String) {
-        if (name == GOOGLE) GoogleSessionAccess.write(context, null) else store.edit().remove(name).commit()
+        if (name == GOOGLE) { if (Lab.grant() == null) GoogleSessionAccess.write(context, null) } else store.edit().remove(name).commit()
     }
 
     private fun key(): SecretKey {

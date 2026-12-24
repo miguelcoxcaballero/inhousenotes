@@ -1,0 +1,28 @@
+{
+  "command": "python3 -B native/stress/idle-device.py --apk <apk> --commit 10769abe --run 51488761532 --scenario upgrade-online",
+  "date": "2026-12-24T02:41:14Z",
+  "artifactCommit": "10769abe4e5b8532ed7800a2119f51c3a36f79a7",
+  "sourceRun": "51488761532",
+  "apkSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+  "verifierCommit": "48043c8101e270ab54bfeb2531cc532c18a3525a",
+  "verifierDirty": false,
+  "androidApi": "34",
+  "scenario": "upgrade-online",
+  "scope": "Android foreground main-thread sched_waking events in a 60s window. Includes framework wakeups, excludes background threads. Frame counters bracket tracing and may include setup. Distinct from Platform.wake and power.",
+  "details": {
+    "observedSeconds": 61.391851,
+    "measuredSeconds": 60,
+    "mainThreadWakeups": 2,
+    "renderedFramesDuringBracket": 0,
+    "firstWakeupsMs": [
+      [
+        21117.451,
+        "attached-thread"
+      ],
+      [
+        51120.726,
+        "attached-thread"
+      ]
+    ]
+  }
+}

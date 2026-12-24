@@ -107,11 +107,11 @@ impl Core {
             }
             return Some(());
         }
-        let req = r.u32()?;
+        // `pdf_prepare`: there is no library to load.
         if code == 0x50 {
-            self.io(req, 0, 0, &[]);
             return Some(());
         }
+        let req = r.u32()?;
         let id = r.u32()?;
         if code == 0x51 {
             let (max_bytes, _types, _pixels, max_pages, large, many) = (r.f64()?, r.str()?, r.f64()?, r.u32()?, r.str()?, r.str()?.to_string());

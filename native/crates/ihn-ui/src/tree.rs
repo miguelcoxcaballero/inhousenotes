@@ -50,7 +50,7 @@ impl Id {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct Atom(pub u32);
 #[derive(Default)]
-struct Names { map: HashMap<&'static str, u32>, list: Vec<&'static str> }
+struct Names { map: crate::hash::Map<&'static str, u32>, list: Vec<&'static str> }
 thread_local!(static NAMES: RefCell<Names> = RefCell::default());
 impl Atom {
     /// Interned for the life of the process: names of the markup, the stylesheets and `ihn-app` are a small fixed set.
@@ -206,6 +206,16 @@ impl Default for Geom {
     }
 }
 
+/// `naturalWidth` and `naturalHeight` of an SVG that needs no platform: 300 px wide when only its proportions are given.
+fn natural(url: &str) -> Option<(u32, u32)> {
+    if !url.contains("svg") { return None }
+    // The opening tag says it; the rest is read when it is drawn.
+    let s = crate::svg::source(url)?;
+    let s = &s[s.find("<svg")?..];
+    let d = crate::svg::Doc::parse(&format!("{}/>", s[..s.find('>')?].trim_end_matches('/')))?;
+    let (w, h) = if d.sized() || d.size.0 <= 0.0 { d.size } else { (300.0, 300.0 * d.size.1 / d.size.0) };
+    Some((w.round() as u32, h.round() as u32))
+}
 /// Image sources by id.
 #[derive(Default)]
 pub struct Images {
@@ -215,17 +225,22 @@ pub struct Images {
     /// Ids whose `IMAGE_REQ` has not been written yet.
     pub(crate) pending: Vec<u32>,
 }
-pub struct Image { pub url: Rc<str>, pub size: Option<(u32, u32)>, pub failed: bool }
+pub struct Image { pub url: Rc<str>, pub size: Option<(u32, u32)>, pub failed: bool, /** An SVG that `svg.rs` draws: the platform never hears of it. */ pub own: bool }
 impl Images {
-    /// The id of `url`, requested from the platform on first use.
+    /// The id of `url`, requested from the platform on first use. SVG that this crate draws is there at once.
     pub fn request(&mut self, url: &str) -> u32 {
         if let Some(&id) = self.by_url.get(url) { return id }
         self.next += 1;
         let (id, url): (u32, Rc<str>) = (self.next, url.into());
         self.by_url.insert(url.clone(), id);
-        self.list.insert(id, Image { url, size: None, failed: false });
-        self.pending.push(id);
+        let size = natural(&url);
+        if size.is_none() { self.pending.push(id) }
+        self.list.insert(id, Image { url, size, failed: false, own: size.is_some() });
         id
+    }
+    /// Asks once more for an image that failed.
+    pub(crate) fn retry(&mut self, id: u32) {
+        if let Some(i) = self.list.get_mut(&id).filter(|i| i.failed) { i.failed = false; if !self.pending.contains(&id) { self.pending.push(id) } }
     }
     pub fn get(&self, id: u32) -> Option<&Image> { self.list.get(&id) }
     pub fn find(&self, url: &str) -> Option<u32> { self.by_url.get(url).copied() }
@@ -238,7 +253,9 @@ impl Images {
         let gone: Vec<u32> = self.list.keys().copied().filter(|id| !used.contains(id)).collect();
         let mut out = vec![];
         for id in gone {
-            if let Some(i) = self.list.remove(&id) { self.by_url.remove(&i.url); }
+            let Some(i) = self.list.remove(&id) else { continue };
+            self.by_url.remove(&i.url);
+            if i.own { continue }
             if let Some(p) = self.pending.iter().position(|x| *x == id) { self.pending.remove(p); } else { out.push(id) }
         }
         out.sort_unstable();

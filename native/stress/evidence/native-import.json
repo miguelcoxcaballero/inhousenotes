@@ -1,0 +1,34 @@
+{
+  "native.importExact": {
+    "value": true,
+    "command": "npm run build && node native/stress/import-exact.mjs",
+    "date": "2026-12-24T05:41:16.534Z",
+    "commit": "9c8190bdf7fbf97d38faeb2851f5d3bcbd7e16a2",
+    "dirty": false,
+    "scope": "Synthetic persistent Chromium profiles on both app origins. Web-host serialization vs Rust, including offline edits, flat and nested layouts, store schema, LevelDB tables, pending scope recovery and external blobs. Checks source bytes and metadata. No real account or physical tablet.",
+    "details": {
+      "layouts": [
+        "regular",
+        "flat",
+        "uncommitted transaction",
+        "Default directory"
+      ],
+      "test": "cargo test --manifest-path native/Cargo.toml --locked -p ihn-legacy --test chromium -- --ignored --nocapture --exact offline_notes_match_web_host",
+      "browser": "Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)",
+      "bytesPerComparison": {
+        "https://localhost": [
+          552591,
+          552591,
+          552591,
+          552591
+        ],
+        "https://inhousenotes.com": [
+          523239,
+          523239,
+          523239,
+          523239
+        ]
+      }
+    }
+  }
+}

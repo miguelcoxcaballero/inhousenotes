@@ -17,7 +17,13 @@ pub fn page(v: Viewport, media: Media) -> Ui { Ui::new(HTML, &CSS, Fonts::bundle
 pub struct Base {
     pub out: OutBuf, pub local: HashMap<String, String>, pub session: HashMap<String, String>, pub now: f64, pub timers: Vec<(u32, f64, Option<f64>)>, pub raf: bool, pub idle: Vec<u32>, pub ready: bool, pub logs: Vec<String>, pub fx: Vec<(u8, u8, Vec<u8>)>, pub result: String, seed: u8,
 }
-pub struct World { pub app: App, pub b: Base }
+pub struct World { pub app: App, pub b: Base, pub asked: usize }
+/// The images a render stream asks for.
+pub fn requests(out: &[u8]) -> Vec<u32> {
+    let (mut v, mut i) = (vec![], 0);
+    while i < out.len() { let n = u32::from_le_bytes(out[i + 2..i + 6].try_into().unwrap()) as usize; if out[i + 1] == ihn_ui::render::op::IMAGE_REQ { v.push(u32::from_le_bytes(out[i + 6..i + 10].try_into().unwrap())) } i += 6 + n }
+    v
+}
 pub struct Ctx<'a> { pub ui: &'a mut Ui, pub b: &'a mut Base }
 
 impl Ctx<'_> {
@@ -72,7 +78,7 @@ impl World {
     pub fn boot(ui: &mut Ui, flags: u32, local: &[(&str, &str)]) -> World {
         let v = ui.viewport();
         let cfg = Config { version: "9.9.9".into(), url: "https://localhost/".into(), user_agent: "Android".into(), language: "en-US".into(), flags: mode::ONLINE | flags, viewport: (v.w as f64, v.h as f64), dpr: v.dpr as f64, max_touch_points: 5, platform: "Android".into(), time_zone: "Europe/Madrid".into(), region: "US".into() };
-        let mut w = World { app: App::new(cfg), b: Base::default() };
+        let mut w = World { app: App::new(cfg), b: Base::default(), asked: 0 };
         w.b.local = local.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         let mut c = Ctx { ui, b: &mut w.b };
         w.app.init(&mut c);
@@ -101,6 +107,8 @@ impl World {
         ui.pump(self);
         let mut out = vec![];
         ui.paint(&mut out);
+        // The platform's answer to every image it is asked for: it failed, as on a phone without network.
+        for id in requests(&out) { self.asked += 1; ui.image_loaded(id, None) }
     }
     pub fn frames(&mut self, ui: &mut Ui, n: usize) { for _ in 0..n { self.frame(ui, 16.0) } }
     /// Calls an `ihn-app` test function by name.

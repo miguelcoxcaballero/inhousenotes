@@ -182,6 +182,10 @@ impl Engine {
             flags &= !mode::E2E;
         }
         let alarm = Alarm::start(inbox.clone()).map_err(|e| e.to_string())?;
+        // To the app, a hidden page is one that has handed its work to the background. This engine is the background.
+        if flags & mode::HEADLESS != 0 {
+            flags &= !mode::HIDDEN;
+        }
         let core = Core::new(inbox, platform, shared, flags).map_err(|e| e.to_string())?;
         let mut engine = Engine {
             app: None,
@@ -196,6 +200,7 @@ impl Engine {
             options,
         };
         engine.core.sys.viewport = engine.viewport_now();
+        engine.core.touch_points = engine.options.touch_points;
         if let Some(r) = &engine.core.shared.salvaged {
             engine.core.platform.log(3, &format!("The store was damaged and has been rebuilt: {r:?}"));
         }
@@ -223,6 +228,7 @@ impl Engine {
         // Both engines may start at once: the lock lets one import and the other find it done.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let (shared, inbox, dir, platform) = (self.core.shared.clone(), self.core.inbox.clone(), self.options.legacy.clone(), self.core.platform.clone());
+        let version = if self.options.version.is_empty() { crate::assets::version().to_string() } else { self.options.version.clone() };
         self.core.pool.run(move || {
             // The engine must start whatever happens here.
             struct Go(Arc<Inbox>);
@@ -234,18 +240,30 @@ impl Engine {
             if !shared.import_pending() {
                 return;
             }
-            let done = std::panic::catch_unwind(|| read(&dir)).unwrap_or_else(|_| Err("the reader failed".into())).and_then(|p| shared.import(p).map_err(|e| e.1));
-            match done {
+            let tell = || platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
+            if !shared.import_try(&dir, &version) {
+                return tell();
+            }
+            let failed = |why: String| {
+                platform.log(3, &format!("The previous app's data could not be read completely: {why}"));
+                tell();
+            };
+            let profile = match std::panic::catch_unwind(|| read(&dir)).unwrap_or_else(|_| Err("the reader failed".into())) {
+                Ok(p) => p,
+                Err(e) => {
+                    shared.import_failed(&dir, &version);
+                    return failed(e);
+                }
+            };
+            match shared.import(profile) {
                 Ok(import::Outcome::Already) => {}
                 Ok(import::Outcome::Complete(r)) => platform.log(1, &format!("Took over the previous app's data: {r:?}")),
-                Ok(import::Outcome::Incomplete(why, kept)) => {
-                    platform.log(3, &format!("The previous app's data could not be read completely: {why}; {kept} records kept aside"));
-                    platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
+                Ok(import::Outcome::Incomplete(why, kept, r)) => {
+                    shared.import_failed(&dir, &version);
+                    failed(format!("{why}; {kept} records kept aside; taken over: {r:?}"));
                 }
-                Err(e) => {
-                    platform.log(3, &format!("The previous app's data could not be read: {e}"));
-                    platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
-                }
+                // The store's fault, not the profile's.
+                Err(e) => failed(e.1),
             }
         });
     }
@@ -353,10 +371,22 @@ impl Engine {
             self.import();
         }
         let until = self.core.now() + SLICE;
-        let mut first = true;
+        let mut limit = usize::MAX;
         loop {
-            // Timers first, so a stream of completions cannot hold them up; each round takes those set before it.
-            let (now, mark) = (self.core.now(), self.core.timers.mark());
+            // What arrived while this thread was busy comes before the timers, or an answer that is here would be too
+            // late for its timeout. Then in turns, so that a stream of completions cannot hold the timers up; each
+            // round takes those set before it.
+            let mark = self.core.timers.mark();
+            let mut n = 0;
+            while let Some(msg) = (n < limit).then(|| self.core.inbox.pop()).flatten() {
+                self.take(msg);
+                n += 1;
+                if self.core.now() > until {
+                    break;
+                }
+            }
+            limit = 16;
+            let now = self.core.now();
             self.core.run_later(now);
             self.settle();
             while self.app.is_some() {
@@ -367,15 +397,6 @@ impl Engine {
             if self.headless_frame(now) {
                 self.settle();
             }
-            let mut n = 0;
-            while let Some(msg) = (n < 16).then(|| self.core.inbox.pop()).flatten() {
-                self.take(msg);
-                n += 1;
-                if self.core.now() > until {
-                    break;
-                }
-            }
-            first &= n > 0;
             if self.core.inbox.is_empty() {
                 break;
             }
@@ -470,7 +491,7 @@ impl Engine {
         self.with_ui(|ui, sink| ui.settle(sink));
         self.settle();
         if let Some(ui) = &mut self.ui {
-            ui.paint(&mut self.core.stream);
+            self.core.paint(ui);
         }
         self.dirty = false;
         self.requests();
@@ -605,6 +626,13 @@ impl Engine {
     }
     /// The Back gesture; true when the app used it.
     pub fn back(&mut self) -> bool {
+        if self.with_ui(|ui, sink| ui.cancel_dialog(sink)) == Some(true) {
+            self.dirty = true;
+            self.settle();
+            self.arm();
+            self.core.inbox.rewake();
+            return true;
+        }
         let Some(ui) = &mut self.ui else { return false };
         let used = self.app.is_some() && crate::shell::back(&mut Ctx { ui: Some(ui), core: &mut self.core });
         self.dirty |= used;
@@ -621,6 +649,7 @@ impl Engine {
     pub fn lifecycle(&mut self, code: u8, a: f64, b: f64, c: f64, s: &str) {
         match code {
             platform::life::DEEP_LINK => self.core.platform.request(0, op::EXIT, &Args::new().u8(1).str(s).0),
+            life::VISIBILITY if self.core.headless() => {}
             platform::life::FLUSH => {
                 self.flush(Duration::from_secs(2));
             }
@@ -704,6 +733,18 @@ impl Engine {
     }
 
     pub fn is_ready(&self) -> bool { self.core.ready }
+
+    /// The page, for the desktop driver.
+    #[cfg(all(feature = "ui", feature = "testapi"))]
+    pub fn page(&mut self) -> &mut Ui { self.ui.as_mut().expect("a headless engine has no page") }
+    /// Where the first element of a CSS selector is (`x, y, w, h` in CSS px), for the desktop driver.
+    #[cfg(all(feature = "ui", feature = "testapi"))]
+    pub fn rect(&mut self, selector: &str) -> Option<[f64; 4]> {
+        let ui = self.ui.as_mut()?;
+        let n = ui.doc.query(ihn_ui::tree::Id::DOCUMENT, selector);
+        let r = (!n.is_none()).then(|| ui.rect_of(n))?;
+        (r.w > 0.0 && r.h > 0.0).then_some([r.x, r.y, r.w, r.h])
+    }
 
     /// `__IHN_TEST_API__.cmd`.
     pub fn test(&mut self, name: &str, args: &str) -> String {

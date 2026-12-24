@@ -10,6 +10,7 @@ use ihn_ui::tree::{Id, Kind, Media, Viewport};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+pub mod raster;
 
 pub fn dir() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures") }
 pub fn gunzip(p: &Path) -> String { let mut s = String::new(); GzDecoder::new(std::fs::File::open(p).unwrap()).read_to_string(&mut s).unwrap(); s }
@@ -24,10 +25,10 @@ pub fn names() -> Vec<String> {
 }
 
 /// The fonts this Chromium falls back to, when the machine has them.
-pub struct System(Vec<(Family, bool, ttf_parser::Face<'static>)>);
+pub struct System(Vec<(Family, bool, ttf_parser::Face<'static>, rustybuzz::Face<'static>)>);
 impl System {
-    fn load() -> System {
-        let f = |family, bold, path: &str| { let b: &'static [u8] = Box::leak(std::fs::read(format!("/usr/share/fonts/truetype/{path}")).ok()?.into_boxed_slice()); Some((family, bold, ttf_parser::Face::parse(b, 0).ok()?)) };
+    pub fn load() -> System {
+        let f = |family, bold, path: &str| { let b: &'static [u8] = Box::leak(std::fs::read(format!("/usr/share/fonts/truetype/{path}")).ok()?.into_boxed_slice()); Some((family, bold, ttf_parser::Face::parse(b, 0).ok()?, rustybuzz::Face::from_slice(b, 0)?)) };
         System([f(Family::System, false, "liberation/LiberationSans-Regular.ttf"), f(Family::System, true, "liberation/LiberationSans-Bold.ttf"), f(Family::Mono, false, "dejavu/DejaVuSansMono.ttf"), f(Family::Comfortaa, false, "dejavu/DejaVuSans.ttf")].into_iter().flatten().collect())
     }
     fn face(&self, k: &FontKey) -> Option<&ttf_parser::Face<'static>> { let m = if k.family == Family::Mono { Family::Mono } else { Family::System }; self.0.iter().find(|f| f.0 == m && f.1 == (k.weight >= 600)).or_else(|| self.0.iter().find(|f| f.0 == m)).map(|f| &f.2) }
@@ -36,6 +37,17 @@ impl System {
 }
 impl Fallback for System {
     fn advance(&mut self, k: &FontKey, text: &str, out: &mut Vec<f32>) {
+        // With kerning when one face has it all.
+        let m = if k.family == Family::Mono { Family::Mono } else { Family::System };
+        if let Some(f) = self.0.iter().find(|f| f.0 == m && f.1 == (k.weight >= 600)).filter(|f| text.chars().all(|c| f.2.glyph_index(c).is_some())) {
+            let mut b = rustybuzz::UnicodeBuffer::new();
+            b.push_str(text);
+            let g = rustybuzz::shape(&f.3, &[rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(b"liga"), 0, ..)], b);
+            let from = out.len();
+            out.extend(text.chars().map(|_| 0.0));
+            for (i, p) in g.glyph_infos().iter().zip(g.glyph_positions()) { out[from + text[..i.cluster as usize].chars().count()] += p.x_advance as f32 / f.2.units_per_em() as f32 * k.size }
+            return;
+        }
         for c in text.chars() { out.push(self.glyph(k, c).map_or(if c == '\u{fe0f}' { 0.0 } else { k.size }, |(f, g)| f.glyph_hor_advance(g).unwrap_or(0) as f32 / f.units_per_em() as f32 * k.size)) }
     }
     fn raw(&mut self, k: &FontKey) -> Raw {
@@ -50,7 +62,7 @@ pub fn fonts() -> Fonts {
     f
 }
 
-pub struct Page { pub name: String, pub fx: Value, pub doc: Doc, pub layout: Layout, pub vp: Viewport, /** Elements in the recorder's order. */ pub els: Vec<Id> }
+pub struct Page { pub name: String, pub fx: Value, pub doc: Doc, pub layout: Layout, pub vp: Viewport, /** Elements in the recorder's order. */ pub els: Vec<Id>, /** Pixels of small network images, as `data:` URLs by image. */ pub pics: std::collections::HashMap<u32, String> }
 const SKIP: [&str; 8] = ["script", "style", "link", "noscript", "iframe", "template", "meta", "title"];
 impl Page {
     pub fn load(name: &str, css: &str) -> Page {
@@ -70,19 +82,26 @@ impl Page {
         walk(&doc, Id::BODY, &mut els);
         let rec = fx["els"].as_array().unwrap();
         assert_eq!(els.len(), rec.len(), "{name}: parsed another number of elements");
+        let mut pics = std::collections::HashMap::new();
         for (id, e) in els.iter().zip(rec) {
             let tag = doc.tree.tag(*id);
             assert_eq!(tag, e["t"].as_str().unwrap(), "{name}");
             if tag == "select" { let o = doc.tree.options(*id); if let Some(o) = o.get(e["v"].as_i64().unwrap_or(0).max(0) as usize) { let v = doc.option_value(*o); doc.set_value(*id, &v, true); } }
             else if let Some(v) = e["v"].as_str() { doc.set_value(*id, v, true); doc.set_checked(*id, !e["k"].is_null()) }
             if let (Some(s), true) = (e["n"].as_array(), tag == "img") { let i = doc.tree.element(*id).unwrap().image; doc.image_loaded(i, Some((s[0].as_u64().unwrap() as u32, s[1].as_u64().unwrap() as u32))); }
+            if let Some(p) = e["p"].as_str() { pics.insert(doc.tree.element(*id).unwrap().image, p.to_string()); }
             if !e["m"].is_null() { doc.show_modal(*id) }
             if !e["f"].is_null() { doc.set_focus(*id, false) }
+            if !e["y"].is_null() { let now = doc.chain(*id); doc.set_state(ihn_ui::css::selector::state::HOVER, &[], &now); }
             // Values of animations in flight when the state was recorded.
-            if let Some(a) = e["a"].as_object() { for (k, v) in a { doc.inline(*id, k, v.as_str()) } }
+            if let Some(a) = e["a"].as_object() { doc.inline(*id, "animation", Some("none")); for (k, v) in a { doc.inline(*id, k, v.as_str()) } }
             if let Some(o) = e["o"].as_array() { doc.tree[*id].scroll = (n(&o[0]), n(&o[1])) }
         }
-        let mut p = Page { name: name.into(), fx, doc, layout: Layout::new(fonts()), vp, els };
+        let mut p = Page { name: name.into(), fx, doc, layout: Layout::new(fonts()), vp, els, pics };
+        p.settle();
+        // The other animations were over.
+        for now in [1.0, 1e6] { for (n, vars) in p.doc.anims.tick(now) { p.doc.style.animate(&mut p.doc.tree, n, &p.doc.anims, vars) } }
+        p.doc.anims.take_events();
         p.settle();
         p
     }
@@ -103,6 +122,25 @@ impl Page {
         }
         again
     }
+    /// The first paint, with the pictures that need no network; ends with a stream that shows everything.
+    pub fn first_paint(&mut self) -> Vec<u8> {
+        let mut out = vec![];
+        self.layout.show_edited(true);
+        self.layout.snap_grid(1.0);
+        self.layout.paint(&mut self.doc.tree, &self.vp, &mut out);
+        for i in 1..5000 {
+            let Some(m) = self.doc.tree.images.get(i) else { continue };
+            let Some(b) = m.url.strip_prefix("data:image/png;base64,") else { continue };
+            let b = raster::base64(&b[..64]);
+            let n = |k: usize| u32::from_be_bytes(b[k..k + 4].try_into().unwrap());
+            if m.size.is_none() { self.doc.image_loaded(i, Some((n(16), n(20)))); }
+        }
+        self.settle();
+        self.layout.paint(&mut self.doc.tree, &self.vp, &mut out);
+        out
+    }
+    /// Every image of the page with its URL, or its pixels when they were recorded.
+    pub fn images(&self) -> Vec<(u32, String)> { (1..5000).filter_map(|i| Some((i, self.pics.get(&i).cloned().unwrap_or_else(|| self.doc.tree.images.get(i).map_or(String::new(), |m| m.url.to_string()))))).filter(|m| !m.1.is_empty()).collect() }
     pub fn space(&self) -> Space<'_> { Space::new(&self.doc.tree, &self.layout, self.vp) }
     pub fn find(&self, id: &str) -> Id { self.doc.by_id(id) }
     /// `div#drive-home > div.bar > …` of the last few ancestors.
@@ -124,7 +162,7 @@ impl Page {
         let vp = Viewport { w, h, dpr, safe: [0.0; 4] };
         let mut doc = Doc::new(&[css], vp, Media::default());
         doc.load(&format!("<html><body>{html}</body></html>"));
-        let mut p = Page { name: "test".into(), fx: Value::Null, doc, layout: Layout::new(fonts()), vp, els: vec![] };
+        let mut p = Page { name: "test".into(), fx: Value::Null, doc, layout: Layout::new(fonts()), vp, els: vec![], pics: Default::default() };
         p.settle();
         p
     }

@@ -21,6 +21,7 @@ use ihn_app::store::sv::{Value, R, W};
 use rusqlite::{ffi, params, Connection, ErrorCode, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// Blobs up to this size live in the database, larger ones in a file of their own.
@@ -44,8 +45,14 @@ impl Fail {
     pub fn closed() -> Fail { Fail::new(status::CLOSED, "The database connection is closed") }
 }
 
+// An operation of this thread met a damaged page.
+thread_local!(static DAMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 impl From<rusqlite::Error> for Fail {
     fn from(e: rusqlite::Error) -> Fail {
+        if matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)) {
+            DAMAGE.set(true);
+        }
         let code = match e.sqlite_error_code() {
             Some(ErrorCode::DiskFull) => status::QUOTA,
             _ => status::ERROR,
@@ -82,13 +89,15 @@ pub struct Db {
     wal: std::path::PathBuf,
     /// `(database, store)` → its table; dropped whenever the schema changes.
     tables: HashMap<(String, String), Table>,
+    /// `Blobs::schema` when `tables` was filled.
+    seen: u64,
     full_sync: Option<bool>,
 }
 
 /// State of one write transaction.
 pub(super) struct Work<'a> {
     /// Blobs that came with the transaction, by index.
-    incoming: &'a [Blob],
+    pub(super) incoming: &'a [Blob],
     /// Their stored ids once written.
     stored: HashMap<u32, i64>,
     /// Files written for this transaction (removed on rollback).
@@ -196,7 +205,7 @@ impl Db {
         // Reads the schema of every table, so that a damaged file fails here and not under the first transaction.
         conn.query_row("SELECT count(*) FROM stores JOIN dbs ON dbs.id = stores.db", [], |r| r.get::<_, i64>(0))?;
         let wal = path.with_file_name(format!("{}-wal", path.file_name().unwrap_or_default().to_string_lossy()));
-        Ok(Db { conn, blobs, wal, tables: HashMap::new(), full_sync: None })
+        Ok(Db { conn, blobs, wal, tables: HashMap::new(), seen: 0, full_sync: None })
     }
 
     // ---- databases ----
@@ -209,7 +218,17 @@ impl Db {
     /// Returns whether the database was created or upgraded.
     pub fn open_database(&mut self, name: &str, version: u32, stores: &[String]) -> Res<bool> {
         match self.version(name)? {
-            Some(v) if v == version => return Ok(false),
+            Some(v) if v == version => {
+                // One that lost a store, or never had it, is completed.
+                let there = self.stores(name)?;
+                if stores.iter().any(|s| !there.contains(s)) {
+                    let tx = self.conn.unchecked_transaction()?;
+                    stores.iter().try_for_each(|s| self.create_store(name, s))?;
+                    tx.commit()?;
+                    self.new_schema();
+                }
+                return Ok(false);
+            }
             Some(v) if v > version => {
                 return Err(Fail::new(status::ERROR, format!("The requested version ({version}) is less than the existing version ({v}).")));
             }
@@ -222,14 +241,20 @@ impl Db {
             self.create_store(name, store)?;
         }
         tx.commit()?;
+        self.new_schema();
         Ok(true)
     }
 
     /// Creates an object store inside the current transaction unless it exists.
     pub fn create_store(&self, database: &str, store: &str) -> Res<()> {
         let db: i64 = self.conn.query_row("SELECT id FROM dbs WHERE name = ?1", [database], |r| r.get(0))?;
-        if self.conn.execute("INSERT OR IGNORE INTO stores(db, name) VALUES (?1, ?2)", params![db, store])? == 1 {
-            let id = self.conn.last_insert_rowid();
+        // A table may be there without its store, after damage.
+        let id: i64 = self.conn.query_row(
+            "SELECT 1 + max((SELECT coalesce(max(id), 0) FROM stores), (SELECT coalesce(max(CAST(substr(name, 2) AS INTEGER)), 0) FROM sqlite_master WHERE type = 'table' AND name GLOB 's[0-9]*'))",
+            [],
+            |r| r.get(0),
+        )?;
+        if self.conn.execute("INSERT OR IGNORE INTO stores(id, db, name) VALUES (?1, ?2, ?3)", params![id, db, store])? == 1 {
             self.conn.execute_batch(&format!("CREATE TABLE s{id}(k BLOB PRIMARY KEY NOT NULL, b INTEGER NOT NULL, v BLOB NOT NULL)"))?;
         }
         Ok(())
@@ -252,11 +277,23 @@ impl Db {
         self.conn.execute("DELETE FROM stores WHERE db IN (SELECT id FROM dbs WHERE name = ?1)", [name])?;
         self.conn.execute("DELETE FROM dbs WHERE name = ?1", [name])?;
         tx.commit()?;
+        self.new_schema();
         self.blobs.dropped(&work.dropped);
         Ok(())
     }
 
+    /// The other connection must look up its tables again.
+    fn new_schema(&mut self) {
+        self.tables.clear();
+        self.seen = self.blobs.schema.fetch_add(1, Ordering::AcqRel) + 1;
+    }
+
     fn table(&mut self, database: &str, store: &str) -> Res<Table> {
+        let schema = self.blobs.schema.load(Ordering::Acquire);
+        if schema != self.seen {
+            self.tables.clear();
+            self.seen = schema;
+        }
         let k = (database.to_string(), store.to_string());
         if let Some(t) = self.tables.get(&k) {
             return Ok(*t);
@@ -305,10 +342,6 @@ impl Db {
             }
             Err(e) => {
                 self.rollback(&work.created);
-                if e.1.contains("disk image is malformed") {
-                    // The next start copies what is readable into a new file (`salvage.rs`).
-                    super::salvage::request(&self.wal.with_extension("db"));
-                }
                 Err(e)
             }
         }
@@ -391,7 +424,7 @@ impl Db {
         Ok(())
     }
 
-    fn load_blob(&self, id: i64) -> Res<Blob> {
+    pub(super) fn load_blob(&self, id: i64) -> Res<Blob> {
         self.conn
             .prepare_cached("SELECT size, mime, name, modified, data FROM blobs WHERE id = ?1")?
             .query_row([id], |r| {
@@ -735,6 +768,11 @@ impl Db {
             self.conn.prepare_cached(&format!("SELECT k, v FROM s{} WHERE k >= ?1 AND k < ?2 ORDER BY k", t.id))?.query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         rows.into_iter().map(|(k, v)| Ok((k, Db::decode(&v)?))).collect()
     }
+    pub(super) fn import_all(&mut self, database: &str, store: &str) -> Res<Vec<(Vec<u8>, Value)>> {
+        let t = self.table(database, store)?;
+        let rows: Vec<(Vec<u8>, Vec<u8>)> = self.conn.prepare(&format!("SELECT k, v FROM s{} ORDER BY k", t.id))?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        rows.into_iter().map(|(k, v)| Ok((k, Db::decode(&v)?))).collect()
+    }
     pub(super) fn import_delete(&mut self, database: &str, store: &str, k: &[u8], work: &mut Work) -> Res<()> {
         let t = self.table(database, store)?;
         self.delete(t, &Range::Only(k.to_vec()), work)
@@ -751,7 +789,10 @@ impl Db {
             Ok(r)
         });
         match &result {
-            Ok(_) => self.blobs.dropped(&work.dropped),
+            Ok(_) => {
+                self.new_schema();
+                self.blobs.dropped(&work.dropped);
+            }
             Err(_) => self.rollback(&work.created),
         }
         result
@@ -764,21 +805,51 @@ impl Db {
     /// 1 when the key was new.
     pub(super) fn import_local(&self, k: &str, v: &str) -> Res<usize> { Ok(self.conn.prepare_cached("INSERT OR IGNORE INTO ls(k, v) VALUES (?1, ?2)")?.execute([k, v])?) }
 
+    pub(super) fn setting(&self, k: &str) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT v FROM ls WHERE k = ?1", [k], |r| Ok(r.get_ref(0)?.as_bytes().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default())).optional()
+    }
+
+    /// After a job: when it met damage, the next start copies what is readable into a new file (`salvage.rs`).
+    pub(super) fn report_damage(&self) {
+        if DAMAGE.take() {
+            super::salvage::request(&self.wal.with_extension("db"));
+        }
+    }
+
     pub fn meta(&self, k: &str) -> rusqlite::Result<Option<String>> {
-        self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0)).optional()
+        self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| Ok(r.get_ref(0)?.as_bytes().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default())).optional()
     }
     pub fn set_meta(&self, k: &str, v: &str) -> rusqlite::Result<()> {
         self.conn.execute("INSERT INTO meta(k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [k, v]).map(drop)
     }
+    /// Removes every key that starts with `prefix`.
+    pub(super) fn forget_meta(&self, prefix: &str) -> rusqlite::Result<()> { self.conn.execute("DELETE FROM meta WHERE substr(k, 1, length(?1)) = ?1", [prefix]).map(drop) }
+    fn stores(&self, database: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn.prepare_cached("SELECT s.name FROM stores s JOIN dbs d ON d.id = s.db WHERE d.name = ?1")?.query_map([database], |r| r.get(0))?.collect()
+    }
+    /// localStorage. An entry whose text is damaged does not hide the others; the next start salvages.
     pub fn ls_all(&self) -> rusqlite::Result<Vec<(String, String)>> {
-        self.conn.prepare("SELECT k, v FROM ls")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+        let mut q = self.conn.prepare("SELECT k, v FROM ls")?;
+        let mut rows = q.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            match (r.get(0), r.get(1)) {
+                (Ok(k), Ok(v)) => out.push((k, v)),
+                _ => DAMAGE.set(true),
+            }
+        }
+        Ok(out)
     }
     /// Writes localStorage changes in one durable transaction (`None` = removed).
     pub fn ls_write(&mut self, changes: &[(String, Option<String>)]) -> Res<()> {
         self.conn.execute_batch("PRAGMA synchronous = FULL")?;
         self.full_sync = Some(true);
+        let importing = changes.iter().any(|c| c.1.is_none()) && self.import_pending()?;
         let tx = self.conn.unchecked_transaction()?;
         for (k, v) in changes {
+            if importing && v.is_none() {
+                self.set_meta(&super::import::local_mark(k), "")?;
+            }
             match v {
                 Some(v) => self.conn.prepare_cached("INSERT INTO ls(k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v")?.execute([k, v])?,
                 None => self.conn.prepare_cached("DELETE FROM ls WHERE k = ?1")?.execute([k])?,

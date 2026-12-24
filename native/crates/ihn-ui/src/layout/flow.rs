@@ -45,10 +45,12 @@ fn dim(l: Len) -> Dimension {
         _ => Dimension::auto(),
     }
 }
+/// Percentages of margins and paddings go through [`calc`], which rounds like Chrome.
+fn exact(v: f32) -> Len { if v == 0.0 { Len::Px(0.0) } else { crate::css::value::intern(Calc::Mul(Box::new(Calc::Linear { px: 0.0, pct: 1.0 }), v)) } }
 fn lp(l: Len) -> LengthPercentage {
     match l {
         Len::Px(v) => LengthPercentage::length(unit(v)),
-        Len::Pct(v) => LengthPercentage::percent(v),
+        Len::Pct(v) => lp(exact(v)),
         Len::Calc(c) => LengthPercentage::calc(c as *const Calc as *const ()),
         _ => LengthPercentage::length(0.0),
     }
@@ -56,7 +58,7 @@ fn lp(l: Len) -> LengthPercentage {
 fn lpa(l: Len) -> LengthPercentageAuto {
     match l {
         Len::Px(v) => LengthPercentageAuto::length(unit(v)),
-        Len::Pct(v) => LengthPercentageAuto::percent(v),
+        Len::Pct(v) => lpa(exact(v)),
         Len::Calc(c) => LengthPercentageAuto::calc(c as *const Calc as *const ()),
         _ => LengthPercentageAuto::auto(),
     }
@@ -305,8 +307,9 @@ impl Flow<'_> {
             What::Replaced(r) => self.replaced(b, r, i),
         };
         if perform {
+            let first = if what == What::Flex { self.item_baseline(b) } else { out.first_baselines.y };
             let x = &mut self.l.bx[bi];
-            if matches!(what, What::Flex | What::Grid) { x.base = (out.first_baselines.y, out.first_baselines.y) }
+            if matches!(what, What::Flex | What::Grid) { x.base = (first, first) }
             out.first_baselines.y = x.base.0;
         }
         let e = Entry { known, avail, parent: key, width_only, out };
@@ -379,8 +382,24 @@ impl Flow<'_> {
         self.l.bx[b as usize].kids = kids;
         if row && !wrap { sum } else { max }
     }
+    /// The baseline of a laid out flex box (`taffy` counts the item's offset twice).
+    fn item_baseline(&self, b: B) -> Option<f32> {
+        let x = &self.l.bx[b as usize];
+        let common = align(self.t.style(x.node).align_items);
+        let aligned = |k: &&B| { let s = &self.l.bx[**k as usize].style; s.align_self.or(common) == Some(AlignItems::Baseline) };
+        let first = x.kids.first()?;
+        let k = if matches!(x.style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse) { x.kids.iter().take_while(|k| self.l.bx[**k as usize].y < self.l.bx[*first as usize].y + self.l.bx[*first as usize].h).find(aligned).unwrap_or(first) } else { first };
+        let k = &self.l.bx[*k as usize];
+        Some(k.y + k.base.0.unwrap_or(k.h))
+    }
     fn grid(&mut self, b: B, mut i: LayoutInput) -> LayoutOutput {
         self.keywords(b, i.parent_size);
+        // `taffy` takes the ratio of `width: 100%` from the whole grid when it sizes the row: stretching is the same width.
+        for k in 0..self.l.bx[b as usize].kids.len() {
+            let k = self.l.bx[b as usize].kids[k] as usize;
+            let s = &mut self.l.bx[k].style;
+            if s.aspect_ratio.is_some() && s.size.width == Dimension::percent(1.0) && s.size.height.is_auto() && s.margin == Rect::zero() && s.justify_self.is_none() { s.size.width = Dimension::auto() }
+        }
         // `taffy` stretches `auto` rows to `min-height` without subtracting the padding: find the height first.
         if i.known_dimensions.height.is_none() {
             let m = self.model(b, i.parent_size);
@@ -737,8 +756,8 @@ impl Flow<'_> {
                     w = w.max(v.iter().map(|a| a + c.letter_spacing).sum());
                 }
                 // The native look reserves room for its arrow and insets the text.
-                let extra = if c.appearance_none { 0.0 } else { 23.0 };
-                Natural { size: size(crate::text::unit_ceil(w) + extra, h), base: Some(base), centred: true, ..Default::default() }
+                let extra = if c.appearance_none { 0.0 } else { 20.0 };
+                Natural { size: size(w.ceil() + extra, h), base: Some(base), centred: true, ..Default::default() }
             }
         }
     }

@@ -441,7 +441,7 @@ pub fn sign_out(app: &mut App, host: &mut dyn Host) {
 // v5: app-v5.js:updateDriveAuthUI
 pub fn update_ui(app: &mut App, host: &mut dyn Host) {
     if app.cfg.has(mode::HEADLESS) {
-        return;
+        return load_profile(app, host); // the runner waits for the account's name
     }
     let st = &app.st.auth;
     let (signed_in, reconnecting, local) = (st.token.is_some(), st.needs_reconnect && !st.signed_out, st.local_library);

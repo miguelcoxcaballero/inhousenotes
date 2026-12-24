@@ -1,0 +1,90 @@
+{
+  "variant": "--worker-control-offline",
+  "commit": "9308b83a974f9a19877e57dad688f49ea0b71524",
+  "dirty": false,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "drained": true,
+  "attempts": [
+    {
+      "label": "report work pending",
+      "afterMs": 192343,
+      "report": {
+        "busy": false,
+        "pending": 2,
+        "errors": [
+          "scene-inline-images: timed out",
+          "scene-template: timed out"
+        ]
+      },
+      "requests": 21,
+      "uploads": {
+        "scene-template": 0,
+        "scene-inline-images": 0
+      }
+    },
+    {
+      "label": "worker completion",
+      "afterMs": 192926,
+      "report": {
+        "busy": false,
+        "pending": 0,
+        "errors": []
+      },
+      "requests": 35,
+      "uploads": {
+        "scene-template": 1,
+        "scene-inline-images": 1
+      }
+    },
+    {
+      "label": "empty worker after complete restart",
+      "afterMs": 192933,
+      "report": {
+        "busy": false,
+        "pending": 0,
+        "errors": []
+      },
+      "requests": 35,
+      "uploads": {
+        "scene-template": 1,
+        "scene-inline-images": 1
+      }
+    }
+  ],
+  "uploaded": {
+    "scene-template": {
+      "pages": 3,
+      "bytes": 44078,
+      "darkPixels": 797,
+      "assets": 2,
+      "added": 4,
+      "live": 22
+    },
+    "scene-inline-images": {
+      "pages": 2,
+      "bytes": 17566,
+      "darkPixels": 79,
+      "assets": 4,
+      "added": 4,
+      "live": 8
+    }
+  },
+  "config": {
+    "names": [
+      "APP",
+      "HEADLESS",
+      "ONLINE",
+      "HIDDEN"
+    ],
+    "mask": 83,
+    "control": true,
+    "flags": 19
+  },
+  "inspection": false,
+  "scope": "Rust worker without a window. Private store, mock Drive, Android background service protocol, cold web reopen on success. WorkManager scheduling and Android graphics excluded."
+}

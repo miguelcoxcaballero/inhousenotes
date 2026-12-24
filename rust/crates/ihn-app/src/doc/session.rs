@@ -186,6 +186,9 @@ pub struct Session {
     new_assets: Vec<(Hash, BlobHandle, String, f64)>,
     /// Images placed by this session's own edits (`Replica::assets_added`).
     images_added: u32,
+    /// Assets whose stored bytes are damaged: the next ones replace them.
+    damaged: Vec<Hash>,
+    assets_lost: u32,
     pending: StoreTx,
     changes: Changes,
     /// `sig::CHANGED` was sent for what `changes` holds.
@@ -199,7 +202,63 @@ struct Load {
     notify: u32,
     slot: Option<u8>,
     slot_asked: bool,
+    /// The rows of two accounts are being exchanged ([`exchange`]).
+    exchange: bool,
+    exchanged: bool,
     req: u32,
+}
+
+/// What the store holds of a document under one key.
+struct Rows<'a> {
+    record: Option<DocRecord>,
+    chunks: Vec<(u32, &'a [u8])>,
+    ops: Vec<(u64, u32, &'a [u8])>,
+}
+
+impl<'a> Rows<'a> {
+    fn ask(t: &mut StoreTx, key: &str) {
+        t.doc_get(key);
+        t.chunk_scan(key);
+        t.ops_scan(key);
+    }
+    fn read(reply: &mut Reply<'a>) -> Self { Rows { record: reply.doc(), chunks: reply.chunks(), ops: reply.ops() } }
+    fn put(&self, t: &mut StoreTx, key: &str) {
+        if let Some(r) = &self.record {
+            t.doc_put(key, r);
+        }
+        self.chunks.iter().for_each(|&(id, bytes)| t.chunk_put(key, id, bytes));
+        self.ops.iter().for_each(|&(actor, seq, bytes)| t.ops_put(key, actor, seq, bytes));
+    }
+    /// Removes exactly these rows: a batch that arrived meanwhile stays.
+    fn del(&self, t: &mut StoreTx, key: &str) {
+        t.del(store::Store::Docs, store::Range::Only(store::Key::Str(key)));
+        self.chunks.iter().for_each(|&(id, _)| t.chunk_del(key, id));
+        for (i, &(actor, seq, _)) in self.ops.iter().enumerate() {
+            if self.ops.get(i + 1).is_none_or(|next| next.0 != actor) {
+                t.ops_trim(key, actor, seq);
+            }
+        }
+    }
+}
+
+/// One file, two accounts on this device. Rows that belong to another account are never shown to, sent by or written
+/// over by this one: what its owner has not sent to Drive waits under the owner's key, the rest is in Drive and goes.
+/// Rows that wait for this account come back. `None`: nothing to do.
+fn exchange(doc: &str, account: &str, here: &Rows, parked: &Rows) -> Option<StoreTx> {
+    let mut t = StoreTx::new();
+    let mut free = here.record.is_none();
+    if let Some(r) = here.record.as_ref().filter(|r| !r.account.is_empty() && r.account != account) {
+        if r.upload_pending() {
+            here.put(&mut t, &StoreTx::parked_key(doc, &r.account));
+        }
+        here.del(&mut t, doc);
+        free = true;
+    }
+    if free && parked.record.is_some() {
+        parked.put(&mut t, doc);
+        parked.del(&mut t, &StoreTx::parked_key(doc, account));
+    }
+    (!t.is_empty()).then_some(t)
 }
 
 /// This module's state, stored in `App::st`.
@@ -283,6 +342,8 @@ impl Session {
             assets: Vec::new(),
             new_assets: Vec::new(),
             images_added: 0,
+            damaged: Vec::new(),
+            assets_lost: 0,
             pending: StoreTx::new(),
             changes: Changes::default(),
             announced: false,
@@ -678,6 +739,7 @@ impl Replica for Rep<'_> {
     }
     fn held_assets(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_some()).collect() }
     fn assets_added(&self) -> u32 { self.s.images_added }
+    fn assets_lost(&self) -> u32 { self.s.assets_lost }
 
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) {
         if self.s.asset_add(h, bytes) {
@@ -802,8 +864,16 @@ fn after(app: &mut App, host: &mut dyn Host) {
     let Some(s) = get_mut(app) else { return };
     let mut tx = std::mem::take(&mut s.pending);
     for (hash, blob, mime, size) in std::mem::take(&mut s.new_assets) {
-        if s.persistent {
-            tx.asset_put(&hash, blob, &mime, size);
+        if !s.persistent {
+            continue;
+        }
+        let damaged = s.damaged.iter().position(|h| *h == hash);
+        if let Some(at) = damaged {
+            s.damaged.swap_remove(at);
+            tx.asset_forget(&hash);
+        }
+        tx.asset_put(&hash, blob, &mime, size);
+        if damaged.is_none() {
             tx.asset_ref(&hash, 1, false);
         }
     }
@@ -951,6 +1021,17 @@ pub fn put_asset(app: &mut App, host: &mut dyn Host, hash: Hash, blob: BlobHandl
         s.new_assets.push((hash, blob, mime.into(), size));
     }
     after(app, host);
+}
+
+/// The stored bytes of an asset are not the ones it was made of. It counts as missing from now on, so the copy in
+/// Drive is looked for; the record in the store stays as it is until that arrives.
+pub fn asset_damaged(app: &mut App, host: &mut dyn Host, hash: Hash) {
+    let Some(s) = get_mut(app) else { return };
+    let Some(at) = s.assets.iter().position(|a| a.0 == hash) else { return };
+    host.out().obj_release(s.assets.swap_remove(at).1);
+    s.new_assets.retain(|a| a.0 != hash);
+    s.damaged.push(hash);
+    s.assets_lost += 1;
 }
 
 /// Sets the Drive facts of the open document (`doc::open` after the metadata arrived) and stores the record.
@@ -1220,7 +1301,7 @@ pub fn load(app: &mut App, host: &mut dyn Host, account: &str, doc_id: &str, not
     // Leaving a document that still has a dirty page: one last compaction by the holder.
     compact(app, host, false);
     close(app, host);
-    let mut l = Load { account: account.into(), doc_id: doc_id.into(), notify, slot: None, slot_asked: false, req: app.req(Mod::DocSession) };
+    let mut l = Load { account: account.into(), doc_id: doc_id.into(), notify, slot: None, slot_asked: false, exchange: false, exchanged: false, req: app.req(Mod::DocSession) };
     if account.is_empty() {
         l.req = T_LATER;
         app.sched.timer(host.out(), T_LATER, 0.0);
@@ -1245,35 +1326,47 @@ fn read_store(app: &mut App, host: &mut dyn Host) {
     let mut t = StoreTx::new();
     t.kv_put_if_absent(&l.account, kv::INST, &Value::from(hex16(inst)));
     t.kv_scan(&l.account);
-    t.doc_get(&l.doc_id);
-    t.chunk_scan(&l.doc_id);
-    t.ops_scan(&l.doc_id);
+    Rows::ask(&mut t, &l.doc_id);
+    Rows::ask(&mut t, &StoreTx::parked_key(&l.doc_id, &l.account));
     l.req = req;
     store::tx(app, host, req, t);
 }
 
 fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
-    let Some(l) = app.st.doc_session.load.take() else { return };
+    let Some(mut l) = app.st.doc_session.load.take() else { return };
     let (wall, mut s) = (host.time() as u64, Session::new(&l.account, &l.doc_id));
     let (mut inst, mut marks, mut local) = (0u64, [0u64; 4], false);
     let mut reply = io.map(Reply::new).filter(Reply::ok);
     if let Some(reply) = &mut reply {
-        s.persistent = true;
         reply.skip();
         let kv_rows = reply.rows();
+        let (here, parked) = (Rows::read(reply), Rows::read(reply));
+        if let Some(t) = exchange(&l.doc_id, &l.account, &here, &parked) {
+            // Read again once the exchange is stored. If it cannot be stored, or the other account is writing right
+            // now, this session keeps nothing on the device.
+            if l.exchanged {
+                app.st.doc_session.load = Some(l);
+                return loaded(app, host, None);
+            }
+            (l.req, l.exchange, l.exchanged) = (app.req(Mod::DocSession), true, true);
+            let req = l.req;
+            app.st.doc_session.load = Some(l);
+            return store::tx(app, host, req, t);
+        }
+        s.persistent = true;
         let find = |key: &str| kv_rows.iter().find(|(k, _)| k.items().get(1).and_then(Value::as_str) == Some(key)).map(|(_, v)| v);
         inst = find(kv::INST).and_then(Value::as_str).and_then(unhex16).unwrap_or(0);
         if let Some(slot) = l.slot {
             marks = SPARE_SLOTS.map(|x| find(&kv::ctr(locks::actor(inst, slot | x))).and_then(Value::as_f64).unwrap_or(0.0) as u64);
         }
-        if let Some(record) = reply.doc().filter(|r| r.account == l.account) {
+        if let Some(record) = here.record.filter(|r| r.account == l.account) {
             s.record = record;
             s.record_stored = true;
             s.can_edit = s.record.drive_meta.get("canEdit").as_bool().unwrap_or(true);
         }
         let mut loader = Loader::default();
         let mut ok = true;
-        let chunks = reply.chunks();
+        let chunks = here.chunks;
         let mut header = false;
         for &(id, bytes) in &chunks {
             ok &= if id == 0 {
@@ -1308,7 +1401,7 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
                 s.doc.vv = all; // no copy exists anywhere else
             }
         }
-        for (actor, seq, bytes) in reply.ops() {
+        for (actor, seq, bytes) in here.ops {
             if let Ok(b) = snapshot::decode_batch(bytes) {
                 s.journal_put(actor, seq, b.clock, bytes.to_vec());
                 s.doc.apply_owned(b);
@@ -1433,6 +1526,8 @@ fn route_io(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
             // The slot answer: 0..=255, or EXHAUSTED / UNAVAILABLE (read-only session).
             l.slot = u8::try_from(io.status).ok();
             read_store(app, host);
+        } else if std::mem::take(&mut l.exchange) {
+            if Reply::new(io).ok() { read_store(app, host) } else { loaded(app, host, None) }
         } else {
             loaded(app, host, Some(io));
         }
@@ -2212,6 +2307,78 @@ mod tests {
             }
             assert!(get(&app).unwrap().lost.is_none(), "{damage}: the repaired copy is complete");
         }
+    }
+
+    #[test]
+    fn two_accounts_on_one_device_never_share_or_lose_the_rows_of_a_file() {
+        const OTHER: &str = "other@example.test";
+        let open_as = |app: &mut App, host: &mut FakeHost, db: &mut MemDb, who: &str| {
+            load(app, host, who, DOC, NOTIFY);
+            db.pump(app, host);
+        };
+        let keys = |db: &MemDb, store: usize| db.dbs[store::DB_NAME][store].iter().map(|(k, _)| k.items().first().map_or_else(|| k.text(), Value::text)).collect::<std::collections::BTreeSet<_>>();
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        stroke(&mut app, &mut host, 1.0);
+        db.pump(&mut app, &mut host);
+        work(&mut app, &mut host); // chunks
+        db.pump(&mut app, &mut host);
+        stroke(&mut app, &mut host, 2.0); // and a batch that is only in the journal
+        db.pump(&mut app, &mut host);
+        let mine = snap(&app);
+        // The other account finds nothing of it, can write, and what the first one has not sent waits.
+        open_as(&mut app, &mut host, &mut db, OTHER);
+        let s = get(&app).unwrap();
+        assert!(s.persistent && s.writable() && s.doc.items.is_empty() && s.doc.order().is_empty() && s.record.seq.is_empty());
+        assert!(keys(&db, 0).contains(&StoreTx::parked_key(DOC, ACCOUNT)));
+        first_page(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        let theirs = snap(&app);
+        // Each account gets its own back, as often as they take turns.
+        for _ in 0..2 {
+            open_as(&mut app, &mut host, &mut db, ACCOUNT);
+            assert_eq!((snap(&app), get(&app).unwrap().record.upload_pending()), (mine.clone(), true));
+            for store in [0, 1, 2] {
+                assert!(!keys(&db, store).contains(&StoreTx::parked_key(DOC, ACCOUNT)), "store {store}");
+            }
+            open_as(&mut app, &mut host, &mut db, OTHER);
+            assert_eq!(snap(&app), theirs);
+        }
+        // The exchange cannot be stored: the first account's rows stay as they are and this session writes nothing.
+        db.fail_writes.extend([status::QUOTA; 8]);
+        load(&mut app, &mut host, ACCOUNT, DOC, NOTIFY);
+        for _ in 0..6 {
+            db.pump(&mut app, &mut host);
+            host.advance(2_000.0);
+            app.sched.clear(host.out(), 0);
+        }
+        db.fail_writes.clear();
+        close(&mut app, &mut host);
+        assert!(keys(&db, 0).contains(&StoreTx::parked_key(DOC, ACCOUNT)) && keys(&db, 0).contains(DOC));
+        // A copy with nothing to send is in Drive: it goes.
+        let vv = {
+            let (mut app, mut host, mut db) = boot();
+            open(&mut app, &mut host, &mut db);
+            first_page(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+            let s = get_mut(&mut app).unwrap();
+            let seq = s.record.seq.clone();
+            s.record.relay.sealed = seq.clone();
+            s.record.flags = crate::store::schema::Flags { created: true, ..Default::default() };
+            let mut w = ihn_core::codec::Writer::default();
+            s.doc.vv.encode(&mut w);
+            s.record.exports = vec![("h".into(), w.buf)];
+            assert!(!s.record.upload_pending());
+            let mut t = StoreTx::new();
+            t.doc_put(DOC, &s.record);
+            store::tx(&mut app, &mut host, 0, t);
+            db.pump(&mut app, &mut host);
+            open_as(&mut app, &mut host, &mut db, OTHER);
+            assert!(!keys(&db, 0).contains(&StoreTx::parked_key(DOC, ACCOUNT)) && get(&app).unwrap().doc.order().is_empty());
+            keys(&db, 2).len()
+        };
+        assert_eq!(vv, 0);
     }
 
     #[test]

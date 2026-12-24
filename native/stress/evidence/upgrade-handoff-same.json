@@ -1,0 +1,21 @@
+{
+  "variant": "--handoff-same",
+  "commit": "e1240982c7ea70846a285093eed25413f724b8a3",
+  "dirty": false,
+  "elapsed": 4881,
+  "openedMs": 82,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "scope": "Rust foreground edit while the Home PDF response is held, mock Drive and a clean web reader.",
+  "held": 1,
+  "id": "scene-inline-images",
+  "before": 8,
+  "after": 9,
+  "pages": 2,
+  "bytes": 20020,
+  "attachments": 5
+}

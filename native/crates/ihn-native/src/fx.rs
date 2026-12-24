@@ -21,8 +21,6 @@ const SMALL: u64 = 64 << 10;
 pub struct StoreFx {
     /// Operations of `TX_PART` records waiting for their `TX`; `None` once one was broken.
     parts: (u32, Vec<u8>, Vec<Blob>, bool),
-    /// `OPEN`s under way: request → its timeout.
-    opens: HashMap<u32, Option<(u64, u64)>>,
 }
 
 impl Core {
@@ -69,7 +67,16 @@ impl Core {
                 let (req, name, flags) = (r.u32()?, r.str()?, r.u8()?);
                 self.shared.locks.request(&self.inbox, req, name, flags & 1 != 0, flags & 2 != 0);
             }
-            0x81 => self.shared.locks.release(self.inbox.engine, r.u32()?),
+            0x81 => {
+                self.shared.locks.release(self.inbox.engine, r.u32()?);
+                // The lock of a document goes with the document, and most of the heap was its.
+                if !std::mem::replace(&mut self.tidying, true) {
+                    self.after(1000.0, |core| {
+                        core.tidying = false;
+                        core.pool.run(crate::sys::purge);
+                    });
+                }
+            }
             0x82 => {
                 let (req, prefix) = (r.u32()?, r.str()?);
                 let v = self.shared.locks.query(prefix).encode();
@@ -90,29 +97,21 @@ impl Core {
             0x20 => {
                 let (req, id, name, version, _blocked, timeout) = (r.u32()?, r.u32()?, r.str()?, r.u32()?, r.f64()?, r.f64()?);
                 let stores = (0..r.u32()?).map(|_| r.str().map(String::from)).collect::<Option<Vec<_>>>()?;
-                let timer = (timeout > 0.0).then(|| {
-                    self.after(timeout, move |core| {
-                        if core.store.opens.remove(&req).is_some() {
-                            core.io(req, status::TIMEOUT, 0, b"open timed out");
-                        }
-                    })
+                // The browser may never answer; this store does. A slow device is only told about.
+                let slow = (timeout > 0.0).then(|| {
+                    let name = name.to_string();
+                    self.after(timeout, move |core| core.platform.log(2, &format!("{name} is slow to open: {}", core.shared.describe())))
                 });
-                self.store.opens.insert(req, timer);
                 let inbox = self.inbox.clone();
                 self.shared.open_db(engine, id, name, version, stores, Box::new(move |result| {
-                    inbox.push(Msg::Call(Box::new(move |core| match core.store.opens.remove(&req) {
-                        Some(timer) => {
-                            if let Some(t) = timer {
-                                core.forget(t);
-                            }
-                            match result {
-                                Ok(()) => core.io(req, status::OK, 0, &[]),
-                                Err(e) => core.io(req, e.0, 0, e.1.as_bytes()),
-                            }
+                    inbox.push(Msg::Call(Box::new(move |core| {
+                        if let Some(t) = slow {
+                            core.forget(t);
                         }
-                        // A late success after the app gave up: do not keep the connection.
-                        None if result.is_ok() => core.shared.close_db(core.inbox.engine, id),
-                        None => {}
+                        match result {
+                            Ok(()) => core.io(req, status::OK, 0, &[]),
+                            Err(e) => core.io(req, e.0, 0, e.1.as_bytes()),
+                        }
                     })));
                 }));
             }

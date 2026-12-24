@@ -165,7 +165,7 @@ impl Core {
         };
         if let (301 | 302 | 303 | 307 | 308, Some(to)) = (code, header(&head, "location")) {
             let request = &mut call.request;
-            let next = resolve(&request.url, to).filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+            let next = resolve(&request.url, to).filter(|u| u.starts_with("https://") || (u.starts_with("http://") && !request.url.starts_with("https://")));
             let Some(next) = next.filter(|_| call.hops < MAX_HOPS) else {
                 return self.http_finish(id, Outcome::Failed(FAILED, "The redirect cannot be followed".into()));
             };

@@ -343,6 +343,12 @@ impl Tx {
         w.0.extend_from_slice(&(FIELDS.len() as u32).to_le_bytes());
         for path in FIELDS { w.path(path); }
     }
+    /// Where the rows of `doc` wait for `account` while another account uses the file on this device
+    /// (`doc::session`): `<docId>\n<account>`. Drive ids have no line break.
+    pub fn parked_key(doc: &str, account: &str) -> String { format!("{doc}\n{account}") }
+    /// The document of a `docs`, `chunks` or `ops` row key, parked or not.
+    pub fn doc_of(key: &str) -> &str { key.split('\n').next().unwrap_or(key) }
+
     /// Retention only. Recheck the observed row in the same transaction that
     /// removes the document, journal and chunks. Any change defers cleanup.
     pub fn prune_doc(&mut self, doc: &str, observed: &Value) {
@@ -426,6 +432,13 @@ impl Tx {
             w.num(size);
             w.key("refs");
             w.num(0.0);
+        });
+    }
+    /// The stored bytes are damaged: the next [`Tx::asset_put`] replaces them. The references stay.
+    pub fn asset_forget(&mut self, hash: &[u8; 32]) {
+        self.patch_with(Store::Assets, Key::Str(&sv::hex(hash)), true, 1, |w| {
+            w.path(&["blob"]);
+            w.undef();
         });
     }
     /// Adds to the reference count; with `collect` the asset is deleted when the count reaches 0. The result is

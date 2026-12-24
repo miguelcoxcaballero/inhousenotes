@@ -1,0 +1,395 @@
+{
+  "variant": "--pair-direct",
+  "commit": "cc1e1a753d870752377107689ed6d859fee6decd",
+  "dirty": false,
+  "date": "2026-12-24T05:12:14.240Z",
+  "held": 0,
+  "timeline": [
+    {
+      "ms": 13,
+      "label": "before reconnect",
+      "revisions": 1,
+      "native": {
+        "offline": true,
+        "pending": 1,
+        "runs": 0,
+        "running": false,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      },
+      "web": {
+        "offline": true,
+        "pending": 1,
+        "runs": 0,
+        "running": false,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      }
+    },
+    {
+      "ms": 53,
+      "label": "online",
+      "revisions": 1,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 0,
+        "running": false,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 1,
+        "runs": 0,
+        "running": false,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      }
+    },
+    {
+      "ms": 246,
+      "label": "online",
+      "revisions": 1,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      }
+    },
+    {
+      "ms": 287,
+      "label": "online",
+      "revisions": 1,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": null
+      },
+      "web": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      }
+    },
+    {
+      "ms": 367,
+      "label": "online",
+      "revisions": 1,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": false,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      }
+    },
+    {
+      "ms": 451,
+      "label": "online",
+      "revisions": 1,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      }
+    },
+    {
+      "ms": 495,
+      "label": "online",
+      "revisions": 2,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      }
+    },
+    {
+      "ms": 542,
+      "label": "online",
+      "revisions": 2,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": true,
+        "live": null
+      }
+    },
+    {
+      "ms": 581,
+      "label": "online",
+      "revisions": 2,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 3
+      },
+      "web": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": false,
+        "live": null
+      }
+    },
+    {
+      "ms": 932,
+      "label": "online",
+      "revisions": 2,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 4
+      },
+      "web": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": false,
+        "live": null
+      }
+    },
+    {
+      "ms": 1230,
+      "label": "online",
+      "revisions": 3,
+      "native": {
+        "offline": false,
+        "pending": 1,
+        "runs": 1,
+        "running": true,
+        "done": false,
+        "errors": [],
+        "active": true,
+        "live": 4
+      },
+      "web": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": false,
+        "live": null
+      }
+    },
+    {
+      "ms": 1436,
+      "label": "online",
+      "revisions": 3,
+      "native": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": true,
+        "live": null
+      },
+      "web": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": false,
+        "live": null
+      }
+    },
+    {
+      "ms": 1516,
+      "label": "online",
+      "revisions": 3,
+      "native": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": false,
+        "live": null
+      },
+      "web": {
+        "offline": false,
+        "pending": 0,
+        "runs": 1,
+        "running": false,
+        "done": true,
+        "errors": [],
+        "active": false,
+        "live": null
+      }
+    }
+  ],
+  "finished": true,
+  "elapsed": 2441,
+  "ackMs": [
+    {
+      "elapsed": 1423,
+      "duringWrite": false
+    },
+    {
+      "elapsed": 529,
+      "duringWrite": false
+    }
+  ],
+  "atClear": [
+    {
+      "dark": 142,
+      "pages": 1,
+      "live": 4,
+      "coverage": [
+        true,
+        true
+      ],
+      "strokes": [
+        2,
+        1,
+        1
+      ]
+    },
+    {
+      "dark": 44,
+      "pages": 1,
+      "live": 3,
+      "coverage": [
+        false,
+        true
+      ],
+      "strokes": [
+        2,
+        0,
+        1
+      ]
+    }
+  ],
+  "confirmed": [
+    true,
+    true
+  ],
+  "final": {
+    "dark": 142,
+    "pages": 1,
+    "live": 4,
+    "coverage": [
+      true,
+      true
+    ],
+    "strokes": [
+      2,
+      1,
+      1
+    ]
+  },
+  "scope": "Rust native editor and Chromium. Independent local commits on one synthetic PDF. Drive mock. Inspect first badge clear per editor and exact final PDF even on a timeout."
+}
