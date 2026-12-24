@@ -1,7 +1,9 @@
 //! Helpers over encoded structured values (`ihn_app::store::sv`): where their blob handles are, and the JS object
 //! operations of `host/idb.js` (paths, projection, equality).
 
-use ihn_app::store::sv::{self, Value};
+/// The structured values of the store: what an importer builds its records from (`import::Record`).
+pub use ihn_app::store::sv::Value;
+use ihn_app::store::sv;
 use ihn_core::codec::Reader;
 
 /// Calls `each(offset of the u32 handle)` for every `Blob` in one encoded value at the start of `bytes`; returns its

@@ -719,6 +719,20 @@ impl Db {
     }
     /// Forgets cached tables after a rollback the caller did.
     pub fn reset_cache(&mut self) { self.tables.clear() }
+    pub(super) fn begin_import(&mut self) -> Res<()> {
+        self.conn.execute_batch("PRAGMA synchronous = FULL; BEGIN IMMEDIATE")?;
+        self.full_sync = Some(true);
+        Ok(())
+    }
+    pub(super) fn end_import(&mut self, ok: bool) -> Res<()> { Ok(self.conn.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" })?) }
+    /// A database that exists keeps its version if that is higher.
+    pub(super) fn import_database(&self, name: &str, version: u32) -> Res<()> {
+        self.conn.execute("INSERT INTO dbs(name, version) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET version = max(version, excluded.version)", params![name, version])?;
+        Ok(())
+    }
+    /// 1 when the key was new.
+    pub(super) fn import_local(&self, k: &str, v: &str) -> Res<usize> { Ok(self.conn.prepare_cached("INSERT OR IGNORE INTO ls(k, v) VALUES (?1, ?2)")?.execute([k, v])?) }
+    pub(super) fn blob_path(&self, id: i64) -> std::path::PathBuf { self.blobs.path(id) }
 
     pub fn meta(&self, k: &str) -> rusqlite::Result<Option<String>> {
         self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0)).optional()

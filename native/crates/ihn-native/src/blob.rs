@@ -170,6 +170,45 @@ impl Blob {
     }
 }
 
+/// Random access to a blob: files stay open between reads.
+pub struct BlobReader {
+    /// End offset, part, its file.
+    parts: Vec<(u64, Part, Option<File>)>,
+    pub len: u64,
+}
+
+impl BlobReader {
+    pub fn new(blob: &Blob) -> BlobReader {
+        let mut end = 0;
+        let parts = blob.parts.iter().map(|p| { end += p.len(); (end, p.clone(), None) }).collect();
+        BlobReader { parts, len: blob.size }
+    }
+    /// Fills `buf` from offset `at`.
+    pub fn read_at(&mut self, mut at: u64, mut buf: &mut [u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        while !buf.is_empty() {
+            let i = self.parts.partition_point(|p| p.0 <= at);
+            let Some((end, part, open)) = self.parts.get_mut(i) else { return Err(io::ErrorKind::UnexpectedEof.into()) };
+            let n = buf.len().min((*end - at) as usize);
+            let from = at - (*end - part.len());
+            let (head, tail) = buf.split_at_mut(n);
+            match part {
+                Part::Mem(b, off, _) => head.copy_from_slice(&b[*off + from as usize..][..n]),
+                Part::File(f, off, _) => {
+                    if open.is_none() {
+                        *open = Some(File::open(&f.path)?);
+                    }
+                    if let Some(file) = open {
+                        file.read_exact_at(head, *off + from)?;
+                    }
+                }
+            }
+            (at, buf) = (at + n as u64, tail);
+        }
+        Ok(())
+    }
+}
+
 /// The type of a `new Blob(parts, {type})`: lower case, empty when it has characters outside U+0020..U+007E.
 fn norm(mime: &str) -> String { if mime.bytes().all(|b| (0x20..0x7f).contains(&b)) { mime.to_ascii_lowercase() } else { String::new() } }
 
@@ -251,6 +290,13 @@ mod tests {
         assert_eq!(joined.slice(3.0, -1.0).slice(1.0, 2.0).read().unwrap(), b"4");
         assert_eq!(joined.slice(5.0, 3.0).len(), 0);
         assert!(file.whole_file().is_some() && file.slice(0.0, 9.0).whole_file().is_none());
+        let mut reader = BlobReader::new(&joined);
+        for (at, n) in [(0, 7), (1, 3), (3, 1), (4, 3)] {
+            let mut b = vec![0; n];
+            reader.read_at(at, &mut b).unwrap();
+            assert_eq!(b, &b"ab234yz"[at as usize..][..n]);
+        }
+        assert!(reader.read_at(5, &mut [0; 3]).is_err());
         assert_eq!(std::fs::read(&joined.to_file(&temp).unwrap().path).unwrap(), b"ab234yz");
         drop(file);
         assert!(path.exists(), "a slice still uses it");

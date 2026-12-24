@@ -15,6 +15,8 @@ pub enum Msg {
     /// A finished transaction.
     Store { req: u32, result: Result<Reply, Fail> },
     Message { chan: u8, obj: Option<Blob>, data: Vec<u8> },
+    /// `NativeCore.message`.
+    Platform { chan: u8, data: Vec<u8> },
     /// `Platform::request` was answered.
     Answer { req: u32, status: i32, data: Vec<u8> },
     Image { image: u32, size: Option<(u32, u32)> },

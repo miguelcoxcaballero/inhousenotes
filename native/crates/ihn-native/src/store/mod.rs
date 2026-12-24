@@ -9,6 +9,7 @@
 //! Completions run on these threads: they only queue a message for their engine (`inbox.rs`).
 
 pub mod db;
+pub mod import;
 pub mod key;
 pub mod locks;
 pub mod ls;
@@ -326,6 +327,11 @@ impl Core {
         let _s = lock(&self.sched);
         self.wake_writer.notify_all();
     }
+}
+
+impl Shared {
+    /// [`Core::import`].
+    pub fn import(&self, profile: import::Profile) -> Res<import::Report> { self.core.import(profile) }
 }
 
 impl Drop for Shared {
