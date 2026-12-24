@@ -1,10 +1,10 @@
 {
-  "version": "2.0.1",
-  "versionCode": 33,
+  "version": "2.0.2",
+  "versionCode": 34,
   "required": true,
-  "apkSizeBytes": 32648390,
-  "apkSha256": "50d0d689fd3c2c9f9dcbc25565cda8d5b110f726f052b0051510d1c2c91b51bd",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.1/inhouse-notes-release-v2.0.1.apk",
-  "publishedAppVersion": "6.11.1",
-  "releaseNotes": "The AI asks before writing; the microphone stays on."
+  "apkSizeBytes": 32668870,
+  "apkSha256": "d60c0c247c2c35c68b22a15ddcd86d13bfc7f31fed225c72550b98b5e9f6e868",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.2/inhouse-notes-release-v2.0.2.apk",
+  "publishedAppVersion": "6.11.2",
+  "releaseNotes": "Ink stays the same when you lift the pen."
 }
