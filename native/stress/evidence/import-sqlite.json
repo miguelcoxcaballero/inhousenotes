@@ -1,0 +1,31 @@
+{
+  "stress.sqliteImportExact": {
+    "value": true,
+    "command": "npm run build && node native/stress/import-exact.mjs --sqlite",
+    "date": "2026-12-24T05:18:31.878Z",
+    "commit": "42ce358d1496593f6a52dbf54caae4e38be3f855",
+    "dirty": false,
+    "scope": "Synthetic persistent Chromium profiles on both app origins. Web-host serialization vs Rust, including offline edits, flat and nested layouts, store schema, opt-in SQLite, WAL recovery and embedded blobs. Decoder only. Checks source bytes and metadata. No real account or physical tablet.",
+    "details": {
+      "layouts": [
+        "regular",
+        "flat",
+        "uncommitted transaction"
+      ],
+      "test": "cargo test --manifest-path native/Cargo.toml --locked -p ihn-legacy --test chromium -- --ignored --nocapture --exact sqlite_notes_match_web_host",
+      "browser": "Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)",
+      "bytesPerComparison": {
+        "https://localhost": [
+          552484,
+          552484,
+          552484
+        ],
+        "https://inhousenotes.com": [
+          523239,
+          523239,
+          523239
+        ]
+      }
+    }
+  }
+}

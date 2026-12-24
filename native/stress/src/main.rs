@@ -1,5 +1,7 @@
 //! Host-only stress probes. Run from the repository root on Linux.
 #[cfg(test)]
+mod accounts;
+#[cfg(test)]
 mod device;
 mod display;
 mod driver;
