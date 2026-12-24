@@ -3,6 +3,7 @@ package com.local.inhousenotes
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -105,10 +106,13 @@ class AppTest {
         i.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0)
         until("portrait") { view.width < view.height }
         i.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
-        SystemClock.sleep(1500)
+        // The launcher of a busy emulator can take seconds: opening the app before it has left the screen would only be undone.
+        until("the background") { !view.engine.visible }
         i.targetContext.startActivity(Intent(i.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        SystemClock.sleep(1500)
-        shot("resumed")
         until("content after the background") { view.hasContent && view.engine.visible }
+        SystemClock.sleep(1500)
+        val b = shot("resumed")
+        // Not only what the view believes: the button of the Welcome page is on the screen.
+        assertTrue("the screen is not blank", (0 until b.width).count { x -> Color.luminance(b.getPixel(x, b.height * 909 / 1000)) < .05f } > b.width / 2)
     }
 }

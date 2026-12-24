@@ -38,7 +38,9 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
         private set
     val presenter = Presenter(context.assets, this, { Http.get(it) }, maxImagePixels = resources.displayMetrics.let { (it.widthPixels.toLong() * it.heightPixels * 3 / 2).coerceIn(1_500_000L, 8_000_000L) }).also { it.density(density) }
     val engine = Engine(::replay)
-    private val pointers = Pointers({ density }) { b, n -> engine.core?.let { engine.settle(it.pointer(b, n)) } }
+    private val pointers = Pointers({ density }) { b, n ->
+        engine.core?.let { val from = System.nanoTime(); val r = it.pointer(b, n); Lab.part(Lab.INPUT, System.nanoTime() - from); engine.settle(r) }
+    }
     private val edit = EditOverlay(context, presenter.fonts, { density }) { k, v, a, b, what -> engine.core?.let { engine.settle(it.textEdit(k, v, a, b, what)) } }
     private val main = Handler(Looper.getMainLooper())
     private var safe = Insets.NONE

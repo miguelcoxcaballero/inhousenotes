@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity(), Services.Window {
     private fun viewport(w: Float, h: Float, safe: FloatArray) {
         val c = core.engine.core
         if (c != null) { c.viewport(w, h, core.density, safe[0], safe[1], safe[2], safe[3]); return }
+        if (size == null) Boot.mark("window")
         size = Triple(w, h, safe)
         startWhenReady()
     }
@@ -141,10 +142,12 @@ class MainActivity : ComponentActivity(), Services.Window {
     }
 
     private fun start(w: Float, h: Float, safe: FloatArray) {
+        Boot.mark("begin")
         services = Services(this, this, core.engine::wake)
         val media = Config.media(core.dark(), core.reducedMotion(), core.mouse(), core.mouse())
         val touches = if (packageManager.hasSystemFeature("android.hardware.touchscreen.multitouch.jazzhand")) 5 else 2
         val flags = Config.APP or (if (Connectivity.online(this)) Config.ONLINE else 0) or if (BuildConfig.DEBUG && intent.getBooleanExtra("ihn.e2e", false)) Config.E2E else 0
+        Boot.mark("services")
         val c = Cores.create(this, Config(flags, w, h, core.density, safe, touches, media, link), services)
         link = ""
         if (c == null) { failed("The app could not start."); started = false; return }

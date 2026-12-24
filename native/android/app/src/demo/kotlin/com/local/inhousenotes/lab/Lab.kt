@@ -57,6 +57,12 @@ internal object Lab {
     private var ui = Times(); private var pen = Times()
     private var work = 0L; private var last = 0L; private var chained = false; private var missed = 0; private var period = Long.MAX_VALUE; private var touched = 0L
 
+    const val INPUT = 0; const val CORE = 1; const val RECORD = 2
+    private val names = listOf("input", "core", "record")
+    private var parts = List(3) { Times() }
+    /** What the UI thread spends on pointer events, in the core's frame call and recording the window; a frame's rest is the replay. */
+    fun part(k: Int, ns: Long) = parts[k].add(ns)
+
     /** `work` ns of one frame of the core (its call and the replay), and whether it asked for the next one. */
     fun frame(vsync: Long, work: Long, more: Boolean) {
         if (chained && last != 0L) {
@@ -69,13 +75,15 @@ internal object Lab {
         this.work = work
     }
     /** The window recorded its frame in `work` ns: it belongs to the core's frame of the same vsync. */
-    fun drew(work: Long) { if (this.work > 0 && ui.v.isNotEmpty()) { ui.v[ui.v.size - 1] = this.work + work; this.work = 0 } else ui.add(work) }
+    fun drew(work: Long) { part(RECORD, work); if (this.work > 0 && ui.v.isNotEmpty()) { ui.v[ui.v.size - 1] = this.work + work; this.work = 0 } else ui.add(work) }
     fun pen() { if (touched == 0L) touched = System.nanoTime() }
     /** Ink of the pen was handed to the display. */
     fun ink() { if (touched != 0L) { pen.add(System.nanoTime() - touched); touched = 0 } }
 
     fun report(label: String): String {
         val out = JSONObject().put("label", label).put("ui", ui.json()).put("pen", pen.json()).put("missed", missed).put("periodMs", if (period == Long.MAX_VALUE) 0.0 else Math.round(period / 1e4) / 100.0)
+        names.forEachIndexed { k, n -> out.put(n, parts[k].json()) }
+        parts = List(3) { Times() }
         ui = Times(); pen = Times(); missed = 0; chained = false; touched = 0
         return out.toString()
     }

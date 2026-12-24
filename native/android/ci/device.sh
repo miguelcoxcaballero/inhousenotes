@@ -63,6 +63,9 @@ if [ -n "$APK" ]; then
   adb shell am start $M -a android.intent.action.VIEW -d 'https://inhousenotes.com/?drive=scene-dense-20' >/dev/null; sleep 12
   adb exec-out screencap -p > "$OUT/benchmark-document.png"
   report open-document
+  # Edit mode: the switch near the lower edge.
+  adb shell input tap $((W*575/1000)) $((H*941/1000)); sleep 3; report edit
+  adb exec-out screencap -p > "$OUT/benchmark-edit.png"
   adb shell dumpsys gfxinfo $P reset >/dev/null
   for n in $(seq 1 20); do adb shell input stylus swipe $((W/5)) $((H*4/10 + n*12)) $((W*4/5)) $((H*4/10 + n*12)) 200; done
   adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-pen.txt"
@@ -76,5 +79,24 @@ if [ -n "$APK" ]; then
   grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Graphics' "$OUT/meminfo.txt" | head -6 | tee -a "$OUT/frames.txt"
   adb logcat -d > "$OUT/logcat-benchmark.txt"
   grep -q "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" && { echo "crash in the benchmark build"; grep -A25 "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" | head -60; status=1; }
+fi
+
+# The release APK itself (R8, no test hook), signed here with the debug key: starts, draws, takes a tap, survives a restart.
+APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
+if [ -n "$APK" ]; then
+  tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+  "$tools/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android --out "$OUT/release.apk" "$APK" || exit 1
+  adb uninstall $P >/dev/null; adb logcat -c; adb install -r "$OUT/release.apk" || exit 1; rm "$OUT/release.apk"
+  shot() { adb exec-out screencap -p > "$OUT/release-$1.png"; }
+  adb shell am start -W -n $P/.MainActivity; sleep 8; shot start
+  size=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${size%x*}; H=${size#*x}
+  adb shell input tap $((W/2)) $((H*909/1000)); sleep 2; shot sheet
+  adb shell input keyevent BACK; sleep 1; adb shell am force-stop $P; adb shell am start -W -n $P/.MainActivity; sleep 5; shot again
+  adb logcat -d > "$OUT/logcat-release.txt"
+  grep -E 'ihn|AndroidRuntime' "$OUT/logcat-release.txt" | tail -40
+  adb shell pidof $P >/dev/null || { echo "the release app is not running"; status=1; }
+  grep -A25 "FATAL EXCEPTION\|Fatal signal\|UnsatisfiedLinkError\|NoSuchMethodError" "$OUT/logcat-release.txt" | grep -q "$P" && { echo "the release app crashed"; status=1; }
+  cmp -s "$OUT/release-start.png" "$OUT/release-sheet.png" && { echo "the release app ignored a tap"; status=1; }
+  [ "$(adb logcat -d -s ihn-start | grep -c drawn)" -ge 2 ] || { echo "the release app did not draw"; status=1; }
 fi
 exit $status

@@ -11,6 +11,8 @@ internal object Lab {
     fun grant(): String? = null
     fun frame(@Suppress("UNUSED_PARAMETER") vsync: Long, @Suppress("UNUSED_PARAMETER") work: Long, @Suppress("UNUSED_PARAMETER") more: Boolean) {}
     fun drew(@Suppress("UNUSED_PARAMETER") work: Long) {}
+    const val INPUT = 0; const val CORE = 1
+    fun part(@Suppress("UNUSED_PARAMETER") k: Int, @Suppress("UNUSED_PARAMETER") ns: Long) {}
     fun pen() {}
     fun ink() {}
 }

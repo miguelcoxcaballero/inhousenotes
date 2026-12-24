@@ -60,7 +60,7 @@ class Engine(private val replay: (java.nio.ByteBuffer) -> Unit) : Choreographer.
         wanted = false
         frames += 1
         val from = System.nanoTime()
-        core?.let { settle(it.frame(nanos / 1e6)) }
+        core?.let { val r = it.frame(nanos / 1e6); Lab.part(Lab.CORE, System.nanoTime() - from); settle(r) }
         Lab.frame(nanos, System.nanoTime() - from, wanted)
     }
 
