@@ -229,7 +229,7 @@ const EARS = () => {
 };
 // The scroll handle at the right edge stays free, wherever it is.
 const clearOfHandle = async page => {
-  const [panel, handle] = await page.evaluate(() => ['#agent-panel', '.document-fast-scroll'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }));
+  const [panel, handle] = await page.evaluate(() => ['#agent-panel', '#document-fast-scroll'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; }));
   expect(handle.width).toBeGreaterThan(20);
   expect(panel.left).toBeGreaterThanOrEqual(8);
   expect(panel.right).toBeLessThanOrEqual(handle.left);
@@ -360,4 +360,58 @@ test('allowed to read Drive, it finds a file, looks at its pages and only ever r
   expect(words(5)).toContain('F = m·a');
   const ours = sent.filter(([, u]) => /doc-physics|txt-notes|pdf-physics|contains 'Newton'/.test(u));
   expect(ours.map(([m]) => m)).toEqual(['GET', 'GET', 'GET']); // the list, the document once, the text
+});
+
+const PARABOLA = '{"read":"-","items":[{"text":"Mueve a","x":620,"y":330},{"live":{"at":[180,520,520,330],"x":[-4,4],"y":[-3,5],"axes":true,"play":"b","seconds":4,"vars":[{"name":"a","from":-2,"to":2,"value":1},{"name":"b","from":0,"to":4,"value":0}],"draw":[{"plot":"a*x^2 - 1"},{"circle":["b-2","a*(b-2)^2 - 1",0.15]},{"text":"a = {a}","x":1.6,"y":4.6}]}},{"cover":"$x = \\\\pm\\\\frac{1}{\\\\sqrt{a}}$","label":"Solución","x":200,"y":1000}]}';
+
+test('a drawing with values moves under the pen, a finger or by itself, and a cover opens; nothing is saved', async ({ page, context, mock }) => {
+  mock.ai.answer = () => PARABOLA;
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  const before = await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state', ''));
+  await page.click('#btn-agent');
+  await page.fill('#agent-say', 'explícame la parábola');
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(async () => (await agent(page)).pieces?.length, { timeout: 15000 }).toBe(2);
+  await expect.poll(async () => (await agent(page)).pieces[0].values[1], { timeout: 15000 }).toBeGreaterThan(1); // by itself
+  await page.click('#agent-hide');
+  // From the page's units to the window.
+  const at = async (x, y) => page.evaluate(([x, y]) => { const c = document.querySelector('.agent-ink').parentElement.getBoundingClientRect(); const w = document.querySelector('.agent-ink').parentElement.offsetWidth; return { x: c.x + x * c.width / w, y: c.y + y * c.height / document.querySelector('.agent-ink').parentElement.offsetHeight }; }, [x, y]);
+  const row = async i => { const a = (await agent(page)).pieces[0].area; return { a, y: a[3] - 28 * (2 - i) + 14 }; };
+  const { a, y } = await row(0);
+  const from = await at(a[0] + 60, y), to = await at(a[0] + 9, y);
+  await page.evaluate(() => { document.querySelector('.agent-ink').scrollIntoView({ block: 'center' }); });
+  await page.waitForTimeout(400);
+  const p1 = await at(a[0] + 60, y), p2 = await at(a[0] + 9, y);
+  void from; void to;
+  const strokes = () => page.evaluate(() => JSON.parse(window.__IHN_TEST_API__.cmd('editor.input.state', '')).events);
+  const events = await strokes();
+  await page.mouse.move(p1.x, p1.y); await page.mouse.down(); await page.mouse.move(p2.x, p2.y, { steps: 8 });
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live.png` });
+  await page.mouse.up();
+  await expect.poll(async () => (await agent(page)).pieces[0].values[0]).toBeLessThan(-1.7);
+  expect(await strokes()).toBe(events); // the pen wrote nothing
+  // Its play sign stops it and starts it.
+  const second = await row(1), sign = await at(a[0] + 8, second.y);
+  await page.mouse.click(sign.x, sign.y);
+  await expect.poll(async () => (await agent(page)).pieces[0].moving).toBe(false);
+  await page.mouse.click(sign.x, sign.y);
+  await expect.poll(async () => (await agent(page)).pieces[0].moving).toBe(true);
+  // A finger too, without scrolling the page.
+  const cdp = await context.newCDPSession(page);
+  const top = await page.evaluate(() => document.querySelector('.agent-ink').getBoundingClientRect().top);
+  const f1 = await at(a[0] + 60, y), f2 = await at(a[0] + 160, y + 60);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f1] });
+  for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: f1.x + (f2.x - f1.x) * i / 6, y: f1.y + (f2.y - f1.y) * i / 6 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(async () => (await agent(page)).pieces[0].values[0]).toBeGreaterThan(-0.5);
+  expect(await page.evaluate(() => document.querySelector('.agent-ink').getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  // The cover opens at a touch.
+  const c = (await agent(page)).pieces[1].area, points = (await agent(page)).points;
+  const mid = await at((c[0] + c[2]) / 2, (c[1] + c[3]) / 2);
+  await page.mouse.click(mid.x, mid.y);
+  await expect.poll(async () => (await agent(page)).pieces.length).toBe(1);
+  await expect.poll(async () => { const s = await agent(page); return s.shown === s.points; }, { timeout: 15000 }).toBe(true);
+  void points;
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live-open.png` });
+  expect(await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state', ''))).toBe(before);
 });

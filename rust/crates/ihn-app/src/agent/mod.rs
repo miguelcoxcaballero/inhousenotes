@@ -16,6 +16,7 @@
 
 mod files;
 mod ink;
+mod live;
 mod talk;
 
 use crate::abi::{chan, ev, life, mode};
@@ -36,6 +37,7 @@ use ihn_core::op::{Body, Color, Tool};
 use ihn_core::render::cmd::{Src as Pic, Surf};
 use ihn_core::render::{overlay, StrokeRef};
 use ink::Ghost;
+use live::{Hit, Kind, Piece};
 use talk::{Ask, Item, Model, Provider};
 
 const L_BUTTON: u32 = tag(Mod::Agent, 1);
@@ -71,6 +73,8 @@ const PICTURE: f64 = 1400.0;
 /// Units of ink per second, and the longest an answer takes to be written.
 const SPEED: f64 = 900.0;
 const LONGEST: f64 = 4.0;
+/// How long a drawing goes on moving before it waits for a touch, in milliseconds.
+const BY_ITSELF: f64 = 20_000.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Link {
@@ -111,6 +115,19 @@ struct Asking {
     files: files::Files,
 }
 
+/// A pointer on a part of the answer.
+struct Held {
+    pointer: i32,
+    canvas: Node,
+    piece: usize,
+    /// `None`: a cover.
+    hit: Option<Hit>,
+    from: (f64, f64),
+    away: bool,
+    /// The corner of the page in the window and its units per pixel, when it came down.
+    view: (f64, f64, f64, f64),
+}
+
 #[derive(Default)]
 pub struct State {
     link: Option<Link>,
@@ -132,6 +149,15 @@ pub struct State {
     page: Id,
     origin: (f64, f64),
     ghosts: Vec<Ghost>,
+    /// The parts that react to touch, and the one a pointer holds.
+    pieces: Vec<Piece>,
+    held: Option<Held>,
+    /// A part whose value was moved since it was drawn.
+    stale: Option<usize>,
+    /// Clock of the parts that move by themselves; `NaN`: they start with the next frame.
+    clock: Option<f64>,
+    /// Size of the canvas in page units, from `origin`.
+    extent: (f64, f64),
     color: Option<Color>,
     sheet: Option<Sheet>,
     /// Clock of the writing in progress and units per second.
@@ -226,7 +252,7 @@ pub fn stroke_done(app: &mut App, host: &mut dyn Host, page: Id, item: Id) {
         st.pen = Some(style);
     }
     if !crossed.is_empty() {
-        rub(app, host, &crossed, 1.5);
+        rub(app, host, &crossed, 1.5, false);
     }
     if app.st.agent.link.is_none() {
         return;
@@ -497,6 +523,15 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
             Item::Text { text, x, y }
         }
         Item::Path { points, smooth, head } => Item::Path { points: points.into_iter().map(|p| point(p.0, p.1)).collect(), smooth, head },
+        Item::Live(mut l) => {
+            (l.x, l.y) = point(l.x, l.y);
+            (l.w, l.h) = (l.w / a.scale, l.h / a.scale);
+            Item::Live(l)
+        }
+        Item::Cover { label, text, x, y } => {
+            let (x, y) = point(x, y);
+            Item::Cover { label, text, x, y }
+        }
         Item::Circle([x, y, rx, ry]) => {
             let (x, y) = point(x, y);
             Item::Circle([x, y, rx / a.scale, ry / a.scale])
@@ -517,23 +552,38 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item]) {
         if i.tool == input::Tool::Pen { (Color::parse(i.color), i.width) } else { (Color::Hex(0x002fd9), 2.0) }
     });
     let size = ink::letter(&s.doc, page);
-    let mut ghosts = ink::compose(&ink::Paper { doc: &s.doc, page, w, h, size, pen: pen.clamp(1.0, 3.0), seed: u64::from_le_bytes(seed) }, items);
+    let (mut ghosts, mut pieces) = ink::compose(&ink::Paper { doc: &s.doc, page, w, h, size, pen: pen.clamp(1.0, 3.0), seed: u64::from_le_bytes(seed) }, items);
     if ghosts.is_empty() {
         return;
     }
-    let b = ink::bounds(&ghosts);
-    let mut length = 0.0;
-    for g in &mut ghosts {
-        for q in g.xy.chunks_exact_mut(2) {
-            q[0] -= b[0];
-            q[1] -= b[1];
+    let mut b = ink::bounds(&ghosts);
+    let mut wider = |o: [f64; 4]| b = [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])];
+    for p in &pieces {
+        wider([p.area[0] - 12.0, p.area[1] - 12.0, p.area[2] + 12.0, p.area[3] + 12.0]);
+        if let Kind::Cover(under) = &p.kind {
+            wider(ink::bounds(under));
         }
+    }
+    let mut length = 0.0;
+    for g in pieces.iter_mut().filter_map(|p| if let Kind::Cover(under) = &mut p.kind { Some(under) } else { None }).flatten() {
+        shift(g, (b[0], b[1]));
+    }
+    for g in &mut ghosts {
+        shift(g, (b[0], b[1]));
         length += g.xy.windows(4).step_by(2).map(|q| ihn_core::jsmath::hypot(q[2] - q[0], q[3] - q[1])).sum::<f64>();
     }
     let still = app.cfg.has(mode::REDUCED_MOTION);
     let st = &mut app.st.agent;
     st.answers += 1;
     (st.page, st.origin, st.ghosts, st.color) = (page, (b[0], b[1]), ghosts, Some(ink::tone(&color)));
+    st.extent = (b[2] - b[0], b[3] - b[1]);
+    if !still {
+        for p in &mut pieces {
+            p.left = if matches!(&p.kind, Kind::Live(l) if l.run.is_some()) { BY_ITSELF } else { 0.0 };
+        }
+    }
+    st.clock = pieces.iter().any(|p| p.left > 0.0).then_some(f64::NAN);
+    st.pieces = pieces;
     if still {
         st.ghosts.iter_mut().for_each(|g| g.shown = g.p.len());
     } else {
@@ -542,6 +592,130 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item]) {
     }
     page_shown(app, host, page);
     show_state(app, host);
+}
+
+fn shift(g: &mut Ghost, by: (f64, f64)) {
+    for q in g.xy.chunks_exact_mut(2) {
+        q[0] -= by.0;
+        q[1] -= by.1;
+    }
+}
+
+// ---- its parts that react to touch ------------------------------------------------------------------------------
+
+/// Draws a part again after one of its values changed.
+fn refresh(app: &mut App, i: usize) {
+    let st = &mut app.st.agent;
+    let Some(p) = st.pieces.get(i) else { return };
+    let mut fresh = p.strokes();
+    for g in &mut fresh {
+        shift(g, st.origin);
+        g.shown = g.p.len();
+    }
+    st.ghosts.retain(|g| g.group != p.group);
+    st.ghosts.append(&mut fresh);
+}
+
+/// A pointer came down on `page`. Whether it took hold of a part of the answer: then it does not write or scroll.
+pub fn grab(app: &mut App, host: &mut dyn Host, page: Id, canvas: Node, pointer: i32, at: (f64, f64), size: (f64, f64)) -> bool {
+    let st = &mut app.st.agent;
+    if st.pieces.is_empty() || st.page != page || st.held.is_some() {
+        return false;
+    }
+    let r = host.rect(canvas);
+    let view = (r.x, r.y, size.0 / r.w.max(1.0), size.1 / r.h.max(1.0));
+    let (x, y) = ((at.0 - view.0) * view.2, (at.1 - view.1) * view.3);
+    let over = |a: &[f64; 4]| x >= a[0] - 4.0 && x <= a[2] + 4.0 && y >= a[1] - 4.0 && y <= a[3] + 4.0;
+    let Some((piece, hit)) = st.pieces.iter().enumerate().find_map(|(i, p)| match &p.kind {
+        Kind::Live(l) => l.hit(x, y).map(|h| (i, Some(h))),
+        Kind::Cover(_) => over(&p.area).then_some((i, None)),
+    }) else { return false };
+    st.held = Some(Held { pointer, canvas, piece, hit, from: (x, y), away: false, view });
+    host.out().pointer_capture(canvas, pointer, true);
+    drag(app, host, at.0, at.1);
+    true
+}
+
+pub fn holds(app: &App, pointer: i32) -> bool { app.st.agent.held.as_ref().is_some_and(|h| h.pointer == pointer) }
+
+/// The tip that holds a part is at `(x, y)` of the window.
+pub fn drag(app: &mut App, host: &mut dyn Host, x: f64, y: f64) {
+    let st = &mut app.st.agent;
+    let Some(h) = st.held.as_mut() else { return };
+    let (x, y) = ((x - h.view.0) * h.view.2, (y - h.view.1) * h.view.3);
+    h.away |= ihn_core::jsmath::hypot(x - h.from.0, y - h.from.1) > 12.0;
+    let (i, Some(Hit::Value(v))) = (h.piece, h.hit) else { return };
+    let Some(p) = st.pieces.get_mut(i) else { return };
+    let Kind::Live(l) = &mut p.kind else { return };
+    let ran = l.run == Some(v) && std::mem::take(&mut p.left) > 0.0;
+    if l.slide(v, x) || ran {
+        // Drawn once for all the moves of a frame.
+        st.stale = Some(i);
+        app.sched.frame(host.out(), Mod::Agent);
+    }
+}
+
+/// The pointer left. `tap`: it went up by itself; otherwise the contact was cancelled.
+pub fn let_go(app: &mut App, host: &mut dyn Host, tap: bool) {
+    let Some(h) = app.st.agent.held.take() else { return };
+    host.out().pointer_capture(h.canvas, h.pointer, false);
+    if !tap || h.away {
+        return;
+    }
+    let st = &mut app.st.agent;
+    match h.hit {
+        Some(Hit::Play) => {
+            if let Some(p) = st.pieces.get_mut(h.piece) {
+                p.left = if p.left > 0.0 { 0.0 } else { BY_ITSELF };
+                st.stale = Some(h.piece);
+                st.clock = Some(f64::NAN);
+            }
+        }
+        None if h.piece < st.pieces.len() => {
+            let p = st.pieces.remove(h.piece);
+            st.ghosts.retain(|g| g.group != p.group);
+            if let Kind::Cover(mut under) = p.kind {
+                let still = app.cfg.has(mode::REDUCED_MOTION);
+                under.iter_mut().for_each(|g| g.shown = if still { g.p.len() } else { 0 });
+                st.ghosts.append(&mut under);
+                if !still {
+                    st.writing = Some((f64::NAN, SPEED));
+                }
+            }
+            redraw(app, host);
+        }
+        _ => return,
+    }
+    app.sched.frame(host.out(), Mod::Agent);
+}
+
+/// A frame of the parts: what was moved, and what moves by itself.
+fn play(app: &mut App, host: &mut dyn Host, t: f64) {
+    let writes = input::contact(app).is_some();
+    let st = &mut app.st.agent;
+    let mut changed: Vec<usize> = st.stale.take().into_iter().collect();
+    if let (Some(then), None, true) = (st.clock, st.writing, st.sheet.is_some()) {
+        // The pen comes first: while it writes they wait.
+        let ms = if then.is_nan() || writes { 0.0 } else { (t - then).clamp(0.0, 60.0) };
+        for (i, p) in st.pieces.iter_mut().enumerate().filter(|(_, p)| p.left > 0.0) {
+            if let (Kind::Live(l), true) = (&mut p.kind, ms > 0.0) {
+                l.advance(ms);
+                p.left = (p.left - ms).max(0.0);
+                if !changed.contains(&i) {
+                    changed.push(i);
+                }
+            }
+        }
+        st.clock = st.pieces.iter().any(|p| p.left > 0.0).then_some(t);
+    }
+    let on = st.clock.is_some() && st.writing.is_none() && st.sheet.is_some();
+    if !changed.is_empty() {
+        changed.into_iter().for_each(|i| refresh(app, i));
+        redraw(app, host);
+    }
+    if on {
+        app.sched.frame(host.out(), Mod::Agent);
+    }
 }
 
 // ---- its ink ----------------------------------------------------------------------------------------------------
@@ -554,8 +728,7 @@ pub fn page_shown(app: &mut App, host: &mut dyn Host, page: Id) {
     drop_sheet(app, host);
     let Some((wrapper, scale)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).and_then(|r| r.active.as_ref().map(|a| (r.wrapper, a.target_px.0 as f64 / r.w.max(1.0)))) else { return };
     let (x, y) = app.st.agent.origin;
-    let b = ink::bounds(&app.st.agent.ghosts);
-    let (w, h) = (b[2].max(1.0), b[3].max(1.0));
+    let (w, h) = (app.st.agent.extent.0.max(1.0), app.st.agent.extent.1.max(1.0));
     let px = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
     let node = host.out().insert_html(
         wrapper,
@@ -565,6 +738,10 @@ pub fn page_shown(app: &mut App, host: &mut dyn Host, page: Id) {
     let surf = pages::with_gfx(app, |_, g| g.cmds.bind(node.0));
     app.st.agent.sheet = Some(Sheet { node, surf, px, scale });
     redraw(app, host);
+    if app.st.agent.pieces.iter().any(|p| p.left > 0.0) {
+        app.st.agent.clock = Some(f64::NAN);
+        app.sched.frame(host.out(), Mod::Agent);
+    }
 }
 
 /// The canvases of `page` are gone.
@@ -631,6 +808,9 @@ fn frame(app: &mut App, host: &mut dyn Host, t: f64) {
     } else {
         // Joined as one stroke each, like the page's own ink.
         redraw(app, host);
+        if app.st.agent.clock.is_some() {
+            app.sched.frame(host.out(), Mod::Agent);
+        }
     }
 }
 
@@ -639,6 +819,8 @@ fn clear(app: &mut App, host: &mut dyn Host) {
     drop_sheet(app, host);
     let st = &mut app.st.agent;
     st.ghosts.clear();
+    st.pieces.clear();
+    (st.held, st.clock, st.stale) = (None, None, None);
     st.writing = None;
     st.page = Id::NONE;
     show_state(app, host);
@@ -652,16 +834,17 @@ pub fn erase(app: &mut App, host: &mut dyn Host, page: Id, from: (f64, f64), xy:
     let mut path = Vec::with_capacity(xy.len() + 2);
     path.extend_from_slice(&[from.0, from.1]);
     path.extend_from_slice(xy);
-    rub(app, host, &path, r);
+    rub(app, host, &path, r, true);
 }
 
-fn rub(app: &mut App, host: &mut dyn Host, path: &[f64], r: f64) {
+/// `all`: also its drawings with values and covers; the pen can write over those.
+fn rub(app: &mut App, host: &mut dyn Host, path: &[f64], r: f64, all: bool) {
     let (ox, oy) = app.st.agent.origin;
     let mut hit: Vec<usize> = Vec::new();
     let b = geom::bounds(path);
     for g in app.st.agent.ghosts.iter().filter(|g| g.shown > 0) {
         let s = geom::bounds(&g.xy);
-        if hit.contains(&g.group) || s[0] + ox > b[2] + r || s[2] + ox < b[0] - r || s[1] + oy > b[3] + r || s[3] + oy < b[1] - r {
+        if hit.contains(&g.group) || !all && app.st.agent.pieces.iter().any(|p| p.group == g.group) || s[0] + ox > b[2] + r || s[2] + ox < b[0] - r || s[1] + oy > b[3] + r || s[3] + oy < b[1] - r {
             continue;
         }
         if path.windows(4).step_by(2).any(|q| geom::polyline_hit(&g.xy, &Sweep { x0: q[0] - ox, y0: q[1] - oy, x1: q[2] - ox, y1: q[3] - oy }, r)) {
@@ -671,7 +854,10 @@ fn rub(app: &mut App, host: &mut dyn Host, path: &[f64], r: f64) {
     if hit.is_empty() {
         return;
     }
-    app.st.agent.ghosts.retain(|g| !hit.contains(&g.group));
+    let st = &mut app.st.agent;
+    st.ghosts.retain(|g| !hit.contains(&g.group));
+    st.pieces.retain(|p| !hit.contains(&p.group));
+    (st.held, st.stale) = (None, None);
     if app.st.agent.ghosts.is_empty() {
         clear(app, host);
     } else {
@@ -1205,7 +1391,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
 fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
     match event {
         Event::Dom(d) => dom(app, host, d),
-        Event::Frame(t) => frame(app, host, *t),
+        Event::Frame(t) => {
+            frame(app, host, *t);
+            play(app, host, *t);
+        }
         Event::Timer(T_PAUSE) => rested(app, host),
         Event::Io(io) => {
             if files::io(app, host, io) {
@@ -1250,10 +1439,14 @@ pub fn test_cmd(app: &mut App, _host: &mut dyn Host, name: &str, _args: &str) ->
     (name == "state").then(|| {
         let b = if st.ghosts.is_empty() { [0.0; 4] } else { ink::bounds(&st.ghosts) };
         format!(
-            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"answers\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}]}}",
+            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"answers\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"pieces\":[{}]}}",
             st.ghosts.len(), st.ghosts.iter().map(|g| g.shown).sum::<usize>(), st.ghosts.iter().map(|g| g.p.len()).sum::<usize>(),
             st.color.as_ref().map_or(String::new(), Color::css), st.asking.is_some(), st.answers,
-            b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1
+            b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1,
+            st.pieces.iter().map(|p| {
+                let values: Vec<String> = match &p.kind { Kind::Live(l) => l.vars.iter().map(|v| num(v.value)).collect(), Kind::Cover(_) => Vec::new() };
+                format!("{{\"area\":[{:.1},{:.1},{:.1},{:.1}],\"values\":[{}],\"moving\":{}}}", p.area[0], p.area[1], p.area[2], p.area[3], values.join(","), p.left > 0.0)
+            }).collect::<Vec<_>>().join(",")
         )
     })
 }
