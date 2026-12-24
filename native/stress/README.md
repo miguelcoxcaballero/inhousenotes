@@ -336,3 +336,25 @@ IHN_STRESS_DEBUG=1 IHN_PEN_LAYOUT=1 node native/stress/cross.mjs --first-ink
 Enter edit mode with the same environment as the Drive timing probe. Once both editors report an active and drawn first page, inject one stroke and check native event delivery, the exact new bounding box count and local durability. The second command pumps extra frames before contact. The third explicitly queries geometry before pen down, which can force layout. A missed stroke fails even if the document was still opening. This probe records the host editor state and does not measure a hardware digitizer.
 
 For repeated paired trials use `node native/stress/first-ink.mjs 12`. Each pair launches the app twice on fresh data, once without delay and once with a 450 ms delay. The order alternates. The first pointer event is dispatched before reading any layout information. A missing stroke is counted only if the expected error was observed and it was still absent after 1.5 s of additional frames. Unrelated failures abort the measurement. The process exits unsuccessfully if any stroke was dropped. These results are kept separate from Drive timing.
+
+### Isolating the fade
+
+```sh
+npm run build
+node native/stress/first-ink.mjs 12 --native
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- fade:: --include-ignored --test-threads=1 --nocapture
+node native/stress/fade.mjs
+node native/stress/fade.mjs --candidate
+```
+
+Native-only pairs remove the browser from the start-up path. In each pair the pen touches the page immediately or after 450 ms. The two-layer tests then isolate hit testing, using styles from the actual `index.html`. A pen event in the Rust UI and an equivalent point query in Chromium identify which element receives contact at the same timestamps. The live overlay must block input. A fading overlay must not block a loaded page. `fixtures/loading-fade.css` is a test-only candidate. It is never applied to the app. The ignored Rust regression and the browser command without `--candidate` test the current production rules.
+
+### Continuous writing through Drive
+
+```sh
+npm run build
+node native/stress/cross.mjs --relay-burst
+node native/stress/cross.mjs --relay-active
+```
+
+The first probe writes continuously from cold open. The second waits for the first stroke to appear on the receiver, then writes the rest continuously. Input can continue while HTTP requests and browser observations are outstanding. Each contact follows the same page-space path in both trials. The observer accepts multiple commits in one frame, verifies each stroke's distinct new pixels and checks final matching geometry. After the last lift capture the PDF present on Drive when the native editor first reports saved, then check its embedded revision, stroke count and version vector. Record the time at which both editors agree and display the result separately. These are diagnostic keys, separate from the serial latency scorer.

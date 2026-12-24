@@ -5,6 +5,8 @@ mod display;
 mod driver;
 mod editor;
 mod evidence;
+#[cfg(test)]
+mod fade;
 mod fixture;
 mod generate;
 #[cfg(test)]

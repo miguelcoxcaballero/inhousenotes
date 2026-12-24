@@ -1,5 +1,5 @@
-// Run from the repository root. Every trial gets a new Chromium context,
-// process, SQLite store, Drive file and synthetic account. Alternate the
+// Each trial gets a new process, SQLite store, Drive file and synthetic
+// account. Dual-editor trials also get a fresh Chromium context. Alternate the
 // order so neither first touch nor the delayed control always goes first.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -12,11 +12,13 @@ const commit = git('rev-parse', 'HEAD');
 const dirty = !!process.env.IHN_TEST_BUILD || !!git('status', '--porcelain', '--', 'native', 'rust', 'host', 'tests/v6', 'index.html');
 const rounds = Number(process.argv[2] || 12);
 assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 100);
+assert.ok(process.argv[3] === undefined || process.argv[3] === '--native');
+const mode = process.argv[3] === '--native' ? '--first-native' : '--first-ink';
 const date = new Date().toISOString();
 const trials = [];
 
 function run(wait) {
-  const result = spawnSync(process.execPath, [path.join(root, 'native/stress/cross.mjs'), '--first-ink'], {
+  const result = spawnSync(process.execPath, [path.join(root, 'native/stress/cross.mjs'), mode], {
     cwd: root, encoding: 'utf8', env: { ...process.env, IHN_STRESS_DEBUG: '1',
       IHN_PEN_WAIT_MS: String(wait), IHN_PEN_LAYOUT: '0' }
   });
@@ -31,7 +33,7 @@ function run(wait) {
   if (accepted) {
     const report = JSON.parse(result.stdout);
     assert.equal(report.commit, commit);
-    assert.equal(report.variant, '--first-ink');
+    assert.equal(report.variant, mode);
     assert.equal(report.waitMs, wait);
     assert.equal(report.layoutProbe, false);
   } else {
@@ -61,10 +63,10 @@ for (let i = 0; i < rounds; ++i) {
 }
 assert.equal(git('rev-parse', 'HEAD'), commit);
 const missed = trials.filter(t => !t.accepted);
-console.log(JSON.stringify({ 'stress.firstInkLosses': {
-  value: missed.length, date, commit, dirty, command: 'npm run build && node native/stress/first-ink.mjs ' + rounds,
+console.log(JSON.stringify({ [mode === '--first-native' ? 'stress.nativeFirstInkLosses' : 'stress.firstInkLosses']: {
+  value: missed.length, date, commit, dirty, command: 'npm run build && node native/stress/first-ink.mjs ' + rounds + (mode === '--first-native' ? ' --native' : ''),
   scope: 'Rust Android pointer ABI on Linux. New session and first active page, 150 ms mock delay, synthetic data only. No Android hardware timing.',
-  details: { rounds, missedImmediately: missed.filter(t => !t.wait).length,
+  details: { mode, rounds, missedImmediately: missed.filter(t => !t.wait).length,
     missedAfterDelay: missed.filter(t => t.wait).length, missedDuringFade: missed.filter(t => t.fade).length,
     acceptedDuringFade: trials.filter(t => t.fade && t.accepted).length, trials }
 } }, null, 2));

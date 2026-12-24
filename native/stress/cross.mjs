@@ -21,7 +21,7 @@ import { addAccounts, seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs'
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-const relay = variant === '--relay-latency' || variant === '--first-ink';
+const relay = ['--relay-latency', '--relay-burst', '--relay-active', '--first-ink', '--first-native'].includes(variant);
 const race = races.includes(variant);
 const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
@@ -462,9 +462,19 @@ async function test() {
     return;
   }
   if (variant.startsWith('--native')) return nativeOnly(original);
+  if (variant === '--first-native') {
+    await startNative();
+    await wait('native first editable revision', async () => {
+      const [s] = await native([['doc.session.state', []]]);
+      return s?.docId === id && s.live === 2 && s.writable;
+    });
+    const report = await measureDrive({ variant, native, wait, commit, dirty, date });
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
   const ctx = await boot();
   if (relay) {
-    const report = await measureDrive({ variant, page, cmd, native, wait, link, mock, id, commit, dirty, date });
+    const report = await measureDrive({ variant, page, pdfReader, cmd, native, wait, link, mock, id, commit, dirty, date });
     assert.equal(nativePdf, undefined);
     assert.deepEqual(problems, []);
     console.log(JSON.stringify(report, null, 2));

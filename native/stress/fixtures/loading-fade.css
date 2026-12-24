@@ -1,0 +1,2 @@
+/* Test-only candidate. Keep the overlay interactive while actually loading. */
+#loading-overlay.fading-out:not(.visible) { pointer-events: none; }

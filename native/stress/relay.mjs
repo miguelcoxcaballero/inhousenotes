@@ -2,6 +2,8 @@
 // pointer batches enter the real Rust engine. A separate Chromium client
 // receives changes exclusively via the HTTP mock and paints its real canvas.
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
+import { readPdf } from './upgrade-home.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 
@@ -53,8 +55,8 @@ async function baseline(page) {
   });
 }
 
-async function visible(page, box, live) {
-  return page.evaluate(async ({ box, live }) => {
+async function visible(page, box, live, burst) {
+  return page.evaluate(async ({ box, live, burst }) => {
     const { width, height, pixels } = window.__relayBase;
     const x = Math.floor((box[0] + 4) * width / 794);
     const y = Math.floor((box[1] + 4) * height / 1123);
@@ -64,7 +66,17 @@ async function visible(page, box, live) {
     const start = performance.now();
     let max = 0, target, reads = 0, dims;
     while (performance.now() - start < 32_000) {
-      await new Promise(ok => requestAnimationFrame(ok));
+      const tick = await new Promise(ok => requestAnimationFrame(ok));
+      if (burst) {
+        // One session query per frame, even when an entire batch is pending.
+        // A single commit may advance the receiver by many strokes.
+        const base = window.__relayBase;
+        if (base.tick !== tick) {
+          base.tick = tick;
+          base.live = window.__IHN_TEST_API__.cmd('doc.session.state')?.live;
+        }
+        if (!(base.live >= live)) continue;
+      }
       const c = document.querySelector('canvas.page-canvas[data-page="0"]');
       dims = c && [c.width, c.height];
       if (!c || c.width !== width || c.height !== height || c.closest('.page-offscreen')) continue;
@@ -86,31 +98,44 @@ async function visible(page, box, live) {
       max = Math.max(max, changed);
       // The supplied pen is blue (#002fd9). White, template dots and other ink do not qualify.
       if (changed < 20) continue;
+      if (burst) return changed;
       const session = window.__IHN_TEST_API__.cmd('doc.session.state');
       if (session?.live === live) return changed;
     }
     const s = window.__IHN_TEST_API__.cmd('doc.session.state');
     throw Error('no visible stroke ' + live + ' on receiver at ' + [x, y, w, h] + ', live=' + s.live +
       ' ' + JSON.stringify({ width, height, dims, max, reads, target }));
-  }, { box, live });
+  }, { box, live, burst });
 }
 
-export async function measureDrive({ variant, page, cmd, native, wait, link, mock, id, commit, dirty, date }) {
+export async function measureDrive({ variant, page, cmd, native, wait, link, mock, id, commit, dirty, date, pdfReader }) {
   assert.ok(Number.isInteger(count) && count > 0 && count <= 48);
+  const single = variant === '--first-native';
+  const local = single || variant === '--first-ink';
+  const prime = variant === '--relay-active';
+  const burst = prime || variant === '--relay-burst';
+  if (prime) assert.ok(count >= 2, 'the active burst needs a primer and at least one test stroke');
   await native([['editor.view.edit', []]]);
   await wait('active canvases', async () => {
     const [a] = await native([['editor.pages.state', []]]);
-    const b = await cmd('editor.pages.state');
-    return [a, b].every(p => p.rows[0]?.drawn && p.rows[0].active);
+    const editors = single ? [a] : [a, await cmd('editor.pages.state')];
+    return editors.every(p => p.rows[0]?.drawn && p.rows[0].active);
   });
+  if (!local) {
+    // A separate probe covers input during the opening animation. Start
+    // network timing once the native overlay is out of the hit tree.
+    await wait('native loading fade gone', async () => {
+      const [surface] = await native([['android.surface', []]]);
+      return surface.canvas && !surface.fade && !surface.loading && !surface.modal;
+    });
+  }
   // Private files may have no presence record until a first edit.
   // Include discovery in the first measurement instead of priming it.
   const boxes = ink => ink.pages[0].boxes;
   const [ink] = await native([['editor.pages.ink', []]]);
   let prior = boxes(ink);
   assert.equal(prior.length, 2);
-  await baseline(page);
-  const local = variant === '--first-ink';
+  if (!single) await baseline(page);
   const inspect = async () => {
     const [pen, input, view, editor, surface] = await native([
       ['editor.pen.state', []], ['editor.input.state', []], ['editor.view.state', []],
@@ -127,7 +152,30 @@ export async function measureDrive({ variant, page, cmd, native, wait, link, moc
     // only in the explicit control run. A missed first stroke must be visible.
     if (process.env.IHN_PEN_LAYOUT === '1') debug('before pen ' + JSON.stringify(await inspect()));
   }
-  const fromDown = [], fromLift = [], paint = [], areas = [];
+  const records = [];
+  let firstGreen;
+  const captureGreen = (s, save, collab) => {
+    if (firstGreen || save.phase !== 'saved') return;
+    assert.equal(s.live, count + 2, 'green before all local strokes were present');
+    assert.equal(s.uncommitted, 0, 'green before the last local commit');
+    assert.equal(collab.unsealed, 0, 'green with unsealed strokes');
+    firstGreen = { time: performance.now(), bytes: Buffer.from(mock.drive.content(id)), revision: s };
+  };
+  const confirmationState = [['doc.session.state', []], ['doc.save_state.state', []], ['collab.state', []]];
+  const settle = async list => {
+    await wait('visible Drive ink for ' + list.length + ' strokes', async () => {
+      for (const r of list) if (r.error) throw r.error;
+      if (list.every(r => r.seen)) return true;
+      if (records.length === count && !firstGreen) captureGreen(...await native(confirmationState));
+      else await native();
+      return false;
+    }, 40_000);
+    const onWeb = boxes(await cmd('editor.pages.ink'));
+    assert.equal(onWeb.length, prior.length);
+    for (const r of list) {
+      assert.ok(onWeb.some(b => b.every((v, j) => Math.abs(v - r.box[j]) < 0.1)), 'ink geometry changed');
+    }
+  };
   for (let i = 0; i < count; ++i) {
     const start = performance.now();
     let lifted, downSurface;
@@ -167,30 +215,33 @@ export async function measureDrive({ variant, page, cmd, native, wait, link, moc
         return after.live === 3 && !after.failed && !after.uncommitted;
       }, 5000);
       return { variant, date, commit, dirty, elapsedMs, waitMs: Number(process.env.IHN_PEN_WAIT_MS || 0),
-        layoutProbe: process.env.IHN_PEN_LAYOUT === '1', scope: 'One local stroke after both editors report active first pages. No remote timing.' };
+        layoutProbe: process.env.IHN_PEN_LAYOUT === '1', scope: single ? 'Native editor on the first active page, without Chromium or remote timing.' :
+          'One local stroke after both editors report active first pages. No remote timing.' };
     }
-    let seen, failure;
-    const arrival = visible(page, fresh[0], s.live).then(n => {
-      seen = performance.now();
-      paint.push(n);
-    }, e => { failure = e; });
-    while (!seen && !failure && performance.now() - lifted < 35_000) {
-      await native();
-      await delay(8);
-    }
-    if (failure) throw failure;
-    assert.ok(seen, 'reader frame did not arrive');
-    await arrival;
-    const onWeb = boxes(await cmd('editor.pages.ink'));
-    assert.equal(onWeb.length, next.length);
-    assert.ok(onWeb.some(b => b.every((v, j) => Math.abs(v - fresh[0][j]) < 0.1)), 'ink geometry changed');
-    areas.push(fresh[0]);
-    fromDown.push(seen - start);
-    fromLift.push(seen - lifted);
-    debug('Drive paint ' + (i + 1) + ': ' + Math.round(seen - lifted) + ' ms from lift');
+    const record = { box: fresh[0], start, lifted };
+    records.push(record);
+    // The receiver continues painting while the next contact is injected.
+    // Rejections are captured immediately, even before a burst finishes.
+    visible(page, record.box, s.live, burst).then(n => {
+      record.seen = performance.now();
+      record.pixels = n;
+      debug('Drive paint ' + (i + 1) + ': ' + Math.round(record.seen - lifted) + ' ms from lift');
+    }, e => { record.error = e; });
+    if (!burst || (prime && i === 0)) await settle([record]);
+    else if (i + 1 < count) await delay(12);
   }
+  if (burst) await settle(records);
+  const fromDown = records.map(r => r.seen - r.start);
+  const fromLift = records.map(r => r.seen - r.lifted);
+  const paint = records.map(r => r.pixels);
+  const areas = records.map(r => r.box);
+  const active = prime ? records.slice(1) : records;
+  const lastLift = active.at(-1).lifted;
+  const visibleBeforeLift = active.filter(r => r.seen <= lastLift).length;
+  let final;
   await wait('final native and web snapshots and PDF confirmations', async () => {
-    const [a, sa, c] = await native([['doc.session.state', []], ['doc.save_state.state', []], ['collab.state', []]]);
+    const [a, sa, c] = await native(confirmationState);
+    captureGreen(a, sa, c);
     const b = await cmd('doc.session.state');
     const sb = await cmd('doc.save_state.state');
     if (a.snapshot !== b.snapshot || a.vv !== b.vv || sa.phase !== 'saved' || sb.phase !== 'saved') return false;
@@ -198,8 +249,25 @@ export async function measureDrive({ variant, page, cmd, native, wait, link, moc
     assert.equal(c.unsealed, 0);
     assert.equal(c.peersConnected, 0);
     assert.equal((await cmd('collab.state')).peersConnected, 0);
+    final = { revision: a, bytes: Buffer.from(mock.drive.content(id)), time: performance.now() };
     return true;
   }, 95_000);
+  const reader = await pdfReader();
+  const verify = async copy => {
+    const pdf = await readPdf(reader, copy.bytes);
+    const payload = pdf.keywords?.split(';IHN6:')[1]?.split(';')[0];
+    assert.ok(pdf.pages === 1 && pdf.dark > 5 && payload, 'confirmed PDF is blank or not editable');
+    const raw = zlib.inflateSync(Buffer.from(payload, 'base64'), { maxOutputLength: 16 << 20 }).toString('base64');
+    const [uploaded] = await native([['read.snapshot', raw, copy.revision.vv]]);
+    assert.equal(uploaded.fingerprint, copy.revision.snapshot, 'green before Drive contains every stroke');
+    assert.equal(uploaded.live, count + 2);
+    assert.equal(uploaded.items, count + 2);
+    return uploaded;
+  };
+  assert.ok(firstGreen, 'native editor did not confirm the last save');
+  const uploaded = await verify(firstGreen);
+  if (!firstGreen.bytes.equals(final.bytes)) await verify(final);
+  assert.equal(firstGreen.revision.snapshot, final.revision.snapshot);
   const files = [...mock.drive.files.values()].filter(f => f.appProperties?.ihn6Doc === id);
   const media = mock.calls.filter(c => c.method === 'GET' && c.status === 200 &&
     files.some(f => c.path === '/drive/v3/files/' + f.id) && c.url.includes('alt=media')).length;
@@ -209,12 +277,19 @@ export async function measureDrive({ variant, page, cmd, native, wait, link, moc
   assert.ok(http.p50 >= roundTrip - 1);
   const full = !dirty && count === 48;
   const down = distribution(fromDown);
-  return { [full ? 'sync.relayP95' : 'stress.relayP95']: {
+  const key = burst ? (prime ? 'stress.relayActive' : 'stress.relayBurst') : full ? 'sync.relayP95' : 'stress.relayP95';
+  return { [key]: {
     value: Number((down.p95 / 1000).toFixed(5)), date, commit, dirty,
-    command: 'npm run build && ' + (count === 48 ? '' : 'IHN_RELAY_SAMPLES=' + count + ' ') + 'node native/stress/cross.mjs --relay-latency',
-    scope: 'Rust Android pointer ABI on Linux to a visible Chromium canvas. Drive HTTP mock only. P95 seconds from pen down to new committed pixels, one stroke at a time. No physical display timing.',
+    command: 'npm run build && ' + (count === 48 ? '' : 'IHN_RELAY_SAMPLES=' + count + ' ') + 'node native/stress/cross.mjs ' + variant,
+    scope: 'Rust Android pointer ABI on Linux to a visible Chromium canvas. Drive HTTP mock only. P95 seconds from pen down to new committed pixels. No physical display timing. ' +
+      (prime ? 'First stroke serial then continuous writing.' : burst ? 'Continuous from cold open.' : 'One stroke at a time.'),
     details: { delayPerRequestMs: roundTrip, firstStrokeMs: Math.round(fromDown[0]), fromDownMs: down, fromLiftMs: distribution(fromLift),
       httpMs: http, relayReads: media, minimumNewBluePixels: Math.min(...paint), distinctAreas: new Set(areas.map(String)).size,
+      pdfItems: uploaded.items, pdfBytes: final.bytes.length, nativeGreenAfterLastLiftMs: Math.round(firstGreen.time - lastLift),
+      bothConfirmedAndVisibleMs: Math.round(final.time - lastLift),
+      ...(burst ? { burst: { count: active.length, visibleBeforeLift, durationMs: Math.round(lastLift - active[0].start),
+        lastPaintAfterLiftMs: Math.round(Math.max(...active.map(r => r.seen)) - lastLift),
+        fromDownMs: distribution(active.map(r => r.seen - r.start)) } } : {}),
       samplesMs: fromDown.map(v => Math.round(v)) }
   } };
 }
