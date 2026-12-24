@@ -157,6 +157,8 @@ pub struct FakeHost {
     /// Scripted answers of [`Host::ask`] by question and input (missing = empty).
     pub answers: std::collections::HashMap<(Ask, String), String>,
     pub local: std::collections::BTreeMap<String, String>,
+    /// Characters `localStorage` takes.
+    pub local_quota: usize,
     pub session: std::collections::BTreeMap<String, String>,
     pub flushes: u32,
     pub logs: Vec<(u32, String)>,
@@ -176,6 +178,7 @@ impl Default for FakeHost {
             metrics: Default::default(),
             answers: Default::default(),
             local: Default::default(),
+            local_quota: usize::MAX,
             session: Default::default(),
             flushes: 0,
             logs: Vec::new(),
@@ -219,6 +222,7 @@ impl Host for FakeHost {
         let map = if op as u32 >= 4 { &mut self.session } else { &mut self.local };
         match op as u32 & 3 {
             0 => map.get(key).cloned(),
+            1 if (op as u32) < 4 && map.iter().filter(|e| e.0 != key).map(|(k, v)| k.len() + v.len()).sum::<usize>() + key.len() + val.map_or(0, str::len) > self.local_quota => None,
             1 => {
                 map.insert(key.into(), val.unwrap_or("").into());
                 Some(String::new())

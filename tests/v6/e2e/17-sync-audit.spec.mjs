@@ -265,7 +265,24 @@ test('edits made offline survive a browser that drops its database', async ({ br
   await expect.poll(() => page.evaluate(() => localStorage.getItem('ihn-unsent')), { timeout: 60_000 }).toBeNull();
   await page.close();
   page = await open(a, id, { edit: false });
-  expect((await session(page)).live).toBe(live);
+  await expect.poll(async () => (await session(page)).live, { timeout: 30_000 }).toBe(live);
   await green(page, 150_000);
+  await a.close();
+});
+
+for (const sealed of [false, true]) test(`the card of a document that was left while ${sealed ? 'its PDF' : 'it'} was being saved stops waiting once Drive has it`, async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock);
+  const page = await open(a, id);
+  await stroke(page);
+  await green(page);
+  await stroke(page);
+  if (sealed) await expect.poll(() => cmd(page, 'collab.state').then(s => s.unsealed), { timeout: 20_000, intervals: [50] }).toBe(0);
+  await page.click('#btn-drive-home svg');
+  await expect(page.locator('#drive-home')).toBeVisible();
+  await expect.poll(() => cmd(page, 'collab.state').then(s => s.active), { timeout: 60_000 }).toBe(false);
+  await expect(page.locator('#drive-home .document-sync-status')).toHaveCount(0, { timeout: sealed ? 5_000 : 40_000 });
+  if (sealed) expect((await cmd(page, 'export.headless.state')).runs).toBe(0);
   await a.close();
 });

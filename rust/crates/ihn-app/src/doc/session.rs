@@ -991,12 +991,18 @@ fn unsent(app: &mut App, host: &mut dyn Host, all: bool) {
     let Some(s) = get_mut(app).filter(|s| s.persistent) else { return };
     let Some(actor) = s.author.as_ref().map(|a| a.actor.0) else { return };
     let mut next = 500.0;
-    if all || !busy {
+    while all || !busy {
         let last = s.record.seq.get(actor).copied().unwrap_or(0);
-        let through = if all { last } else { std::mem::replace(&mut s.unsent_seq, last) };
-        let left = super::unsent::keep(host, &s.doc_id, &s.record, actor, through, s.journal.e.iter().filter(|e| e.actor == actor).map(|e| (e.seq, &e.bytes[..])));
+        let through = if all { last } else { s.unsent_seq };
+        let look = super::unsent::keep(host, &s.doc_id, &s.record, actor, through, s.journal.e.iter().filter(|e| e.actor == actor).map(|e| (e.seq, &e.bytes[..])));
+        if look == super::unsent::Look::More {
+            if all { continue }
+            break;
+        }
+        s.unsent_seq = last;
         next = if through < last { UNSENT_MS } else { 10_000.0 };
-        s.unsent_armed = left || through < last;
+        s.unsent_armed = look == super::unsent::Look::Left || through < last;
+        break;
     }
     if !all && s.unsent_armed {
         app.sched.timer(host.out(), T_UNSENT, next);
@@ -2272,14 +2278,58 @@ mod tests {
             assert_eq!((s.record.flags.created, s.record.flags.relay_pending, s.record.flags.export_pending, &s.record.name[..]), (created, true, true, "Notes.pdf"));
             assert_eq!(s.journal.e.len(), 2);
 
+            // What another tab wrote between this one's read and write is not lost for good.
+            let index = host.local.remove("ihn-unsent").unwrap();
+            event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+            event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+            assert_eq!(host.local["ihn-unsent"], index);
+
             // Drive has them now: the copies go, and nothing comes back.
             let mut vv = Writer::default();
-            s.doc.vv.encode(&mut vv);
+            get(&app).unwrap().doc.vv.encode(&mut vv);
             persist(&mut app, &mut host, Record::KnownExport { head: "rev".into(), vv: vv.buf });
             assert_ne!(get(&app).unwrap().author.as_ref().unwrap().actor.0, 0);
             close(&mut app, &mut host);
             assert!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty());
             assert!(!host.local.keys().any(|k| k.starts_with("ihn-unsent") && k.contains(&hex16(actor))));
+        }
+    }
+
+    /// The second copies never take the room of the other keys, are made in slices, and not while the pen is down.
+    #[test]
+    fn copies_of_unsent_edits_leave_room_for_the_other_keys() {
+        for quota in [90_000, 400_000, usize::MAX] {
+            let (mut app, mut host, mut db) = boot();
+            open(&mut app, &mut host, &mut db);
+            first_page(&mut app, &mut host);
+            let page = get(&app).unwrap().doc.order()[0];
+            let long: Vec<f64> = (0..4_000).map(|i| ((i * 7919) % 5003) as f64 / 7.0).collect();
+            for _ in 0..40 {
+                edit(&mut app, &mut host, |tx| _ = tx.add_stroke(page, pen(&long))).unwrap();
+            }
+            db.pump(&mut app, &mut host);
+            host.local.insert("theme".into(), "dark".into());
+            host.local_quota = quota;
+            let size = |host: &FakeHost| host.local.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+            event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+            app.st.editor_viewport.pen_writing = true;
+            event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+            assert_eq!(size(&host), "themedark".len());
+            app.st.editor_viewport.pen_writing = false;
+            let mut before = size(&host);
+            for _ in 0..60 {
+                event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+                let now = size(&host);
+                assert!(now < before + 100_000, "{} at once", now - before);
+                before = now;
+            }
+            assert_eq!(host.local["theme"], "dark");
+            assert!(host.ls(LsOp::Set, "session", Some("a token")).is_some());
+            assert!(host.local.keys().all(|k| k != "ihn-unsent-room"));
+            assert_eq!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty(), quota == 90_000);
+            if quota == usize::MAX {
+                assert_eq!(host.local.keys().filter(|k| k.starts_with("ihn-unsent:")).count(), 41);
+            }
         }
     }
 

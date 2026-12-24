@@ -22,6 +22,11 @@ use ihn_core::stamp::VersionVector;
 const INDEX: &str = "ihn-unsent";
 /// All copies together (characters); `localStorage` has 5 million for everything.
 const LIMIT: usize = 2_000_000;
+/// Copied in one look (characters): a long offline session goes in slices, between strokes.
+const SLICE: usize = 64 * 1024;
+/// Room that must stay free for the other keys, and the key that tries it.
+const ROOM_LEFT: usize = 100_000;
+const ROOM: &str = "ihn-unsent-room";
 const ON: bool = cfg!(any(target_arch = "wasm32", test));
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,36 +89,68 @@ fn trim(host: &mut dyn Host, l: &mut Line, r: &DocRecord, exports: &[VersionVect
     l.lo <= l.hi
 }
 
+/// What a look found.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look {
+    /// Drive has everything that was copied.
+    Clean,
+    /// Copies are left.
+    Left,
+    /// More to copy: the look was cut short ([`SLICE`]).
+    More,
+}
+
 /// One look at the open document: copies the batches of `actor` up to `through` that Drive still lacks, and removes the
-/// copies it has. True while copies are left.
-pub fn keep<'a>(host: &mut dyn Host, doc: &str, r: &DocRecord, actor: u64, through: u32, journal: impl Iterator<Item = (u32, &'a [u8])>) -> bool {
+/// copies it has.
+///
+/// `localStorage` has no transactions. The batches have keys of their own and are written first; the index is read,
+/// changed and written at the end, in microseconds. Should another tab's write fall into that, a lost line is written
+/// again at the next look (its batches are still in the journal), and one that came back goes with the next [`restore`].
+pub fn keep<'a>(host: &mut dyn Host, doc: &str, r: &DocRecord, actor: u64, through: u32, journal: impl Iterator<Item = (u32, &'a [u8])>) -> Look {
     if !ON {
-        return false;
+        return Look::Clean;
     }
-    let (old, exports) = (read(host), exports(r));
-    let mut lines = old.clone();
-    let mut used: usize = lines.iter().map(|l| l.bytes).sum();
+    let exports = exports(r);
     let ours = |l: &Line| l.account == r.account && l.doc == doc;
-    let mut at = lines.iter().position(|l| ours(l) && l.actor == actor);
+    let lines = read(host);
+    let used: usize = lines.iter().map(|l| l.bytes).sum();
+    let mut mine = lines.into_iter().find(|l| ours(l) && l.actor == actor);
+    let (before, mut added, mut more) = (mine.clone(), 0, false);
     for (seq, bytes) in journal {
-        if seq > through || at.is_some_and(|i| seq <= lines[i].hi) || in_drive(r, &exports, actor, seq) {
+        if seq > through || mine.as_ref().is_some_and(|l| seq <= l.hi) || in_drive(r, &exports, actor, seq) {
             continue;
         }
-        let text = b64_encode(bytes, false);
-        if used + text.len() > LIMIT {
+        more = added >= SLICE;
+        let size = bytes.len().div_ceil(3) * 4;
+        if more || used + added + size > LIMIT {
             break;
         }
-        let i = *at.get_or_insert_with(|| {
+        let l = mine.get_or_insert_with(|| {
             let parent = r.drive_meta.get("parents").items().first().map(Value::text).unwrap_or_default();
             let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-            lines.push(Line { account: r.account.clone(), doc: doc.into(), actor, lo: seq, hi: seq, bytes: 0, created: true, parent: clean(&parent), name: clean(&r.name) });
-            lines.len() - 1
+            Line { account: r.account.clone(), doc: doc.into(), actor, lo: seq, hi: 0, bytes: 0, created: true, parent: clean(&parent), name: clean(&r.name) }
         });
-        if host.ls(LsOp::Set, &key(&lines[i], seq), Some(&text)).is_none() {
+        if host.ls(LsOp::Set, &key(l, seq), Some(&b64_encode(bytes, false))).is_none() {
             break; // no room
         }
-        used += text.len();
-        (lines[i].hi, lines[i].bytes) = (seq, lines[i].bytes + text.len());
+        (l.hi, l.bytes, added) = (seq, l.bytes + size, added + size);
+    }
+    // The other keys (session, theme) must find room: these copies are the first to go.
+    if added > 0 {
+        let room = host.ls(LsOp::Set, ROOM, Some(&" ".repeat(ROOM_LEFT))).is_some();
+        host.ls(LsOp::Remove, ROOM, None);
+        if !room {
+            let (from, l) = (before.as_ref().map_or(0, |l| l.hi + 1), mine.take().unwrap());
+            (from.max(l.lo)..=l.hi).for_each(|seq| drop(host.ls(LsOp::Remove, &key(&l, seq), None)));
+            (mine, more) = (before, false);
+        }
+    }
+    let old = read(host);
+    let mut lines = old.clone();
+    match (mine, lines.iter().position(|l| ours(l) && l.actor == actor)) {
+        (Some(l), Some(at)) => lines[at] = l,
+        (Some(l), None) => lines.push(l),
+        _ => {}
     }
     let mut left = false;
     lines.retain_mut(|l| {
@@ -121,14 +158,14 @@ pub fn keep<'a>(host: &mut dyn Host, doc: &str, r: &DocRecord, actor: u64, throu
             return true;
         }
         l.created = r.flags.created;
-        let some = trim(host, l, r, &exports) && l.bytes > 0;
+        let some = trim(host, l, r, &exports);
         left |= some;
         some
     });
     if lines != old {
         write(host, &lines);
     }
-    left
+    if more { Look::More } else if left { Look::Left } else { Look::Clean }
 }
 
 /// The documents of an account that have copies.
@@ -162,18 +199,21 @@ pub fn restore(host: &mut dyn Host, t: &mut Tx, account: &str, doc: &str, record
         if !trim(host, l, r, &exports) {
             return false;
         }
+        let mut any = false;
         for seq in l.lo..=l.hi {
+            let text = host.ls(LsOp::Get, &key(l, seq), None);
+            any |= text.is_some();
             if vv.contains(ActorId(l.actor), seq) || ops.contains(&(l.actor, seq)) || in_drive(r, &exports, l.actor, seq) {
                 continue;
             }
-            let Some(bytes) = host.ls(LsOp::Get, &key(l, seq), None).and_then(|text| b64_decode(text.as_bytes())) else { continue };
+            let Some(bytes) = text.and_then(|text| b64_decode(text.as_bytes())) else { continue };
             if snapshot::decode_batch(&bytes).is_ok_and(|b| b.actor.0 == l.actor && b.seq == seq) {
                 t.ops_put(doc, l.actor, seq, &bytes);
                 seqs.insert(l.actor, seq);
                 lost = Some(l.clone());
             }
         }
-        true
+        any
     });
     if lines != old {
         write(host, &lines);

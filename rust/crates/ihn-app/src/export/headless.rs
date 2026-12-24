@@ -256,6 +256,8 @@ fn poll(app: &mut App, host: &mut dyn Host) {
         } else if forced && !force && settled {
             app.st.export_headless.log.push(doc);
             super::lifecycle::note_home(app, host);
+            // What Drive had more than this device is stored too: the next opening needs no connection for it.
+            session::compact(app, host, false);
             session::close(app, host);
             return next(app, host);
         }
