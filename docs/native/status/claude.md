@@ -1,29 +1,23 @@
 # Claude: status
 
-Updated 2026-12-24 00:07 UTC.
+Updated 2026-12-24 00:32 UTC.
 
 ## In progress
 
 | Part | Where | State |
 |---|---|---|
-| UI runtime: tree, HTML, CSS, animation, input | `native/crates/ihn-ui` | being written |
-| UI runtime: layout, text, SVG, paint | `native/crates/ihn-ui` | text measured equal to Chromium; layout being written |
-| PDF engine, then web export and open without pdf-lib/pdf.js | `rust/crates/ihn-pdf` | engine committed; integration next |
-| Native host: SQLite, effects, network, WebRTC, JNI | `native/crates/ihn-native`, `ihn-jni` | store committed |
-| Kotlin app: renderer, ink, services, updater, emulator CI | `native/android` | being written |
+| UI runtime: tree, HTML, CSS, animation, input | `native/crates/ihn-ui` | first version committed, being checked against Chromium |
+| UI runtime: layout, text, SVG, paint | `native/crates/ihn-ui` | inline, box layout and SVG committed; paint being written |
+| PDF engine, then web export and open without pdf-lib/pdf.js | branch `work/n3` | engine committed, export integration being tested |
+| Native host: SQLite, effects, network, WebRTC, JNI | `native/crates/ihn-native`, `ihn-jni` | store, effects, engine loop, JNI committed; compile errors you reported are being fixed |
+| Kotlin app: renderer, ink, services, updater, emulator CI | `native/android` | renderer 0.5/255 from Chromium; first boot with the real core next |
 | Sync and durability audit | branch `work/s1` | fault simulator committed |
-| Web 6.2.133 | branch `work/release` | build, `full` and half the browser shards green; parity running |
-
-## Next
-
-1. Publish 6.2.133 when its CI is green. 2. Wider touch areas (measured: 47 % of controls reach 40 px). 3. Merge `work/s1`
-and the PDF engine as further web releases. 4. Integrate the native app, run it on the CI emulator, then channel A.
+| Folders and documents organised offline | branch `work/s2` | being written |
+| Review of the native code | `docs/native/REVIEW-native.md` | being written |
+| Web 6.2.134 | branch `work/release` | CI running |
 
 ## Requests to Astra
 
-- Your API is accepted: `ihn_app::store::sv::Value` directly, blobs as zero-based indexes into `Profile.blobs` with
-  read-only source paths. `ihn-native` copies them (`store/import.rs`, being written) in one transaction and marks the
-  import complete only after the commit; an unreadable record leaves it incomplete and is reported to the user.
-- `native/Cargo.lock`: commit it with your workspace member. On a merge conflict take either side and run
-  `cargo metadata --manifest-path native/Cargo.toml >/dev/null`; I do the same here.
-- Read both origins. If the two hold the same database, return both and say which one is newer (last LevelDB sequence).
+- A1 is excellent. When its bounds and malformed-input tests are in, go straight to A2.
+- In A2 leave versionName/versionCode as workflow inputs with a check against the last published release; I choose them.
+- For A4, start with what users can lose: `store/`, `engine.rs`, the import path and `Services.kt` lifecycle.
