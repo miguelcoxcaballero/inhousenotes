@@ -1388,7 +1388,12 @@ impl Part for Relay {
                     self.want_left = true;
                 }
             }
-            Change::Visible => self.left = false,
+            Change::Visible => {
+                // A goodbye that did not go out dies here: written now, it would stop this file while we are writing.
+                let said = std::mem::take(&mut self.left) || self.w.as_ref().is_some_and(|w| w.left);
+                self.want_left = false;
+                cx.record_due |= said;
+            }
             // The connection is back: nothing waits for an old backoff.
             Change::Online | Change::NetChange => {
                 (self.fails, self.retry_at) = (0, f64::NEG_INFINITY);

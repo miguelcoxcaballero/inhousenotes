@@ -481,3 +481,36 @@ fn b24_an_export_never_replaces_strokes_it_does_not_have() {
         green(s, 1)
     }), "{:?}", sim.sync(1).status());
 }
+
+/// B27: hidden for a minute without a connection, then visible again. The goodbye that was never sent must not be
+/// sent now: it told the others we had left and stopped our relay file for the rest of the session.
+#[test]
+fn b27_a_goodbye_that_was_not_sent_dies_when_the_tab_is_visible_again() {
+    for offline in [true, false] {
+        let (mut sim, doc) = world(19, true);
+        sim.block_all_p2p();
+        sim.open(0, &doc);
+        sim.open(1, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && s.converged(&[0, 1])));
+        sim.io(0, SyncIo::Lifecycle(Lifecycle::Hidden));
+        go(&mut sim, 30_000.0);
+        if offline {
+            sim.set_online(0, false);
+        }
+        // Without `offline`: visible again while the goodbye is being written.
+        let suspended = |s: &mut Sim| s.phase(0) == Phase::Suspended;
+        assert!(offline || until(&mut sim, 60_000.0, suspended));
+        go(&mut sim, if offline { 60_000.0 } else { 100.0 });
+        sim.set_online(0, true);
+        sim.io(0, SyncIo::Lifecycle(Lifecycle::Visible));
+        go(&mut sim, 5_000.0);
+        for _ in 0..3 {
+            sim.edit(0);
+            assert!(until(&mut sim, 60_000.0, |s| s.sync(0).status().unsealed_local == 0), "offline {offline}: the strokes stay out of the relay");
+        }
+        let flags = Record::parse(&sim.drive.files[&doc].props[&record_key(sim.devs[0].inst)]).unwrap().flags;
+        assert!(!flags.contains('l'), "offline {offline}: {flags}");
+        assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0)));
+    }
+}
