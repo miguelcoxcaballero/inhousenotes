@@ -1,6 +1,6 @@
 # Adversarial review of the native app: host, UI runtime, Kotlin shell
 
-Reviewed 2026-12-24, 00:00 to 00:30 UTC, on `work/unified` (`548d0e0` / `3d65611`) plus the authors' uncommitted working
+Reviewed 2026-12-24, 00:00 to 00:35 UTC, on `work/unified` (`548d0e0` / `3d65611`) plus the authors' uncommitted working
 tree. The authors were writing during the review and fixed most findings within minutes, so each finding has a state:
 
 - **OPEN**: still in the working tree at 00:28 UTC.
@@ -19,8 +19,8 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 | Severity | Found | Open |
 |---|---|---|
 | CRITICAL | 4 | 1 |
-| HIGH | 5 | 1 |
-| MEDIUM | 11 | 5 |
+| HIGH | 6 | 2 |
+| MEDIUM | 12 | 6 |
 | LOW | 10 | 8 |
 
 ## CRITICAL
@@ -110,6 +110,20 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 - **Evidence.** Reproduced: after deleting one row, the scan of `assets` answers "A stored file is missing" for ever.
   IndexedDB returns the record with a Blob that cannot be read. After the fix the scan succeeds.
 
+### H6. A profile whose last write was cut off is never imported — OPEN
+`ihn-legacy/src/level/log.rs` (`truncated log record`, `log trailer`, `unfinished log chain`), `store/import.rs` (`is_complete`)
+
+- **Scenario.** Android kills the old app while its WebView is writing, for example when the update is installed right
+  after a pause. The log ends in half a record. LevelDB treats that as the normal end of the log. The reader reports an
+  issue, so the import is "incomplete". No WebView runs any more, so the profile never changes and every later start
+  fails in the same way. The unsent notes stay in the profile and in `salvage:…`, and the user cannot see them.
+- **Evidence.** Measured with a profile written by Chromium (Playwright build 1243, 20 records, one per transaction).
+  Log cut by 5 bytes: Chromium reads 20 records; the reader finds the same 20 and says `complete=false`. Cut by 1200
+  bytes: both find 19, and again `complete=false`. A cut inside the header, between two fragments, or at the end of the
+  manifest gives the same (synthetic files). How often a kill leaves such a tail on a phone: NOT VERIFIED.
+- **Fix.** As `leveldb/db/log_reader.cc` does: at the *end of the last* log (and of the manifest) drop a cut header, a
+  cut payload or an unfinished chain without an issue. Keep the issue anywhere else, and for a wrong checksum.
+
 ## MEDIUM
 
 | # | State | Where | Problem | Fix |
@@ -120,6 +134,7 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 | M4 | OPEN | `store/db.rs:260` (`tables` cache of the reader) | `delete_database` clears the writer's cache only. Reproduced: delete `a`, create `b`, create `a`; reading `a`.`kv` returns the record of `b`. The app only deletes 5.x databases today. | A schema generation shared by both connections, or `AUTOINCREMENT` ids plus a clear. |
 | M5 | OPEN | `engine.rs import` | An incomplete import is repeated in full before the app at every start: slow start each time while the profile stays unreadable. | Remember size and mtime of the profile; retry only when it changed or on a newer app version. |
 | M6 | OPEN | `store/db.rs:308` | Only a failed *write* asks for a salvage. A store with a damaged page that is only read keeps failing for ever. | Same request on corrupt reads. |
+| M12 | OPEN | `store/import.rs` (`why`), `ihn-legacy/src/bytes.rs utf16`, `idb/v8.rs MAX_NODES`, `idb/external.rs MAX_WRAPPED` | One unreadable value anywhere, also in a database or setting that the app does not use, blocks every document for ever. Reproduced: a localStorage value with half an emoji (`Invalid("invalid UTF-16")`). By reading: a record of more than 1 000 000 nodes (about 250 000 pen points in a whole-document row of 5.x before 5.16.45, which packed ink) or a wrapped value above 64 MiB. | Decode strings with replacement characters, as `TextEncoder` does in `host/idb.js`. Decide per document: import the ones that are whole, keep the others aside. Bound nodes by the input's size. |
 | M7 | FIXED, read | `EditOverlay.kt:70` | When the app replaced the text of the focused field, the caret went to 0. | done |
 | M8 | FIXED, read | `Services.kt:159` | `CANVAS_ENCODE` took the 16-byte answer of `IMAGE_URL` for the image when the last command failed. | done |
 | M9 | FIXED, read | `Http.kt:83` | `OutOfMemoryError` while reading a body: no answer, uncaught on the OkHttp thread. | done |
@@ -198,6 +213,8 @@ scopes keep their order, `synchronous=FULL` for everything but the catalogue, ro
 - `ihn-native/src/shell.rs`: Back, boot screen and theme, zoom and A4 lock, dropped files, resize.
 - `ihn-native/src/peer.rs`: WebRTC. Collaboration has only the relay until then.
 - The accessibility tree (`CoreView.getAccessibilityNodeProvider` has nothing to show).
-- The reader of the previous WebView profile (`ihn-legacy`) was merged while this was being written (`b4d9f37`,
-  `2a5a8c6`). It is **not reviewed**. No build should reach a phone with 5.x or 6.x data before someone has reviewed it
-  against real profiles and C1 is closed.
+- The reader of the previous WebView profile (`ihn-legacy`) was merged during the review. I read it and found H6 and M12;
+  the rest agrees with the LevelDB and Chromium formats as far as reading shows, and its limits fail closed. It has only
+  been run on profiles of desktop Chromium. No build should reach a phone with 5.x or 6.x data before H6 and C1 are
+  closed and one real WebView profile has been imported. A WebView that stores IndexedDB in SQLite is detected but not
+  supported; whether any phone has that is NOT VERIFIED.
