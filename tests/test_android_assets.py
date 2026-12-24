@@ -129,11 +129,17 @@ class AndroidAssetTests(unittest.TestCase):
         java.mkdir(parents=True)
         activity = java / 'MainActivity.java'
         activity.write_text('InhouseBackgroundSync.attach(this, webView);')
+        manifest = self.root / 'android/app/src/main/AndroidManifest.xml'
+        manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n</manifest>\n')
         install = runpy.run_path(str(ROOT / '.github/scripts/install_native_assets.py'))['install']
         for _ in range(2):
             install(self.root, ROOT)
         self.assertEqual(activity.read_text().count('InhouseBack.attach(this, getOnBackPressedDispatcher(), webView)'), 1)
         self.assertEqual(activity.read_text().count('InhousePdfChannel.attach(this, webView, newPdfExport()'), 1)
+        self.assertEqual(activity.read_text().count('InhouseSpeech.attach(this, webView)'), 1)
+        self.assertEqual(manifest.read_text().count('android.permission.RECORD_AUDIO'), 1)
+        self.assertEqual(manifest.read_text().count('android.speech.RecognitionService'), 1)
+        self.assertTrue((java / 'InhouseSpeech.java').is_file())
         self.assertTrue((java / 'InhousePdfChannel.java').is_file())
         self.assertTrue((java / 'InhousePdfStream.java').is_file())
         self.assertTrue((java / 'InhouseBack.java').is_file())

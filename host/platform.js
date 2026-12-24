@@ -239,8 +239,8 @@ export default function install(host) {
     // 0 the microphone is open, 1 [text so far] and, once, 2 [why it ended]. hush(): closes the microphone.
     [FX | 0xba]: r => {
       const req = r.u32(), lang = r.str(), media = navigator.mediaDevices;
-      // The WebView of the Android app has the interface, but nothing behind it.
-      const Recognition = app ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
+      // The WebView of the Android app has the interface, but nothing behind it: there the app listens (InhouseSpeech.java).
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       const own = { abort() {} };
       let opening = 0;
       const tell = (what, value) => {
@@ -270,6 +270,17 @@ export default function install(host) {
       };
       ear?.abort();
       ear = own;
+      if (app) {
+        const device = window.InhouseSpeech;
+        if (!device) return void Promise.resolve().then(() => end('outdated'));
+        own.abort = () => device.postMessage('hush');
+        device.onmessage = ({ data }) => {
+          const [, id, what, words] = /^(\d+) (\d) ([^]*)$/.exec(data) || [];
+          if (id !== String(req)) return;
+          if (what === '2') end(words); else tell(+what, words);
+        };
+        return device.postMessage(`listen ${req} ${lang || navigator.language}`);
+      }
       if (!Recognition) return void Promise.resolve().then(() => end('unsupported'));
       if (!media?.getUserMedia) return start();
       // Asked for here, so that a refusal is an answer; the recogniser opens a microphone of its own.

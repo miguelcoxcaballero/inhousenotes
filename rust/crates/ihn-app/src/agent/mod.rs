@@ -1028,6 +1028,7 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
             app.st.agent.deaf = true;
             shell::toast(app, host, "Voice does not work here. Use your keyboard's microphone.");
         }
+        "outdated" => shell::toast(app, host, "Update the app to talk."),
         "silent" => shell::toast(app, host, "The microphone did not open. Try your keyboard's."),
         "not-allowed" | "service-not-allowed" => shell::toast(app, host, "Allow the microphone to talk."),
         "audio-capture" => shell::toast(app, host, "No microphone was found."),

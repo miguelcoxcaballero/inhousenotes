@@ -10,11 +10,11 @@ const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_AP
 const agent = page => cmd(page, 'agent.state');
 const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true };
 
-async function open(page, context, mock, link = LINK) {
+async function open(page, context, mock, link = LINK, query = '') {
   await seedSession(context, mock);
   if (link) await context.addInitScript(l => { if (!localStorage.getItem('inhouse_agent')) localStorage.setItem('inhouse_agent', JSON.stringify(l)); }, link);
   addScene(mock, 'template');
-  await page.goto(`/?drive=${sceneId('template')}&e2e=1`);
+  await page.goto(`/?drive=${sceneId('template')}&e2e=1${query}`);
   await page.waitForFunction(() => window.__IHN_TEST_API__);
   await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
   await page.click('#mode-toggle-btn');
@@ -361,6 +361,41 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   await page.click('#agent-mic');
   await expect(page.locator('#soon-toast')).toContainText('Voice does not work here.');
   await expect(page.locator('#agent-mic')).toBeHidden();
+});
+
+test('in the Android app the device listens: permission, words, the question; an app without it says to update', async ({ page, context, mock }) => {
+  await context.addInitScript(() => {
+    window.InhouseNative = { getAppVersion: () => '1.0.30', getAppVersionCode: () => 31, getUpdateState: () => '{}', saveUpdateState: () => {} };
+    window.asked = [];
+    window.InhouseSpeech = { postMessage: words => window.asked.push(words) };
+    window.device = (what, words = '') => window.InhouseSpeech.onmessage({ data: `${window.asked.findLast(it => it.startsWith('listen')).split(' ')[1]} ${what} ${words}` });
+  });
+  mock.ai.answer = () => '{"read":"-","items":[{"text":"cuatro","x":200,"y":300}]}';
+  await open(page, context, mock, { ...LINK, auto: false, voice: 'es-ES' }, '&inhouse_app=1');
+  await page.click('#btn-agent');
+  await expect.poll(() => page.evaluate(() => window.asked)).toEqual([expect.stringMatching(/^listen \d+ es-ES$/)]);
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
+  await page.evaluate(() => window.InhouseSpeech.onmessage({ data: '999999 0 ' }));
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
+  await page.evaluate(() => device(0));
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+  await page.evaluate(() => device(1, 'cuánto son'));
+  await expect(page.locator('#agent-say')).toHaveValue('cuánto son');
+  await page.evaluate(() => { device(1, 'cuánto son dos y dos'); device(2); });
+  await written(page);
+  expect(question(mock)).toContain('"cuánto son dos y dos"');
+  // It listens again after a spoken question. A refusal says what to do; an older app has no such microphone.
+  await expect.poll(() => page.evaluate(() => window.asked.filter(it => it.startsWith('listen')).length)).toBe(2);
+  await page.evaluate(() => device(2, 'not-allowed'));
+  await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
+  await page.click('#agent-mic');
+  await page.evaluate(() => { device(0); });
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+  await page.click('#agent-mic');
+  await expect.poll(() => page.evaluate(() => window.asked.at(-1))).toBe('hush');
+  await page.evaluate(() => { window.InhouseSpeech = undefined; });
+  await page.click('#agent-mic');
+  await expect(page.locator('#soon-toast')).toHaveText('Update the app to talk.');
 });
 
 test('allowed to read Drive, it finds a file, looks at its pages and only ever reads', async ({ page, context, mock }) => {
