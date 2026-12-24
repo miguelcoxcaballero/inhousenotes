@@ -79,7 +79,8 @@ impl Host for Wasm {
     fn ask(&mut self, q: Ask, input: &str) -> String { text(q as u32, input) }
     fn blob(&mut self, key: u32, at: f64, buf: &mut [u8]) -> f64 {
         // A record like any other, applied at once: the host writes into this module's memory.
-        let mut size = -1f64;
+        // -2 stays there when the script does not know the record: one of an earlier release.
+        let mut size = -2f64;
         let w = &mut out().w;
         let m = w.rec(fam::FX, fx::BLOB_READ);
         w.u32(key);

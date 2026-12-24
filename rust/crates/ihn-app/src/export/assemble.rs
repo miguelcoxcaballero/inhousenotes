@@ -129,6 +129,15 @@ struct Page {
     src: u32,
 }
 
+/// Scripts of releases up to 6.2 know `fx::WORKER_BLOB` but not the pieces before it: with one of them a finished build
+/// would be posted as the last piece alone. They do not know `fx::BLOB_READ` either.
+fn hosted(host: &mut dyn Host) -> Result<(), &'static str> {
+    if host.blob(u32::MAX, 0.0, &mut []) == -2.0 {
+        return Err("the export worker is of another release");
+    }
+    Ok(())
+}
+
 struct Request<'a> {
     pages: Vec<Page>,
     assets: Vec<(Hash, u32)>,
@@ -162,14 +171,25 @@ struct Pictures<'a, 'h> {
     done: Vec<(u32, Picture)>,
 }
 
+fn warn(host: &Shared, what: &str, e: ihn_pdf::Error) {
+    host.borrow_mut().log(2, &format!("export: {what} is not in the PDF: {}", e.message()));
+}
+
 impl Pictures<'_, '_> {
-    /// `None`: there is no such Blob.
+    /// `None`: there is no such Blob. A picture the engine cannot take is not drawn: the document has it in its
+    /// attachments and must reach Drive.
     fn get(&mut self, b: &mut Builder, key: u32) -> Result<Option<Picture>, ihn_pdf::Error> {
         if let Some(p) = self.done.iter().find(|p| p.0 == key) {
             return Ok(Some(p.1));
         }
         let Some(mut src) = HostSource::new(self.host, key) else { return Ok(None) };
-        let p = b.image(&mut src)?;
+        let p = match b.image(&mut src) {
+            Err(e) if e != ihn_pdf::Error::Read => {
+                warn(self.host, "a picture", e);
+                Picture::default()
+            }
+            p => p?,
+        };
         self.done.push((key, p));
         Ok(Some(p))
     }
@@ -178,7 +198,11 @@ impl Pictures<'_, '_> {
 /// The export of a request plan + snapshot (ARCHITECTURE §8.2): source pages copied unchanged, template and photo
 /// pages drawn (white, then the picture), the ink as one Form XObject `/IHN6Ink` behind one extra content stream,
 /// image assets attached, `Keywords = "STROKES_Z:!;IHN6:" base64(zlib(snapshot))`. Returns the size of the file.
+///
+/// A source that the engine cannot read does not stop the document from reaching Drive: its pages are white in the
+/// file and the source itself travels as an attachment, like an image, where every release finds it.
 pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
+    hosted(host)?;
     let req = request(bytes).ok_or("bad export plan")?;
     let doc: Doc = snapshot::decode(req.snapshot).map_err(|_| "bad export plan")?;
     let time = host.time();
@@ -195,6 +219,7 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
             sources.push(p.key);
         }
     }
+    let mut unread = Vec::new();
     for key in sources {
         let uses: Vec<Use> = req
             .pages
@@ -204,8 +229,21 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
             .map(|(slot, p)| Use { slot, page: p.src as usize - 1, inked: marked.contains(&p.id) })
             .collect();
         let mut src = HostSource::new(&host, key).ok_or(ihn_pdf::Error::Read.message())?;
-        let mut pdf = Pdf::open(&mut src).map_err(failed)?;
-        b.copy(&mut pdf, &uses, None).map_err(failed)?;
+        let mut copy = || {
+            let mut pdf = Pdf::open(&mut src)?;
+            b.copy(&mut pdf, &uses, None)?;
+            // Pages beyond the end of the source are white, any other is there.
+            Ok(uses.iter().all(|u| b.is_filled(u.slot) || u.page >= pdf.page_count()))
+        };
+        match copy() {
+            Ok(true) => {}
+            Ok(false) => return Err("a page of the source was not copied"),
+            Err(ihn_pdf::Error::Read) => return Err(ihn_pdf::Error::Read.message()),
+            Err(e) => {
+                warn(&host, "a source PDF", e);
+                unread.push(key);
+            }
+        }
     }
     let mut pictures = Pictures { host: &host, done: Vec::new() };
     let key_of = |h: Hash| req.assets.iter().find(|a| a.0 == h).map(|a| Img(a.1));
@@ -213,6 +251,7 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
         if !b.is_filled(slot) {
             // Also a page its source does not have. A picture that is not there leaves the page white.
             let image = if p.bg == BG_TEMPLATE || p.bg == BG_IMAGE { pictures.get(&mut b, p.key).map_err(failed)? } else { None };
+            let image = image.filter(|i| i.num != 0);
             b.draw(slot, p.w * PT_PER_PX, p.h * PT_PER_PX, true, image);
         }
         if !marked.contains(&p.id) {
@@ -233,6 +272,10 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
             b.attach(name, &mut src, time).map_err(failed)?;
         }
     }
+    for (hash, key) in req.assets.iter().filter(|a| unread.contains(&a.1)) {
+        let mut src = HostSource::new(&host, *key).ok_or(ihn_pdf::Error::Read.message())?;
+        b.attach(&format!("IHN6-{}", crate::store::sv::hex(hash)), &mut src, time).map_err(failed)?;
+    }
     let [title, subject, creator] = META;
     let keywords = Keywords::Packed { prefix: KEYWORDS, data: req.snapshot };
     let size = b.finish(&Info { title, subject, creator, producer: PRODUCER, time, keywords });
@@ -242,16 +285,20 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
 
 /// ARCHITECTURE §4.5, the plan of `export::pdf::rebuild_plan`: the pages of the export (blob key 0) that carry a
 /// source, with the ink removed, as page numbers `1..=max`; blank pages where nothing is copied.
+///
+/// The result is stored under the hash of the source, so anything but every page asked for is an error.
 pub fn rebuild(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
+    hosted(host)?;
     let mut r = Reader::new(bytes);
     let mut plan = || {
-        let (max, w, h) = (r.u32()?, r.f64()?, r.f64()?);
+        let (max, w, h, call) = (r.u32()?, r.f64()?, r.f64()?, r.str()?);
         let mut uses = Vec::new();
         for _ in 0..r.u32()? {
             let (slot, page) = (r.u32()?.checked_sub(1)? as usize, r.u32()? as usize);
             uses.push(Use { slot, page, inked: false });
         }
-        (max <= MAX_PAGES).then_some((max as usize, w, h, uses))
+        // A plan read wrongly must not pass for one of pages that are not there.
+        (max <= MAX_PAGES && call == INK.call && !uses.is_empty() && r.buf.is_empty()).then_some((max as usize, w, h, uses))
     };
     let (max, w, h, uses) = plan().ok_or("bad rebuild plan")?;
     let failed = |e: ihn_pdf::Error| e.message();
@@ -261,6 +308,9 @@ pub fn rebuild(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
     let mut sink = HostSink::new(&host);
     let mut b = Builder::new(&mut sink, max);
     b.copy(&mut pdf, &uses, Some(INK)).map_err(failed)?;
+    if !uses.iter().all(|u| b.is_filled(u.slot)) {
+        return Err("the export does not have the pages of the source");
+    }
     for slot in 0..max {
         if !b.is_filled(slot) {
             b.draw(slot, w, h, false, None);
@@ -274,6 +324,7 @@ pub fn rebuild(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
 /// v5: app-v5.js:stripOverlaysFromPdfBytes — the file (blob key 0) without the overlay XObject of each listed page
 /// (`u32 n × (u32 page, u8 kind, u32 number | str name)`), everything else kept. An error if none was found.
 pub fn strip(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
+    hosted(host)?;
     let mut r = Reader::new(bytes);
     let mut plan = || {
         let mut refs = Vec::new();
@@ -443,18 +494,7 @@ mod tests {
 
         // The rebuilt source: page numbers of the source, blank where the export has nothing.
         host.blobs.insert(0, pdf_bytes.clone());
-        let mut w = Writer::default();
-        w.u8(5);
-        w.u32(12);
-        w.u32(3);
-        w.f64(595.28);
-        w.f64(841.89);
-        w.u32(2);
-        [(1, 5), (2, 0)].iter().for_each(|p: &(u32, u32)| {
-            w.u32(p.0);
-            w.u32(p.1);
-        });
-        worker(&mut host, &w.buf);
+        worker(&mut host, &rebuild_request(3, true, &[(1, 5), (2, 0)]));
         let (msg, blob) = posted(&mut host).pop().unwrap();
         assert_eq!(msg, [1, 6, 12, 0, 0, 0, 1]);
         let blob = blob.unwrap();
@@ -464,6 +504,145 @@ mod tests {
         assert_eq!(sizes, [(100.0, 200.0), (110.0, 200.0), (595.28, 841.89)]);
         assert!(!String::from_utf8(pdf.content(0).unwrap()).unwrap().contains("IHN6"));
         assert_eq!(pdf.images(0).unwrap().len(), 1);
+    }
+
+    /// The message as 6.2.132 writes it (`call`), tabs of which use this worker during a release.
+    fn rebuild_request(max: u32, call: bool, pairs: &[(u32, u32)]) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.u8(5);
+        w.u32(12);
+        w.u32(max);
+        w.f64(595.28);
+        w.f64(841.89);
+        if call {
+            w.str("q /IHN6Ink Do Q");
+        }
+        w.u32(pairs.len() as u32);
+        for p in pairs {
+            w.u32(p.0);
+            w.u32(p.1);
+        }
+        w.buf
+    }
+
+    #[test]
+    fn a_rebuilt_source_has_every_page_asked_for_or_is_an_error() {
+        for n in [5u32, 13, 20, 60] {
+            let mut host = FakeHost::default();
+            host.blobs.insert(0, source(n as usize));
+            let pairs: Vec<_> = (0..n).map(|i| (i + 1, i)).collect();
+            worker(&mut host, &rebuild_request(n, true, &pairs));
+            let (msg, blob) = posted(&mut host).pop().unwrap();
+            assert_eq!(msg[6], 1);
+            let blob = blob.unwrap();
+            let mut src = &blob[..];
+            let mut pdf = Pdf::open(&mut src).unwrap();
+            assert_eq!((pdf.page_count(), pdf.page_info(0).unwrap().size()), (n as usize, (100.0, 200.0)));
+            // Another layout, pages that the export does not have (all, one), none, page numbers beyond the end.
+            let missing: Vec<_> = pairs.iter().map(|p| (p.0, p.1 + n)).collect();
+            let one: Vec<_> = pairs.iter().map(|p| (p.0, p.1 + 1)).collect();
+            for (max, call, pairs) in [(n, false, &pairs), (n, true, &missing), (n, true, &one), (n, true, &Vec::new()), (n - 1, true, &pairs)] {
+                worker(&mut host, &rebuild_request(max, call, pairs));
+                let (msg, blob) = posted(&mut host).pop().unwrap();
+                assert!(msg[6] == 0 && blob.is_none());
+            }
+        }
+    }
+
+    /// The script of an earlier release with this module: it leaves out the pieces of a file, so there must be none.
+    #[test]
+    fn a_script_of_another_release_gets_an_explicit_failure() {
+        struct Old(FakeHost);
+        impl Host for Old {
+            fn out(&mut self) -> &mut crate::abi::OutBuf { self.0.out() }
+            fn flush(&mut self) {}
+            fn rect(&mut self, n: crate::abi::Node) -> crate::Rect { self.0.rect(n) }
+            fn metric(&mut self, n: crate::abi::Node, m: crate::Metric) -> f64 { self.0.metric(n, m) }
+            fn now(&self) -> f64 { 0.0 }
+            fn time(&self) -> f64 { 0.0 }
+            fn random(&mut self, _: &mut [u8]) {}
+            fn ls(&mut self, _: crate::LsOp, _: &str, _: Option<&str>) -> Option<String> { None }
+            fn intl(&mut self, _: crate::IntlOp, _: &str) -> String { String::new() }
+            fn log(&mut self, _: u32, _: &str) {}
+            fn ask(&mut self, _: crate::Ask, _: &str) -> String { String::new() }
+        }
+        let doc = session::fixture();
+        let mut host = Old(FakeHost::default());
+        let mut ask = |role: u8, msg: &[u8]| {
+            crate::app::worker(&mut host, &[&[role], msg].concat());
+            let (msg, blob) = posted(&mut host.0).pop().unwrap();
+            assert!(blob.is_none());
+            msg
+        };
+        assert_eq!(ask(1, &request_of(&doc, &[(BG_WHITE, 0, 0)]))[..7], [1, 4, 9, 0, 0, 0, 0]);
+        assert_eq!(ask(1, &rebuild_request(1, true, &[(1, 0)])), [1, 6, 12, 0, 0, 0, 0]);
+        assert_eq!(ask(0, &[2, 5, 0, 0, 0, 0, 0, 0, 0]), [0, 2, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    /// The other messages of a 6.2.132 page, byte for byte: overlay strip and paper. (The build and the rebuild are in
+    /// the tests around, the 5.x parse in `doc::v5open`.)
+    #[test]
+    fn the_messages_of_6_2_132_are_served() {
+        let mut host = FakeHost::default();
+        host.blobs.insert(0, source(2));
+        // `[0][2][u32 req][u32 n × (u32 page, u8 1, str name | u8 0, u32 number)]`.
+        let mut w = Writer::default();
+        w.raw(&[0, 2]);
+        w.u32(5);
+        w.u32(2);
+        w.u32(0);
+        w.u8(1);
+        w.str("Bg");
+        w.u32(1);
+        w.u8(0);
+        w.u32(4000);
+        crate::app::worker(&mut host, &w.buf);
+        let (msg, blob) = posted(&mut host).pop().unwrap();
+        let blob = blob.unwrap();
+        assert_eq!(msg, [&[0u8, 2, 5, 0, 0, 0, 1][..], &(blob.len() as f64).to_le_bytes()].concat());
+        let mut src = &blob[..];
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        assert_eq!((pdf.page_count(), pdf.images(0).unwrap().len()), (2, 0));
+        // `[1][9][u32 job][u32 key][u32 w][u32 h]` → the drawing for the script.
+        crate::app::worker(&mut host, &[&[1u8, 9][..], &[7u32, 3, 794, 1123].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()].concat());
+        let buf = std::mem::take(&mut host.out.w.buf);
+        let mut r = Reader::new(&buf);
+        assert_eq!((r.u8(), r.u8()), (Some(fam::FX), Some(fx::WORKER_LOCAL)));
+        let batch = r.bytes().unwrap();
+        assert_eq!(batch[..4], (batch.len() as u32 - 4).to_le_bytes());
+    }
+
+    /// What the engine cannot read does not keep a document from Drive, and goes there as it is.
+    #[test]
+    fn an_unreadable_source_or_picture_is_attached_and_the_rest_is_saved() {
+        let doc = session::fixture();
+        let mut host = FakeHost::default();
+        host.blobs.insert(4, source(3));
+        let locked = b"%PDF-1.7\nnothing the engine can read".to_vec();
+        host.blobs.insert(5, locked.clone());
+        host.blobs.insert(3, b"GIF89a".to_vec());
+        let mut msg = request_of(&doc, &[(BG_PDF, 5, 1), (BG_PDF, 4, 2), (BG_IMAGE, 3, 0)]);
+        // The assets of the request: one more, the source.
+        let at = 1 + 4 + 4 + 3 * (16 + 8 + 8 + 1 + 4 + 4);
+        let n = u32::from_le_bytes(msg[at..at + 4].try_into().unwrap());
+        msg.splice(at..at + 4, [&(n + 1).to_le_bytes()[..], &[0xab; 32], &5u32.to_le_bytes()].concat());
+        worker(&mut host, &msg);
+        let (msg, blob) = posted(&mut host).pop().unwrap();
+        assert_eq!(msg[6], 1);
+        let blob = blob.unwrap();
+        let mut src = &blob[..];
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        assert!(!pdf.was_rebuilt());
+        assert_eq!((0..3).map(|i| pdf.page_info(i).unwrap().size()).collect::<Vec<_>>(), [(595.5, 842.25), (110.0, 200.0), (595.5, 842.25)]);
+        let files = pdf.attachments().unwrap();
+        let file = files.iter().find(|f| f.name == format!("IHN6-{}", "ab".repeat(32))).unwrap();
+        let mut got = Vec::new();
+        pdf.attachment_to(file, &mut |d| {
+            got.extend_from_slice(d);
+            true
+        })
+        .unwrap();
+        assert!(got == locked);
     }
 
     #[test]
@@ -480,13 +659,9 @@ mod tests {
         fn posted_after_failure(host: &mut FakeHost) -> (Vec<u8>, Option<Vec<u8>>) { posted(host).pop().unwrap() }
         let mut host = FakeHost::default();
         assert_eq!(answer(&mut host, &[2, 9, 0, 0, 0, 1, 2, 3]), "bad export plan");
-        // A source that is gone, that is no PDF, an image that is no image.
+        // A source that is gone.
         let plan = request_of(&doc, &[(BG_PDF, 4, 1)]);
         assert_eq!(answer(&mut host, &plan), "The file could not be read");
-        host.blobs.insert(4, b"nothing of a PDF".to_vec());
-        assert_eq!(answer(&mut host, &plan), "The file is not a readable PDF");
-        host.blobs.insert(4, b"GIF89a".to_vec());
-        assert_eq!(answer(&mut host, &request_of(&doc, &[(BG_IMAGE, 4, 0)])), "The image is not a readable JPEG or PNG");
         assert_eq!(answer(&mut host, &[5, 9, 0, 0, 0, 1]), "");
     }
 

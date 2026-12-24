@@ -271,7 +271,7 @@ impl<'a> Builder<'a> {
     pub fn ink(&mut self, slot: usize, call: &str, name: &str, form: &Form, placement: Placement) {
         let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) else { return };
         let mut images = Dict::new();
-        for (k, p) in form.images.iter().enumerate() {
+        for (k, p) in form.images.iter().enumerate().filter(|i| i.1.num != 0) {
             images.set(&format!("Im{k}"), Obj::reference(p.num));
         }
         let resources = Dict::new().with("ExtGState", Obj::reference(self.states)).with("XObject", Obj::Dict(images));

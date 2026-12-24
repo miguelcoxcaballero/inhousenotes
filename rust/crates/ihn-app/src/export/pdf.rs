@@ -577,10 +577,13 @@ fn rebuild_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
     true
 }
 
-/// `[u32 max][f64 w][f64 h][u32 n × (u32 source page, u32 export page 0-based)]`: the worker copies
+/// `[u32 max][f64 w][f64 h][str ink call][u32 n × (u32 source page, u32 export page 0-based)]`: the worker copies
 /// the listed export pages it has (in this order: each source page once, at its first appearance, carried by the
 /// last export page that holds it) with the ink removed, as page numbers `1..=max`; a number
 /// without a copy is a blank `w × h` pt page.
+///
+/// This layout and that of [`plan`] are read by workers of other releases: a tab that is open during a release starts
+/// the newest `host/export-worker.js`. Never change them under the same `op`.
 fn rebuild_plan(w: &mut Writer, carried: &[(u32, u32)]) {
     let mut pairs: Vec<(u32, u32)> = Vec::new();
     for &(at, src) in carried {
@@ -592,6 +595,7 @@ fn rebuild_plan(w: &mut Writer, carried: &[(u32, u32)]) {
     w.u32(pairs.iter().map(|p| p.0).max().unwrap_or(0));
     w.f64(BLANK_PT.0);
     w.f64(BLANK_PT.1);
+    w.str(assemble::INK.call);
     w.u32(pairs.len() as u32);
     for (src, at) in pairs {
         w.u32(src);
@@ -714,7 +718,7 @@ mod tests {
         let mut w = Writer::default();
         rebuild_plan(&mut w, &[(0, 3), (1, 1), (4, 3), (6, 2)]);
         let mut r = Reader::new(&w.buf);
-        assert_eq!((r.u32(), r.f64(), r.f64(), r.u32()), (Some(3), Some(595.28), Some(841.89), Some(3)));
+        assert_eq!((r.u32(), r.f64(), r.f64(), r.str(), r.u32()), (Some(3), Some(595.28), Some(841.89), Some("q /IHN6Ink Do Q"), Some(3)));
         let pairs: Vec<_> = (0..3).map(|_| (r.u32().unwrap(), r.u32().unwrap())).collect();
         assert_eq!(pairs, [(3, 4), (1, 1), (2, 6)]);
         assert!(r.buf.is_empty());

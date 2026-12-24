@@ -121,10 +121,10 @@ pub trait Host {
     fn intl(&mut self, op: IntlOp, input: &str) -> String;
     /// `console.debug/info/warn/error` (`level` 0..=3). Not part of the §3.4 sketch; maps to the `host_log` import.
     fn log(&mut self, level: u32, msg: &str);
-    /// Bytes `at..at + buf.len()` of the Blob the running worker message calls `key`, and its size; negative: no such
-    /// Blob, or it cannot be read. Only where blocking reads exist: the export worker (`FileReaderSync`), native code,
+    /// Bytes `at..at + buf.len()` of the Blob the running worker message calls `key`, and its size; -1: no such
+    /// Blob, or it cannot be read; -2: nobody answers here, so that PDFs cannot be made. Only where blocking reads exist: the export worker (`FileReaderSync`), native code,
     /// and the calls of `host/pdf.js` that hand over loaded bytes.
-    fn blob(&mut self, _key: u32, _at: f64, _buf: &mut [u8]) -> f64 { -1.0 }
+    fn blob(&mut self, _key: u32, _at: f64, _buf: &mut [u8]) -> f64 { -2.0 }
     /// The text answer to a platform question (implies flush); empty when the host cannot answer.
     fn ask(&mut self, q: Ask, input: &str) -> String;
 
