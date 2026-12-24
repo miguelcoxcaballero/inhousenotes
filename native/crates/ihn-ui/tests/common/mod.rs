@@ -10,6 +10,7 @@ use ihn_ui::tree::{Id, Kind, Media, Viewport};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+pub mod raster;
 
 pub fn dir() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures") }
 pub fn gunzip(p: &Path) -> String { let mut s = String::new(); GzDecoder::new(std::fs::File::open(p).unwrap()).read_to_string(&mut s).unwrap(); s }
@@ -26,7 +27,7 @@ pub fn names() -> Vec<String> {
 /// The fonts this Chromium falls back to, when the machine has them.
 pub struct System(Vec<(Family, bool, ttf_parser::Face<'static>)>);
 impl System {
-    fn load() -> System {
+    pub fn load() -> System {
         let f = |family, bold, path: &str| { let b: &'static [u8] = Box::leak(std::fs::read(format!("/usr/share/fonts/truetype/{path}")).ok()?.into_boxed_slice()); Some((family, bold, ttf_parser::Face::parse(b, 0).ok()?)) };
         System([f(Family::System, false, "liberation/LiberationSans-Regular.ttf"), f(Family::System, true, "liberation/LiberationSans-Bold.ttf"), f(Family::Mono, false, "dejavu/DejaVuSansMono.ttf"), f(Family::Comfortaa, false, "dejavu/DejaVuSans.ttf")].into_iter().flatten().collect())
     }

@@ -25,8 +25,6 @@ const CONTENT: u32 = 1;
 const PLANE: u32 = 2;
 /// Blurred copy: `drop-shadow()`, `text-shadow`.
 const SHADE: u32 = 3;
-/// `SAVE_COLOUR` is written only once the renderers read it.
-const COLOUR: bool = false;
 fn key(id: Id, part: u32) -> u32 { id.0 * 4 + part }
 
 #[derive(Default)]
@@ -465,9 +463,9 @@ impl Rec<'_> {
         let space = self.s.layers.get(&key(id, BOX)).and_then(|l| l.space);
         if deep(&c) { return self.scene(id, space) }
         for f in &c.filter {
-            if let Filter::DropShadow(s) = f { if COLOUR && !self.copy { self.child(key(id, SHADE), id, Props { x: s.dx, y: s.dy, blur: s.blur / 2.0, ..Props::default() }, self.frac, None) } }
+            if let Filter::DropShadow(s) = f { if !self.copy { self.child(key(id, SHADE), id, Props { x: s.dx, y: s.dy, blur: s.blur / 2.0, ..Props::default() }, self.frac, None) } }
         }
-        let m = colour_matrix(&c.filter).filter(|_| COLOUR);
+        let m = colour_matrix(&c.filter);
         if let Some(m) = &m { self.list.save_colour(m) }
         self.context(id);
         if m.is_some() { self.list.restore() }
