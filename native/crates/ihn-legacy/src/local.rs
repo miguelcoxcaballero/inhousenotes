@@ -11,6 +11,13 @@ fn string(bytes: &[u8]) -> Result<String> {
     }
 }
 
+pub(super) fn pre_leveldb(name: &str) -> bool {
+    crate::ORIGINS.iter().any(|(_, id)| {
+        name.strip_prefix(id)
+            .is_some_and(|ext| ext.starts_with('.'))
+    })
+}
+
 pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
     let dir = root.join("Local Storage");
     if !directory(&dir)? {
@@ -20,9 +27,7 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
     if !directory(&db)? {
         for entry in dir.read_dir()? {
             let name = entry?.file_name();
-            if name.to_str().is_some_and(|s| {
-                s.starts_with("https_inhousenotes.com_0.") || s.starts_with("https_localhost_0.")
-            }) {
+            if name.to_str().is_some_and(pre_leveldb) {
                 report(
                     &mut p.issues,
                     Error::Unsupported("pre-LevelDB localStorage"),

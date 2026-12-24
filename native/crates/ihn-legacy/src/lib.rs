@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 
 pub const APP: &str = "https://inhousenotes.com";
 pub const SHELL: &str = "https://localhost";
+const ORIGINS: [(&str, &str); 2] = [
+    (APP, "https_inhousenotes.com_0"),
+    (SHELL, "https_localhost_0"),
+];
 
 #[derive(Default)]
 pub struct Profile {
@@ -128,7 +132,7 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
     // directory. An empty Default/ or its caches alone do not supersede
     // those stores. Resolve the profile once so a stale parent identity
     // can never be combined with a nested account's pending edits.
-    let root = if directory(&default)? && has_storage(&default) {
+    let root = if directory(&default)? && (has_storage(&default) || !has_storage(dir)) {
         &default
     } else {
         dir
@@ -147,16 +151,49 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
 /// An unreadable or unsafe nested store is not an absent store. Let the
 /// normal readers diagnose it instead of falling back to an older profile.
 fn has_storage(root: &Path) -> bool {
-    ["Local Storage", "IndexedDB"].iter().any(|name| {
+    for name in ["Local Storage", "IndexedDB"] {
         let path = root.join(name);
         match directory(&path) {
-            Ok(false) => false,
-            Ok(true) => path
-                .read_dir()
-                .map_or(true, |mut files| files.next().is_some()),
-            Err(_) => true,
+            Ok(false) => continue,
+            Err(_) => return true,
+            Ok(true) => {}
         }
-    })
+        let Ok(entries) = path.read_dir() else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else { return true };
+            let file = entry.file_name();
+            let Some(file) = file.to_str() else { continue };
+            if name == "Local Storage" {
+                if local::pre_leveldb(file) {
+                    return true;
+                }
+                if file != "leveldb" {
+                    continue;
+                }
+            } else if !ORIGINS.iter().any(|(_, id)| {
+                matches!(
+                    file.strip_prefix(id),
+                    Some("" | ".indexeddb.leveldb" | ".indexeddb.blob")
+                )
+            }) {
+                continue;
+            }
+            // An empty directory is scaffolding. A real, even logically
+            // empty, database has files (e.g. CURRENT and a manifest).
+            // Never follow a symlink or fall back on any I/O failure.
+            let store = entry.path();
+            if !matches!(directory(&store), Ok(true))
+                || store
+                    .read_dir()
+                    .map_or(true, |mut files| files.next().is_some())
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Bounded, deduplicated diagnostics even for profiles with many damaged blocks.

@@ -270,6 +270,63 @@ mod file_tests {
     }
 
     #[test]
+    fn nested_scaffolding_does_not_hide_flat_data() {
+        test_dir("storage-directories", |root| {
+            let outer = root.join("Local Storage/leveldb");
+            create(&outer);
+            let log = item(7, APP, "ink-color", Some("blue"));
+            fs::write(outer.join("000004.log"), &log).unwrap();
+            let inner = root.join("Default");
+            let unrelated = inner.join("IndexedDB/https_example.org_0.indexeddb.leveldb");
+            create(&unrelated);
+            fs::write(
+                unrelated.join("000004.log"),
+                item(8, APP, "ink-color", Some("wrong")),
+            )
+            .unwrap();
+            for name in [
+                "IndexedDB/https_localhost_0",
+                "IndexedDB/https_inhousenotes.com_0.indexeddb.blob",
+                "IndexedDB/https_inhousenotes.com_0.indexeddb.leveldb",
+                "Local Storage/leveldb",
+            ] {
+                fs::create_dir_all(inner.join(name)).unwrap();
+                let p = read_profile(root).unwrap();
+                assert!(p.is_complete());
+                assert_eq!(
+                    p.local_storage
+                        .get(APP)
+                        .and_then(|r| r.get("ink-color"))
+                        .map(String::as_str),
+                    Some("blue")
+                );
+                assert_eq!(fs::read(outer.join("000004.log")).unwrap(), log);
+            }
+        });
+    }
+
+    #[test]
+    fn empty_nested_database_with_manifest_wins_over_stale_flat_data() {
+        test_dir("empty-db", |root| {
+            let outer = root.join("Local Storage/leveldb");
+            create(&outer);
+            fs::write(
+                outer.join("000004.log"),
+                item(7, APP, "drive-hint-email", Some("old@example.test")),
+            )
+            .unwrap();
+            let inner = root.join("Default/Local Storage/leveldb");
+            create(&inner);
+            fs::write(inner.join("000004.log"), []).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete() && p.local_storage.is_empty());
+            fs::remove_file(inner.join("000004.log")).unwrap();
+            let partial = read_profile(root).unwrap();
+            assert!(!partial.is_complete() && partial.local_storage.is_empty());
+        });
+    }
+
+    #[test]
     fn default_profile_never_borrows_a_flat_session() {
         test_dir("separate-layouts", |root| {
             let old = root.join("Local Storage/leveldb");

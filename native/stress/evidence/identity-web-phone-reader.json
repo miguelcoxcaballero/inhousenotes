@@ -1,0 +1,65 @@
+{
+  "command": "npm run build && node native/stress/web-account.mjs reader --mobile",
+  "layout": "Pixel 7 emulation",
+  "commit": "1bcc7d6cb015d9f8e07ec052aa65e641dca320e6",
+  "dirty": false,
+  "date": "2026-12-24T05:34:10.540Z",
+  "role": "reader",
+  "scope": "Local Drive and GIS fixtures. Same browser and IndexedDB across UI sign-outs.",
+  "browser": "156.0.8078.79",
+  "local": {
+    "base": 4,
+    "edited": 5,
+    "queue": {
+      "firstAccount": true,
+      "secondAccount": false,
+      "pendingPdf": true,
+      "pendingInk": true,
+      "created": true
+    }
+  },
+  "signedOut": {
+    "firstAccount": true,
+    "secondAccount": false,
+    "pendingPdf": true,
+    "pendingInk": true,
+    "created": true
+  },
+  "switched": {
+    "firstAccount": true,
+    "secondAccount": false,
+    "pendingPdf": true,
+    "pendingInk": true,
+    "created": true
+  },
+  "editor": {
+    "live": 5,
+    "matchesUnsent": true,
+    "canEdit": false,
+    "writable": false
+  },
+  "after": {
+    "queue": {
+      "firstAccount": false,
+      "secondAccount": true,
+      "pendingPdf": false,
+      "pendingInk": false,
+      "created": true
+    },
+    "cloudUnchanged": true
+  },
+  "restored": {
+    "queue": {
+      "firstAccount": false,
+      "secondAccount": true,
+      "pendingPdf": false,
+      "pendingInk": false,
+      "created": true
+    },
+    "cloudUnchanged": true,
+    "newRuns": 0,
+    "ownerCompleted": false,
+    "errors": 0
+  },
+  "pass": false
+}

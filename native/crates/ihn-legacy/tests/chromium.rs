@@ -216,6 +216,12 @@ fn compare_flat(fixture: &Path) {
             }
         }
     }
+    // Android can create a directory tree before opening any database.
+    // These are empty placeholders, not an initialized nested session.
+    fs::create_dir_all(flat.join("Default/Local Storage/leveldb")).unwrap();
+    fs::create_dir_all(flat.join("Default/IndexedDB/https_inhousenotes.com_0.indexeddb.leveldb"))
+        .unwrap();
+    fs::create_dir_all(flat.join("Default/IndexedDB/https_localhost_0")).unwrap();
     compare(fixture, &flat);
 }
 

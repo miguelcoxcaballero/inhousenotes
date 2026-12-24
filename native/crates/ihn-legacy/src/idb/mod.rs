@@ -8,7 +8,7 @@ mod v8;
 
 use crate::{
     bytes::Cursor, directory, level, report, Database, Error, KeyPath, Profile, Record, Result,
-    Store, Unread, Value, APP, SHELL,
+    Store, Unread, Value,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -403,10 +403,7 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
         return Ok(());
     }
     let mut decoder = v8::Decoder::new();
-    for (url, identifier) in [
-        (APP, "https_inhousenotes.com_0"),
-        (SHELL, "https_localhost_0"),
-    ] {
+    for (url, identifier) in crate::ORIGINS {
         if let Err(e) = origin(&dir, url, identifier, p, &mut decoder) {
             report(&mut p.issues, e);
         }
@@ -417,6 +414,7 @@ pub(super) fn load(root: &Path, p: &mut Profile) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::APP;
     #[test]
     fn inline_key_created_only_if_absent() {
         let mut v = Value::obj([("v", Value::Null)]);
