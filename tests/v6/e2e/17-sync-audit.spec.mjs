@@ -229,7 +229,7 @@ test('an image that is lost on the device does not keep the strokes out of a PDF
   page = await open(a, id, { edit: false });
   expect(await session(page)).toMatchObject({ live, imagesMissing: 1 });
   await a.unroute(/upload\/drive\/v3\/files/);
-  await green(page, 90_000);
+  await expect.poll(async () => (await cmd(page, 'doc.save_state.state')).title, { timeout: 90_000 }).toBe('Waiting for an image'); // never green
   expect((await inDrive(browser, mock, id)).live).toBe(live);
   await a.close();
 });

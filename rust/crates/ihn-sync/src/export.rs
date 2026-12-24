@@ -28,6 +28,8 @@ pub const GAP_GRACE_MS: f64 = 10_000.0;
 pub const LACK_WAIT_MS: f64 = 120_000.0;
 /// The elected editor did not deliver (stuck, or its uploads fail): anyone present takes over.
 pub const TAKEOVER_MS: f64 = 90_000.0;
+/// `ExportPhase::Failed::detail` of an upload Drive has no room for.
+pub const DRIVE_FULL: &str = "storageQuotaExceeded";
 /// `appProperties` key: images the exporter did not have (first 8 bytes in hex, comma separated).
 pub const LACK_KEY: &str = "ihn6_lack";
 const LACK_LISTED: usize = 5;
@@ -681,7 +683,15 @@ impl Part for Export {
                     self.st = St::Recheck(cx.http(HttpReq::Meta { file: cx.doc_id.clone() }));
                     cx.status.export = ExportPhase::Checking;
                 }
-                s => self.fail(cx, &s.to_string()),
+                s => {
+                    // Without room in Drive every attempt sends the whole file for nothing.
+                    let full = s == 403 && body.windows(12).any(|w| w == b"storageQuota");
+                    self.fails = self.fails.max(if full { 5 } else { 0 });
+                    self.fail(cx, &s.to_string());
+                    if full {
+                        cx.status.export = ExportPhase::Failed { code: "403".into(), detail: DRIVE_FULL.into() };
+                    }
+                }
             },
             _ => {}
         }

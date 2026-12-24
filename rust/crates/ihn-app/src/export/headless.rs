@@ -18,6 +18,7 @@ use crate::store::{self, Reply, Tx as StoreTx};
 use crate::testapi::json_str;
 use crate::{auth, collab, shell, tag, App, Host};
 use ihn_core::doc::{ExportPhase, SyncEngine, SyncStatus};
+use ihn_sync::export::DRIVE_FULL;
 
 const T_POLL: u32 = tag(Mod::ExportHeadless, 1);
 const T_START: u32 = tag(Mod::ExportHeadless, 2);
@@ -30,6 +31,8 @@ const WATCHDOG_MS: f64 = 5_000.0;
 const DOC_LIMIT_MS: f64 = 90_000.0;
 /// A document whose upload Drive refuses lets the others go first after this long.
 const YIELD_MS: f64 = 8_000.0;
+/// The next attempt while Drive is full.
+const FULL_WAIT_MS: f64 = 1_800_000.0;
 /// Coalesce the reconnect and auth notifications without delaying the
 /// first upload for three seconds. Navigation cancels this timer.
 const FOREGROUND_DELAY_MS: f64 = 200.0;
@@ -52,6 +55,8 @@ pub struct State {
     unfinished: u32,
     /// A document was left with something pending while the runner worked on others: look again afterwards.
     left: bool,
+    /// Drive had no room for a document of this run.
+    full: bool,
     /// A single handoff per background transition (visibilitychange + pagehide).
     handed_off: bool,
     account: String,
@@ -97,7 +102,7 @@ fn start(app: &mut App, host: &mut dyn Host) {
     (st.running, st.account, st.errors, st.pending, st.who_since) = (true, account, Vec::new(), 0, None);
     st.runs += 1;
     st.late.clear();
-    st.left = false;
+    (st.left, st.full) = (false, false);
     let mut t = StoreTx::new();
     t.docs_status_scan();
     let req = app.req(Mod::ExportHeadless);
@@ -250,14 +255,23 @@ fn poll(app: &mut App, host: &mut dyn Host) {
     let created = session::get(app).is_some_and(|s| s.record.flags.created);
     let state = collab::with_sync(app, |s| {
         let st = s.status();
-        (s.core.export.force, settled(&st), s.core.polled, matches!(st.export, ExportPhase::Failed { .. }))
+        let full = matches!(&st.export, ExportPhase::Failed { detail, .. } if detail == DRIVE_FULL);
+        (s.core.export.force, settled(&st), s.core.polled, matches!(st.export, ExportPhase::Failed { .. }), full)
     });
+    if state.is_some_and(|s| s.4) {
+        // One attempt: the next one would send the whole file again.
+        let st = &mut app.st.export_headless;
+        (st.full, st.pending) = (true, st.pending + 1);
+        st.errors.push(format!("{doc}: no room in Drive"));
+        session::close(app, host);
+        return next(app, host);
+    }
     let refused = state.is_some_and(|s| s.3);
     if refused && DOC_LIMIT_MS - remaining >= YIELD_MS && yield_to_others(&mut app.st.export_headless, &doc) {
         session::close(app, host);
         return next(app, host);
     }
-    if let (Some((force, settled, polled, _)), true) = (state, created) {
+    if let (Some((force, settled, polled, ..)), true) = (state, created) {
         if remaining > 0.0 && !forced && polled && session::get(app).is_some_and(|s| s.writable()) {
             collab::with_sync(app, |s| s.core.export.force = true);
             if let Some(c) = app.st.export_headless.cur.as_mut() {
@@ -327,14 +341,16 @@ fn back_online(app: &mut App, host: &mut dyn Host) {
     }
 }
 
-/// Something is still pending although nothing is running: try again without waiting for a reconnect (2 s, 8 s, 32 s … 10 min).
+/// Something is still pending although nothing is running: try again without waiting for a reconnect (2 s, 8 s, 32 s … 10 min;
+/// half an hour while Drive is full).
 fn again(app: &mut App, host: &mut dyn Host) {
     if headless(app) || app.st.export_headless.running { return; }
     let st = &mut app.st.export_headless;
     st.resume_on_home = true;
     st.unfinished = (st.unfinished + 1).min(7);
     if shell::view(app) == View::Home {
-        let wait = (2_000.0 * (1u32 << (2 * (app.st.export_headless.unfinished - 1))) as f64).min(600_000.0);
+        let st = &app.st.export_headless;
+        let wait = if st.full { FULL_WAIT_MS } else { (2_000.0 * (1u32 << (2 * (st.unfinished - 1))) as f64).min(600_000.0) };
         app.sched.timer(host.out(), T_START, wait);
     }
 }

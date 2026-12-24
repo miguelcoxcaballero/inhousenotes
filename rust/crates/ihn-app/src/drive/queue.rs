@@ -948,7 +948,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     0
 }
 
-/// `__IHN_TEST_API__.cmd('drive.queue.state')` → `{rows, running, failing, sent}`; `ids` fills the pool now.
+/// `__IHN_TEST_API__.cmd('drive.queue.state')` → `{rows, unsaved, running, failing, sent}`; `ids` fills the pool now.
 pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> Option<String> {
     let s = &app.st.drive_queue;
     match name {
@@ -959,7 +959,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
             let log = Vec::new();
             let list = |v: Vec<String>| v.iter().map(|x| json_str(x)).collect::<Vec<_>>().join(",");
             let rows = list(s.rows.iter().map(|r| format!("{} {}", r.id, value(r).get("op").text())).collect());
-            Some(format!("{{\"rows\":[{rows}],\"running\":{},\"failing\":{},\"sent\":[{}]}}", s.run.is_some(), s.retry_armed, list(log)))
+            Some(format!("{{\"rows\":[{rows}],\"unsaved\":{},\"running\":{},\"failing\":{},\"sent\":[{}]}}", s.unsaved.len(), s.run.is_some(), s.retry_armed, list(log)))
         }
         "ids" => {
             if s.ask.is_none() {

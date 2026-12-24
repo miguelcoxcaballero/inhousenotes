@@ -129,7 +129,7 @@ async function reconnectPair(page, context, mock, problems, insideEditor) {
   expect(problems).toEqual([]);
 }
 
-async function restartWithOfflineStroke(context, page, mock, holdUpload = false) {
+async function restartWithOfflineStroke(context, page, mock, holdUpload = false, before = () => {}) {
   await seedSession(context, mock);
   addScene(mock, 'template');
   const id = sceneId('template');
@@ -149,6 +149,7 @@ async function restartWithOfflineStroke(context, page, mock, holdUpload = false)
   await context.setOffline(false);
   const revisions = mock.drive.file(id).revisions.length;
   if (holdUpload) mock.inject({ method: 'PATCH', hold: true, times: Infinity });
+  before(id);
   const home = await context.newPage();
   await home.goto('/?e2e=1');
   await expect(home.locator('#drive-home')).toBeVisible();
@@ -160,6 +161,22 @@ test('online Home cold start resumes edits left offline without opening the edit
   await expect.poll(() => mock.drive.file(id).revisions.length, { timeout: 60000 }).toBeGreaterThan(revisions);
   await expect.poll(async () => (await cmd(home, 'export.headless.state')).done, { timeout: 30000 }).toContain(id);
   await expect(home.locator('#editor-view')).toBeHidden();
+});
+
+test('a full Drive is not sent the same PDF again and again; it goes up once there is room', async ({ context, page, mock }) => {
+  let full;
+  const { home, id, revisions } = await restartWithOfflineStroke(context, page, mock, false, doc => {
+    full = mock.inject({ method: 'PATCH', path: new RegExp(`/upload/drive/v3/files/${doc}$`), status: 403, reason: 'storageQuotaExceeded', times: Infinity });
+  });
+  await expect.poll(() => full.hits, { timeout: 60_000 }).toBe(1);
+  await home.waitForTimeout(25_000);
+  expect(full.hits).toBe(1);
+  expect(mock.drive.file(id).revisions.length).toBe(revisions);
+  mock.clearInjections();
+  await context.setOffline(true);
+  await expect.poll(async () => (await cmd(home, 'shell.state')).offline).toBe(true);
+  await context.setOffline(false);
+  await expect.poll(() => mock.drive.file(id).revisions.length, { timeout: 60_000 }).toBeGreaterThan(revisions);
 });
 
 test('opening the same file takes the session away from a running Home upload', async ({ context, page, mock }) => {
