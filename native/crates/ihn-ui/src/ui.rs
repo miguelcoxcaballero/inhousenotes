@@ -400,7 +400,8 @@ impl Ui {
             None => { self.doc.style.report(Diagnostic { reason: None, text: format!("getComputedStyle {name}") }); String::new() }
         }
     }
-    pub(crate) fn hit(&mut self, x: f64, y: f64) -> Id { self.layout_now(); self.space().hit(x as f32, y as f32) }
+    /// `elementFromPoint`.
+    pub fn hit(&mut self, x: f64, y: f64) -> Id { self.layout_now(); self.space().hit(x as f32, y as f32) }
 
     // --- environment ---------------------------------------------------------------------------------------------------
 

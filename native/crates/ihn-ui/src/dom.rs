@@ -546,18 +546,23 @@ impl Doc {
     }
     pub fn query(&mut self, root: Id, sel: &str) -> Id {
         if root.is_none() { return Id::NONE }
-        let list = match self.queries.get(sel) {
-            Some(l) => l.clone(),
-            None => {
-                let mut v = vec![];
-                for s in selector::split(sel) { match selector::parse(s) { Ok(s) => if s.pseudo.is_none() { v.push(s.complex) }, Err(_) => self.report(format!("querySelector {sel}"), None) } }
-                let l: Rc<[Complex]> = v.into();
-                if self.queries.len() > 512 { self.queries.clear() }
-                self.queries.insert(sel.to_string(), l.clone());
-                l
-            }
-        };
+        let list = self.selectors(sel);
         selector::query(&self.tree, root, &list)
+    }
+    /// `querySelectorAll`.
+    pub fn query_all(&mut self, root: Id, sel: &str) -> Vec<Id> {
+        let (list, mut all) = (self.selectors(sel), vec![]);
+        selector::first_match(&self.tree, root, &mut |n| { if list.iter().any(|c| selector::matches(&self.tree, n, c, root)) { all.push(n) } false });
+        all
+    }
+    fn selectors(&mut self, sel: &str) -> Rc<[Complex]> {
+        if let Some(l) = self.queries.get(sel) { return l.clone() }
+        let mut v = vec![];
+        for s in selector::split(sel) { match selector::parse(s) { Ok(s) => if s.pseudo.is_none() { v.push(s.complex) }, Err(_) => self.report(format!("querySelector {sel}"), None) } }
+        let l: Rc<[Complex]> = v.into();
+        if self.queries.len() > 512 { self.queries.clear() }
+        self.queries.insert(sel.to_string(), l.clone());
+        l
     }
 
     // --- states -----------------------------------------------------------------------------------------------------

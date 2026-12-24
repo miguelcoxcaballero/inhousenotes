@@ -729,6 +729,9 @@ impl Engine {
 
     pub fn is_ready(&self) -> bool { self.core.ready }
 
+    /// The page, for the desktop driver.
+    #[cfg(all(feature = "ui", feature = "testapi"))]
+    pub fn page(&mut self) -> &mut Ui { self.ui.as_mut().expect("a headless engine has no page") }
     /// Where the first element of a CSS selector is (`x, y, w, h` in CSS px), for the desktop driver.
     #[cfg(all(feature = "ui", feature = "testapi"))]
     pub fn rect(&mut self, selector: &str) -> Option<[f64; 4]> {

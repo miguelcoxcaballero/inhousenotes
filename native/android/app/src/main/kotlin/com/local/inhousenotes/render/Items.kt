@@ -327,16 +327,21 @@ internal class TextItem(private val x: Float, private val y: Float, private val 
     fun box(ascent: Float = 1f, descent: Float = 0.3f) = RectF(x, y - size * ascent, x + width, y + size * descent)
 }
 
-internal class PathItem(private val m: Matrix?, private val path: Path, private val fill: Paint?, private val stroke: Paint?) : Item() {
+internal class PathItem(private val m: Matrix?, private val paths: List<Path>, private val fill: Paint?, private val stroke: Paint?) : Item() {
     override fun draw(c: Canvas, h: ItemHost) {
         val s = if (m != null) c.save().also { c.concat(m) } else 0
-        fill?.let { c.drawPath(path, it) }
-        stroke?.let { c.drawPath(path, it) }
+        fill?.let { for (p in paths) c.drawPath(p, it) }
+        stroke?.let { for (p in paths) c.drawPath(p, it) }
         if (m != null) c.restoreToCount(s)
     }
     override fun bounds(out: Bounds) {
         val r = RectF()
-        @Suppress("DEPRECATION") path.computeBounds(r, true)
+        val one = RectF()
+        // A straight line has an empty rectangle, which `union` skips.
+        paths.forEachIndexed { i, p ->
+            @Suppress("DEPRECATION") p.computeBounds(one, true)
+            if (i == 0) r.set(one) else { r.left = minOf(r.left, one.left); r.top = minOf(r.top, one.top); r.right = maxOf(r.right, one.right); r.bottom = maxOf(r.bottom, one.bottom) }
+        }
         stroke?.let { r.inset(-it.strokeWidth * 2, -it.strokeWidth * 2) }
         m?.mapRect(r)
         out.add(r, 1f)
