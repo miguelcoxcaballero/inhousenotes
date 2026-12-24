@@ -5,7 +5,20 @@ cd "$(dirname "$0")/.."
 OUT=${1:-$PWD/build/device}
 P=com.local.inhousenotes
 mkdir -p "$OUT"
-adb logcat -c
+# Nothing here may wait for ever: a hung app or emulator ends in a failure with its log, not in a job without artifacts.
+ADB=$(type -P adb)
+adb() { local t=60; [ "${2:-}${3:-}" = aminstrument ] && t=300; [ "$1" = install ] && t=180
+  timeout -k 5 $t "$ADB" "$@"; local r=$?; [ $r -ge 124 ] && echo "[$(date +%T)] TIMEOUT adb $*" | cut -c1-200 >&2; return $r; }
+step() { echo "[$(date +%T)] == $*" | tee -a "$OUT/steps.txt"; }
+"$ADB" logcat -c
+"$ADB" logcat > "$OUT/logcat-all.txt" 2>/dev/null &
+LOG=$!
+( sleep 1500; echo "device.sh took longer than 25 minutes" >> "$OUT/steps.txt"; kill $$ ) > /dev/null 2>&1 &
+DOG=$!
+MOCK=; LONG=
+finish() { kill $LOG $DOG $MOCK $LONG 2>/dev/null; gzip -f "$OUT/logcat-all.txt" 2>/dev/null; }
+trap finish EXIT; trap 'exit 1' TERM
+step instrumentation
 adb shell settings put global window_animation_scale 1
 adb shell settings put secure immersive_mode_confirmations confirmed
 status=0
@@ -17,8 +30,8 @@ adb pull "/sdcard/Android/data/$P/files/shots" "$OUT/" || true
 # The Google mock on this machine: signed in, open, write, "Drive" has it, kill, reopen.
 ( cd ../.. && exec node tests/v6/mock/http.mjs --port 4460 --scene library --scene dense-20 ) > "$OUT/mock.txt" 2>&1 &
 MOCK=$!
-trap 'kill $MOCK 2>/dev/null' EXIT
 sleep 3
+step signed in
 signed() { # <test> <file>
   adb shell am instrument -w -e class $P.SignedInTest#$1 -e ihn.mock http://10.0.2.2:4460 $P.test/androidx.test.runner.AndroidJUnitRunner | tee "$OUT/$1.txt"
   grep -q '^OK (' "$OUT/$1.txt" || status=1
@@ -37,6 +50,7 @@ grep -E 'ihn|FATAL|AndroidRuntime|DEBUG  *:' "$OUT/logcat-tests.txt" | tail -120
 # The same code as a release, signed with the debug key.
 APK=$(ls app/build/outputs/apk/benchmark/*.apk 2>/dev/null | head -1)
 if [ -n "$APK" ]; then
+  step benchmark build: start
   adb uninstall $P >/dev/null; adb install -r "$APK" || exit 1
   : > "$OUT/start.txt"
   for n in 1 2 3 4 5 6 7 8; do
@@ -50,6 +64,7 @@ if [ -n "$APK" ]; then
   # Frames are measured signed in, on Home and on a page of 20 dense pages.
   M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4460"
   report() { adb shell am start -n $P/.MainActivity --es ihn.frames "$1" >/dev/null; sleep 1; }
+  step benchmark build: signed in
   adb shell am start $M >/dev/null; sleep 1; adb shell am force-stop $P; adb shell am start $M >/dev/null; sleep 10
   adb exec-out screencap -p > "$OUT/benchmark-home.png"
   report before
@@ -75,6 +90,7 @@ if [ -n "$APK" ]; then
   report scroll-document; sleep 3; report idle-document
   adb exec-out screencap -p > "$OUT/benchmark-pen.png"
   adb shell dumpsys meminfo $P > "$OUT/meminfo.txt"
+  step long library
   # A library of 120 documents: every card has a blurred label.
   ( cd ../.. && exec node tests/v6/mock/http.mjs --port 4461 --scene long ) > "$OUT/mock-long.txt" 2>&1 &
   LONG=$!
@@ -91,7 +107,8 @@ if [ -n "$APK" ]; then
   report scroll-long
   adb exec-out screencap -p > "$OUT/benchmark-long-end.png"
   adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
-  kill $LONG 2>/dev/null
+  kill $LONG 2>/dev/null; LONG=
+  step frames
   n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
   [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
   for f in scroll pen long; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
@@ -105,6 +122,7 @@ fi
 # The release APK itself (R8, no test hook), signed here with a throwaway key: starts, draws, takes a tap, survives a restart.
 APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
 if [ -n "$APK" ]; then
+  step release build
   tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
   # A key for this run only; the published key never comes here.
   keytool -genkeypair -keystore "$OUT/test.keystore" -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=test 2>/dev/null || exit 1
