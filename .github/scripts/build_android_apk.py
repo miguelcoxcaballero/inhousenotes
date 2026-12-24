@@ -108,7 +108,7 @@ def main() -> None:
         gradle = project_dir / "android/app/build.gradle"
         gradle.write_text(gradle.read_text() + "\ndependencies {\n    androidTestImplementation 'androidx.test:core:1.6.1'\n"
                           "    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'\n}\n")
-        run([str(gradlew), "assembleDebug", "assembleDebugAndroidTest", "--console=plain", "--warning-mode=none"], project_dir / "android")
+        run([str(gradlew), ":app:assembleDebug", ":app:assembleDebugAndroidTest", "--console=plain", "--warning-mode=none"], project_dir / "android")
         return
     run([str(gradlew), "assembleRelease", "--console=plain", "--warning-mode=none"], project_dir / "android")
 
