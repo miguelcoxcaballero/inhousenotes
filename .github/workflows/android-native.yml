@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: android-native-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false # a push must not cut the emulator run; the newest one waits
 
 env:
   GRADLE_OPTS: -Dorg.gradle.daemon=false
