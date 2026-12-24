@@ -128,7 +128,8 @@ class MainActivity : ComponentActivity(), Services.Window {
     private fun prepare() = Services.io.execute {
         val problem = Cores.prepare(this)
         Boot.mark("prepared")
-        runOnUiThread { if (problem == null) { ready = true; startWhenReady() } else failed(problem) }
+        // Ahead of what waits: Android's own next message stands still until its render thread has set up the GPU.
+        android.os.Handler(mainLooper).postAtFrontOfQueue { if (problem == null) { ready = true; startWhenReady() } else failed(problem) }
     }
     private fun startWhenReady() {
         val (w, h, safe) = size ?: return

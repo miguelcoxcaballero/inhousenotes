@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One question: what does the Files tab with many documents ask of the system, and does the emulator survive it?
-# files.sh <out> <benchmark apk> <documents> <filters to leave out, or "-"> [1: stack of a crash of the emulator]
+# files.sh <out> <benchmark apk> <documents> <filters to leave out, or "-">
 set -uo pipefail
-OUT=$1; APK=$2; N=$3; OFF=$4 TRACE=${5:-}; P=com.local.inhousenotes
+OUT=$1; APK=$2; N=$3; OFF=$4; P=com.local.inhousenotes
 mkdir -p "$OUT"; cd "$(dirname "$0")/../../.."
 ADB=$(type -P adb)
 adb() { timeout -k 2 "${T:-30}" "$ADB" "$@"; }
@@ -23,11 +23,6 @@ kept() { echo "== $(now) $1"; T=10 adb shell dumpsys gfxinfo $P | grep -iE 'Tota
 report() { adb shell am start -n $P/.MainActivity --es ihn.frames "$1" >/dev/null; sleep 1; adb logcat -d -s ihn-frames | tail -1 | tee -a "$OUT/frames.txt" | grep -oE '"kept":"[^"]*"'; }
 {
   kept "Home, $N documents, off: $OFF"; report home
-  if [ -n "$TRACE" ]; then
-    sudo -n gdb -p "$(pgrep -f qemu-system | head -1)" -batch -ex 'set pagination off' -ex 'handle all nostop noprint pass' -ex 'handle SIGSEGV SIGABRT SIGILL SIGBUS stop print' -ex continue \
-      -ex 'bt 40' -ex 'x/6i $pc' -ex 'info registers' -ex 'thread apply all bt 6' > "$OUT/crash.txt" 2>&1 &
-    sleep 25
-  fi
   echo "== $(now) tap on Files"
   adb shell input tap $((W*851/1000)) $((H*930/1000))
   for s in 1 2 3 4 5 6; do kept "after the tap, $s"; sleep 1; done
