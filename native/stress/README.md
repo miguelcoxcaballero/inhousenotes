@@ -43,3 +43,13 @@ The same offline native editor gets stylus down, move with one historical sample
 Immediately after lift the probe puts a FIFO callback behind the editor's own native write. The timestamp at that barrier is an upper bound on the time to commit. A read of the document sequence inside the callback must include the exact stroke. This uses the native adapter's FULL synchronous setting for journal writes. Reopening the store and replaying the journal must yield the complete snapshot seen in the session.
 
 On a clean release build the full commands emit the scorer keys `native.leakPct`, `native.stressWorst` and `native.commitP95`. All three are Linux native host measurements with their boundaries recorded. The PSS result includes allocator memory. On glibc 2.33 or later the test also records allocator snapshots without trimming. Display-list timing and coverage are distinct. A rapid frame whose page has no drawing is still a visual defect.
+
+## MotionEvent history from Android
+
+```sh
+native/stress/android.sh samples
+```
+
+With JDK 21, the Android project SDK and Rust installed, the script runs the Gradle wrapper in a disposable copy of the current commit. It compiles only the host tests. It never assembles an APK. Robolectric runs the production Kotlin `Pointers` with API 36 `MotionEvent` instances at density 2, including histories of varying length. The test checks each encoded coordinate, time, pressure, order and button against its source. A binary pipe file in the temporary directory connects the exact emitted bytes to the production Rust pointer ABI. This bypasses JNI timing.
+
+The Rust side replays a million samples without real-time pacing, reopens SQLite, replays the journal and compares each stroke in draw order. Positions use one fixed page transform calibrated with two points of the first stroke, cross-checked against the reported viewport zoom. Pressure must match bit for bit, including the pen's defined carry of the previous non-zero pressure on lift. Any missing, extra, or altered sample fails the test. This is a sample-integrity test. It cannot establish physical stylus latency.

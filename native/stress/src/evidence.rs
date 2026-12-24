@@ -49,6 +49,11 @@ impl Meta {
             clean: output("git", &["status", "--porcelain", "--", "native", "rust"]).is_empty(),
         }
     }
+    pub fn android(probe: &str) -> Self {
+        let mut m = Self::new("");
+        m.command = format!("native/stress/android.sh {probe}");
+        m
+    }
     pub fn official(&self) -> bool {
         self.clean && !cfg!(debug_assertions)
     }

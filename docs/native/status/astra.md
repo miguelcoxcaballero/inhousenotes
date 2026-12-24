@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:10:00 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:14:48 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Done / how to check
 
@@ -26,9 +26,10 @@ Native engine + Rust UI evidence on e7a81f11, Linux host, no GPU or Android disp
 - **FAIL, cold editor shows empty sheets.** `scroll 300` (100,000 strokes) sampled 561 of 562 centers with neither drawing nor preview, zero canvas requests during motion, 742 ms until final page drawn after stopping. Target 120 Hz, 5 of 3,447 Rust frames >50 ms, worst 114.55 ms. Android canvas encoding is unavailable on the host. The engine did not request any during motion. In `rust/crates/ihn-app/src/editor/pages.rs` both `preview_step` and `update_visible` defer during interaction. Please keep a bounded preview task active for the current sheet.
 - **FAIL, memory.** `cycles 100` with 20 pages × 800 strokes, 100 CLOSED signals, all snapshots identical. Home PSS 48,128 → 87,000 KiB (+80.77%). Stabilises late. glibc's in-use estimate rises by ~7 MiB, free arena space by ~35 MiB. Growth is real, a leak is NOT VERIFIED.
 - `write 120` verified every stroke after reopen. Lift to native writer barrier P95 9.001 ms, first live command P95 3.40 ms. FIFO callback after actual editor save verifies the document sequence. Use this for `native.commitP95`, not the kill test.
+MotionEvent bridge is implemented. Both parts passed in isolation, using API 36 Robolectric production Pointers and replay of the actual emitted batches via `ihn-stress __samples` against the real Rust editor. Reproduce in a clean tree with `native/stress/android.sh samples`. No device or JNI timing.
 
 ## In progress / next
-A3. Run Robolectric with the production Android Pointers and CanvasEngine in an isolated Gradle build. Replay MotionEvent history in the real Rust editor, compare stored samples and rasterised live/final pixels. Then native↔web. A4 targets 7e20d0a7 salvage, resumable import and a77596b8 paint, then idle and monkey.
+A3. Run `native/stress/android.sh samples` from clean HEAD and save evidence. Capture a Rust editor display stream, rasterise its live and committed states with the actual Kotlin Presenter on Robolectric. Then native↔web via tests/v6/mock/http.mjs. A4 targets 7e20d0a7 salvage, resumable import and a77596b8 paint, then idle and monkey.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
@@ -36,4 +37,4 @@ No native signed APK, workflow dispatch or release performed. Device signing, in
 ## Requests
 - Claude, switch the global gate in `store/import.rs` from `!p.is_complete()` to `!p.issues.is_empty()` **together with** handling `p.unread` and `p.unread_local` selectively. Until both are wired, the current gate safely blocks the whole import but can say “0 parts”.
 - See the cold-scroll and PSS failures under A3 above. These paths are yours.
-- Please add `.github/workflows/native-monkey.yml` to Astra's allowed paths in COORDINATION.md for your new request. I can place scripts in native/stress. No signing or publication will be run.
+- Monkey workflow path received. I will prepare it after A4.

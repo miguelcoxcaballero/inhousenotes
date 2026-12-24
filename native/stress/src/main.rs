@@ -6,6 +6,7 @@ mod evidence;
 mod generate;
 mod journal;
 mod kill;
+mod samples;
 mod writing;
 
 // Use the actual host's ABI encoder. Do not fork the transaction format here.
@@ -16,6 +17,7 @@ mod encoder;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("__samples") if args.len() == 1 => samples::replay(evidence::Meta::android("samples")),
         Some("__seed") if args.len() == 3 => {
             generate::child(args[1].parse().unwrap(), args[2].parse().unwrap())
         }
