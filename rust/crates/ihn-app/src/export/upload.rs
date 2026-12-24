@@ -408,6 +408,13 @@ fn run_merge(app: &mut App, host: &mut dyn Host, step: MergeStep) {
             let Some(blob) = app.st.export_upload.merge.as_ref().map(|m| m.blob) else { return };
             let (kind, payload) = open::classify(&opened.keywords);
             app.st.export_upload.log.push(format!("merge:{kind:?}"));
+            if kind != Kind::V6 {
+                // Read again for an image or an old version of ours. This revision was imported before and has none.
+                let known = collab::with_sync(app, |s| s.core.export.merge.as_ref().and_then(|m| s.core.known(&m.1).cloned())).flatten();
+                if known.is_some() {
+                    return merged(app, host, known);
+                }
+            }
             match kind {
                 Kind::V6 => {
                     let Some(bytes) = b64_decode(payload.as_bytes()) else {

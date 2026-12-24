@@ -41,6 +41,19 @@ async function stroke(page) {
   await cmd(page, 'doc.session.stroke');
   await expect.poll(async () => { const s = await session(page); return s.live > live && s.uncommitted === 0; }).toBe(true);
 }
+/** Pastes a small PNG into the open document. */
+async function paste(page) {
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 40;
+    c.getContext('2d').fillRect(5, 5, 30, 30);
+    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+    const data = new DataTransfer();
+    data.items.add(new File([blob], 'x.png', { type: 'image/png' }));
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await expect.poll(async () => (await cmd(page, 'editor.images.list')).length).toBe(1);
+}
 /** Live items and image assets of Drive's current PDF alone, as a new device without any relay file reads them. */
 async function inDrive(browser, mock, id) {
   const file = mock.drive.file(id), copy = `${id}-copy-${file.revisions.length}-${Math.random().toString(36).slice(2, 8)}`;
@@ -49,10 +62,10 @@ async function inDrive(browser, mock, id) {
   await expect.poll(async () => !(await cmd(page, 'doc.open.state')).running).toBe(true);
   // Images of a PDF are stored a moment after its strokes are on screen.
   const end = Date.now() + 20_000;
-  while ((await session(page)).missing && Date.now() < end) await page.waitForTimeout(100);
+  while ((await session(page)).imagesMissing && Date.now() < end) await page.waitForTimeout(100);
   const s = await session(page), images = await cmd(page, 'editor.images.list');
   await context.close();
-  return { live: s.live, missing: s.missing, images: Array.isArray(images) ? images.length : 0 };
+  return { live: s.live, missing: s.imagesMissing, images: Array.isArray(images) ? images.length : 0 };
 }
 async function offline(mock, context, on) {
   mock.offline = on;
@@ -173,19 +186,10 @@ test('an image pasted on one device reaches the other and stays in the PDF', asy
   const pa = await open(a, id), pb = await open(b, id);
   await stroke(pa);
   await green(pa);
-  await pa.evaluate(async () => {
-    const c = document.createElement('canvas');
-    c.width = c.height = 40;
-    c.getContext('2d').fillRect(5, 5, 30, 30);
-    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
-    const data = new DataTransfer();
-    data.items.add(new File([blob], 'x.png', { type: 'image/png' }));
-    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  });
-  await expect.poll(async () => (await cmd(pa, 'editor.images.list')).length).toBe(1);
+  await paste(pa);
   // B keeps writing: it may be the one that writes the next PDFs.
   for (let i = 0; i < 4; i++) { await stroke(pb); await pb.waitForTimeout(700); }
-  await expect.poll(async () => (await session(pb)).missing, { timeout: 90_000 }).toBe(0);
+  await expect.poll(async () => (await session(pb)).imagesMissing, { timeout: 90_000 }).toBe(0);
   await expect.poll(async () => (await cmd(pb, 'editor.images.list')).length, { timeout: 90_000 }).toBe(1);
   await stroke(pb);
   await green(pa, 120_000);
@@ -194,4 +198,38 @@ test('an image pasted on one device reaches the other and stays in the PDF', asy
   expect(drive, JSON.stringify([await cmd(pa, 'collab.state'), await cmd(pb, 'collab.state'), await session(pa), await session(pb), mock.drive.file(id).revisions.map(r => [r.id, r.size ?? r.data?.length, r.lastModifyingUser]), mock.drive.file(id).appProperties])).toMatchObject({ missing: 0, images: 1, live: (await session(pb)).live });
   await a.close();
   await b.close();
+});
+
+test('an image that is lost on the device does not keep the strokes out of a PDF of 5.x', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock);
+  await a.route(/upload\/drive\/v3\/files/, r => r.fulfill({ status: 503, body: '{"error":{"errors":[{"reason":"backendError"}]}}' }));
+  let page = await open(a, id);
+  await paste(page);
+  await stroke(page);
+  const live = (await session(page)).live;
+  await page.waitForTimeout(1_000);
+  await page.evaluate(() => new Promise((done, fail) => {
+    const open = indexedDB.open('inhouse-notes-v6');
+    open.onerror = () => fail(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('assets', 'readwrite'), store = tx.objectStore('assets');
+      store.openCursor().onsuccess = e => {
+        const c = e.target.result;
+        if (!c) return;
+        if (c.value.mime === 'image/png') c.delete();
+        c.continue();
+      };
+      tx.oncomplete = () => { open.result.close(); done(); };
+      tx.onabort = () => fail(tx.error);
+    };
+  }));
+  await page.close();
+  page = await open(a, id, { edit: false });
+  expect(await session(page)).toMatchObject({ live, imagesMissing: 1 });
+  await a.unroute(/upload\/drive\/v3\/files/);
+  await green(page, 90_000);
+  expect((await inDrive(browser, mock, id)).live).toBe(live);
+  await a.close();
 });

@@ -65,6 +65,7 @@ const AGAIN_MS: f64 = 30_000.0;
 /// Bound retained capacity, including spare allocation, on large scanned pages.
 const CHECKPOINT_LIMIT: usize = 2 << 20;
 
+const T_ASSETS: u32 = tag(Mod::DocSession, 5);
 const T_LATER: u32 = tag(Mod::DocSession, 1);
 const W_COMPACT: u32 = tag(Mod::DocSession, 2);
 const W_DRAIN: u32 = tag(Mod::DocSession, 3);
@@ -189,6 +190,9 @@ pub struct Session {
     /// Assets whose stored bytes are damaged: the next ones replace them.
     damaged: Vec<Hash>,
     assets_lost: u32,
+    /// A tab of this browser sent batches: assets they name are in the store. How often each was looked for.
+    sibling: bool,
+    looked_for: Vec<(Hash, u8)>,
     pending: StoreTx,
     changes: Changes,
     /// `sig::CHANGED` was sent for what `changes` holds.
@@ -344,6 +348,8 @@ impl Session {
             images_added: 0,
             damaged: Vec::new(),
             assets_lost: 0,
+            sibling: false,
+            looked_for: Vec::new(),
             pending: StoreTx::new(),
             changes: Changes::default(),
             announced: false,
@@ -697,6 +703,7 @@ impl Replica for Rep<'_> {
 
     fn receive(&mut self, b: &[EncodedBatch], from: PeerRef) -> ReceiveResult {
         let mut duplicate = 0;
+        self.s.sibling |= from == PeerRef::Tab;
         for eb in b {
             match self.s.wanted(eb) {
                 Some(key) => self.s.enqueue(key, eb.0.clone()),
@@ -900,6 +907,9 @@ fn after(app: &mut App, host: &mut dyn Host) {
     if changed {
         app.sched.defer(W_COMPACT, COMPACT_QUIET_MS, true);
         shell::signal(app, host, sig::CHANGED, "");
+    }
+    if get(app).is_some_and(|s| s.sibling) && !queued {
+        sibling_assets(app, host);
     }
 }
 
@@ -1465,9 +1475,36 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
     }
 }
 
+/// Images, sources and old versions that another tab of this browser added: only their batches travel between tabs.
+/// The other tab may still be storing one, so each is looked for a few times.
+fn sibling_assets(app: &mut App, host: &mut dyn Host) {
+    if app.st.doc_session.asset_req != 0 {
+        return;
+    }
+    let Some(s) = get_mut(app).filter(|s| s.persistent && s.sibling && !s.batches_pending()) else { return };
+    s.sibling = false;
+    let mut wanted: Vec<Hash> = s.referenced_assets().into_iter().filter(|h| s.asset_blob(h).is_none() && !s.damaged.contains(h)).collect();
+    wanted.retain(|h| match s.looked_for.iter_mut().find(|x| x.0 == *h) {
+        Some(x) => (x.1 < 4).then(|| x.1 += 1).is_some(),
+        None => {
+            s.looked_for.push((*h, 1));
+            true
+        }
+    });
+    if wanted.is_empty() {
+        return;
+    }
+    let mut t = StoreTx::new();
+    wanted.iter().for_each(|h| t.asset_get(h));
+    let req = app.req(Mod::DocSession);
+    let st = &mut app.st.doc_session;
+    (st.asset_req, st.asset_wanted, st.asset_skip) = (req, wanted, false);
+    store::tx(app, host, req, t);
+}
+
 fn assets_read(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
     let st = &mut app.st.doc_session;
-    let (wanted, mut reply) = (std::mem::take(&mut st.asset_wanted), Reply::new(io));
+    let (wanted, mut reply, mut arrived) = (std::mem::take(&mut st.asset_wanted), Reply::new(io), Vec::new());
     if let (true, Some(s)) = (reply.ok(), st.s.as_mut()) {
         if st.asset_skip {
             reply.skip();
@@ -1479,9 +1516,20 @@ fn assets_read(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
             for (i, &blob) in handles.iter().enumerate() {
                 if i > 0 || !s.asset_add(hash, blob) {
                     host.out().obj_release(blob);
+                } else if s.looked_for.iter().any(|x| x.0 == hash) {
+                    arrived.push(hash);
                 }
             }
+            if handles.is_empty() && s.looked_for.iter().any(|x| x.0 == hash) {
+                s.sibling = true;
+                app.sched.timer(host.out(), T_ASSETS, 1_000.0);
+            }
         }
+    }
+    if !arrived.is_empty() {
+        arrived.iter().for_each(|h| super::backgrounds::asset_arrived(app, host, *h));
+        crate::editor::pages::images_arrived(app, host);
+        shell::signal(app, host, sig::STATE, "");
     }
     for (notify, status) in std::mem::take(&mut app.st.doc_session.later) {
         shell::deliver(app, host, notify, status, 0, &[]);
@@ -1497,6 +1545,7 @@ pub fn init(_app: &mut App, _host: &mut dyn Host) {}
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_LATER) => loaded(app, host, None),
+        Event::Timer(T_ASSETS) => sibling_assets(app, host),
         Event::Work { id: W_COMPACT, stale: false } => checkpoint(app, host, false, true),
         Event::Work { id: W_MERGE, stale: false } => merge_pending(app, host, false),
         Event::Work { id: W_DRAIN, stale: false } | Event::Frame(_) => {
@@ -1634,9 +1683,9 @@ fn state_json(app: &App) -> String {
     s.doc.vv.encode(&mut vv);
     let missing = s.referenced_assets().iter().filter(|h| s.asset_blob(h).is_none()).count();
     format!(
-        "{{\"docId\":{},\"account\":{},\"pages\":{},\"items\":{},\"live\":{},\"name\":{},\"vv\":{},\"snapshot\":\"{:032x}\",\"snapshotBytes\":{},\"canEdit\":{},\"writable\":{},\"persistent\":{},\"netHolder\":{},\"journal\":{},\"uncommitted\":{},\"failed\":{},\"assets\":{},\"missing\":{}}}",
+        "{{\"docId\":{},\"account\":{},\"pages\":{},\"items\":{},\"live\":{},\"name\":{},\"vv\":{},\"snapshot\":\"{:032x}\",\"snapshotBytes\":{},\"canEdit\":{},\"writable\":{},\"persistent\":{},\"netHolder\":{},\"journal\":{},\"uncommitted\":{},\"failed\":{},\"assets\":{},\"missing\":{},\"imagesMissing\":{}}}",
         json_str(&s.doc_id), json_str(&s.account), s.doc.order().len(), s.doc.items.len(), s.doc.items.values().filter(|i| i.is_live()).count(), json_str(&s.doc.name.v),
-        json_str(&ihn_core::codec::b64_encode(&vv.buf, false)), ihn_core::id::fnv1a128(&snap), snap.len(), s.can_edit, s.writable(), s.persistent, s.net_holder, s.journal.e.len(), s.unstored.len(), s.failed, s.assets.len(), missing
+        json_str(&ihn_core::codec::b64_encode(&vv.buf, false)), ihn_core::id::fnv1a128(&snap), snap.len(), s.can_edit, s.writable(), s.persistent, s.net_holder, s.journal.e.len(), s.unstored.len(), s.failed, s.assets.len(), missing, s.attached_images().iter().filter(|h| s.asset_blob(h).is_none()).count()
     )
 }
 
@@ -2111,6 +2160,30 @@ mod tests {
         db.pump(&mut app, &mut host);
         assert!(get(&app).unwrap().checkpoint.is_none());
         compare(&app);
+    }
+
+    /// Tabs of one browser send each other batches, not images: those are in the store they share.
+    #[test]
+    fn an_image_of_another_tab_is_taken_from_the_store() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        let page = get(&app).unwrap().doc.order()[0];
+        db.pump(&mut app, &mut host);
+        let hash = [9u8; 32];
+        let (body, actor) = (Body::Image { asset: hash, cx: 20.0, cy: 20.0, w: 30.0, h: 40.0, rotation: 0.0 }, ActorId::tab(0x77 << 12, 1));
+        let op = Op::ItemPut { item: Id::new(actor, 1), page, z: ihn_core::op::Z::TOP, body };
+        let batch = snapshot::encode_batch(&Batch { actor, seq: 1, clock: host.time() as u64, ops: vec![op], stamps: None });
+        with_replica(&mut app, &mut host, |r| r.receive(&[batch], PeerRef::Tab));
+        db.pump(&mut app, &mut host);
+        assert_eq!(with_replica(&mut app, &mut host, |r| r.missing_assets()), Some(vec![hash]), "the other tab is still storing it");
+        let mut t = StoreTx::new();
+        t.asset_put(&hash, 77, "image/png", 3.0);
+        store::tx(&mut app, &mut host, 0, t);
+        db.pump(&mut app, &mut host);
+        event(&mut app, &mut host, &Event::Timer(T_ASSETS));
+        db.pump(&mut app, &mut host);
+        assert_eq!(with_replica(&mut app, &mut host, |r| r.missing_assets()), Some(vec![]));
     }
 
     #[test]
