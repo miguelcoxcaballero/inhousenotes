@@ -55,6 +55,16 @@ struct Create {
     vv: VersionVector,
 }
 
+/// The search for a whole image in the revision before a damaged one.
+#[derive(PartialEq)]
+enum Older {
+    No,
+    /// After this revision.
+    Listing(String),
+    Downloading,
+    Opening,
+}
+
 /// A merge of a downloaded revision (desk `merge`).
 struct Merge {
     gen: u32,
@@ -70,6 +80,10 @@ struct Merge {
     attaching: Option<Hash>,
     /// The bytes of `attaching` and their size, while they are compared with it.
     attached: Option<(u32, f64)>,
+    /// Images whose bytes in this revision are damaged: the revision before it may have them whole.
+    damaged: Vec<Hash>,
+    older: Older,
+    older_req: u32,
     copy_req: u32,
 }
 
@@ -369,7 +383,7 @@ fn start_merge(app: &mut App, host: &mut dyn Host, gen: u32, job: u32) {
     };
     let req = app.req(Mod::ExportUpload);
     pdfjs::open(host.out(), req, blob);
-    app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, attached: None, copy_req: 0 });
+    app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, attached: None, damaged: Vec::new(), older: Older::No, older_req: 0, copy_req: 0 });
 }
 
 fn end_merge(host: &mut dyn Host, m: Merge) {
@@ -494,9 +508,12 @@ fn merge_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             } else {
                 host.log(2, "export: an image in the PDF of Drive is damaged");
                 host.out().obj_release(blob);
+                app.st.export_upload.merge.as_mut().unwrap().damaged.push(hash);
             }
         }
         next_attachment(app, host);
+    } else if io.req == m.older_req {
+        older_io(app, host, io);
     } else if io.req == m.copy_req {
         m.copy_req = 0;
         let ok = (200..300).contains(&io.status);
@@ -514,7 +531,10 @@ fn merge_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
 fn next_attachment(app: &mut App, host: &mut dyn Host) {
     let Some(m) = app.st.export_upload.merge.as_mut() else { return };
     let Some((hash, name)) = m.attach.pop() else {
-        let vv = m.vv.take();
+        if look_older(app, host) {
+            return;
+        }
+        let vv = app.st.export_upload.merge.as_mut().and_then(|m| m.vv.take());
         return merged(app, host, vv);
     };
     m.attaching = Some(hash);
@@ -522,6 +542,61 @@ fn next_attachment(app: &mut App, host: &mut dyn Host) {
     let req = app.req(Mod::ExportUpload);
     app.st.export_upload.merge.as_mut().unwrap().attach_req = req;
     pdfjs::attachment(host.out(), req, pdf, &name);
+}
+
+/// Looks in the revision before the merged one for images that are damaged there. True when it is not done yet.
+fn look_older(app: &mut App, host: &mut dyn Host) -> bool {
+    let head = collab::with_sync(app, |s| s.core.export.merge.as_ref().map(|m| m.1.clone())).flatten();
+    let (Some(m), Some(s)) = (app.st.export_upload.merge.as_ref(), session::get(app)) else { return false };
+    if m.damaged.is_empty() || m.older != Older::No || head.is_none() || !s.can_edit {
+        return false;
+    }
+    let (file, key) = (s.doc_id.clone(), s.record.drive_meta.get("resourceKey").text());
+    let req = revisions::list(app, host, Mod::ExportUpload, &file, &key);
+    let m = app.st.export_upload.merge.as_mut().unwrap();
+    (m.older, m.older_req) = (Older::Listing(head.unwrap_or_default()), req);
+    true
+}
+
+fn older_io(app: &mut App, host: &mut dyn Host, io: &Io) {
+    let Some(m) = app.st.export_upload.merge.as_mut() else { return host.out().obj_release(io.obj) };
+    m.older_req = 0;
+    let vv = m.vv.clone();
+    if !(200..300).contains(&io.status) && m.older != Older::Opening {
+        host.out().obj_release(io.obj);
+        // Refused or gone: there is no older copy to wait for. Without an answer the merge is tried again later.
+        return merged(app, host, vv.filter(|_| revisions::ACCEPT.contains(&io.status)));
+    }
+    match std::mem::replace(&mut m.older, Older::Downloading) {
+        Older::Listing(head) => {
+            let before = revisions::before(Response::parse(io.data).text(), &head);
+            let Some((rev, file)) = before.zip(session::get(app).map(|s| s.doc_id.clone())) else { return merged(app, host, vv) };
+            let req = revisions::download_revision(app, host, Mod::ExportUpload, &file, &rev, revisions::ACCEPT);
+            app.st.export_upload.merge.as_mut().unwrap().older_req = req;
+        }
+        Older::Downloading => {
+            let (pdf, blob) = (std::mem::take(&mut m.pdf), std::mem::replace(&mut m.blob, io.obj));
+            m.older = Older::Opening;
+            let req = app.req(Mod::ExportUpload);
+            app.st.export_upload.merge.as_mut().unwrap().older_req = req;
+            if pdf != 0 {
+                pdfjs::close(host.out(), pdf);
+            }
+            host.out().obj_release(blob);
+            pdfjs::open(host.out(), req, io.obj);
+        }
+        Older::Opening => {
+            m.older = Older::Opening;
+            m.pdf = io.obj;
+            let names = (io.status >= 0).then(|| pdfjs::Opened::parse(io.data)).flatten().map_or(Vec::new(), |o| o.attachments);
+            m.attach = std::mem::take(&mut m.damaged)
+                .into_iter()
+                .filter_map(|h| Some((h, names.iter().find(|n| n.0.strip_prefix("IHN6-") == Some(&hex(&h)[..]))?.0.clone())))
+                .collect();
+            next_attachment(app, host);
+        }
+        Older::No => {}
+    }
 }
 
 /// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
