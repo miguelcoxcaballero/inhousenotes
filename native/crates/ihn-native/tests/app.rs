@@ -207,6 +207,8 @@ struct Phone {
     device: Arc<Device>,
     pumps: u32,
     frames: u32,
+    /// Images read from files.
+    files: u32,
     last: f64,
     status: u32,
 }
@@ -227,7 +229,7 @@ impl Phone {
         };
         let e = Engine::create(options, &dir.0.join("files"), &dir.0.join("cache"), Arc::new(Shim(device.clone()))).unwrap();
         *device.remote.lock().unwrap() = Some(e.remote());
-        Phone { e, device, pumps: 0, frames: 0, last: 0.0, status: 0 }
+        Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0 }
     }
     fn new(net: &Net, dir: &Dir) -> Phone {
         let mut p = Phone::start(net, dir);
@@ -248,11 +250,31 @@ impl Phone {
             self.status = self.e.frame(now);
         }
         if self.status & ret::STREAM != 0 {
-            self.e.stream();
+            self.images();
         }
         let woken = self.device.woken.lock().unwrap();
         if !*woken {
             drop(self.device.wake.wait_timeout(woken, Duration::from_millis(if self.status & ret::FRAME != 0 { 2 } else { 20 })).unwrap());
+        }
+    }
+    /// Loads the images of the UI as the platform does: it can read files, not `blob:` URLs.
+    fn images(&mut self) {
+        let remote = self.e.remote();
+        let stream = self.e.stream();
+        let mut at = 0;
+        while at < stream.len() {
+            let n = u32::from_le_bytes(stream[at + 2..at + 6].try_into().unwrap()) as usize;
+            let mut r = Reader::new(&stream[at + 6..at + 6 + n]);
+            if stream[at..at + 2] == [5, 5] {
+                let (image, url) = (r.u32().unwrap(), r.str().unwrap());
+                assert!(!url.starts_with("blob:"), "{url}");
+                if let Some(file) = url.strip_prefix("file://") {
+                    assert!(!std::fs::read(file).unwrap().is_empty());
+                    self.files += 1;
+                }
+                remote.image_loaded(image, Some((220, 311)));
+            }
+            at += 6 + n;
         }
     }
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Phone) -> bool) {
@@ -351,6 +373,7 @@ fn a_document_goes_from_one_device_to_another_and_back() {
     let want = p.state("doc.session")["snapshot"].clone();
     // A device that has nothing.
     let mut q = Phone::signed_in(&net, &b);
+    q.until("the preview on the card", |q| q.files > 0);
     q.open(&id);
     q.until("the same content", |q| q.state("doc.session")["snapshot"] == want);
     q.stroke();

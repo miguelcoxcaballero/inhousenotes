@@ -487,7 +487,7 @@ impl Engine {
         self.with_ui(|ui, sink| ui.settle(sink));
         self.settle();
         if let Some(ui) = &mut self.ui {
-            ui.paint(&mut self.core.stream);
+            self.core.paint(ui);
         }
         self.dirty = false;
         self.requests();

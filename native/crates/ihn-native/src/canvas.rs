@@ -28,6 +28,8 @@ pub struct Canvas {
     wanted: HashMap<u32, Wanted>,
     /// Files the platform reads an image from, until the image is dropped.
     files: HashMap<u32, Arc<BlobFile>>,
+    /// The same for the images of the UI.
+    shown: HashMap<u32, Arc<BlobFile>>,
     templates: HashMap<u32, &'static Template>,
 }
 
@@ -188,6 +190,47 @@ impl Core {
         }
         w.raw(from);
         Some(())
+    }
+
+    /// Appends what the UI has painted. The platform cannot read `blob:` URLs: it gets a file, which stays until it
+    /// drops the image, because the app may revoke the URL as soon as it has loaded.
+    pub(crate) fn paint(&mut self, ui: &mut Ui) {
+        const RENDER: u8 = 5;
+        const IMAGE_REQ: u8 = 5;
+        const IMAGE_FREE: u8 = 6;
+        let start = self.stream.len();
+        ui.paint(&mut self.stream);
+        let painted = self.stream.split_off(start);
+        let mut w = Writer { buf: std::mem::take(&mut self.stream) };
+        let (mut at, mut from) = (0, 0);
+        while let Some(&[family, code, a, b, c, d]) = painted.get(at..at + 6) {
+            let end = at + 6 + u32::from_le_bytes([a, b, c, d]) as usize;
+            let mut r = Reader::new(painted.get(at + 6..end).unwrap_or_default());
+            match (family, code, r.u32()) {
+                (RENDER, IMAGE_REQ, Some(image)) => {
+                    let url = r.str().filter(|u| u.starts_with("blob:"));
+                    if let Some(url) = url {
+                        w.raw(&painted[from..at]);
+                        from = end;
+                        match self.urls.get(url).and_then(|b| b.to_file(&self.shared.temp).ok()) {
+                            Some(file) => {
+                                let mark = w.rec(RENDER, IMAGE_REQ);
+                                w.u32(image);
+                                w.str(&file_url(&file));
+                                w.end(mark);
+                                self.canvas.shown.insert(image, file);
+                            }
+                            None => self.inbox.push(crate::inbox::Msg::Image { image, size: None }),
+                        }
+                    }
+                }
+                (RENDER, IMAGE_FREE, Some(image)) => drop(self.canvas.shown.remove(&image)),
+                _ => {}
+            }
+            at = end;
+        }
+        w.raw(&painted[from..]);
+        self.stream = w.buf;
     }
 
     /// The platform answered a request of the canvas stream.

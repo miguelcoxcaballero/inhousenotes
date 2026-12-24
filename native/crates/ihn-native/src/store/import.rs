@@ -162,9 +162,15 @@ struct Parts {
 }
 
 impl Parts {
-    /// The document as a session would load it, or `None` when a part of it is damaged.
+    /// The document as a session would load it, or `None` when a part of it is damaged or missing: its version vector
+    /// would claim strokes that are not there.
     fn doc(&self) -> Option<ihn_core::doc::Doc> {
         let mut loader = Loader::default();
+        let header = self.chunks.first().and_then(|c| key::decode(&c.0)).is_some_and(|k| k.items().get(1).and_then(Value::as_f64) == Some(0.0));
+        let declared = self.record.as_ref().and_then(|r| r.chunks);
+        if (!self.chunks.is_empty() || declared.is_some()) && !header || declared.is_some_and(|n| self.chunks.len() <= n as usize) {
+            return None;
+        }
         for (k, v) in &self.chunks {
             let id = key::decode(k)?.items().get(1)?.as_f64()?;
             let bytes = v.as_bytes()?;
@@ -209,6 +215,7 @@ fn merge(doc_id: &str, mine: &Parts, other: &Parts) -> Option<(DocRecord, Vec<(V
     let mut vv = Writer::default();
     doc.vv.encode(&mut vv);
     r.vv = vv.buf;
+    r.chunks = Some(chunks.len() as u32 - 1);
     // Neither the relay nor the PDF in Drive can have all of it.
     r.flags.relay_pending = true;
     r.flags.export_pending = true;
@@ -738,6 +745,39 @@ mod tests {
         assert_eq!((0..20).filter(|_| s.import_try(&source.0, "6.3.1")).count(), 20);
         assert!(matches!(s.import(profile(&source.0)).unwrap(), Outcome::Complete(_)));
         assert_eq!(read(&s, "old", "s").len(), 2);
+    }
+
+    #[test]
+    fn a_setting_that_becomes_readable_later_is_taken_and_no_other_one_comes_back() {
+        let dir = Dir::new("settings");
+        let all = ["kept", "changed", "deleted", "late", "late-set", "late-deleted", "shell-too"];
+        let source = |unread: &[&str]| Profile {
+            local_storage: [
+                (APP.to_string(), all.iter().filter(|k| !unread.contains(k)).map(|k| (k.to_string(), "old".to_string())).collect()),
+                (SHELL.to_string(), [("shell-too".to_string(), "shell".to_string())].into()),
+            ]
+            .into(),
+            unread_local: unread.iter().map(|k| (APP.to_string(), Some(k.to_string()))).collect(),
+            ..Default::default()
+        };
+        {
+            let s = dir.open();
+            assert!(matches!(s.import(source(&all[3..])).unwrap(), Outcome::Incomplete(..)));
+            assert_eq!(all.map(|k| s.ls.get(k)), [Some("old"), Some("old"), Some("old"), None, None, None, None].map(|v| v.map(String::from)));
+            s.ls.set("changed", "new").unwrap();
+            s.ls.set("late-set", "new").unwrap();
+            s.ls.set("late-deleted", "new").unwrap();
+            s.ls_changed();
+            assert!(s.ls.remove("deleted") && s.ls.remove("late-deleted"));
+            s.ls_changed();
+        }
+        for reopened in [false, true] {
+            let s = dir.open();
+            if !reopened {
+                assert!(matches!(s.import(source(&[])).unwrap(), Outcome::Complete(_)));
+            }
+            assert_eq!(all.map(|k| s.ls.get(k)), [Some("old"), Some("new"), None, Some("old"), Some("new"), None, Some("old")].map(|v| v.map(String::from)));
+        }
     }
 
     #[test]
