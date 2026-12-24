@@ -982,7 +982,11 @@ transform during gestures and re-raster after 90 ms idle — all 5.18.0 constant
 
 ## 12. Workers, service worker, headless runs, lifecycle
 
-- **pdf.js worker** (vendored `pdf.worker.min.js`): parsing and rendering, as 5.18.0.
+- **pdf.js worker** (vendored `pdf.worker.min.js`): draws PDF pages, and opens the files the reader leaves to it
+  (encrypted, damaged). Loaded on the first of either, never for a document of ink and images.
+- **Reader worker** (`host/pdf.js`, a second instance of `host/export-worker.js`, role `PDF`): `doc/pdfread.rs` over
+  `ihn-pdf` answers page count, Keywords, embedded files and page sizes. Started with the download, gone after 15 s
+  without work. Without it (or on any refusal) pdf.js answers, so messages stay the same.
 - **Export worker** (`host/export-worker.js`): module received from the page, own core instance; one job at a
   time; cancelled on accepted pen contact. Also runs large 5.x imports (§9.1) and the migration's parsing (§10); it
   is terminated and recreated after any job that grew its memory beyond 64 MiB.
