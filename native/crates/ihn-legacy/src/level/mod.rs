@@ -28,11 +28,291 @@ mod tests {
 
     #[test]
     fn crc32c_check_vector() {
+        // A Chromium IndexedDB MANIFEST header covers type + VersionEdit only.
+        assert_eq!(
+            checksum(b"\x01\x01\x08idb_cmp1\x02\x00\x03\x02\x04\x00"),
+            0xee8ed6e4
+        );
         assert_eq!(
             checksum(b"123456789")
                 .wrapping_sub(0xa282ead8)
                 .rotate_left(15),
             0xe3069283
         );
+    }
+}
+
+mod log;
+mod manifest;
+mod table;
+
+use crate::{Error, Result};
+use std::collections::BTreeMap;
+
+const MAX_BLOCK: usize = 64 * 1024 * 1024;
+const MAX_RESIDENT: usize = 256 * 1024 * 1024;
+
+/// Retain tombstones during the merge. Neither the file number nor the order
+/// of keys *within* a table tells which put/delete is the newest.
+#[derive(Default)]
+pub(super) struct Entries {
+    pub rows: BTreeMap<Vec<u8>, (u64, Option<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl Entries {
+    fn put(&mut self, seq: u64, key: &[u8], value: Option<&[u8]>) -> Result<()> {
+        let n = value.map_or(0, <[u8]>::len);
+        if key.len() > MAX_BLOCK || n > MAX_BLOCK {
+            return Err(Error::Limit("entry size"));
+        }
+        let cost = if let Some((existing, old)) = self.rows.get(key) {
+            if *existing > seq {
+                return Ok(());
+            }
+            if *existing == seq {
+                return if old.as_deref() == value {
+                    Ok(())
+                } else {
+                    Err(Error::Invalid("conflicting sequence"))
+                };
+            }
+            self.bytes - old.as_ref().map_or(0, Vec::len)
+        } else {
+            // Include the owned key and the tree's bookkeeping, even on a deletion.
+            self.bytes + key.len() + 96
+        };
+        if cost + n > MAX_RESIDENT {
+            return Err(Error::Limit("profile data"));
+        }
+        self.rows
+            .insert(key.to_vec(), (seq, value.map(<[u8]>::to_vec)));
+        self.bytes = cost + n;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod test_util {
+    pub fn physical(kind: u8, data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0; 4];
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.push(kind);
+        out.extend_from_slice(data);
+        let crc = super::checksum(&out[6..]);
+        out[..4].copy_from_slice(&crc.to_le_bytes());
+        out
+    }
+}
+
+pub(super) fn uncompress(bytes: &[u8]) -> Result<Vec<u8>> {
+    let bad = Error::Invalid("snappy");
+    let n = snap::raw::decompress_len(bytes).map_err(|_| bad)?;
+    if n > MAX_BLOCK || n > bytes.len().saturating_mul(64) {
+        return Err(Error::Limit("snappy output"));
+    }
+    snap::raw::Decoder::new()
+        .decompress_vec(bytes)
+        .map_err(|_| bad)
+}
+
+/// Read immutable files only. The caller has validated the directory. A
+/// damaged manifest permits salvage, never a successful migration.
+pub(super) fn read(dir: &std::path::Path, issues: &mut Vec<Error>) -> Result<Entries> {
+    use crate::{regular, report};
+    let mut files = BTreeMap::new();
+    for file in std::fs::read_dir(dir)? {
+        let name = file?.file_name();
+        let Some((number, extension)) = name.to_str().and_then(|s| s.split_once('.')) else {
+            continue;
+        };
+        if !matches!(extension, "log" | "ldb" | "sst")
+            || !number.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let Ok(id) = number.parse::<u64>() else {
+            continue;
+        };
+        let is_table = extension != "log";
+        if files.insert((is_table, id), dir.join(name)).is_some() {
+            report(issues, Error::Invalid("duplicate LevelDB filename"));
+        }
+    }
+
+    let live = match manifest::Manifest::read(dir) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            report(issues, e);
+            None
+        }
+    };
+    if let Some(m) = &live {
+        if m.tables.keys().any(|id| !files.contains_key(&(true, *id))) {
+            report(issues, Error::Invalid("missing live table"));
+        }
+        if m.min_log != 0 && !files.contains_key(&(false, m.min_log)) {
+            report(issues, Error::Invalid("missing active log"));
+        }
+    }
+    let mut entries = Entries::default();
+    for ((is_table, id), path) in files {
+        if let Some(m) = &live {
+            if is_table {
+                if !m.tables.contains_key(&id) {
+                    continue;
+                }
+            } else if id < m.min_log && id != m.prev_log {
+                continue;
+            }
+        }
+        let result = regular(&path).and_then(|file| {
+            if is_table {
+                table::read(
+                    file,
+                    live.as_ref().and_then(|m| m.tables.get(&id).copied()),
+                    &mut entries,
+                    issues,
+                )
+            } else {
+                log::records(file, issues, |data| log::apply(data, &mut entries))
+            }
+        });
+        if let Err(e) = result {
+            report(issues, e);
+        }
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::{read, test_util::physical};
+    use crate::{read_profile, Error, APP, SHELL};
+    use std::{fs, path::Path};
+
+    fn test_dir(name: &str, body: impl FnOnce(&Path)) {
+        let root = std::env::temp_dir().join(format!(
+            "ihn-legacy-{}-{}-{}",
+            name,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        body(&root);
+        fs::remove_dir_all(&root).unwrap();
+    }
+    fn create(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("CURRENT"), b"MANIFEST-000002\n").unwrap();
+        fs::write(
+            dir.join("MANIFEST-000002"),
+            physical(
+                1,
+                b"\x01\x1aleveldb.BytewiseComparator\x02\x04\x03\x07\x04\x03\x09\x02",
+            ),
+        )
+        .unwrap();
+    }
+
+    fn item(n: u64, origin: &str, key: &str, value: Option<&str>) -> Vec<u8> {
+        let mut batch = n.to_le_bytes().to_vec();
+        batch.extend(1u32.to_le_bytes());
+        let k = format!("_{origin}\0\x01{key}");
+        batch.extend([value.is_some() as u8, k.len() as u8]);
+        batch.extend(k.as_bytes());
+        if let Some(v) = value {
+            batch.push((v.len() + 1) as u8);
+            batch.push(1);
+            batch.extend(v.as_bytes());
+        }
+        physical(1, &batch)
+    }
+
+    #[test]
+    fn selects_only_live_files_origins_and_latest_sequences() {
+        test_dir("storage", |root| {
+            let dir = root.join("Default/Local Storage/leveldb");
+            create(&dir);
+            // The manifest keeps log 2 and logs >= 4. Log 3 and table 5
+            // are no longer live, even when their bytes are still present.
+            fs::write(
+                dir.join("000002.log"),
+                item(2, SHELL, "shared", Some("shell")),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("000003.log"),
+                item(3, SHELL, "obsolete", Some("never")),
+            )
+            .unwrap();
+            fs::write(dir.join("000005.ldb"), b"not a table").unwrap();
+            let data = [
+                item(4, APP, "shared", Some("new")),
+                item(5, APP, "deleted", None),
+                item(
+                    6,
+                    "https://inhousenotes.com.attacker",
+                    "alien",
+                    Some("never"),
+                ),
+            ]
+            .concat();
+            fs::write(dir.join("000004.log"), &data).unwrap();
+            fs::write(
+                dir.join("000006.log"),
+                [
+                    item(1, APP, "shared", Some("old")),
+                    item(3, APP, "deleted", Some("old")),
+                ]
+                .concat(),
+            )
+            .unwrap();
+            for location in [root.to_owned(), root.join("Default")] {
+                let p = read_profile(&location).unwrap();
+                assert_eq!(p.local_storage.len(), 2);
+                assert_eq!(p.local_storage[APP].len(), 1);
+                assert_eq!(p.local_storage[APP]["shared"], "new");
+                assert_eq!(p.local_storage[SHELL].len(), 1);
+                assert_eq!(p.local_storage[SHELL]["shared"], "shell");
+            }
+            assert_eq!(fs::read(dir.join("000004.log")).unwrap(), data);
+            assert!(!dir.join("LOCK").exists());
+        });
+    }
+
+    #[test]
+    fn missing_tables_or_unsafe_current_prevent_success() {
+        test_dir("manifest", |dir| {
+            create(dir);
+            let mut issues = vec![];
+            read(dir, &mut issues).unwrap();
+            assert!(issues.contains(&Error::Invalid("missing active log")));
+            fs::write(dir.join("CURRENT"), b"MANIFEST-../outside\n").unwrap();
+            fs::write(dir.join("000004.log"), item(4, APP, "k", Some("v"))).unwrap();
+            let mut issues = vec![];
+            let entries = read(dir, &mut issues).unwrap();
+            assert!(!issues.is_empty());
+            assert_eq!(entries.rows.len(), 1);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_linked_directories_and_logs() {
+        test_dir("links", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            std::os::unix::fs::symlink("CURRENT", dir.join("000004.log")).unwrap();
+            assert!(read_profile(root)
+                .unwrap()
+                .issues
+                .contains(&Error::Invalid("profile file")));
+            std::os::unix::fs::symlink(&dir, root.join("Default")).unwrap();
+            assert!(read_profile(root).is_err());
+        });
     }
 }

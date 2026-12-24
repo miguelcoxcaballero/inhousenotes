@@ -63,6 +63,16 @@ impl<'a> Cursor<'a> {
     }
 }
 
+pub(super) fn utf16(data: &[u8], decode: fn([u8; 2]) -> u16) -> Result<String> {
+    let chunks = data.chunks_exact(2);
+    if !chunks.remainder().is_empty() {
+        return Err(Error::Invalid("odd UTF-16 length"));
+    }
+    char::decode_utf16(chunks.map(|p| decode([p[0], p[1]])))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| Error::Invalid("invalid UTF-16"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
