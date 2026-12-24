@@ -121,6 +121,7 @@ internal class DisplayList(val items: Array<Item>, val images: IntArray, val can
                     13 -> { saves += null; MatrixItem(matrix(scaled = false)) }
                     14 -> MaskItem(rect(), fill()).also { saves += it }
                     15 -> RestoreItem(saves.removeAt(saves.size - 1))
+                    16 -> { saves += null; ColourItem(FloatArray(20) { i -> r.f32() * if (i % 5 == 4) 255f else 1f }) }
                     else -> error("ihn: display item $code at ${r.pos}")
                 }
                 items += item

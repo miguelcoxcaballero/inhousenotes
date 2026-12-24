@@ -387,6 +387,11 @@ internal class OpacityItem(opacity: Float) : Item() {
     private val alpha = (opacity.coerceIn(0f, 1f) * 255 + 0.5f).toInt()
     override fun draw(c: Canvas, h: ItemHost) { c.saveLayerAlpha(null, alpha) }
 }
+/** What follows goes through a colour matrix. */
+internal class ColourItem(matrix: FloatArray) : Item() {
+    private val p = Paint().apply { colorFilter = android.graphics.ColorMatrixColorFilter(matrix) }
+    override fun draw(c: Canvas, h: ItemHost) { c.saveLayer(null, p) }
+}
 internal class MatrixItem(private val m: Matrix) : Item() {
     override fun draw(c: Canvas, h: ItemHost) { c.save(); c.concat(m) }
 }
