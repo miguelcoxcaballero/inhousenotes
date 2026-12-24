@@ -57,7 +57,6 @@ fn first_save_after_fresh_install() {
 }
 
 #[test]
-#[ignore = "A4: v5 data before the first v6 open must not leave the store unusable"]
 fn first_save_after_v5_only_upgrade() {
     let dir = Sandbox::new();
     let store = bare(&dir.0);
@@ -72,7 +71,6 @@ fn first_save_after_v5_only_upgrade() {
 }
 
 #[test]
-#[ignore = "A4: one damaged table entry must not break all document transactions"]
 fn salvaged_missing_store() {
     let dir = Sandbox::new();
     save_and_read(&dir.0);
@@ -92,13 +90,11 @@ fn salvaged_missing_store() {
 }
 
 #[test]
-#[ignore = "A4: startup must handle one unreadable setting"]
 fn cold_start_invalid_text() {
     check_invalid_text(false);
 }
 
 #[test]
-#[ignore = "A4: one damaged setting must not panic during salvage"]
 fn salvage_invalid_text() {
     check_invalid_text(true);
 }
@@ -240,4 +236,73 @@ fn different_size_originals_survive() {
 #[ignore = "A4: equal size and MIME type do not imply identical blob contents"]
 fn same_size_originals_survive() {
     original_pair([200_000, 200_000]);
+}
+
+// A real store, with the consumer thread intentionally busy past the open timeout.
+// The writer can prove its success through an independent FIFO barrier.
+fn check_open_after_ui_stall(stall: bool) {
+    use crate::driver::Offline;
+    use ihn_app::abi::mode;
+    use ihn_app::store::{DB_VERSION, OPEN_TIMEOUT_MS};
+    use ihn_native::engine::{Engine, Options};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+    let d = Sandbox::new();
+    let s = bare(&d.0);
+    let mut e = Engine::create(
+        Options {
+            flags: mode::E2E,
+            language: "en".into(),
+            platform: "Android".into(),
+            url: "https://inhousenotes.com/".into(),
+            ..Default::default()
+        },
+        &d.0.join("files"),
+        &d.0.join("cache"),
+        Arc::new(Offline::default()),
+    )
+    .unwrap();
+    // Nothing calls pump between issuing OPEN and proving it completed.
+    e.pump();
+    let then = Instant::now();
+    assert_eq!(e.test("store.open", "[]"), "true");
+    let health = |e: &mut Engine| {
+        serde_json::from_str::<serde_json::Value>(&e.test("store.health", "[]")).unwrap()["health"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(health(&mut e), "opening");
+    let (tx, rx) = mpsc::channel();
+    s.call(move |db| tx.send(db.version(DB_NAME).unwrap()).unwrap());
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        Some(DB_VERSION)
+    );
+    let finished = then.elapsed();
+    let timeout = Duration::from_secs_f64(OPEN_TIMEOUT_MS / 1000.);
+    assert!(finished < timeout);
+    if stall {
+        // Simulate a long Android UI operation without blocking the SQLite writer.
+        std::thread::sleep(timeout + Duration::from_millis(100));
+    }
+    let mut state;
+    loop {
+        e.pump();
+        state = health(&mut e);
+        if state != "opening" || then.elapsed() > timeout + Duration::from_secs(2) {
+            break;
+        }
+    }
+    assert_eq!(state, "ready", "store already opened in {finished:?}");
+}
+
+#[test]
+fn prompt_open_completion() {
+    check_open_after_ui_stall(false);
+}
+
+#[test]
+fn queued_open_completion() {
+    check_open_after_ui_stall(true);
 }

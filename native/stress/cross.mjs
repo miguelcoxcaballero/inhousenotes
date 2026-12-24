@@ -14,6 +14,10 @@ import { startMock } from '../../tests/v6/mock/http.mjs';
 import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
+const variant = process.argv[2] || '--export';
+assert.ok(['--export', '--auto', '--home', '--restart', '--conflict'].includes(variant));
+const home = ['--home', '--restart'].includes(variant);
+let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const overlay = process.env.IHN_TEST_BUILD || path.join(root, 'build');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
@@ -28,6 +32,8 @@ const mock = drive.mock;
 const child = spawn('cargo', ['run', '--quiet', '--release', '--locked', '--manifest-path', 'native/stress/Cargo.toml', '--', '__peer'],
   { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
 const ended = once(child, 'exit');
+let pipeError;
+child.stdin.on('error', err => { pipeError = err; });
 const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let browser, page;
 let responses = [], nativePdf, ready = false;
@@ -36,9 +42,13 @@ let last;
 const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
 
 async function send(data) {
+  if (pipeError) throw pipeError;
   child.stdin.write(JSON.stringify(data) + '\n');
   const reply = await lines.next();
-  assert.ok(!reply.done, 'native test process closed its pipe');
+  if (reply.done) {
+    pipeError = new Error('native test process closed its pipe');
+    throw pipeError;
+  }
   return JSON.parse(reply.value);
 }
 
@@ -66,8 +76,8 @@ async function http(request) {
     body: Buffer.from(await res.arrayBuffer()).toString('base64') };
 }
 
-async function native(commands = [], online) {
-  const reply = await send({ responses, commands, online });
+async function native(commands = [], online, restart = false) {
+  const reply = await send({ responses, commands, online, restart });
   ready = reply.ready;
   responses = await Promise.all(reply.http.map(http));
   for (const op of reply.unsupported) unsupported.add(op);
@@ -158,13 +168,46 @@ async function editSeparately(ctx) {
       button: 'left', buttons: i === 9 ? 0 : 1, clickCount: 1, pointerType: 'pen', force: 0.52
     });
   }
-  await cdp.detach();
+  // CDP detach can reset the browser's offline emulation. Keep it until the test ends.
   await wait('offline commits', async () => (await state()).every(s => s.live === 3 && !s.uncommitted && !s.failed), 6000);
   assert.notEqual(last[0].snapshot, last[1].snapshot);
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  assert.notEqual((await cmd('doc.save_state.state')).phase, 'saved');
+  assert.notEqual((await native([['doc.save_state.state', []]]))[0].phase, 'saved');
+  if (home) {
+    await page.click('#btn-drive-home svg');
+    assert.equal((await native([['android.back', []]]))[0], true);
+    await wait('both at Home offline', async () => {
+      const [a] = await native([['shell.state', []]]);
+      return a.view === 'home' && (await cmd('shell.state')).view === 'home';
+    });
+    await page.locator('#drive-home .document-sync-status', { hasText: 'Saved offline' }).first().waitFor();
+  }
+  if (variant === '--restart') {
+    await native([], undefined, true);
+    await wait('native Home after offline restart', async () => {
+      await native();
+      if (!ready) return false;
+      const [shell] = await native([['shell.state', []]]);
+      return shell.view === 'home' && shell.offline;
+    });
+  }
+  if (variant === '--conflict') {
+    conflict = mock.inject({ method: 'PATCH', path: '/upload/drive/v3/files/' + id,
+      query: /uploadType=multipart/, status: 412, reason: 'conditionNotMet', times: 1 });
+  }
   mock.offline = false;
   await ctx.setOffline(false);
   await native([], true);
   const reconnect = Date.now();
+  if (home) {
+    await wait('foreground uploads without reopening', async () => {
+      const [a] = await native([['export.headless.state', []]]);
+      const b = await cmd('export.headless.state');
+      return [a, b].every(s => s.runs > 0 && !s.running && s.done.includes(id));
+    }, 100_000);
+    return Date.now() - reconnect;
+  }
   await wait('union after reconnect', async () => {
     const [a,b] = await state();
     return a.live === 4 && b.live === 4 && a.snapshot === b.snapshot && a.vv === b.vv && !a.uncommitted && !b.uncommitted;
@@ -214,7 +257,10 @@ async function verify(reader, data, expected) {
   assert.ok(encoded, 'missing editable snapshot');
   const raw = zlib.inflateSync(Buffer.from(encoded,'base64'));
   const [reopened] = await native([['read.snapshot', raw.toString('base64')]]);
-  assert.deepEqual(reopened, { fingerprint:expected, items:4, pages:1 });
+  assert.equal(reopened.pages, 1);
+  assert.deepEqual(reopened.strokes, [2, 1, 1], 'PDF must include both originals, native line and browser pen');
+  assert.equal(reopened.items, 4, 'expected both original and both offline strokes');
+  if (expected) assert.equal(reopened.fingerprint, expected, 'embedded PDF revision differs from editor');
   return { bytes: data.length, darkPixels: result.dark, pages: result.pages, liveItems: reopened.items };
 }
 
@@ -222,13 +268,38 @@ async function test() {
   const original = await seed();
   const ctx = await boot();
   const latency = await editSeparately(ctx);
-  const expected = last[0].snapshot;
-  const [fromNative, fromBrowser] = await exportBoth();
+  // Only the export test may accept a forced upload. The other modes require automatic publication.
+  let expected = last[0].snapshot;
+  let fromNative, fromBrowser;
+  if (variant === '--export') [fromNative, fromBrowser] = await exportBoth();
+  if (variant === '--auto' || variant === '--conflict') {
+    await wait('matching saved revisions without Save now', async () => {
+      const [a, aSave] = await native([['doc.session.state', []], ['doc.save_state.state', []]]);
+      const bSave = await cmd('doc.save_state.state');
+      const b = await cmd('doc.session.state');
+      if (a.snapshot !== b.snapshot || aSave.phase !== 'saved' || bSave.phase !== 'saved') return false;
+      assert.equal(a.live, 4);
+      assert.equal(b.live, 4);
+      expected = a.snapshot;
+      return true;
+    }, 90_000);
+  }
   const reader = await browser.newPage();
   await reader.route(web.url + '/reader', r => r.fulfill({ contentType:'text/html', body:'<!doctype html>' }));
   await reader.goto(web.url + '/reader');
   await reader.addScriptTag({ url: web.url + '/vendor/pdfjs/pdf.min.js' });
   await reader.evaluate(() => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; });
+  if (variant !== '--export') {
+    if (conflict) assert.equal(conflict.hits, 1, 'precondition fault must hit a real upload');
+    assert.equal(nativePdf, undefined, 'a manual export was requested');
+    const data = Buffer.from(mock.drive.content(id));
+    assert.ok(!data.equals(original), 'Drive still contains the original PDF');
+    const uploaded = await verify(reader, data, home ? null : expected);
+    assert.deepEqual(problems, []);
+    console.log(JSON.stringify({ variant, commit, dirty, convergenceMs: latency, uploaded,
+      revisions: mock.drive.file(id).revisions.length }, null, 2));
+    return;
+  }
   debug({ expected, title: last[0].name });
   const android = await verify(reader,fromNative,expected);
   debug({android});
@@ -256,15 +327,15 @@ try {
   console.error(String(e).slice(0,280));
   if (process.env.IHN_STRESS_DEBUG) {
     console.error(e.stack?.split('\n').slice(0,6).map(s=>s.slice(0,120)), 'unsupported', [...unsupported], 'browser errors', problems);
-    if (child.exitCode === null) {
-      const names = ['auth.state','doc.open.state','doc.session.state','collab.state','export.user.state','export.upload.state'];
-      console.error('native', JSON.stringify(await native(names.map(n=>[n,[]]))).slice(0,1700));
-      if (page) console.error('web', JSON.stringify(await Promise.all(names.map(n=>cmd(n)))).slice(0,1700));
+    if (child.exitCode === null && !pipeError && ready) {
+      const names = ['auth.state','doc.open.state','doc.session.state','collab.state','export.user.state','export.upload.state','doc.save_state.state','export.headless.state'];
+      console.error('native', JSON.stringify(await native(names.map(n=>[n,[]]))).slice(0,3200));
+      if (page) console.error('web', JSON.stringify(await Promise.all(names.map(n=>cmd(n)))).slice(0,3200));
     }
   }
   process.exitCode = 1;
 } finally {
-  if (child.exitCode === null && !child.stdin.destroyed) child.stdin.end('{"stop":true}\n');
+  if (child.exitCode === null && !child.stdin.destroyed && !pipeError) child.stdin.end('{"stop":true}\n');
   await Promise.allSettled([browser?.close(),drive.close(),web.close()]);
   const [code] = await ended;
   if (code !== 0) process.exitCode = 1;
