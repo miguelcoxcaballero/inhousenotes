@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:38:38 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:40:39 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Release blocker for Claude
 **V5-only profile causes all first v6 document saves to fail.** Reproduced through `Shared::import`, cold open and the normal transaction ABI. See A4 and Requests.
@@ -40,9 +40,10 @@ Run `cargo test --manifest-path native/stress/Cargo.toml --release --locked -- r
 - `salvaged_missing_store` fails with missing `ops` after a lost `stores` metadata row even if the table was empty. Salvage reports success.
 - `cold_start_invalid_text` fails before boot. `salvage_invalid_text` panics at `rusqlite ... from_sql.rs:293` with the same one-byte invalid SQLite TEXT setting. `salvage_valid_text` control passes.
 - **PASS, current app to native.** `npm run build && cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture`. Uses the Playwright Notes fixture and both clean and transaction-interrupted Chromium profiles. On cold start the native engine imports without a network. Compare the entire editable revision after leaving the web editor, add another offline edit on native, close, restart and compare again. The upload obligation survives and all source files are unchanged. Passed in four consecutive runs (`for i in 1 2 3 4; do cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture || exit; done`) at b3d6f68a plus this patch, using the bc582d4f web build.
+- Requested native idle harness written. `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60` uses real engine alarm and callbacks on offline Home, scheduling only requested frames. Smoke `idle 5` passed. Full measurement pending a clean commit.
 
 ## In progress / next
-A4. Follow the V5 recovery blockers. Next run the native Home idle probe, prepare native-monkey.yml, then test interrupted imports with a real process death, review the sync code, and narrow the remaining long-stroke difference in the Android raster probe.
+A4. Start `idle 60` at this HEAD and author the manual emulator monkey workflow for the existing Native Android benchmark artifact. Then exercise process death during resumable import, review the sync code, and isolate the remaining long-stroke difference. Watch for fixes of the recovery blockers and rerun their tests.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
