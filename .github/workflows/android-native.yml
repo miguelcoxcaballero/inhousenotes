@@ -48,6 +48,7 @@ jobs:
           restore-keys: host-core-
       - name: Real core
         if: always()
+        timeout-minutes: 12
         run: |
           native/build-android.sh --host --testapi
           cd native/android
