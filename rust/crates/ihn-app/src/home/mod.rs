@@ -147,6 +147,11 @@ pub struct State {
     notice: Option<(String, f64)>,
 }
 
+impl State {
+    #[cfg(test)]
+    pub(crate) fn notice_text(&self) -> Option<&str> { self.notice.as_ref().map(|n| &n.0[..]) }
+}
+
 impl Default for State {
     fn default() -> State {
         State {
@@ -258,6 +263,11 @@ pub fn doc_changed(app: &mut App, host: &mut dyn Host, id: &str, info: Option<Do
 
 /// A document that Drive does not have yet was renamed.
 pub(crate) fn made_here_named(app: &mut App, host: &mut dyn Host, id: &str, name: &str) {
+    // Its creation in Drive may be another session's.
+    let mut tx = Tx::new();
+    tx.doc_patch(id, &[(&["name"], Value::from(name))]);
+    let req = app.req(Mod::Home);
+    store::tx(app, host, req, tx);
     if let Some(entry) = app.st.home.catalog.entry(id).cloned() {
         entry_changed(app, host, &Entry { name: name.into(), ..entry });
     }

@@ -424,8 +424,7 @@ fn upload(app: &mut App, host: &mut dyn Host, u: &Upload, name: &str, folder: &s
     if shell::offline(app) || app.st.home.catalog.unsent(folder) {
         st(app).upload = None; // the queue releases the file
         close(app, host);
-        queue::upload(app, host, folder, name, mime, u.size, u.obj);
-        return crate::home::notice(app, host, &format!("Saved on this device: {name}"));
+        return queue::upload(app, host, folder, name, mime, u.size, u.obj);
     }
     let req = manage::upload_start(app, host, Mod::HomeDialogs, "", name, mime, u.size, folder);
     request(app, Job::Upload(ticket), req);

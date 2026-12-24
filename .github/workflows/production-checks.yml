@@ -1,8 +1,10 @@
 name: Production checks
 
 # Inhouse Notes 6 (docs/v6/ARCHITECTURE.md §14.2):
-#   build, browser, parity-quick — every pull request and every push to main: cargo tests, a reproducible build from
-#             two paths, the browser tests in four shards and the quick pixel-parity run in eight groups.
+#   build, browser — every pull request and every push to main: cargo tests, a reproducible build from two paths and
+#             the browser tests in four shards.
+#   parity-quick — pull requests and on request: the quick pixel-parity run in eight groups (over an hour each). A push
+#             to main leaves it to the nightly full matrix.
 #   full    — nightly on main and on the release pull request to main: the full parity matrix against 5.19.0 and
 #             the performance report.
 #   release — the release pull request to main only: the committed generated files equal a clean rebuild.
@@ -129,7 +131,7 @@ jobs:
           if-no-files-found: ignore
 
   parity-quick:
-    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.quick_parity)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.quick_parity)
     needs: build
     strategy:
       fail-fast: false
@@ -144,7 +146,7 @@ jobs:
           - home,home-shell
           - home-dialogs,profile-menu,welcome,auth
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120 # an hour or more on a shared runner
     env:
       NODE_OPTIONS: --max-old-space-size=6000
     steps:

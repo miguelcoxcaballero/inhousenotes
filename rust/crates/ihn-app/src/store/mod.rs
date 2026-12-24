@@ -548,7 +548,8 @@ mod tests {
         let row = &r[1].items()[1];
         assert_eq!(r[1].items()[0].text(), DOC);
         assert_eq!(row.get("relay").get("archives"), &Value::Undef);
-        assert_eq!(row.get("driveMeta"), &Value::Undef);
+        // Home lists a document made here by its name and folder.
+        assert_eq!((row.get("name").text(), row.get("driveMeta").get("ownerEmail")), (record.name.clone(), &Value::Undef));
         let slim = DocRecord::from_value(row);
         assert_eq!(slim.account, record.account);
         assert_eq!(slim.flags, record.flags);

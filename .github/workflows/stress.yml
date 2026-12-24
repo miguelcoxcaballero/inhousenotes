@@ -1,0 +1,64 @@
+name: Stress
+
+# A 300-page, 100,000-stroke document in the built web app on a dedicated runner (tests/scorers/stress.mjs).
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/stress]
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: cargo +1.90.0 run --release --manifest-path rust/Cargo.toml -p ihn-app --example stress -- "$RUNNER_TEMP/stress.pdf"
+      - run: npm run build
+        env:
+          IHN_SIZE_REPORT_ONLY: 1
+          IHN_PROFILE_NAMES: 1
+      - run: npx playwright install --with-deps chromium
+      - timeout-minutes: 8
+        run: node tests/scorers/stress.mjs "$RUNNER_TEMP/stress.pdf" --out stress.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress
+          path: stress.json
+
+  profile:
+    if: github.ref != 'refs/heads/work/release'
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [desktop, mobile]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: npm run build
+        env:
+          IHN_SIZE_REPORT_ONLY: 1
+          IHN_PROFILE_NAMES: 1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/scorers/web.mjs --profile ${{ matrix.profile }} --runs 2 --out profile.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-${{ matrix.profile }}
+          path: profile.json

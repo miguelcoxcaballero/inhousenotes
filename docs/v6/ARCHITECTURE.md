@@ -694,11 +694,16 @@ about a document that Drive does not have yet wait for that.
 - One request at a time, in dependency order: a folder before what goes into it, everything that still goes into a
   folder before the folder goes to the bin. Renames, moves and colours of an unsent folder travel in its creation; an
   empty unsent folder that is binned is never created.
+- A folder goes to the bin only after Drive has confirmed every queued move of an item that may still be inside it
+  (`outbox::next`, `may_hold`). When the target of such a move is gone or closed, the item goes to My Drive; when Drive
+  does not let it leave at all, the folder is not binned. What the user moved out never goes to the bin with it.
 - Creations carry a reserved id (`fid:` rows, refilled by `generateIds` 8 s after Home opens or the connection
   returns, when fewer than 25 are left; the document pool `idpool` stays the relay's). `409` = an earlier attempt went
   through. With no id left the item is `local-…` here and `appProperties.ihn6Op` in Drive; every attempt first looks
   for that mark, and an `alias` row maps later references.
-- Failures (network, 408, 429, 5xx, rate limits, full Drive) retry after 2 s … 4 min 16 s with the lock released; a
+- A creation that Drive refuses (4xx other than 408 and 429, for example a full Drive) or whose file could not be sent
+  waits on its own, 1, 2, 4 … 64 minutes, with what depends on it; the rest of the queue goes on.
+- Other failures (network, 408, 429, 5xx, rate limits) retry after 2 s … 4 min 16 s with the lock released; a
   new connection or sign-in retries at once. Nothing is sent until `about` has confirmed that the session belongs to
   the queue's account; rows of another account wait for it.
 - Conflicts: the last action of the user wins over a rename or move made elsewhere. A target folder that is gone,
