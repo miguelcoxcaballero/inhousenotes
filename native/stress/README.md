@@ -98,6 +98,8 @@ cargo test --manifest-path native/stress/Cargo.toml --release --locked -- recove
 
 The tests operate only on disposable synthetic profiles. They check a first upgrade from 5.x, incomplete schema recovery, a damaged setting, a delayed UI callback and colliding attachments in two origins, with clean controls. Each test asserts the desired behaviour. Open issues are individually marked ignored until their implementation lands. The explicit command above includes them and returns failure while a regression remains.
 
+Run `cargo test --manifest-path native/stress/Cargo.toml --release --locked -- restart::merge_ --include-ignored --nocapture` to check two independent edits of the same document. The incoming record declares its exact page chunk count. The tests compare a full revision with three ways to lose a page, including a key absent from the source with no reader-level warning. A partial side must never advance the active vector to cover the missing stroke.
+
 Run the selective recovery tests with `cargo test --manifest-path native/stress/Cargo.toml --release --locked -- selective::`. These simulate a lost asset with and without a decodable key, and a blob that disappears between reading the index and copying its bytes. They require a complete document to stay available and editable, the affected one to be held as a unit, then its asset and exact revision to be restored after retry. The local storage tests in `recovery::` additionally edit one setting and delete another between attempts.
 
 ## Offline upgrade across two starts

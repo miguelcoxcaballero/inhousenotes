@@ -248,3 +248,105 @@ fn resume_after_sigkill() {
     assert_eq!(actual.items.len(), 18);
     assert_eq!(generate::fingerprint(&actual), generate::fingerprint(&mine));
 }
+
+// The app stores the page chunk count in the docs row. Dropping just one
+// record can leave an intact header that advertises operations now missing.
+#[derive(Clone, Copy)]
+enum PageState {
+    Whole,
+    Missing,
+    Unread,
+    Truncated,
+}
+
+fn merge_partial(state: PageState) {
+    let dst = Sandbox::new();
+    let mine = edit(11);
+    let theirs = edit(12);
+    generate::seed(&dst.0, &mine);
+    let mut incoming = database(APP, &theirs, 0);
+    let mut p = Profile::default();
+    let page = theirs.order()[1];
+    let expected = theirs.chunk_pages().len();
+    for store in &mut incoming.stores {
+        if store.name == "docs" {
+            let r = &mut store.records[0];
+            let mut item = DocRecord::from_value(&r.value);
+            item.chunks = Some(expected as u32);
+            item.flags.created = true;
+            r.value = item.to_value();
+        } else if store.name == "chunks" {
+            let pos = store
+                .records
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find_map(|(i, r)| {
+                    let b = r.value.as_bytes()?;
+                    (b.get(1..17)? == page.0.to_le_bytes()).then_some(i)
+                })
+                .unwrap();
+            assert_eq!(store.records.len(), expected + 1);
+            match state {
+                PageState::Whole => (),
+                PageState::Missing => {
+                    store.records.remove(pos);
+                }
+                PageState::Truncated => store.records[pos].value = Value::Bytes(vec![1]),
+                PageState::Unread => {
+                    let r = store.records.remove(pos);
+                    p.unread.push(ihn_legacy::Unread {
+                        origin: APP.into(),
+                        database: DB_NAME.into(),
+                        store: Some("chunks".into()),
+                        key: Some(r.key),
+                    });
+                }
+            }
+        }
+    }
+    p.databases.push(incoming);
+    let result = {
+        let s = journal::open(&dst.0);
+        s.import(p).unwrap()
+    };
+    let actual = generate::read(&dst.0);
+    assert!(actual.vv.covers(&mine.vv));
+    let mut union = mine.clone();
+    union.merge(&theirs);
+    if matches!(state, PageState::Whole) {
+        assert!(matches!(result, Outcome::Complete(_)));
+        assert_eq!(
+            generate::fingerprint(&actual),
+            generate::fingerprint(&union)
+        );
+    } else {
+        // A quarantined copy is acceptable. A claim that these operations
+        // are already present prevents peers from sending the lost stroke.
+        assert!(!actual.vv.covers(&theirs.vv) || generate::fingerprint(&actual)==generate::fingerprint(&union),
+            "merged revision claims all operations but contains {} of {} strokes, outcome {result:?}",
+            actual.items.len(),union.items.len());
+        assert_eq!(
+            generate::fingerprint(&actual),
+            generate::fingerprint(&mine),
+            "a known partial side must be held separately"
+        );
+    }
+}
+#[test]
+fn merge_whole() {
+    merge_partial(PageState::Whole);
+}
+#[test]
+fn merge_flagged_missing_page() {
+    merge_partial(PageState::Unread);
+}
+#[test]
+fn merge_truncated_page() {
+    merge_partial(PageState::Truncated);
+}
+#[test]
+#[ignore = "A4: do not merge the version vector from an incomplete snapshot"]
+fn merge_missing_page_with_known_count() {
+    merge_partial(PageState::Missing);
+}
