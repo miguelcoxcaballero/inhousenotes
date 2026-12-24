@@ -39,7 +39,7 @@ pub type Res<T> = Result<T, Fail>;
 
 impl Fail {
     pub fn new(status: i32, message: impl Into<String>) -> Fail { Fail(status, message.into()) }
-    fn data() -> Fail { Fail::new(status::ERROR, "The parameter is not a valid key.") }
+    pub(super) fn data() -> Fail { Fail::new(status::ERROR, "The parameter is not a valid key.") }
     fn wire() -> Fail { Fail::new(status::ERROR, "ihn: malformed store operation") }
     pub fn closed() -> Fail { Fail::new(status::CLOSED, "The database connection is closed") }
 }
@@ -86,7 +86,7 @@ pub struct Db {
 }
 
 /// State of one write transaction.
-struct Work<'a> {
+pub(super) struct Work<'a> {
     /// Blobs that came with the transaction, by index.
     incoming: &'a [Blob],
     /// Their stored ids once written.
@@ -704,27 +704,57 @@ impl Db {
 
     // ---- import, localStorage, upkeep ----
 
-    /// Writes a record of an imported database (inside a transaction the caller opened); `keep`: an existing record
-    /// stays.
-    pub fn import_record(&mut self, database: &str, store: &str, k: &Value, v: &Value, incoming: &[Blob], keep: bool, created: &mut Vec<i64>) -> Res<()> {
+    /// Writes a record of another app's database, inside the transaction of [`Db::import_run`]; the handles of its
+    /// blobs are indices into `work.incoming`.
+    pub(super) fn import_put(&mut self, database: &str, store: &str, k: &[u8], v: &Value, work: &mut Work) -> Res<()> {
         let t = self.table(database, store)?;
-        let k = key::encode(k).ok_or_else(Fail::data)?;
-        if keep && self.get(t, &k)?.is_some() {
-            return Ok(());
+        let mut v = v.encode();
+        let mut at = Vec::new();
+        walk_blobs(&v, &mut |o| at.push(o));
+        for o in at {
+            let id = u32::from_le_bytes([v[o], v[o + 1], v[o + 2], v[o + 3]]);
+            if id as usize >= work.incoming.len() {
+                return Err(Fail::wire());
+            }
+            v[o..o + 4].copy_from_slice(&(id + NEW).to_le_bytes());
         }
-        let mut work = Work { incoming, stored: HashMap::new(), created: Vec::new(), dropped: Vec::new() };
-        let result = self.put(database, store, t, &k, v.encode(), false, &mut work);
-        created.extend(work.created);
-        result
+        // The blobs of one import share their files, whatever record they came with.
+        self.put(database, store, t, k, v, false, work)
     }
-    /// Forgets cached tables after a rollback the caller did.
-    pub fn reset_cache(&mut self) { self.tables.clear() }
-    pub(super) fn begin_import(&mut self) -> Res<()> {
+    pub(super) fn import_get(&mut self, database: &str, store: &str, k: &[u8]) -> Res<Option<Value>> {
+        let t = self.table(database, store)?;
+        self.get(t, k)?.map(|(_, v)| Db::decode(&v)).transpose()
+    }
+    /// Every record whose key is an array that starts with `first`.
+    pub(super) fn import_group(&mut self, database: &str, store: &str, first: &str) -> Res<Vec<(Vec<u8>, Value)>> {
+        let t = self.table(database, store)?;
+        let bound = |last: Vec<Value>| key::encode(&Value::Arr([vec![Value::from(first)], last].concat())).unwrap_or_default();
+        let (lo, hi) = (bound(vec![]), bound(vec![Value::Arr(vec![])]));
+        let rows: Vec<(Vec<u8>, Vec<u8>)> =
+            self.conn.prepare_cached(&format!("SELECT k, v FROM s{} WHERE k >= ?1 AND k < ?2 ORDER BY k", t.id))?.query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        rows.into_iter().map(|(k, v)| Ok((k, Db::decode(&v)?))).collect()
+    }
+    pub(super) fn import_delete(&mut self, database: &str, store: &str, k: &[u8], work: &mut Work) -> Res<()> {
+        let t = self.table(database, store)?;
+        self.delete(t, &Range::Only(k.to_vec()), work)
+    }
+    /// One durable transaction around `run`: all of it or nothing.
+    pub(super) fn import_run<T>(&mut self, incoming: &[Blob], run: impl FnOnce(&mut Db, &mut Work) -> Res<T>) -> Res<T> {
         self.conn.execute_batch("PRAGMA synchronous = FULL; BEGIN IMMEDIATE")?;
         self.full_sync = Some(true);
-        Ok(())
+        self.tables.clear();
+        let mut work = Work { incoming, stored: HashMap::new(), created: Vec::new(), dropped: Vec::new() };
+        let result = run(self, &mut work).and_then(|r| {
+            self.blobs.sync_dir()?;
+            self.conn.execute_batch("COMMIT")?;
+            Ok(r)
+        });
+        match &result {
+            Ok(_) => self.blobs.dropped(&work.dropped),
+            Err(_) => self.rollback(&work.created),
+        }
+        result
     }
-    pub(super) fn end_import(&mut self, ok: bool) -> Res<()> { Ok(self.conn.execute_batch(if ok { "COMMIT" } else { "ROLLBACK" })?) }
     /// A database that exists keeps its version if that is higher.
     pub(super) fn import_database(&self, name: &str, version: u32) -> Res<()> {
         self.conn.execute("INSERT INTO dbs(name, version) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET version = max(version, excluded.version)", params![name, version])?;
@@ -732,7 +762,6 @@ impl Db {
     }
     /// 1 when the key was new.
     pub(super) fn import_local(&self, k: &str, v: &str) -> Res<usize> { Ok(self.conn.prepare_cached("INSERT OR IGNORE INTO ls(k, v) VALUES (?1, ?2)")?.execute([k, v])?) }
-    pub(super) fn blob_path(&self, id: i64) -> std::path::PathBuf { self.blobs.path(id) }
 
     pub fn meta(&self, k: &str) -> rusqlite::Result<Option<String>> {
         self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0)).optional()

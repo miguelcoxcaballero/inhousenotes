@@ -24,6 +24,8 @@ impl BlobFile {
     pub fn temp(path: PathBuf) -> Arc<BlobFile> { Arc::new(BlobFile { path, reap: AtomicBool::new(true) }) }
     /// A file owned by the store.
     pub fn stored(path: PathBuf) -> Arc<BlobFile> { Arc::new(BlobFile { path, reap: AtomicBool::new(false) }) }
+    /// Owned by its blobs: nobody else writes it or expects it to stay.
+    pub fn is_temp(&self) -> bool { self.reap.load(Ordering::Acquire) }
     pub fn reap(&self) { self.reap.store(true, Ordering::Release) }
 }
 
@@ -228,6 +230,7 @@ impl Temp {
         Ok(Temp { dir, next: AtomicU64::new(1) })
     }
     /// A new path; nothing is created.
+    pub fn dir(&self) -> &Path { &self.dir }
     pub fn path(&self) -> PathBuf { self.dir.join(format!("{:x}", self.next.fetch_add(1, Ordering::Relaxed))) }
 }
 

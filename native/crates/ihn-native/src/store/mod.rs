@@ -69,9 +69,9 @@ impl Blobs {
     fn write(&self, id: i64, blob: &Blob) -> io::Result<()> {
         let path = self.path(id);
         let _ = std::fs::remove_file(&path);
-        if let Some(whole) = blob.whole_file() {
+        if let Some(whole) = blob.whole_file().filter(|f| f.is_temp()) {
             // A download is already a file of its own that nobody changes: a second name is enough where the system
-            // allows it (Android's policy may not).
+            // allows it (Android's policy may not). Files of others (the previous app's) are always copied.
             if std::fs::hard_link(&whole.path, &path).is_ok() {
                 return File::open(&path)?.sync_all();
             }
@@ -79,6 +79,9 @@ impl Blobs {
         let mut f = File::create(&path)?;
         blob.copy_to(&mut f)?;
         f.flush()?;
+        if f.metadata()?.len() != blob.len() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         f.sync_all()
     }
     fn sync_dir(&self) -> io::Result<()> { File::open(&self.dir)?.sync_all() }
@@ -331,7 +334,7 @@ impl Core {
 
 impl Shared {
     /// [`Core::import`].
-    pub fn import(&self, profile: import::Profile) -> Res<import::Report> { self.core.import(profile) }
+    pub fn import(&self, profile: import::Profile) -> Res<import::Outcome> { self.core.import(profile) }
 }
 
 impl Drop for Shared {

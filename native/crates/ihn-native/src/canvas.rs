@@ -4,6 +4,8 @@
 use crate::blob::BlobFile;
 use crate::host::Core;
 use crate::svg::Template;
+use crate::ui::Ui;
+use ihn_app::abi::Node;
 use ihn_core::codec::{Reader, Writer};
 use ihn_core::render::cmd::op;
 use std::collections::HashMap;
@@ -21,6 +23,8 @@ enum Wanted {
 
 #[derive(Default)]
 pub struct Canvas {
+    /// The element key of each bound surface.
+    keys: HashMap<u32, u32>,
     wanted: HashMap<u32, Wanted>,
     /// Files the platform reads an image from, until the image is dropped.
     files: HashMap<u32, Arc<BlobFile>>,
@@ -67,18 +71,18 @@ fn skip(op: u8, r: &mut Reader) -> Option<()> {
 }
 
 impl Core {
-    /// Appends one batch to the stream. `key` gives the platform's number of a canvas element.
-    pub(crate) fn canvas_batch(&mut self, batch: &[u8], key: &mut dyn FnMut(u32) -> u32) {
+    /// Appends one batch to the stream, with the elements of `ui` as the keys the platform knows.
+    pub(crate) fn canvas_batch(&mut self, batch: &[u8], ui: Option<&mut Ui>) {
         let mut w = Writer { buf: std::mem::take(&mut self.stream) };
         let mark = w.rec(2, 1);
-        if self.canvas_commands(batch, &mut w, key).is_none() {
+        if self.canvas_commands(batch, &mut w, ui).is_none() {
             self.log(3, "ihn: malformed canvas batch");
         }
         w.end(mark);
         self.stream = w.buf;
     }
 
-    fn canvas_commands(&mut self, batch: &[u8], w: &mut Writer, key: &mut dyn FnMut(u32) -> u32) -> Option<()> {
+    fn canvas_commands(&mut self, batch: &[u8], w: &mut Writer, mut ui: Option<&mut Ui>) -> Option<()> {
         let mut r = Reader::new(batch);
         // Commands that pass through are copied in runs.
         let mut from = r.buf;
@@ -96,9 +100,24 @@ impl Core {
                     cut!(at);
                     w.u8(op::BIND);
                     w.u32(surf);
-                    w.u32(key(node));
+                    // An element made from markup has a size no command ever sets.
+                    let (key, width, height) = ui.as_mut().map_or((0, 300, 150), |ui| crate::ui::canvas(ui, Node(node)));
+                    w.u32(key);
+                    for (code, v) in [(op::WIDTH, width), (op::HEIGHT, height)] {
+                        w.u8(code);
+                        w.u32(surf);
+                        w.u32(v);
+                    }
+                    self.canvas.keys.insert(surf, key);
                     from = r.buf;
                 }
+                op::WIDTH | op::HEIGHT => {
+                    let (surf, v) = (r.u32()?, r.u32()?);
+                    if let (Some(ui), Some(key)) = (&mut ui, self.canvas.keys.get(&surf)) {
+                        crate::ui::canvas_size(ui, *key, if code == op::WIDTH { "width" } else { "height" }, v);
+                    }
+                }
+                op::DROP => drop(self.canvas.keys.remove(&r.u32()?)),
                 op::DRAW_IMAGE => {
                     let (kind, id, argc) = (r.u8()?, r.u32()?, r.u8()?);
                     let mut a = [0f64; 8];

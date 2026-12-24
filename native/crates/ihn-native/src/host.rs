@@ -21,6 +21,15 @@ pub struct Event {
     pub payload: Vec<u8>,
 }
 
+/// What the platform answered to a request of the UI.
+pub(crate) enum Answer {
+    /// Element key, object handle.
+    Files(u32, u32),
+    Option(u32, i32),
+    /// A paste or a drop.
+    Transfer { ty: u8, x: f64, y: f64, obj: u32, files: bool },
+}
+
 type Then = Box<dyn FnOnce(&mut Core, i32, Vec<u8>)>;
 type Later = Box<dyn FnOnce(&mut Core)>;
 
@@ -57,6 +66,7 @@ pub struct Core {
     /// The answer of the last `App::event(kind::TEST)`.
     pub test_result: Option<String>,
     pub ready: bool,
+    pub(crate) ui_answers: Vec<Answer>,
     /// The store is ready for the app.
     pub start: bool,
     random: std::fs::File,
@@ -113,6 +123,7 @@ impl Core {
             shell: Default::default(),
             test_result: None,
             ready: false,
+            ui_answers: Vec::new(),
             start: false,
             random: std::fs::File::open("/dev/urandom")?,
             inbox,
@@ -296,8 +307,7 @@ impl Ctx<'_> {
                 }
             }
             fam::CANVAS => {
-                let ui = &mut self.ui;
-                self.core.canvas_batch(payload, &mut |node| ui.as_mut().map_or(0, |ui| ui.canvas_key(Node(node))));
+                self.core.canvas_batch(payload, self.ui.as_deref_mut());
             }
             _ => {
                 if self.core.effect(op, payload).is_none() {
