@@ -26,12 +26,9 @@ fn channels(s: &str) -> String {
     }
     out + rest
 }
-/// `0%` and `0px` are the same, `1e-07` is nothing.
+/// `0%` and `0px` are the same.
 fn read(s: &str) -> (String, Vec<f64>) {
-    let mut s = channels(s).replace("Pct(0.0)", "Px(0.0)");
-    while let Some(i) = s.find("e-0") { let a = s[..i].rfind(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).map_or(0, |a| a + 1); s.replace_range(a..i + 4, "0") }
-    while let Some(i) = s.find("e-1") { let a = s[..i].rfind(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).map_or(0, |a| a + 1); s.replace_range(a..i + 4, "0") }
-    numbers(&s)
+    numbers(&channels(s).replace("Pct(0.0)", "Px(0.0)"))
 }
 fn same(prop: &str, got: &str, want: &str) -> bool {
     let tol = if prop.contains("color") || prop == "box-shadow" { 1.6 } else if prop == "left" { /* layout units */ 0.02 } else { 2e-3 };
