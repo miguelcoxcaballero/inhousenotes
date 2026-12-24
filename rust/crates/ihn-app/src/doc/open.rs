@@ -244,6 +244,8 @@ struct Job {
     /// Embedded assets still to store: `(hash, attachment name)`.
     attachments: Vec<(Hash, String)>,
     attaching: Option<Hash>,
+    /// The bytes of `attaching` and their size, while they are compared with it.
+    attached: Option<(u32, f64)>,
     foreign: Option<Foreign>,
     /// The document is on screen (the loading overlay is gone); what follows is silent.
     shown: bool,
@@ -427,8 +429,10 @@ fn release(host: &mut dyn Host, job: &Job) {
     if job.pdf != 0 {
         pdf::close(host.out(), job.pdf);
     }
-    if job.blob != 0 {
-        host.out().obj_release(job.blob);
+    for blob in [job.blob, job.attached.map_or(0, |a| a.0)] {
+        if blob != 0 {
+            host.out().obj_release(blob);
+        }
     }
 }
 
@@ -776,9 +780,23 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 inflated(app, host, &io);
             } else if io.req == j.attach_req {
                 j.attach_req = 0;
-                if let (true, Some(hash)) = (io.status >= 0 && io.obj != 0, j.attaching.take()) {
-                    let size = Reader::new(io.data).f64().unwrap_or(-1.0);
-                    session::put_asset(app, host, hash, io.obj, "", size);
+                if io.status >= 0 && io.obj != 0 {
+                    // Not before it is known to be the image: it would be used and passed on as such.
+                    j.attached = Some((io.obj, Reader::new(io.data).f64().unwrap_or(-1.0)));
+                    let req = app.req(Mod::DocOpen);
+                    if let Some(j) = job(app) {
+                        j.attach_req = req;
+                    }
+                    fx::digest(host.out(), req, Src::blob(io.obj));
+                    return 0;
+                }
+                if let (Some(hash), Some((blob, size))) = (j.attaching.take(), j.attached.take()) {
+                    if io.status >= 0 && io.data == hash {
+                        session::put_asset(app, host, hash, blob, "", size);
+                    } else {
+                        host.log(2, "open: an image in the PDF is damaged");
+                        host.out().obj_release(blob);
+                    }
                 }
                 next_attachment(app, host);
             } else if io.obj != 0 {

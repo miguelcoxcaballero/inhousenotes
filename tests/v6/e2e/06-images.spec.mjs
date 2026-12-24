@@ -7,7 +7,7 @@ import { test, expect, seedSession, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
 
-const ASSET = '6a'.repeat(32);
+const ASSET = 'c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77'; // SHA-256 of the image below, `session::FIXTURE_ASSET`
 const PNG1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 /** A three-page PDF with `/Keywords` and embedded files (as 04-ink). */

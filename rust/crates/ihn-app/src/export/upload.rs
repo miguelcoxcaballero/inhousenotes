@@ -68,6 +68,8 @@ struct Merge {
     attach: Vec<(Hash, String)>,
     attach_req: u32,
     attaching: Option<Hash>,
+    /// The bytes of `attaching` and their size, while they are compared with it.
+    attached: Option<(u32, f64)>,
     copy_req: u32,
 }
 
@@ -367,12 +369,15 @@ fn start_merge(app: &mut App, host: &mut dyn Host, gen: u32, job: u32) {
     };
     let req = app.req(Mod::ExportUpload);
     pdfjs::open(host.out(), req, blob);
-    app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, copy_req: 0 });
+    app.st.export_upload.merge = Some(Merge { gen, job, blob, pdf_req: req, pdf: 0, inflate_req: 0, vv: None, attach: Vec::new(), attach_req: 0, attaching: None, attached: None, copy_req: 0 });
 }
 
 fn end_merge(host: &mut dyn Host, m: Merge) {
     if m.pdf != 0 {
         pdfjs::close(host.out(), m.pdf);
+    }
+    if let Some((blob, _)) = m.attached {
+        host.out().obj_release(blob);
     }
     host.out().obj_release(m.blob);
 }
@@ -476,9 +481,20 @@ fn merge_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
         }
     } else if io.req == m.attach_req {
         m.attach_req = 0;
-        if let (true, Some(hash)) = (io.status >= 0 && io.obj != 0, m.attaching.take()) {
-            let size = Reader::new(io.data).f64().unwrap_or(-1.0);
-            session::put_asset(app, host, hash, io.obj, "", size);
+        if io.status >= 0 && io.obj != 0 {
+            m.attached = Some((io.obj, Reader::new(io.data).f64().unwrap_or(-1.0)));
+            let req = app.req(Mod::ExportUpload);
+            app.st.export_upload.merge.as_mut().unwrap().attach_req = req;
+            sfx::digest(host.out(), req, Src::blob(io.obj));
+            return true;
+        }
+        if let (Some(hash), Some((blob, size))) = (m.attaching.take(), m.attached.take()) {
+            if io.status >= 0 && io.data == hash {
+                session::put_asset(app, host, hash, blob, "", size);
+            } else {
+                host.log(2, "export: an image in the PDF of Drive is damaged");
+                host.out().obj_release(blob);
+            }
         }
         next_attachment(app, host);
     } else if io.req == m.copy_req {
