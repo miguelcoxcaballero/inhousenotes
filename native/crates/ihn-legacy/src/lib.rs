@@ -25,6 +25,10 @@ pub struct Profile {
     pub local_storage: BTreeMap<String, BTreeMap<String, String>>,
     /// Value::Blob.obj is a zero-based index into this vector.
     pub blobs: Vec<Blob>,
+    /// Non-empty blobs embedded in SQLite instead of stored as separate
+    /// files. Indexed by Value::Blob.obj, like blobs. Never substitute empty
+    /// bytes for a missing object.
+    pub inline_blobs: BTreeMap<usize, Vec<u8>>,
     /// One location per skipped record, including repeats. Keys are private
     /// data needed for document attribution. Never log these lists.
     pub unread: Vec<Unread>,
@@ -52,7 +56,8 @@ pub struct Database {
     pub origin: String,
     pub name: String,
     pub version: u64,
-    /// Highest observed sequence in this database. Counters are local to each origin.
+    /// Highest LevelDB sequence or SQLite header change counter. These
+    /// counters are local and cannot be compared between databases.
     pub last_sequence: u64,
     pub stores: Vec<Store>,
 }
@@ -80,7 +85,7 @@ pub struct Record {
 }
 
 pub struct Blob {
-    /// Chromium does not create backing files for empty blobs.
+    /// None for empty blobs and for data held in Profile.inline_blobs.
     pub path: Option<PathBuf>,
     pub size: u64,
     pub mime: String,
@@ -111,7 +116,8 @@ impl std::error::Error for Error {}
 type Result<T> = std::result::Result<T, Error>;
 
 /// Read an app_webview root or a Chromium Default directory without opening
-/// a browser or database engine. A missing root is an I/O error.
+/// a browser. SQLite-backed buckets are opened read-only and immutable
+/// after checking for unfinished transactions. A missing root is an I/O error.
 pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
     if !dir.symlink_metadata()?.is_dir() {
         return Err(Error::Invalid("profile directory"));

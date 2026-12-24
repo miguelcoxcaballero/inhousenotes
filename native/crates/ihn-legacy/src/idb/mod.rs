@@ -3,6 +3,7 @@
 mod external;
 mod key;
 mod scope;
+mod sqlite;
 mod v8;
 
 use crate::{
@@ -322,8 +323,10 @@ fn origin(
     decoder: &mut v8::Decoder,
 ) -> Result<()> {
     let sqlite = dir.join(identifier);
-    if directory(&sqlite)? && sqlite.read_dir()?.next().is_some() {
-        report(&mut p.issues, Error::Unsupported("SQLite IndexedDB"));
+    if directory(&sqlite)? {
+        if let Err(e) = sqlite::load(&sqlite, origin, p, decoder) {
+            report(&mut p.issues, e);
+        }
     }
     let db_dir = dir.join(format!("{identifier}.indexeddb.leveldb"));
     let base = dir.join(format!("{identifier}.indexeddb.blob"));
@@ -359,6 +362,17 @@ fn origin(
         if version == 0 {
             continue;
         } // never completed its initial upgrade
+        if p.databases
+            .iter()
+            .any(|d| d.origin == origin && d.name == name)
+        {
+            // A partial backend migration is not a reason to choose one copy.
+            report(
+                &mut p.issues,
+                Error::Invalid("conflicting IndexedDB backends"),
+            );
+            continue;
+        }
         let source = Source {
             origin,
             database: &name,

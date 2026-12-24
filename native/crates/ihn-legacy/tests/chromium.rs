@@ -2,7 +2,7 @@
 //! every byte with host/idb.js. No browser profile or user data is committed.
 //! npm ci && npm run build
 //! cargo test --manifest-path native/Cargo.toml -p ihn-legacy --test chromium -- --ignored --nocapture
-use ihn_legacy::{read_profile, Blob, KeyPath, Profile, Value, APP, SHELL};
+use ihn_legacy::{read_profile, KeyPath, Profile, Value, APP, SHELL};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    fn create() -> Self {
+    fn create(sqlite: bool) -> Self {
         let path = std::env::temp_dir().join(format!(
             "ihn-legacy-{}-{}",
             std::process::id(),
@@ -36,6 +36,7 @@ impl Fixture {
         assert!(Command::new("node")
             .arg("tests/chromium.mjs")
             .arg(&f.0)
+            .arg(if sqlite { "--sqlite" } else { "--leveldb" })
             .status()
             .unwrap()
             .success());
@@ -75,14 +76,15 @@ fn array(items: impl IntoIterator<Item = Value>) -> Value {
     Value::Arr(items.into_iter().collect())
 }
 
-fn relocate(v: &mut Value, files: &[Blob], bodies: &mut Vec<Value>) {
+fn relocate(v: &mut Value, files: &Profile, bodies: &mut Vec<Value>) {
     match v {
         Value::Blob { obj, size, mime } => {
-            let blob = &files[*obj as usize];
+            let blob = &files.blobs[*obj as usize];
             let bytes = blob
                 .path
                 .as_ref()
                 .map(|p| fs::read(p).unwrap())
+                .or_else(|| files.inline_blobs.get(&(*obj as usize)).cloned())
                 .unwrap_or_default();
             assert_eq!(bytes.len() as u64, blob.size);
             assert_eq!(*size, blob.size as f64);
@@ -149,7 +151,7 @@ fn encode(p: &Profile, origin: &str) -> Vec<u8> {
     }));
     let mut root = array([string(origin), local, databases]);
     let mut files = vec![];
-    relocate(&mut root, &p.blobs, &mut files);
+    relocate(&mut root, p, &mut files);
     let mut bytes = root.encode();
     bytes.extend(array(files).encode());
     bytes
@@ -158,7 +160,12 @@ fn encode(p: &Profile, origin: &str) -> Vec<u8> {
 fn compare(dir: &Path, profile: &Path) {
     let before = snapshot(profile);
     let p = read_profile(profile).unwrap();
-    assert!(p.is_complete(), "unexpected issues: {:?}", p.issues);
+    assert!(
+        p.is_complete(),
+        "unexpected issues: {:?}, {} unread records",
+        p.issues,
+        p.unread.len()
+    );
     let notes = p
         .databases
         .iter()
@@ -195,9 +202,24 @@ fn compare(dir: &Path, profile: &Path) {
 }
 
 #[test]
+#[ignore = "requires npm ci, npm run build and a Chromium supporting IdbSqliteBackingStore"]
+fn sqlite_notes_match_web_host() {
+    let fixture = Fixture::create(true);
+    let profile = fixture.0.join("profile");
+    assert!(profile.join("Default/IndexedDB/https_localhost_0").is_dir());
+    compare(&fixture.0, &profile);
+    let p = read_profile(&profile).unwrap();
+    assert!(!p.inline_blobs.is_empty(), "fixture needs embedded media");
+    assert!(p
+        .inline_blobs
+        .iter()
+        .all(|(i, b)| p.blobs[*i].size == b.len() as u64 && p.blobs[*i].path.is_none()));
+}
+
+#[test]
 #[ignore = "requires npm ci, npm run build and Playwright Chromium or IHN_CHROMIUM"]
 fn offline_notes_match_web_host() {
-    let fixture = Fixture::create();
+    let fixture = Fixture::create(false);
     let dir = &fixture.0;
     let profile = dir.join("profile");
     let table_dir = profile.join("Default/IndexedDB/https_localhost_0.indexeddb.leveldb");

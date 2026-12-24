@@ -24,6 +24,15 @@ impl Decoder {
             remaining: 256 * 1024 * 1024,
         }
     }
+    /// Account for payload held outside the decoded value tree (SQLite
+    /// inline blobs and metadata). The budget spans both origins.
+    pub(super) fn reserve(&mut self, amount: usize) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(amount)
+            .ok_or(Error::Limit("profile data"))?;
+        Ok(())
+    }
     pub(super) fn decode(&mut self, bytes: &[u8], files: &[Blob], first: u32) -> Result<Value> {
         if self.remaining < std::mem::size_of::<Value>() {
             return Err(Error::Limit("profile values"));

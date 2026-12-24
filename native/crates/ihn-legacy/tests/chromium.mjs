@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const dir = path.resolve(process.argv[2]);
 const overlay = process.env.IHN_TEST_BUILD || path.join(root, 'build');
 const profile = path.join(dir, 'profile');
+const sqlite = process.argv[3] === '--sqlite';
 const shell = 'https://localhost', app = 'https://inhousenotes.com';
 const source = await fs.readFile(path.join(root, 'host/idb.js'), 'utf8');
 const encoder = source.slice(source.indexOf('const VIEWS ='), source.indexOf('const isObject ='));
@@ -24,6 +25,7 @@ const server = await startServer({ root, overlay });
 async function browser() {
   const context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.IHN_CHROMIUM || undefined,
+    args: [sqlite ? '--enable-features=IdbSqliteBackingStore' : '--disable-features=IdbSqliteBackingStore,IdbSqliteOnDiskRollout'],
     serviceWorkers: 'block', viewport: { width: 1280, height: 800 }
   });
   const mock = createMock();
@@ -54,12 +56,31 @@ async function offlineEdit(context, mock) {
     const target = await page.waitForFunction(([selector, y]) => {
       const canvas = document.querySelector(selector);
       if (!canvas) return false;
-      const box = canvas.getBoundingClientRect();
+      let box = canvas.getBoundingClientRect();
+      // The editor can restore its scroll anchor a frame after the first
+      // positioning. Re-center a displaced page before sending any events.
+      if (box.bottom < 210 || box.top > 500) {
+        canvas.scrollIntoView({ block: 'center', behavior: 'instant' });
+        box = canvas.getBoundingClientRect();
+      }
       const top = Math.max(175, Math.min(540, box.y + y * box.height / 1123));
       const x = box.x + 100 * box.width / 794;
-      if (document.elementFromPoint(x, top) !== canvas) return false;
-      return { x, top, step: 14 * box.width / 794 };
-    }, [selector, y], { timeout: 5000 });
+      const step = 14 * box.width / 794;
+      if (document.elementFromPoint(x, top) !== canvas ||
+          document.elementFromPoint(x + 7 * step, top + 7) !== canvas) return false;
+      return { x, top, step };
+    }, [selector, y], { timeout: 5000 }).catch(async error => {
+      const problem = await page.evaluate(([selector, y]) => {
+        const c = document.querySelector(selector);
+        if (!c) return { selector, missing: true };
+        const box = c.getBoundingClientRect();
+        const top = Math.max(175, Math.min(540, box.y + y * box.height / 1123));
+        const hits = document.elementsFromPoint(box.x + 100 * box.width / 794, top).slice(0, 5);
+        return { selector, box: box.toJSON(), hits: hits.map(e => [e.tagName, e.id, e.className, e.dataset.page]) };
+      }, [selector, y]);
+      console.error('Targeting diagnostic', JSON.stringify(problem));
+      throw error;
+    });
     const { x, top, step } = await target.jsonValue();
     const send = (type, i, buttons) => cdp.send('Input.dispatchMouseEvent', {
       type, x: x + i * step,
@@ -261,10 +282,11 @@ async function run() {
       await page.goto(origin + '/empty');
       await extraTypes(page);
       await reference(page, path.join(dir, new URL(origin).hostname + '.bin'));
-      if (origin === app) await interrupt(page);
+      if (!sqlite && origin === app) await interrupt(page);
       await page.close();
     }
   } finally { await context.close(); }
+  if (sqlite) return;
   for (const sub of ['IndexedDB/https_localhost_0.indexeddb.leveldb', 'IndexedDB/https_localhost_0.indexeddb.blob', 'Local Storage']) {
     await fs.cp(path.join(profile, 'Default', sub), path.join(dir, 'pending', sub), { recursive: true });
   }

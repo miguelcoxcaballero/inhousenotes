@@ -2,102 +2,1094 @@
   "native.liveFinalDelta": {
     "value": 102,
     "command": "native/stress/android.sh raster",
-    "commit": "b3d6f68ae1c233da1bea7e35411d8800cba701df",
-    "date": "2026-12-24T01:36:50Z",
+    "commit": "d88080b91ca425c91f5e802c826c86e062d8d290",
+    "date": "2026-12-24T03:15:17Z",
     "scope": "Robolectric API 36 native graphics, production Kotlin Presenter/CanvasEngine software draw, real Rust display lists. Max absolute RGBA channel difference across the ink area just before and after identical-position pen lift. Physical display/front buffer unmeasured.",
     "dirty": false,
     "arch": "x86_64",
     "details": {
-      "contacts": 12,
-      "liveBindings": 1,
+      "contacts": 36,
+      "liveBindings": 36,
       "liveKeyLocated": true,
       "locatedOnlyWithoutLiveBit": false,
-      "streams": 568,
+      "streams": 2254,
       "largestChannelDelta": 102,
       "cases": [
         {
+          "series": 0,
           "case": 0,
           "max": 1,
           "pixelsOverTwo": 0,
           "liveInk": 8,
-          "finalInk": 8
+          "finalInk": 8,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.266448974609375
+            ]
+          ],
+          "peak": [
+            -2,
+            -1
+          ],
+          "points": 1,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 1,
           "max": 1,
           "pixelsOverTwo": 0,
           "liveInk": 23,
-          "finalInk": 23
+          "finalInk": 23,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.266448974609375
+            ]
+          ],
+          "peak": [
+            -2,
+            -1
+          ],
+          "points": 2,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 2,
           "max": 2,
           "pixelsOverTwo": 0,
           "liveInk": 248,
-          "finalInk": 249
+          "finalInk": 249,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.094940185546875
+            ]
+          ],
+          "peak": [
+            40,
+            -16
+          ],
+          "points": 12,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 3,
           "max": 21,
           "pixelsOverTwo": 15,
           "liveInk": 1022,
-          "finalInk": 1025
+          "finalInk": 1025,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              21.898529052734375
+            ],
+            [
+              76,
+              -20.089019775390625
+            ]
+          ],
+          "peak": [
+            72,
+            -22
+          ],
+          "extentX": [
+            70,
+            90
+          ],
+          "points": 25,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 4,
           "max": 6,
           "pixelsOverTwo": 9,
           "liveInk": 346,
-          "finalInk": 346
+          "finalInk": 346,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.2100830078125
+            ],
+            [
+              76,
+              0.2100830078125
+            ]
+          ],
+          "peak": [
+            71,
+            -1
+          ],
+          "extentX": [
+            70,
+            102
+          ],
+          "points": 29,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 5,
           "max": 38,
           "pixelsOverTwo": 5,
           "liveInk": 391,
-          "finalInk": 395
+          "finalInk": 395,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.2100830078125
+            ],
+            [
+              76,
+              14.8724365234375
+            ]
+          ],
+          "peak": [
+            72,
+            13
+          ],
+          "extentX": [
+            71,
+            73
+          ],
+          "points": 30,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 6,
           "max": 27,
           "pixelsOverTwo": 5,
           "liveInk": 633,
-          "finalInk": 637
+          "finalInk": 637,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.1513671875
+            ],
+            [
+              76,
+              17.1768798828125
+            ]
+          ],
+          "peak": [
+            72,
+            13
+          ],
+          "extentX": [
+            70,
+            73
+          ],
+          "points": 31,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 7,
           "max": 20,
           "pixelsOverTwo": 16,
           "liveInk": 1311,
-          "finalInk": 1315
+          "finalInk": 1315,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              21.8421630859375
+            ],
+            [
+              76,
+              -20.1453857421875
+            ]
+          ],
+          "peak": [
+            72,
+            -20
+          ],
+          "extentX": [
+            70,
+            109
+          ],
+          "points": 32,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 8,
           "max": 7,
           "pixelsOverTwo": 2,
           "liveInk": 394,
-          "finalInk": 394
+          "finalInk": 394,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.1536865234375
+            ],
+            [
+              76,
+              0.1536865234375
+            ]
+          ],
+          "peak": [
+            71,
+            -1
+          ],
+          "extentX": [
+            71,
+            72
+          ],
+          "points": 33,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 9,
           "max": 39,
           "pixelsOverTwo": 7,
           "liveInk": 441,
-          "finalInk": 441
+          "finalInk": 441,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.1536865234375
+            ],
+            [
+              76,
+              15.4825439453125
+            ]
+          ],
+          "peak": [
+            72,
+            13
+          ],
+          "extentX": [
+            70,
+            90
+          ],
+          "points": 34,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 10,
           "max": 102,
           "pixelsOverTwo": 27,
           "liveInk": 720,
-          "finalInk": 730
+          "finalInk": 730,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.207763671875
+            ],
+            [
+              76,
+              17.1204833984375
+            ]
+          ],
+          "peak": [
+            105,
+            -18
+          ],
+          "extentX": [
+            70,
+            137
+          ],
+          "points": 35,
+          "spacingPx": 4.0
         },
         {
+          "series": 0,
           "case": 11,
           "max": 48,
           "pixelsOverTwo": 40,
           "liveInk": 1477,
-          "finalInk": 1479
+          "finalInk": 1479,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              21.7857666015625
+            ],
+            [
+              76,
+              -20.2017822265625
+            ]
+          ],
+          "peak": [
+            99,
+            -18
+          ],
+          "extentX": [
+            70,
+            137
+          ],
+          "points": 36,
+          "spacingPx": 4.0
+        },
+        {
+          "series": 1,
+          "case": 0,
+          "max": 6,
+          "pixelsOverTwo": 7,
+          "liveInk": 519,
+          "finalInk": 520,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.266448974609375
+            ]
+          ],
+          "peak": [
+            24,
+            -1
+          ],
+          "extentX": [
+            5,
+            25
+          ],
+          "points": 35,
+          "spacingPx": 0.75
+        },
+        {
+          "series": 1,
+          "case": 1,
+          "max": 5,
+          "pixelsOverTwo": 5,
+          "liveInk": 539,
+          "finalInk": 540,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.266448974609375
+            ]
+          ],
+          "peak": [
+            14,
+            -2
+          ],
+          "extentX": [
+            12,
+            33
+          ],
+          "points": 35,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 1,
+          "case": 2,
+          "max": 6,
+          "pixelsOverTwo": 9,
+          "liveInk": 570,
+          "finalInk": 576,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.094940185546875
+            ]
+          ],
+          "peak": [
+            27,
+            17
+          ],
+          "extentX": [
+            6,
+            45
+          ],
+          "points": 35,
+          "spacingPx": 1.5
+        },
+        {
+          "series": 1,
+          "case": 3,
+          "max": 6,
+          "pixelsOverTwo": 4,
+          "liveInk": 602,
+          "finalInk": 606,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.094940185546875
+            ]
+          ],
+          "peak": [
+            15,
+            -2
+          ],
+          "extentX": [
+            14,
+            15
+          ],
+          "points": 35,
+          "spacingPx": 2.0
+        },
+        {
+          "series": 1,
+          "case": 4,
+          "max": 20,
+          "pixelsOverTwo": 7,
+          "liveInk": 600,
+          "finalInk": 600,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.2100830078125
+            ],
+            [
+              74,
+              10.87359619140625
+            ]
+          ],
+          "peak": [
+            72,
+            3
+          ],
+          "extentX": [
+            70,
+            73
+          ],
+          "points": 35,
+          "spacingPx": 2.25
+        },
+        {
+          "series": 1,
+          "case": 5,
+          "max": 28,
+          "pixelsOverTwo": 5,
+          "liveInk": 620,
+          "finalInk": 620,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.2100830078125
+            ],
+            [
+              75.33334350585938,
+              -9.786956787109377
+            ]
+          ],
+          "peak": [
+            71,
+            -15
+          ],
+          "extentX": [
+            71,
+            73
+          ],
+          "points": 35,
+          "spacingPx": 2.5
+        },
+        {
+          "series": 1,
+          "case": 6,
+          "max": 23,
+          "pixelsOverTwo": 7,
+          "liveInk": 648,
+          "finalInk": 650,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.1513671875
+            ],
+            [
+              74,
+              -17.4794921875
+            ]
+          ],
+          "peak": [
+            70,
+            -16
+          ],
+          "extentX": [
+            70,
+            84
+          ],
+          "points": 35,
+          "spacingPx": 2.75
+        },
+        {
+          "series": 1,
+          "case": 7,
+          "max": 30,
+          "pixelsOverTwo": 6,
+          "liveInk": 659,
+          "finalInk": 660,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.1513671875
+            ],
+            [
+              75.33334350585938,
+              -9.48193359375
+            ]
+          ],
+          "peak": [
+            72,
+            -3
+          ],
+          "extentX": [
+            70,
+            73
+          ],
+          "points": 35,
+          "spacingPx": 3.0
+        },
+        {
+          "series": 1,
+          "case": 8,
+          "max": 28,
+          "pixelsOverTwo": 7,
+          "liveInk": 671,
+          "finalInk": 672,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.1536865234375
+            ],
+            [
+              74.66665649414062,
+              4.1524658203125
+            ]
+          ],
+          "peak": [
+            72,
+            10
+          ],
+          "extentX": [
+            70,
+            102
+          ],
+          "points": 35,
+          "spacingPx": 3.25
+        },
+        {
+          "series": 1,
+          "case": 9,
+          "max": 18,
+          "pixelsOverTwo": 8,
+          "liveInk": 680,
+          "finalInk": 681,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.1536865234375
+            ],
+            [
+              77.33334350585938,
+              10.8172607421875
+            ]
+          ],
+          "peak": [
+            74,
+            15
+          ],
+          "extentX": [
+            72,
+            109
+          ],
+          "points": 35,
+          "spacingPx": 3.5
+        },
+        {
+          "series": 1,
+          "case": 10,
+          "max": 102,
+          "pixelsOverTwo": 27,
+          "liveInk": 720,
+          "finalInk": 730,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.207763671875
+            ],
+            [
+              76,
+              17.1204833984375
+            ]
+          ],
+          "peak": [
+            105,
+            -18
+          ],
+          "extentX": [
+            70,
+            137
+          ],
+          "points": 35,
+          "spacingPx": 4.0
+        },
+        {
+          "series": 1,
+          "case": 11,
+          "max": 23,
+          "pixelsOverTwo": 8,
+          "liveInk": 745,
+          "finalInk": 745,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.207763671875
+            ],
+            [
+              74.66668701171875,
+              9.122802734375
+            ],
+            [
+              148.66668701171875,
+              15.78759765625
+            ]
+          ],
+          "peak": [
+            145,
+            10
+          ],
+          "extentX": [
+            143,
+            147
+          ],
+          "points": 35,
+          "spacingPx": 4.375
+        },
+        {
+          "series": 2,
+          "case": 0,
+          "max": 6,
+          "pixelsOverTwo": 4,
+          "liveInk": 298,
+          "finalInk": 302,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.266448974609375
+            ]
+          ],
+          "peak": [
+            43,
+            -1
+          ],
+          "extentX": [
+            8,
+            45
+          ],
+          "points": 46,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 1,
+          "max": 4,
+          "pixelsOverTwo": 2,
+          "liveInk": 308,
+          "finalInk": 313,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.266448974609375
+            ]
+          ],
+          "peak": [
+            32,
+            -19
+          ],
+          "extentX": [
+            31,
+            32
+          ],
+          "points": 47,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 2,
+          "max": 4,
+          "pixelsOverTwo": 6,
+          "liveInk": 327,
+          "finalInk": 327,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.094940185546875
+            ]
+          ],
+          "peak": [
+            24,
+            -3
+          ],
+          "extentX": [
+            7,
+            45
+          ],
+          "points": 48,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 3,
+          "max": 16,
+          "pixelsOverTwo": 2,
+          "liveInk": 337,
+          "finalInk": 337,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.094940185546875
+            ],
+            [
+              48,
+              7.902679443359375
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            47
+          ],
+          "points": 49,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 4,
+          "max": 11,
+          "pixelsOverTwo": 3,
+          "liveInk": 333,
+          "finalInk": 333,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.2100830078125
+            ],
+            [
+              48,
+              7.541259765625
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            47
+          ],
+          "points": 50,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 5,
+          "max": 11,
+          "pixelsOverTwo": 3,
+          "liveInk": 343,
+          "finalInk": 343,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.2100830078125
+            ],
+            [
+              48,
+              7.541259765625
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            47
+          ],
+          "points": 51,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 6,
+          "max": 17,
+          "pixelsOverTwo": 2,
+          "liveInk": 389,
+          "finalInk": 391,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.1513671875
+            ],
+            [
+              48,
+              7.8463134765625
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            47
+          ],
+          "points": 60,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 7,
+          "max": 17,
+          "pixelsOverTwo": 3,
+          "liveInk": 414,
+          "finalInk": 416,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.1513671875
+            ],
+            [
+              48,
+              7.8463134765625
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            52
+          ],
+          "points": 64,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 8,
+          "max": 7,
+          "pixelsOverTwo": 3,
+          "liveInk": 516,
+          "finalInk": 517,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.1536865234375
+            ],
+            [
+              48,
+              7.48486328125
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            47
+          ],
+          "points": 80,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 9,
+          "max": 7,
+          "pixelsOverTwo": 6,
+          "liveInk": 626,
+          "finalInk": 628,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              0.1536865234375
+            ],
+            [
+              48,
+              7.48486328125
+            ]
+          ],
+          "peak": [
+            47,
+            4
+          ],
+          "extentX": [
+            46,
+            70
+          ],
+          "points": 95,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 10,
+          "max": 28,
+          "pixelsOverTwo": 7,
+          "liveInk": 633,
+          "finalInk": 633,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.207763671875
+            ],
+            [
+              48,
+              7.7899169921875
+            ],
+            [
+              95.33334350585938,
+              11.7886962890625
+            ]
+          ],
+          "peak": [
+            94,
+            9
+          ],
+          "extentX": [
+            92,
+            95
+          ],
+          "points": 96,
+          "spacingPx": 1.0
+        },
+        {
+          "series": 2,
+          "case": 11,
+          "max": 28,
+          "pixelsOverTwo": 7,
+          "liveInk": 647,
+          "finalInk": 647,
+          "bound": true,
+          "located": true,
+          "masked": false,
+          "tileCenters": [
+            [
+              0,
+              -0.207763671875
+            ],
+            [
+              48,
+              7.7899169921875
+            ],
+            [
+              95.33334350585938,
+              11.7886962890625
+            ]
+          ],
+          "peak": [
+            94,
+            9
+          ],
+          "extentX": [
+            92,
+            95
+          ],
+          "points": 98,
+          "spacingPx": 1.0
         }
       ]
     }
