@@ -69,7 +69,7 @@ try {
     await page.mouse.wheel(0, 240); await sleep(8);
     const sheet = await page.evaluate(() => {
       const w = document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('.page-wrapper'); if (!w) return null;
-      return !!w.querySelector('canvas.page-canvas') || /url\("?(data:|blob:)/.test(w.style.backgroundImage);
+      return !!w.querySelector('canvas.page-canvas') || /url\("?data:image\/jpeg/.test(w.style.backgroundImage);
     });
     if (sheet !== null) { seen.samples++; if (!sheet) seen.empty++; }
   }
