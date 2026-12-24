@@ -233,3 +233,39 @@ test('an image that is lost on the device does not keep the strokes out of a PDF
   expect((await inDrive(browser, mock, id)).live).toBe(live);
   await a.close();
 });
+
+test('edits made offline survive a browser that drops its database', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock);
+  let page = await open(a, id);
+  await stroke(page);
+  await green(page);
+  await a.setOffline(true);
+  for (let i = 0; i < 3; i++) await stroke(page);
+  const live = (await session(page)).live;
+  await expect.poll(() => page.evaluate(() => (localStorage.getItem('ihn-unsent') || '').length), { timeout: 15_000 }).toBeGreaterThan(0);
+  await a.setOffline(false);
+  await a.route('**/*googleapis.com/**', r => r.abort());
+  await page.close();
+  // What Chromium does when a kill damaged one of its files.
+  const tool = await a.newPage();
+  await tool.goto('/icons/inhouse-notes-32.png');
+  await tool.evaluate(() => new Promise((done, fail) => {
+    const r = indexedDB.deleteDatabase('inhouse-notes-v6');
+    r.onsuccess = () => done();
+    r.onerror = () => fail(r.error);
+  }));
+  await tool.close();
+  await a.unroute('**/*googleapis.com/**');
+  // Home alone is enough: nobody opens the document.
+  page = await a.newPage();
+  await page.goto('/?e2e=1');
+  await expect.poll(async () => { try { return (await inDrive(browser, mock, id)).live; } catch { return 0; } }, { timeout: 200_000, intervals: [5_000] }).toBe(live);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('ihn-unsent')), { timeout: 60_000 }).toBeNull();
+  await page.close();
+  page = await open(a, id, { edit: false });
+  expect((await session(page)).live).toBe(live);
+  await green(page, 150_000);
+  await a.close();
+});

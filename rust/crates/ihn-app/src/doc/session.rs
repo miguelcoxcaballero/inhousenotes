@@ -66,6 +66,9 @@ const AGAIN_MS: f64 = 30_000.0;
 const CHECKPOINT_LIMIT: usize = 2 << 20;
 
 const T_ASSETS: u32 = tag(Mod::DocSession, 5);
+const T_UNSENT: u32 = tag(Mod::DocSession, 6);
+/// Batches that Drive lacks after one to two of these get a second copy ([`super::unsent`]).
+const UNSENT_MS: f64 = 3_000.0;
 const T_LATER: u32 = tag(Mod::DocSession, 1);
 const W_COMPACT: u32 = tag(Mod::DocSession, 2);
 const W_DRAIN: u32 = tag(Mod::DocSession, 3);
@@ -193,6 +196,9 @@ pub struct Session {
     /// A tab of this browser sent batches: assets they name are in the store. How often each was looked for.
     sibling: bool,
     looked_for: Vec<(Hash, u8)>,
+    /// The next look at unsent batches is armed, and the last own seq at the previous one.
+    unsent_armed: bool,
+    unsent_seq: u32,
     pending: StoreTx,
     changes: Changes,
     /// `sig::CHANGED` was sent for what `changes` holds.
@@ -209,6 +215,8 @@ struct Load {
     /// The rows of two accounts are being exchanged ([`exchange`]).
     exchange: bool,
     exchanged: bool,
+    /// Copies of unsent batches were put back ([`super::unsent`]).
+    restored: bool,
     req: u32,
 }
 
@@ -350,6 +358,8 @@ impl Session {
             assets_lost: 0,
             sibling: false,
             looked_for: Vec::new(),
+            unsent_armed: false,
+            unsent_seq: 0,
             pending: StoreTx::new(),
             changes: Changes::default(),
             announced: false,
@@ -968,8 +978,29 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
         }
     }
     app.sched.defer(W_COMPACT, COMPACT_QUIET_MS, true);
+    if get_mut(app).is_some_and(|s| !std::mem::replace(&mut s.unsent_armed, true)) {
+        app.sched.timer(host.out(), T_UNSENT, UNSENT_MS);
+    }
     shell::signal(app, host, sig::STATE, "");
     Some(Edit { seq, inverse, changes })
+}
+
+/// A look at the batches Drive lacks. `all`: the document closes, there is no second look.
+fn unsent(app: &mut App, host: &mut dyn Host, all: bool) {
+    let busy = app.sched.is_busy() || app.st.editor_viewport.pen_writing;
+    let Some(s) = get_mut(app).filter(|s| s.persistent) else { return };
+    let Some(actor) = s.author.as_ref().map(|a| a.actor.0) else { return };
+    let mut next = 500.0;
+    if all || !busy {
+        let last = s.record.seq.get(actor).copied().unwrap_or(0);
+        let through = if all { last } else { std::mem::replace(&mut s.unsent_seq, last) };
+        let left = super::unsent::keep(host, &s.doc_id, &s.record, actor, through, s.journal.e.iter().filter(|e| e.actor == actor).map(|e| (e.seq, &e.bytes[..])));
+        next = if through < last { UNSENT_MS } else { 10_000.0 };
+        s.unsent_armed = left || through < last;
+    }
+    if !all && s.unsent_armed {
+        app.sched.timer(host.out(), T_UNSENT, next);
+    }
 }
 
 fn appended(app: &mut App, host: &mut dyn Host, at: usize, io: &crate::abi::Io) {
@@ -1263,6 +1294,10 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
 
 /// Ends the open session: releases the network lock and the asset handles.
 pub fn close(app: &mut App, host: &mut dyn Host) {
+    if get(app).is_some_and(|s| s.unsent_armed) {
+        unsent(app, host, true);
+        app.sched.clear(host.out(), T_UNSENT);
+    }
     let st = &mut app.st.doc_session;
     st.load = None;
     st.later.clear();
@@ -1311,7 +1346,7 @@ pub fn load(app: &mut App, host: &mut dyn Host, account: &str, doc_id: &str, not
     // Leaving a document that still has a dirty page: one last compaction by the holder.
     compact(app, host, false);
     close(app, host);
-    let mut l = Load { account: account.into(), doc_id: doc_id.into(), notify, slot: None, slot_asked: false, exchange: false, exchanged: false, req: app.req(Mod::DocSession) };
+    let mut l = Load { account: account.into(), doc_id: doc_id.into(), notify, slot: None, slot_asked: false, exchange: false, exchanged: false, restored: false, req: app.req(Mod::DocSession) };
     if account.is_empty() {
         l.req = T_LATER;
         app.sched.timer(host.out(), T_LATER, 0.0);
@@ -1359,6 +1394,14 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
                 return loaded(app, host, None);
             }
             (l.req, l.exchange, l.exchanged) = (app.req(Mod::DocSession), true, true);
+            let req = l.req;
+            app.st.doc_session.load = Some(l);
+            return store::tx(app, host, req, t);
+        }
+        // The browser lost its database, or rows of it: batches that only this device had come back from their copies.
+        let (mut t, keys) = (StoreTx::new(), here.ops.iter().map(|o| (o.0, o.1)).collect::<Vec<_>>());
+        if !l.restored && super::unsent::restore(host, &mut t, &l.account, &l.doc_id, here.record.as_ref(), &keys) {
+            (l.req, l.exchange, l.restored) = (app.req(Mod::DocSession), true, true);
             let req = l.req;
             app.st.doc_session.load = Some(l);
             return store::tx(app, host, req, t);
@@ -1418,6 +1461,8 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
                 local = true;
             }
         }
+        // Only edits, none of its pages: nothing to show before Drive's copy is here.
+        local &= !(chunks.is_empty() && s.doc.order().is_empty());
         // Dirty flags of the replay stay set: the next compaction folds the journal into the chunks.
     }
     if inst == 0 {
@@ -1453,6 +1498,11 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
     let wanted: Vec<Hash> = s.referenced_assets().into_iter().collect();
     let (persistent, stored) = (s.persistent, s.record_stored);
     app.sched.new_session();
+    // Copies of an earlier session are looked at again, so that they go once Drive has their batches.
+    s.unsent_armed = persistent && super::unsent::docs(host, &l.account).contains(&l.doc_id);
+    if s.unsent_armed {
+        app.sched.timer(host.out(), T_UNSENT, UNSENT_MS);
+    }
     app.st.doc_session.s = Some(s);
     if persistent {
         let mut t = StoreTx::new();
@@ -1472,6 +1522,34 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
         locks::request(host, net, &locks::net_name(&l.account, &l.doc_id), false);
     } else {
         shell::deliver(app, host, l.notify, if local { LOADED_LOCAL } else { LOADED_EMPTY }, 0, &[]);
+    }
+}
+
+/// Asks for the rows of the account's documents that have copies of unsent batches, and names them.
+pub fn ask_unsent(app: &mut App, host: &mut dyn Host, account: &str, req: u32) -> Vec<String> {
+    let docs = super::unsent::docs(host, account);
+    if !docs.is_empty() {
+        let mut t = StoreTx::new();
+        docs.iter().for_each(|d| Rows::ask(&mut t, d));
+        store::tx(app, host, req, t);
+    }
+    docs
+}
+
+/// The answer to [`ask_unsent`]: what the store lacks is put back before anything queued later reads it.
+pub fn restore_unsent(app: &mut App, host: &mut dyn Host, account: &str, docs: &[String], io: &crate::abi::Io) {
+    let mut reply = Reply::new(io);
+    if !reply.ok() {
+        return;
+    }
+    let mut t = StoreTx::new();
+    for doc in docs {
+        let rows = Rows::read(&mut reply);
+        let keys: Vec<_> = rows.ops.iter().map(|o| (o.0, o.1)).collect();
+        super::unsent::restore(host, &mut t, account, doc, rows.record.as_ref(), &keys);
+    }
+    if !t.is_empty() {
+        store::tx(app, host, 0, t);
     }
 }
 
@@ -1546,6 +1624,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     match *event {
         Event::Timer(T_LATER) => loaded(app, host, None),
         Event::Timer(T_ASSETS) => sibling_assets(app, host),
+        Event::Timer(T_UNSENT) => unsent(app, host, false),
         Event::Work { id: W_COMPACT, stale: false } => checkpoint(app, host, false, true),
         Event::Work { id: W_MERGE, stale: false } => merge_pending(app, host, false),
         Event::Work { id: W_DRAIN, stale: false } | Event::Frame(_) => {
@@ -2162,6 +2241,48 @@ mod tests {
         compare(&app);
     }
 
+    /// Chromium dropped the whole database (a kill during a write): what was only on this device comes back from the
+    /// copies in `localStorage`, once, and waits to be uploaded.
+    #[test]
+    fn unsent_edits_survive_the_loss_of_the_database() {
+        for created in [true, false] {
+            let (mut app, mut host, mut db) = boot();
+            open(&mut app, &mut host, &mut db);
+            first_page(&mut app, &mut host);
+            get_mut(&mut app).unwrap().record.name = "Notes.pdf".into();
+            stroke(&mut app, &mut host, 1.0);
+            db.pump(&mut app, &mut host);
+            assert!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty());
+            get_mut(&mut app).unwrap().record.flags.created = created;
+            event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+            assert!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty(), "nothing is copied at the first look");
+            event(&mut app, &mut host, &Event::Timer(T_UNSENT));
+            assert_eq!(super::super::unsent::docs(&mut host, ACCOUNT), [DOC]);
+            let before = snap(&app);
+            let actor = get(&app).unwrap().author.as_ref().unwrap().actor.0;
+
+            let local = host.local.clone();
+            let (mut app, mut host, mut db) = boot();
+            host.local = local;
+            let (req, docs) = (app.req(Mod::Home), super::super::unsent::docs(&mut host, ACCOUNT));
+            assert_eq!(ask_unsent(&mut app, &mut host, ACCOUNT, req), docs);
+            open(&mut app, &mut host, &mut db);
+            let s = get(&app).unwrap();
+            assert_eq!(snapshot::encode(&s.doc).0, before);
+            assert_eq!((s.record.flags.created, s.record.flags.relay_pending, s.record.flags.export_pending, &s.record.name[..]), (created, true, true, "Notes.pdf"));
+            assert_eq!(s.journal.e.len(), 2);
+
+            // Drive has them now: the copies go, and nothing comes back.
+            let mut vv = Writer::default();
+            s.doc.vv.encode(&mut vv);
+            persist(&mut app, &mut host, Record::KnownExport { head: "rev".into(), vv: vv.buf });
+            assert_ne!(get(&app).unwrap().author.as_ref().unwrap().actor.0, 0);
+            close(&mut app, &mut host);
+            assert!(super::super::unsent::docs(&mut host, ACCOUNT).is_empty());
+            assert!(!host.local.keys().any(|k| k.starts_with("ihn-unsent") && k.contains(&hex16(actor))));
+        }
+    }
+
     /// Tabs of one browser send each other batches, not images: those are in the store they share.
     #[test]
     fn an_image_of_another_tab_is_taken_from_the_store() {
@@ -2241,6 +2362,7 @@ mod tests {
         db.pump(&mut app, &mut host);
         let sent = with_replica(&mut app, &mut host, |r| r.batches_since(&VersionVector::default(), 1 << 20)).unwrap().unwrap();
         close(&mut app, &mut host);
+        super::super::unsent::forget(&mut host, ACCOUNT, DOC); // a kill comes before the second copies
         db.pump(&mut app, &mut host);
         db.dbs.get_mut(store::DB_NAME).unwrap()[2].remove(2);
         open(&mut app, &mut host, &mut db);
@@ -2278,6 +2400,7 @@ mod tests {
             let whole = snap(&app);
             let sent = with_replica(&mut app, &mut host, |r| r.batches_since(&VersionVector::default(), 1 << 20)).unwrap().unwrap();
             close(&mut app, &mut host);
+            super::super::unsent::forget(&mut host, ACCOUNT, DOC); // a kill comes before the second copies
             db.pump(&mut app, &mut host);
             // The next page.
             let local = std::mem::take(&mut host.local);

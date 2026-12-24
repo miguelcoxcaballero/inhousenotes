@@ -102,6 +102,8 @@ pub struct State {
     account: String,
     catalog: Catalog,
     load_req: u32,
+    /// Rows of documents with copies of unsent batches, read before the library ([`crate::doc::unsent`]).
+    unsent: (u32, Vec<String>),
     sync: badges::Sync,
     // Lists.
     slots: [SlotState; 7],
@@ -156,7 +158,7 @@ impl Default for State {
     fn default() -> State {
         State {
             on: false, main: Node::NONE, topbar: Node::NONE, sheet_grid: Node::NONE, view_inner: Node::NONE, tabs: [Node::NONE; 4], links: [Node::NONE; 2],
-            account: String::new(), catalog: Catalog::default(), load_req: 0, sync: badges::Sync::default(),
+            account: String::new(), catalog: Catalog::default(), load_req: 0, unsent: (0, Vec::new()), sync: badges::Sync::default(),
             slots: Default::default(), recents: Vec::new(), starred: Vec::new(), shared: Vec::new(), folders: Vec::new(), files: Vec::new(), search: String::new(),
             reqs: Vec::new(), batches: Vec::new(), folder_jobs: Vec::new(), next_batch: 0, auto_on: false, auto_busy: false, crawled: false, opening: false,
             decodes: Vec::new(), motion_waiters: Vec::new(), next_dyn: 0,
@@ -318,6 +320,13 @@ fn load(app: &mut App, host: &mut dyn Host) {
     }
     // Its queued changes are read first, so that the first paint has them.
     crate::drive::queue::load(app, host, &account);
+    // Unsent edits that the browser's database lost come back first.
+    let req = app.req(Mod::Home);
+    let docs = crate::doc::session::ask_unsent(app, host, &account, req);
+    if !docs.is_empty() {
+        app.st.home.unsent = (req, docs);
+        return;
+    }
     read_library(app, host);
 }
 
@@ -715,6 +724,12 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Timer(T_PULL_HOLD) => pull::finish(app, host),
         Event::Timer(T_PREPARE) => folders::prepare_scene(app, host),
         Event::Timer(T_SETTLE) => folders::settle(app, host),
+        Event::Io(io) if io.req != 0 && io.req == app.st.home.unsent.0 => {
+            let (_, docs) = std::mem::take(&mut app.st.home.unsent);
+            let account = app.st.home.account.clone();
+            crate::doc::session::restore_unsent(app, host, &account, &docs, &io);
+            read_library(app, host);
+        }
         Event::Io(io) if io.req == app.st.home.load_req && io.req != 0 => {
             app.st.home.load_req = 0;
             loaded(app, host, &io);

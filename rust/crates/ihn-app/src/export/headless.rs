@@ -200,7 +200,8 @@ fn loaded(app: &mut App, host: &mut dyn Host, status: i32) {
     let Some(cur) = app.st.export_headless.cur.as_mut() else { return };
     cur.loaded = true;
     let doc = cur.doc.clone();
-    if status == LOADED_EMPTY || session::doc_id(app) != doc {
+    // (Only edits without their pages: restored copies of a document whose rows are gone. Drive has the pages.)
+    if status == LOADED_EMPTY && !session::get(app).is_some_and(|s| s.unsealed_local() > 0 || s.record.flags.export_pending) || session::doc_id(app) != doc {
         app.st.export_headless.errors.push(format!("{doc}: not stored on this device"));
         return next(app, host);
     }
