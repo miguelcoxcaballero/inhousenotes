@@ -30,7 +30,7 @@ pub const LACK_WAIT_MS: f64 = 120_000.0;
 pub const TAKEOVER_MS: f64 = 90_000.0;
 /// `appProperties` key: images the exporter did not have (first 8 bytes in hex, comma separated).
 pub const LACK_KEY: &str = "ihn6_lack";
-const LACK_LISTED: usize = 6;
+const LACK_LISTED: usize = 5;
 /// An asset that this many complete revisions did not bring is gone.
 const ABSENT_MAX: u8 = 3;
 const UNWRITTEN_ASSET_MS: f64 = 15_000.0;
@@ -159,7 +159,7 @@ pub struct Export {
     gap: Option<(String, f64)>,
     /// Head and document state last examined for assets we lack, since when one is wanted, and the last head
     /// downloaded.
-    looked: (String, u64),
+    looked: (String, u64, bool),
     wanted_at: Option<f64>,
     searched: String,
     /// Downloads of the current head that returned an older revision.
@@ -198,7 +198,7 @@ impl Default for Export {
             seen: 0,
             unknown: None,
             gap: None,
-            looked: (String::new(), 0),
+            looked: (String::new(), 0, false),
             wanted_at: None,
             behind: 0,
             searched: String::new(),
@@ -231,11 +231,19 @@ impl Export {
     }
     /// Assets worth a download of the head: missing, not listed as absent by its writer, not looked for in vain.
     fn wanted(&self, cx: &Core, r: &dyn Replica) -> bool {
-        let lack = Self::lack_list(cx);
-        r.missing_assets().iter().any(|h| !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX) && !lack.split(',').any(|x| x == lack_tag(h)))
+        let said = Self::lack_said(cx);
+        let lack: Vec<&str> = said.unwrap_or("").split(',').collect();
+        let all = said.is_some() && lack.len() < LACK_LISTED;
+        r.missing_assets().iter().any(|h| (all || !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX)) && !lack.contains(&lack_tag(h).as_str()))
     }
     /// Of the current head only: a peer can announce a newer one than the last poll described.
-    fn lack_list(cx: &Core) -> &str { cx.meta.as_ref().filter(|(m, _)| cx.head.as_ref() == Some(&m.head)).and_then(|(m, _)| m.app.iter().find(|x| x.0 == LACK_KEY)).map_or("", |x| &x.1) }
+    /// `None`: the writer did not say (6.2.132 and older).
+    fn lack_said(cx: &Core) -> Option<&str> {
+        let (m, _) = cx.meta.as_ref().filter(|(m, _)| cx.head.as_ref() == Some(&m.head))?;
+        let of = |key: &str| m.app.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
+        of(LACK_KEY)?.strip_prefix(&of("ihn6_vv")?.get(..8)?)?.strip_prefix(':')
+    }
+    fn lack_list(cx: &Core) -> &str { Self::lack_said(cx).unwrap_or("") }
 
     /// This device writes the PDF: elected, or the only one that has an image of the document.
     fn writer(&self, cx: &Core, r: &dyn Replica) -> bool { cx.is_scribe() || r.assets_added() > self.assets_put }
@@ -297,7 +305,7 @@ impl Export {
     }
 
     fn put(&mut self, cx: &mut Core, etag: &str) {
-        let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv)), (LACK_KEY.into(), self.lack.clone())];
+        let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv)), (LACK_KEY.into(), format!("{}:{}", &vv_tag(&self.vv)[..8], self.lack))];
         let Some(pdf) = cx.export.upload.clone() else { return self.fail(cx, "build") };
         let req = HttpReq::Put { file: cx.doc_id.clone(), if_match: etag.into(), pdf, app };
         self.st = St::Put(cx.http(req));
@@ -316,7 +324,8 @@ impl Export {
             return self.idle(cx);
         }
         let covered = known.is_some_and(|vv| self.vv.covers(&vv));
-        if meta.head == self.base || covered {
+        // Also for the head we built on: the relay can describe a revision before its strokes reach us.
+        if meta.head.is_empty() || covered {
             return self.put(cx, etag);
         }
         self.loops += 1;
@@ -392,8 +401,9 @@ impl Export {
         }
         let gap_due = self.gap.as_ref().map(|g| g.1 + GAP_GRACE_MS);
         // Images travel only inside the PDF: a new revision may bring one we show a gap for.
-        if let Some(h) = head.as_ref().filter(|h| (self.looked.0 != **h || self.looked.1 != self.seen) && !cx.contact && cx.known(h).is_some()) {
-            self.looked = (h.clone(), self.seen);
+        let said = Self::lack_said(cx).is_some();
+        if let Some(h) = head.as_ref().filter(|h| (self.looked.0 != **h || (self.looked.1, self.looked.2) != (self.seen, said)) && !cx.contact && cx.known(h).is_some()) {
+            self.looked = (h.clone(), self.seen, said);
             let wanted = self.searched != *h && self.wanted(cx, r);
             // A revision that has all our edits has the image too; an older one possibly not yet.
             let wait = if self.behind == 0 && cx.drive_vv().is_some_and(|k| k.covers(vv)) { 0.0 } else { UNWRITTEN_ASSET_MS * (1u32 << self.behind) as f64 };
@@ -435,6 +445,14 @@ impl Export {
             self.loops = 0;
             // Never build over a revision nobody merged yet (a 5.x save, a foreign app): merge it first (§15.3).
             if let Some(head) = head.filter(|h| Self::known(cx, h).is_none()) {
+                let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
+                return self.fetch(cx, head, modified);
+            }
+            // Nor over one that has strokes we do not: the relay brings them soon, else they are in the PDF.
+            if let (Some(gap), Some(head)) = (self.gap.clone(), Self::head(cx)) {
+                if cx.now < gap.1 + GAP_GRACE_MS && !cx.export.force && !self.leaving {
+                    return;
+                }
                 let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
                 return self.fetch(cx, head, modified);
             }

@@ -58,7 +58,7 @@ impl World {
                 continue;
             }
             // Another application replaced the PDF: a device learns it from its next answer, not before.
-            if self.sim.core(d).head.as_ref().is_some_and(|h| self.replaced.contains(h)) || (self.sim.core(d).head.is_none() && !self.replaced.is_empty()) {
+            if !self.replaced.is_empty() && self.sim.core(d).head.as_ref() != Some(&self.sim.drive.files[&self.doc].head_id()) {
                 continue;
             }
             let rv = &self.sim.devs[d].replica.doc.vv;
@@ -120,6 +120,7 @@ fn run(seed: u64) {
     let hard = rng.unit() * 0.25;
     let mut f = |on: f64, max: f64| if rng.chance(on) { rng.unit() * max } else { 0.0 };
     sim.drive.faults = Faults { refuse: f(0.7, hard), lost: f(0.6, 0.15), twice: f(0.4, 0.1), cut: f(0.4, 0.1), stale: f(0.5, 0.5), stale_ms: 1.0 + f(1.0, 20_000.0), slow: f(0.4, 0.1) };
+    sim.drive.trace = log;
     let mut w = World { sim, doc, acked: Vec::new(), log, seed, replaced: Vec::new(), gens: Default::default() };
     w.say(format!("seed {seed}: {n} devices {:?} {:?}", w.sim.devs.iter().map(|d| (&d.account, d.browser)).collect::<Vec<_>>(), w.sim.drive.faults));
     for d in 0..n {

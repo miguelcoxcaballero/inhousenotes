@@ -455,3 +455,29 @@ fn reconnecting_does_not_wait_for_an_old_backoff() {
     assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
     assert!(sim.now - t < 8_000.0, "PDF after {} ms", sim.now - t);
 }
+
+/// B24: the relay describes a PDF whose strokes have not arrived. Our export must not replace it without them.
+#[test]
+fn b24_an_export_never_replaces_strokes_it_does_not_have() {
+    let (mut sim, doc) = world(18, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    sim.edit(1);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    sim.crash(1);
+    let b = sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let (vv, head) = (sim.devs[0].replica.doc.vv.clone(), sim.drive.files[&doc].head_id());
+    sim.crash(0);
+    // Device 1 knows what that revision holds, but reading the relay file fails.
+    sim.devs[1].stored.apply(&SyncRecord::KnownExport { head, vv });
+    sim.drive.inject(|r| matches!(r, HttpReq::Media { .. }), 500, "backendError", 1_000);
+    sim.open(1, &doc);
+    sim.edit(1);
+    assert!(until(&mut sim, 240_000.0, |s| {
+        let now = pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+        assert!(now.contains(b.header().unwrap().0, 2), "the PDF lost the other device's strokes");
+        green(s, 1)
+    }), "{:?}", sim.sync(1).status());
+}

@@ -354,6 +354,8 @@ pub struct Drive {
     /// Accounts whose policy refuses link sharing (record flag `x`).
     pub no_link: BTreeSet<String>,
     pub injected: Vec<Inject>,
+    /// Print the uploads.
+    pub trace: bool,
     /// PDF revisions by (file, head).
     pub revs: BTreeMap<(String, String), Vec<u8>>,
     /// `Props` writes allowed per file per window: `(count, window ms)`; more answer 403 `rateLimitExceeded`.
@@ -571,7 +573,11 @@ impl Drive {
                         }
                         f.bytes = bytes.clone();
                         f.app.extend(app.iter().cloned());
+                        let was = f.head_id();
                         f.touch(now, true);
+                        if self.trace {
+                            println!("[{:9.0}] put {was} -> {} {:?}", now - T0, f.head_id(), pdf_parts(bytes).and_then(|p| p.1.version_vector()));
+                        }
                         self.revs.insert((file_of(req).to_string(), f.head_id()), bytes.clone());
                         (200, f.etag_id(), f.head_id().into_bytes())
                     }
