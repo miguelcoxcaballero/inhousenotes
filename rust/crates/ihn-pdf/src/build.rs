@@ -261,6 +261,13 @@ impl<'a> Builder<'a> {
         *page = Some(Page { dict, contents, info: PageInfo { media: rect, view: rect, rotate: 0 }, copied: false, calls: Vec::new() });
     }
 
+    /// Puts `/key true` into the page's dictionary: readers ignore it, [`Pdf::page`] has it.
+    pub fn mark(&mut self, slot: usize, key: &str) {
+        if let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) {
+            page.dict.set(key, Obj::Bool(true));
+        }
+    }
+
     /// Puts `form` on the page as XObject `name`, drawn by one last content stream that is exactly `call`: removing
     /// that stream and that name gives the page back (see [`StripInk`]). The page's own content runs between saved
     /// states, so its graphics state cannot reach the ink.

@@ -23,6 +23,8 @@ pub const INK: StripInk = StripInk { call: "q /IHN6Ink Do Q", name: "IHN6Ink" };
 const META: [&str; 3] = ["Cuaderno Digital", "Notas con S-Pen", "Cuaderno Digital App"];
 /// `/Keywords` = this + base64(zlib(snapshot)) (`doc::open::classify` reads it back).
 const KEYWORDS: &str = "STROKES_Z:!;IHN6:";
+/// On a page that is white because the engine could not read its source: never take it for the source.
+const MISSING: &str = "IHN6Missing";
 pub const PDF: &str = "application/pdf";
 const PRODUCER: &str = "Inhouse Notes";
 /// Pages of a rebuilt source at most (`doc::open` accepts 2,000).
@@ -253,6 +255,9 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
             let image = if p.bg == BG_TEMPLATE || p.bg == BG_IMAGE { pictures.get(&mut b, p.key).map_err(failed)? } else { None };
             let image = image.filter(|i| i.num != 0);
             b.draw(slot, p.w * PT_PER_PX, p.h * PT_PER_PX, true, image);
+            if p.bg == BG_PDF && unread.contains(&p.key) {
+                b.mark(slot, MISSING);
+            }
         }
         if !marked.contains(&p.id) {
             continue;
@@ -305,6 +310,11 @@ pub fn rebuild(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
     let host = RefCell::new(host);
     let mut src = HostSource::new(&host, 0).ok_or(ihn_pdf::Error::Read.message())?;
     let mut pdf = Pdf::open(&mut src).map_err(failed)?;
+    for u in &uses {
+        if u.page < pdf.page_count() && pdf.page(u.page).map_err(failed)?.has(MISSING) {
+            return Err("the export has the source as an attachment");
+        }
+    }
     let mut sink = HostSink::new(&host);
     let mut b = Builder::new(&mut sink, max);
     b.copy(&mut pdf, &uses, Some(INK)).map_err(failed)?;
@@ -643,6 +653,12 @@ mod tests {
         })
         .unwrap();
         assert!(got == locked);
+        // Another device does not take the white page for the source (this message is also what a 6.2.132 page sends).
+        host.blobs.insert(0, blob);
+        worker(&mut host, &rebuild_request(1, true, &[(1, 0)]));
+        assert_eq!(posted(&mut host).pop().unwrap(), (vec![1, 6, 12, 0, 0, 0, 0], None));
+        worker(&mut host, &rebuild_request(2, true, &[(2, 1)]));
+        assert_eq!(posted(&mut host).pop().unwrap().0[6], 1);
     }
 
     #[test]

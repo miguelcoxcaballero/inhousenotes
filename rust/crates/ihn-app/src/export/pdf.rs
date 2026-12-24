@@ -99,6 +99,8 @@ struct Rebuild {
     pdf: u32,
     keywords: String,
     inflate_req: u32,
+    /// `(hash, request)` of the sources the export has as attachments (`assemble::build`: unreadable ones).
+    fetching: Vec<(Hash, u32)>,
     /// `(hash, worker job)` of the rebuilds posted.
     posted: Vec<(Hash, u32)>,
 }
@@ -509,7 +511,7 @@ fn rebuild(app: &mut App, host: &mut dyn Host, extra: Vec<Hash>) {
     let doc = session::doc_id(app).to_string();
     let key = session::get(app).map_or(String::new(), |s| s.record.drive_meta.get("resourceKey").text());
     let media = revisions::download(app, host, Mod::ExportPdf, &doc, &key);
-    app.st.export_pdf.rebuild = Some(Rebuild { hashes, media, blob: 0, pdf_req: 0, pdf: 0, keywords: String::new(), inflate_req: 0, posted: Vec::new() });
+    app.st.export_pdf.rebuild = Some(Rebuild { hashes, media, blob: 0, pdf_req: 0, pdf: 0, keywords: String::new(), inflate_req: 0, fetching: Vec::new(), posted: Vec::new() });
 }
 
 fn end_rebuild(host: &mut dyn Host, rb: Rebuild) {
@@ -543,9 +545,26 @@ fn rebuild_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             end_rebuild(host, rb);
             return true;
         };
+        let names = opened.map(|o| o.attachments).unwrap_or_default();
+        let mut rb = app.st.export_pdf.rebuild.take().unwrap();
         rb.keywords.clear();
+        rb.hashes.retain(|h| {
+            let name = format!("IHN6-{}", hex(h));
+            let there = names.iter().any(|n| n.0 == name);
+            if there {
+                let req = app.req(Mod::ExportPdf);
+                pdfjs::attachment(host.out(), req, rb.pdf, &name);
+                rb.fetching.push((*h, req));
+            }
+            !there
+        });
+        if rb.hashes.is_empty() {
+            app.st.export_pdf.rebuild = Some(rb);
+            return true;
+        }
         let req = app.req(Mod::ExportPdf);
-        app.st.export_pdf.rebuild.as_mut().unwrap().inflate_req = req;
+        rb.inflate_req = req;
+        app.st.export_pdf.rebuild = Some(rb);
         sfx::deflate(host.out(), req, deflate_flag::INFLATE | deflate_flag::ZLIB, Src::Bytes(&bytes));
     } else if io.req == rb.inflate_req {
         rb.inflate_req = 0;
@@ -566,15 +585,30 @@ fn rebuild_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
                 rb.posted.push((h, job));
             }
         }
-        if rb.posted.is_empty() {
-            end_rebuild(host, rb);
+        app.st.export_pdf.rebuild = Some(rb);
+        rebuild_done(app, host);
+    } else if let Some(at) = rb.fetching.iter().position(|f| f.1 == io.req) {
+        let (hash, _) = rb.fetching.swap_remove(at);
+        if io.status >= 0 && io.obj != 0 {
+            let size = Reader::new(io.data).f64().unwrap_or(0.0);
+            session::put_asset(app, host, hash, io.obj, "application/pdf", size);
+            backgrounds::asset_arrived(app, host, hash);
         } else {
-            app.st.export_pdf.rebuild = Some(rb);
+            host.out().obj_release(io.obj);
         }
+        rebuild_done(app, host);
     } else {
         return false;
     }
     true
+}
+
+/// Ends the rebuild when nothing of it is on its way.
+fn rebuild_done(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.export_pdf;
+    if let Some(rb) = st.rebuild.take_if(|rb| rb.posted.is_empty() && rb.fetching.is_empty() && rb.inflate_req == 0) {
+        end_rebuild(host, rb);
+    }
 }
 
 /// `[u32 max][f64 w][f64 h][str ink call][u32 n × (u32 source page, u32 export page 0-based)]`: the worker copies
@@ -619,18 +653,13 @@ fn rebuilt(app: &mut App, host: &mut dyn Host, job: u32, ok: bool, obj: u32) {
     let Some(rb) = app.st.export_pdf.rebuild.as_mut() else { return host.out().obj_release(obj) };
     let Some(at) = rb.posted.iter().position(|p| p.1 == job) else { return host.out().obj_release(obj) };
     let (hash, _) = rb.posted.swap_remove(at);
-    let done = rb.posted.is_empty();
     if ok && obj != 0 {
         session::put_asset(app, host, hash, obj, "application/pdf", 0.0);
         backgrounds::asset_arrived(app, host, hash);
     } else {
         host.out().obj_release(obj);
     }
-    if done {
-        if let Some(rb) = app.st.export_pdf.rebuild.take() {
-            end_rebuild(host, rb);
-        }
-    }
+    rebuild_done(app, host);
 }
 
 /// Called once at boot, in `app::MODULES` order, after the `Ui` table is bound.
@@ -695,7 +724,7 @@ mod tests {
         }
         app.st.export_pdf.rebuild = Some(Rebuild {
             hashes: vec![], media: 0, blob: 0, pdf_req: 0, pdf: 0, keywords: String::new(),
-            inflate_req: 0, posted: vec![([1; 32], 7)],
+            inflate_req: 0, fetching: vec![], posted: vec![([1; 32], 7)],
         });
         reconcile_desk(&mut app, &mut host, None);
         assert!(app.st.export_pdf.job.is_none() && app.st.export_pdf.rebuild.is_some());
@@ -711,6 +740,39 @@ mod tests {
         host.out().w.buf.clear();
         post(&mut app, &mut host, 0, &[]);
         assert_eq!(host.out().w.buf[1], fx::WORKER_START);
+    }
+
+    /// A source that the export has as an attachment (`assemble::build`) is fetched, never rebuilt from its pages.
+    #[test]
+    fn an_attached_source_is_fetched_instead_of_rebuilt() {
+        let mut app = App::new(Default::default());
+        let mut host = crate::host::FakeHost::default();
+        let rebuild = |hashes| Rebuild {
+            hashes, media: 0, blob: 3, pdf_req: 40, pdf: 0, keywords: String::new(), inflate_req: 0, fetching: vec![], posted: vec![],
+        };
+        let mut answer = Writer::default();
+        answer.u32(1);
+        answer.str("STROKES_Z:!;IHN6:QUJD");
+        answer.u32(1);
+        answer.str(&format!("IHN6-{}", "01".repeat(32)));
+        answer.f64(9.0);
+        let size = 9f64.to_le_bytes();
+        let io = |req, status, obj, data| Io { req, status, obj, data };
+        for (hashes, inflates) in [(vec![[1; 32]], false), (vec![[1; 32], [2; 32]], true)] {
+            app.st.export_pdf.rebuild = Some(rebuild(hashes));
+            assert!(rebuild_io(&mut app, &mut host, &io(40, 0, 5, &answer.buf)));
+            let rb = app.st.export_pdf.rebuild.as_ref().unwrap();
+            assert_eq!((rb.fetching.len(), rb.fetching[0].0, rb.inflate_req != 0), (1, [1; 32], inflates));
+            assert!(!rb.hashes.contains(&[1; 32]));
+            let (fetch, inflate) = (rb.fetching[0].1, rb.inflate_req);
+            assert!(rebuild_io(&mut app, &mut host, &io(fetch, 0, 6, &size)));
+            // Over once nothing is on its way.
+            assert_eq!(app.st.export_pdf.rebuild.is_some(), inflates);
+            if inflates {
+                assert!(rebuild_io(&mut app, &mut host, &io(inflate, -1, 0, &[])));
+                assert!(app.st.export_pdf.rebuild.is_none());
+            }
+        }
     }
 
     #[test]
