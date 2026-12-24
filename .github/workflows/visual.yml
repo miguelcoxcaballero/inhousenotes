@@ -1,0 +1,40 @@
+name: Visual comparison
+
+# Every main screen of a release candidate against what main serves (tests/scorers/visual-diff.mjs). Both trees are taken
+# as committed. It reports; a person or the releasing agent decides whether a difference is intended.
+on:
+  push:
+    branches: [work/release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        width: [360, 820, 1280]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: live, ref: main }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: new/package-lock.json }
+      - run: npm ci
+        working-directory: new
+      - run: npx playwright install --with-deps chromium
+        working-directory: new
+      - run: node tests/scorers/visual-diff.mjs --a ../live --b . --out "$RUNNER_TEMP/visual" --width ${{ matrix.width }} | tee -a "$GITHUB_STEP_SUMMARY"
+        working-directory: new
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'visual-${{ matrix.width }}', path: '${{ runner.temp }}/visual', if-no-files-found: ignore }
