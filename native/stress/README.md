@@ -161,6 +161,19 @@ After installing the old APK, the script provisions that profile once and replac
 
 The verifier checks the APK's own SQLite completion marker and integrity before opening a private copy without a legacy profile. It checks all batch settings, retention, local preferences, image bytes, both pending uploads and both complete editable revisions (including pen geometry and history) after offline and online starts. The verifier waits for the current process's first native draw before capturing each mode, checks both PNG boundaries and rejects a process restart during capture. The online phase checks persistence across network changes. Actual Drive transfer with this synthetic account is tested separately by `cross.mjs` using the Google mock. Keep `upgrade.json` and the two synthetic screenshots only. Raw databases and profiles remain local.
 
+### Alternative Chromium IndexedDB backend
+
+Generate another synthetic profile to test embedded media in Chromium's SQLite backend. The first test below passes the reader output directly to the real destination. The second isolates the media handoff by writing byte-identical assets to a temporary directory outside the source and removing the directory before the cold reopen. Only the first can demonstrate that the real SQLite migration works.
+
+```sh
+export IHN_DEVICE_FIXTURE="$(mktemp -d)/fixture"
+node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 12000 --sqlite
+IHN_STRESS_DEBUG=1 cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exact device::fixture_import --ignored --nocapture
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exact device::sqlite_media_control --ignored --nocapture
+```
+
+The optional Chromium switch does not imply the backend is enabled on any particular phone. The normal install-over probe explicitly requests LevelDB. SQLite testing on desktop can use Zstandard. The Android WebView backend uses Snappy, which the reader tests separately.
+
 ## Android idle diagnostics
 
 On a disposable userdebug emulator with synthetic data, start the installed app on Home and leave it alone. Wait for the library to settle. Use the actual installed APK, its source SHA and existing CI run. The signed build can use the install-over fixture above. Start it again after the verifier has stopped it.

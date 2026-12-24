@@ -208,6 +208,7 @@ fn sqlite_notes_match_web_host() {
     let profile = fixture.0.join("profile");
     assert!(profile.join("Default/IndexedDB/https_localhost_0").is_dir());
     compare(&fixture.0, &profile);
+    compare(&fixture.0, &fixture.0.join("pending"));
     let p = read_profile(&profile).unwrap();
     assert!(!p.inline_blobs.is_empty(), "fixture needs embedded media");
     assert!(p

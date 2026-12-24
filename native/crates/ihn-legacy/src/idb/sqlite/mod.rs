@@ -7,6 +7,7 @@ mod blobs;
 mod key;
 #[cfg(test)]
 mod tests;
+mod wal;
 
 use super::{external, inject_generated, v8, Source};
 use crate::{
@@ -81,28 +82,40 @@ pub(super) fn load(
 }
 
 fn open(path: &Path) -> Result<(Connection, u64)> {
-    // immutable=1 deliberately ignores journals. Refuse a non-empty WAL
-    // or rollback journal until we can prove the main file is current.
-    for suffix in ["-wal", "-journal"] {
-        let journal = path.with_file_name(format!(
-            "{}{suffix}",
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .ok_or(Error::Invalid("SQLite name"))?
-        ));
-        match journal.symlink_metadata() {
-            Ok(m) if m.is_file() && m.len() == 0 => (),
-            Ok(_) => return Err(Error::Unsupported("pending IndexedDB SQLite journal")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
-        }
+    // Never open the real database in a mode that performs rollback
+    // recovery. Chromium uses a WAL, handled entirely in memory below.
+    let filename = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(Error::Invalid("SQLite name"))?;
+    let rollback = path.with_file_name(format!("{filename}-journal"));
+    match rollback.symlink_metadata() {
+        Ok(m) if m.is_file() && m.len() == 0 => (),
+        Ok(_) => return Err(Error::Unsupported("pending IndexedDB rollback journal")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
     }
     let mut header = [0; 28];
     regular(path)?.read_exact(&mut header)?;
     if &header[..16] != b"SQLite format 3\0" {
         return Err(Error::Invalid("SQLite header"));
     }
-    let counter = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+    let (db, counter) = match wal::recover(
+        path,
+        &path.with_file_name(format!("{filename}-wal")),
+        &header,
+    )? {
+        Some(snapshot) => snapshot,
+        None => (
+            immutable(path)?,
+            u32::from_be_bytes([header[24], header[25], header[26], header[27]]),
+        ),
+    };
+    configure(&db)?;
+    Ok((db, u64::from(counter)))
+}
+
+fn immutable(path: &Path) -> Result<Connection> {
     // Escape the entire absolute path, including any query or fragment
     // delimiters. An attacker-controlled name must not override URI options.
     let mut uri = String::from("file:");
@@ -125,6 +138,10 @@ fn open(path: &Path) -> Result<(Connection, u64)> {
     if !db.is_readonly("main")? {
         return Err(Error::Invalid("SQLite read mode"));
     }
+    Ok(db)
+}
+
+fn configure(db: &Connection) -> Result<()> {
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_FIELD)?;
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
@@ -138,7 +155,7 @@ fn open(path: &Path) -> Result<(Connection, u64)> {
     if unsafe_tables != 0 {
         return Err(Error::Invalid("unexpected SQLite table type"));
     }
-    Ok((db, u64::from(counter)))
+    Ok(())
 }
 
 fn name(b: &[u8]) -> Result<String> {

@@ -11,10 +11,21 @@ pub fn import_fixture(dst: &Path, fixture: &Path) {
     let decoded = start.elapsed();
     assert!(profile.is_complete());
     let store = Shared::open(&dst.join("files"), &dst.join("cache")).unwrap();
-    assert!(matches!(
-        store.import(profile).unwrap(),
-        Outcome::Complete(_)
-    ));
+    if std::env::var_os("IHN_STRESS_DEBUG").is_some() {
+        eprintln!(
+            "Source decoded, {} blob handles including {} inline",
+            profile.blobs.len(),
+            profile.inline_blobs.len()
+        );
+    }
+    match store.import(profile).unwrap() {
+        Outcome::Complete(_) => (),
+        Outcome::Already => panic!("a new store was already marked as migrated"),
+        Outcome::Incomplete(_, kept, report) => panic!(
+            "source decoded, destination incomplete ({kept} held, {} records imported)",
+            report.records
+        ),
+    }
     if std::env::var_os("IHN_STRESS_DEBUG").is_some() {
         eprintln!(
             "Chromium decode {decoded:?}, store import {:?}",

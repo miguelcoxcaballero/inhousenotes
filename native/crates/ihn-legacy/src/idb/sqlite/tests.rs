@@ -165,3 +165,76 @@ fn symlinked_database_fails_closed() {
     let p = read_profile(&f.0).unwrap();
     assert!(!p.is_complete() && p.databases.is_empty());
 }
+
+// Produce genuine committed SQLite WAL frames. Only synthetic builders
+// have write access. The reader receives a separate, closed snapshot with
+// no -shm file and no SQLite connection pointing at it.
+fn wal_fixture() -> (Fixture, usize) {
+    let source = Fixture::new();
+    let db = Connection::open(source.file()).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        UPDATE records SET compression_type=0,value=X'FF14FF104956' WHERE row_id=1;",
+    )
+    .unwrap();
+    let source_log = source.file().with_file_name("0-wal");
+    let committed = fs::metadata(&source_log).unwrap().len() as usize;
+    db.execute_batch(
+        "BEGIN IMMEDIATE;
+        UPDATE records SET value=X'FF14FF104958' WHERE row_id=1;
+        UPDATE blobs SET bytes=X'0708';
+        COMMIT;",
+    )
+    .unwrap();
+    let f = Fixture::new();
+    fs::copy(source.file(), f.file()).unwrap();
+    fs::copy(source_log, f.file().with_file_name("0-wal")).unwrap();
+    drop(db);
+    (f, committed)
+}
+
+#[test]
+fn restores_wal_without_touching_source_or_creating_shm() {
+    let (f, _) = wal_fixture();
+    let main = f.file();
+    let wal = main.with_file_name("0-wal");
+    let snapshot = || [fs::read(&main).unwrap(), fs::read(&wal).unwrap()];
+    let before = snapshot();
+    let p = read_profile(&f.0).unwrap();
+    assert!(p.is_complete(), "{:?}", p.issues);
+    assert_eq!(p.databases[0].stores[0].records[0].value, Value::Num(44.0));
+    assert_eq!(p.inline_blobs[&0], vec![7, 8, 3, 4, 5, 6]);
+    assert_eq!(before, snapshot());
+    assert_eq!(main.parent().unwrap().read_dir().unwrap().count(), 2);
+}
+
+#[test]
+fn torn_last_frame_does_not_expose_any_part_of_its_transaction() {
+    let (f, committed) = wal_fixture();
+    let wal = f.file().with_file_name("0-wal");
+    let bytes = fs::read(&wal).unwrap();
+    assert!(bytes.len() > committed + 4096 + 24);
+    for size in [committed, committed + 23, bytes.len() - 1] {
+        fs::write(&wal, &bytes[..size]).unwrap();
+        let p = read_profile(&f.0).unwrap();
+        assert!(p.is_complete(), "{:?}", p.issues);
+        assert_eq!(p.databases[0].stores[0].records[0].value, Value::Num(43.0));
+        assert_eq!(p.inline_blobs[&0], vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(fs::read(&wal).unwrap(), &bytes[..size]);
+    }
+}
+
+#[test]
+fn damaged_complete_frame_does_not_promote_a_stale_snapshot() {
+    let (f, committed) = wal_fixture();
+    let wal = f.file().with_file_name("0-wal");
+    let bytes = fs::read(&wal).unwrap();
+    for at in [0, 4, 8, 21, 24, 32, committed + 16, bytes.len() - 1] {
+        let mut bad = bytes.clone();
+        bad[at] ^= 1;
+        fs::write(&wal, &bad).unwrap();
+        let p = read_profile(&f.0).unwrap();
+        assert!(!p.is_complete() && p.databases.is_empty());
+        assert_eq!(fs::read(&wal).unwrap(), bad);
+    }
+}

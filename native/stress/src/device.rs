@@ -139,6 +139,37 @@ fn fixture_import() {
     check(&root.0, &expected);
 }
 
+/// Isolate the consumer's handling of embedded SQLite media. The unchanged
+/// fixture_import test is the actual pass/fail criterion. This control uses
+/// separate temporary files to feed the same bytes via the LevelDB path.
+#[test]
+#[ignore = "requires an upgrade-profile.mjs fixture built with --sqlite"]
+fn sqlite_media_control() {
+    use ihn_native::store::{import::Outcome, Shared};
+    let (dir, expected) = fixture();
+    let mut profile = ihn_legacy::read_profile(&dir.join("app_webview")).unwrap();
+    assert!(profile.is_complete());
+    assert!(!profile.inline_blobs.is_empty());
+    let root = Sandbox::new();
+    let media = Sandbox::new();
+    for (id, bytes) in std::mem::take(&mut profile.inline_blobs) {
+        let handle = &mut profile.blobs[id];
+        assert!(handle.path.is_none() && !bytes.is_empty());
+        assert_eq!(handle.size, bytes.len() as u64);
+        let path = media.0.join(format!("asset-{id}"));
+        fs::write(&path, bytes).unwrap();
+        handle.path = Some(path);
+    }
+    let store = Shared::open(&root.0.join("files"), &root.0.join("cache")).unwrap();
+    assert!(matches!(
+        store.import(profile).unwrap(),
+        Outcome::Complete(_)
+    ));
+    drop(store);
+    drop(media);
+    check(&root.0, &expected);
+}
+
 #[test]
 #[ignore = "only with a database pulled from the disposable upgrade emulator"]
 fn installed_apk() {

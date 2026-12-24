@@ -9,7 +9,7 @@ description = "Read-only migration of Chromium IndexedDB and local storage to In
 [dependencies]
 ihn-app = { path = "../../../rust/crates/ihn-app" }
 snap = "1.1"
-rusqlite = { version = "0.37", features = ["bundled", "limits"] }
+rusqlite = { version = "0.37", features = ["bundled", "limits", "serialize"] }
 
 # Android Chromium uses Snappy. Desktop reference profiles also use Zstandard.
 [target.'cfg(not(target_os = "android"))'.dependencies]

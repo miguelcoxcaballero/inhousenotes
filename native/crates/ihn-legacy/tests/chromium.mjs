@@ -230,12 +230,19 @@ async function reference(page, output) {
 // intermediate batches. The copy represents a kill before the commit marker.
 // It must have exactly the pre-transaction values, including deleted rows.
 async function interrupt(page) {
-  await page.evaluate(async () => {
+  await page.evaluate(async sqlite => {
     const open = indexedDB.open('Astra-ñ🌵');
     const db = await new Promise((ok, no) => {
       open.onsuccess = () => ok(open.result);
       open.onerror = () => no(open.error);
     });
+    if (sqlite) {
+      // Force a committed frame immediately before an interrupted
+      // transaction, even if a checkpoint just ran after reference().
+      const before = db.transaction('plain', 'readwrite', { durability: 'strict' });
+      before.objectStore('plain').put('latest', 'overwrite');
+      await new Promise((ok, no) => { before.oncomplete = ok; before.onabort = () => no(before.error); });
+    }
     const tx = db.transaction('plain', 'readwrite');
     const rows = tx.objectStore('plain');
     const aborted = new Promise(ok => { tx.onabort = ok; });
@@ -243,7 +250,7 @@ async function interrupt(page) {
     rows.put('must never be visible', 'overwrite');
     rows.delete('aa');
     const bytes = crypto.getRandomValues(new Uint8Array(24576));
-    for (let i = 0; i < 80; ++i) rows.put(bytes, 'in-flight-' + i);
+    for (let i = 0; i < (sqlite ? 260 : 80); ++i) rows.put(bytes, 'in-flight-' + i);
     await new Promise((ok, no) => {
       const pump = () => {
         const r = rows.get('overwrite');
@@ -256,12 +263,22 @@ async function interrupt(page) {
       };
       pump();
     });
-  });
+  }, sqlite);
   const name = 'https_inhousenotes.com_0.indexeddb.';
   const source = path.join(profile, 'Default', 'IndexedDB');
   const pending = path.join(dir, 'pending', 'IndexedDB');
   try {
     await fs.mkdir(pending, { recursive: true });
+    if (sqlite) {
+      const bucket = 'https_inhousenotes.com_0';
+      const dst = path.join(pending, bucket);
+      await fs.cp(path.join(source, bucket), dst, { recursive: true });
+      const logs = (await fs.readdir(dst)).filter(f => f.endsWith('-wal'));
+      const bytes = await Promise.all(logs.map(f => fs.readFile(path.join(dst, f))));
+      assert.ok(bytes.some(x => x.length > 32), 'fixture lacks a SQLite WAL');
+      assert.ok(bytes.some(x => x.includes(Buffer.from('must never be visible'))), 'missing uncommitted SQLite pages');
+      return;
+    }
     for (const suffix of ['leveldb', 'blob']) {
       await fs.cp(path.join(source, name + suffix), path.join(pending, name + suffix), { recursive: true });
     }
@@ -282,12 +299,13 @@ async function run() {
       await page.goto(origin + '/empty');
       await extraTypes(page);
       await reference(page, path.join(dir, new URL(origin).hostname + '.bin'));
-      if (!sqlite && origin === app) await interrupt(page);
+      if (origin === app) await interrupt(page);
       await page.close();
     }
   } finally { await context.close(); }
-  if (sqlite) return;
-  for (const sub of ['IndexedDB/https_localhost_0.indexeddb.leveldb', 'IndexedDB/https_localhost_0.indexeddb.blob', 'Local Storage']) {
+  const buckets = sqlite ? ['IndexedDB/https_localhost_0'] :
+    ['IndexedDB/https_localhost_0.indexeddb.leveldb', 'IndexedDB/https_localhost_0.indexeddb.blob'];
+  for (const sub of [...buckets, 'Local Storage']) {
     await fs.cp(path.join(profile, 'Default', sub), path.join(dir, 'pending', sub), { recursive: true });
   }
 }

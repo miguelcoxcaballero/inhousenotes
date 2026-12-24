@@ -13,6 +13,8 @@ import { createMock } from '../../tests/v6/mock/google.mjs';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const dir = path.resolve(process.argv[2]);
 const padding = Number(process.argv[3] || 12_000);
+const sqlite = process.argv[4] === '--sqlite';
+assert.ok(process.argv.length <= 5 && (!process.argv[4] || sqlite), 'expected [padding] [--sqlite]');
 assert.ok(Number.isInteger(padding) && padding >= 0 && padding <= 100_000);
 await fs.mkdir(dir, { mode: 0o700 });
 const profile = path.join(dir, 'chromium');
@@ -123,6 +125,7 @@ async function prepare(context) {
     if (/token|oauth|session|grant/i.test(k)) delete data.localStorage[k];
   }
   const target = await chromium.launchPersistentContext(profile, {
+    args: [sqlite ? '--enable-features=IdbSqliteBackingStore' : '--disable-features=IdbSqliteBackingStore,IdbSqliteOnDiskRollout'],
     executablePath: process.env.IHN_CHROMIUM || undefined, serviceWorkers: 'block'
   });
   let assets;
@@ -182,6 +185,9 @@ try {
   for (const sub of ['IndexedDB', 'Local Storage']) {
     await fs.cp(path.join(profile, 'Default', sub), path.join(dir, 'app_webview/Default', sub), { recursive: true });
   }
+  const bucket = 'https_inhousenotes.com_0' + (sqlite ? '' : '.indexeddb.leveldb');
+  const data = await fs.readdir(path.join(dir, 'app_webview/Default/IndexedDB', bucket));
+  assert.ok(data.length, 'requested IndexedDB backend did not produce any files');
   const bytes = JSON.stringify(expected, null, 2) + '\n';
   await fs.writeFile(path.join(dir, 'expected.json'), bytes, { flag: 'wx', mode: 0o600 });
   console.log(JSON.stringify({ documents: expected.documents.length, strokes: expected.documents.reduce((n,d) => n + d.added, 0),
