@@ -37,7 +37,12 @@ class SignedInTest {
         while (!v.hasContent && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
         assertTrue("content", v.hasContent)
     }
-    private fun shot(name: String): Bitmap = i.uiAutomation.takeScreenshot().also { b ->
+    /** The emulator sometimes has no picture for a moment, for example while it turns. */
+    private fun screen(): Bitmap {
+        repeat(20) { i.uiAutomation.takeScreenshot()?.let { return it }; SystemClock.sleep(250) }
+        throw AssertionError("The emulator gives no screenshot")
+    }
+    private fun shot(name: String): Bitmap = screen().also { b ->
         File(i.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     private fun file(id: String): String {

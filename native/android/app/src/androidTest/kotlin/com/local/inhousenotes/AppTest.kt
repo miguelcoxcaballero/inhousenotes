@@ -42,8 +42,13 @@ class AppTest {
             SystemClock.sleep(20)
         }
     }
+    /** The emulator sometimes has no picture for a moment, for example while it turns. */
+    private fun screen(): Bitmap {
+        repeat(20) { i.uiAutomation.takeScreenshot()?.let { return it }; SystemClock.sleep(250) }
+        throw AssertionError("The emulator gives no screenshot")
+    }
     private fun shot(name: String): Bitmap {
-        val b = i.uiAutomation.takeScreenshot()
+        val b = screen()
         File(i.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return b
     }
