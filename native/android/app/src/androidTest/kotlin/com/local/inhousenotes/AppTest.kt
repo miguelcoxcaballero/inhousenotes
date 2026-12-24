@@ -131,6 +131,9 @@ class AppTest {
     @Test fun e_microphone() {
         val device = UiDevice.getInstance(i)
         device.executeShellCommand("settings put secure voice_recognition_service ${i.context.packageName}/com.local.inhousenotes.FakeEars")
+        // As every recogniser has: without it Android adds a refusal to each of its answers.
+        device.executeShellCommand("pm grant ${i.context.packageName} android.permission.RECORD_AUDIO")
+        assertEquals("the fake recogniser may not hear", PackageManager.PERMISSION_GRANTED, i.context.packageManager.checkPermission(android.Manifest.permission.RECORD_AUDIO, i.context.packageName))
         val allowed = { i.targetContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
         assertFalse("allowed before anybody was asked", allowed())
         val told = CopyOnWriteArrayList<String>()
