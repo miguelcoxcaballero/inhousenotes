@@ -23,7 +23,6 @@ self.INHOUSE_OFFLINE_ASSETS=[
   "/vendor/fonts/ui-6.ttf",
   "/vendor/fonts/ui.css",
   "/vendor/inhouse-services-updater/auth/google-oauth.js",
-  "/vendor/pdf-lib/pdf-lib.min.js",
   "/vendor/pdfjs/cmaps/78-EUC-H.bcmap",
   "/vendor/pdfjs/cmaps/78-EUC-V.bcmap",
   "/vendor/pdfjs/cmaps/78-H.bcmap",

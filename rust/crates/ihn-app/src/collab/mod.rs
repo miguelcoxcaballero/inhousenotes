@@ -161,12 +161,8 @@ pub fn created(app: &mut App, host: &mut dyn Host) { io(app, host, SyncIo::Lifec
 
 // ---- conversions --------------------------------------------------------------------------------------------------
 
-fn vv_bytes(vv: &VersionVector) -> Vec<u8> {
-    let mut w = Writer::default();
-    vv.encode(&mut w);
-    w.buf
-}
-fn vv_of(bytes: &[u8]) -> VersionVector { VersionVector::decode(&mut Reader::new(bytes)).unwrap_or_default() }
+fn vv_bytes(vv: &VersionVector) -> Vec<u8> { vv.to_bytes() }
+fn vv_of(bytes: &[u8]) -> VersionVector { VersionVector::from_bytes(bytes).unwrap_or_default() }
 
 fn ranges_bytes(ranges: &[Range]) -> Vec<u8> {
     let mut w = Writer::default();
@@ -340,7 +336,12 @@ fn opened(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let (account, doc) = (s.account.clone(), s.doc_id.clone());
+    // The engine of the document before this one is still leaving and ends here: what it had to send is sent from Home.
+    let unsent = app.st.collab.run.as_ref().is_some_and(|r| r.leaving && r.doc != doc && (r.sync.core.stored.relay_pending || r.sync.core.stored.export_pending));
     stop(app, host);
+    if unsent {
+        crate::export::headless::left_pending(app, host);
+    }
     let mut t = StoreTx::new();
     for key in [kv::INST, kv::IDPOOL, kv::RELAY_FOLDER, kv::RELAY_NOLINK, kv::RELAY_GC] {
         t.kv_get(&account, key);
@@ -664,6 +665,10 @@ fn after(app: &mut App, host: &mut dyn Host) {
             host.out().w.str(&run.bc);
             host.out().w.end(m);
             app.sched.clear(host.out(), T_TICK);
+            let st = &run.sync.core.stored;
+            if st.relay_pending || st.export_pending {
+                crate::export::headless::left_pending(app, host);
+            }
         }
         return;
     }

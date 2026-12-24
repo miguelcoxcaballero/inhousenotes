@@ -12,13 +12,13 @@
       "mime": "application/javascript"
     },
     "/host/export-worker.js": {
-      "sha256": "5e3323f1ab8c91a80bd3eda77f0b1971f0967372eadc5e23b18d1c646351ed0e",
-      "size": 16330,
+      "sha256": "b953b548be2b16ab6de5468df6a49f207218531a417835b8f3e7bf622902f31d",
+      "size": 11025,
       "mime": "application/javascript"
     },
     "/host/main.js": {
-      "sha256": "29855789ba267949191c73c3f893f73f304fc228e1ecc032f767e42d2149c201",
-      "size": 67092,
+      "sha256": "ac024e86e0ff31c8766dba8437b771a481bee5b59d24f4df61f953a1074f03ee",
+      "size": 69022,
       "mime": "application/javascript"
     },
     "/host/test-api.js": {
@@ -104,11 +104,6 @@
     "/vendor/inhouse-services-updater/auth/google-oauth.js": {
       "sha256": "2f250daaa3437abe7a1ac907570ab929a62168cf1ed7b9f10081936bc4aff4f8",
       "size": 12637,
-      "mime": "application/javascript"
-    },
-    "/vendor/pdf-lib/pdf-lib.min.js": {
-      "sha256": "0f9a5cad07941f0826586c94e089d89b918c46e5c17cf2d5a3c6f666e3bc694f",
-      "size": 525099,
       "mime": "application/javascript"
     },
     "/vendor/pdfjs/cmaps/78-EUC-H.bcmap": {
@@ -1032,13 +1027,13 @@
       "mime": "font/ttf"
     },
     "/wasm/ihn-2.wasm": {
-      "sha256": "f7f19ad24cb600bdc93c7cc1a9cf192b055283b1ed5d8d6c65ff497879dbed96",
-      "size": 848272,
+      "sha256": "f9098212e2d7396017f7cd700e23b4b663b307690de366094ff1414d09a8d529",
+      "size": 1056637,
       "mime": "application/wasm"
     },
     "/wasm/ihn.wasm": {
-      "sha256": "a5142771ef0de8cd4e236e65ca7a9ac12e738445c1f7d7c96eac981a5f1e509b",
-      "size": 587550,
+      "sha256": "f28fd18e069091bc0f62c566fbadc0eeb92abb3d6763720b1257e10f1a4d5fe0",
+      "size": 639428,
       "mime": "application/wasm"
     }
   }

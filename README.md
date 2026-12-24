@@ -1,10 +1,10 @@
 # inhousenotes
 
-[Android 1.0.16 — A y B](https://github.com/miguelcoxcaballero/inhousenotes/releases/tag/android-v1.0.16) · Web 6.2.135. El enlace de recuperación abre la página de la versión en GitHub para elegir la APK en Assets. Disponible en los dos canales para instalaciones antiguas.
+[Android 1.0.16 — A y B](https://github.com/miguelcoxcaballero/inhousenotes/releases/tag/android-v1.0.16) · Web 6.3.0. El enlace de recuperación abre la página de la versión en GitHub para elegir la APK en Assets. Disponible en los dos canales para instalaciones antiguas.
 
 ## Inhouse Notes 6
 
-6.2.135 · Un documento abierto justo tras iniciar sesión ya no pierde lo escrito, y las hojas muestran su miniatura al desplazarse
+6.3.0 · Sincronización renovada, más rápida y sin pérdidas; PDF guardados más seguros
 
 6.2.131 · Agiliza el guardado de trazos sincronizados.
 
@@ -180,7 +180,7 @@ La web 6.0.0 es la reescritura de 5.18.0 en Rust/WebAssembly, con el mismo aspec
 | --- | --- |
 | `index.html`, `offline-v5.css`, `boot.js` | Marcado, estilos y arranque de 5.18.0 (tema, esqueleto, comprobación de versiones) |
 | `host/*.js` | La capa JavaScript fina: cargador wasm, DOM, canvas, IndexedDB, red, pdf.js, WebRTC, plataforma |
-| `service-worker.js` | Caché del shell `inhouse-shell-6.2.135` (misma URL que en 5.x) |
+| `service-worker.js` | Caché del shell `inhouse-shell-6.3.0` (misma URL que en 5.x) |
 | `rust/` | Workspace cargo: `ihn-core`, `ihn-sync`, `ihn-app`, `ihn-wasm` |
 | `host/main.js` (desde `host/entry.js`), `wasm/ihn.wasm`, `offline-assets.js`, `native-assets.json` | Generados por `npm run build` y confirmados en `main` con la versión que publican |
 | `tests/v6/` | e2e (Playwright), paridad de píxeles contra 5.18.0, mock de Google, rendimiento |

@@ -28,6 +28,8 @@ const WHO_LIMIT_MS: f64 = 30_000.0;
 const WATCHDOG_MS: f64 = 5_000.0;
 /// One document may take this long before the runner gives up on it.
 const DOC_LIMIT_MS: f64 = 90_000.0;
+/// A document whose upload Drive refuses lets the others go first after this long.
+const YIELD_MS: f64 = 8_000.0;
 /// Coalesce the reconnect and auth notifications without delaying the
 /// first upload for three seconds. Navigation cancels this timer.
 const FOREGROUND_DELAY_MS: f64 = 200.0;
@@ -46,6 +48,10 @@ struct Current {
 pub struct State {
     running: bool,
     resume_on_home: bool,
+    /// Foreground runs in a row that left something pending.
+    unfinished: u32,
+    /// A document was left with something pending while the runner worked on others: look again afterwards.
+    left: bool,
     /// A single handoff per background transition (visibilitychange + pagehide).
     handed_off: bool,
     account: String,
@@ -53,6 +59,8 @@ pub struct State {
     /// Replies may still own JS blob handles when navigation wins a race.
     discarded_scans: Vec<u32>,
     queue: Vec<String>,
+    /// Documents that let the others go first already.
+    late: Vec<String>,
     cur: Option<Current>,
     /// Since when the run waits to know whose token it has.
     who_since: Option<f64>,
@@ -88,6 +96,8 @@ fn start(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.export_headless;
     (st.running, st.account, st.errors, st.pending, st.who_since) = (true, account, Vec::new(), 0, None);
     st.runs += 1;
+    st.late.clear();
+    st.left = false;
     let mut t = StoreTx::new();
     t.docs_status_scan();
     let req = app.req(Mod::ExportHeadless);
@@ -176,6 +186,11 @@ fn stop(app: &mut App, host: &mut dyn Host) {
     } else if shell::view(app) == View::Home {
         // The cards' badges follow the flags the runner cleared.
         crate::home::refresh(app, host);
+        if app.st.export_headless.pending > 0 || app.st.export_headless.left {
+            again(app, host);
+        } else {
+            app.st.export_headless.unfinished = 0;
+        }
     }
 }
 
@@ -234,9 +249,14 @@ fn poll(app: &mut App, host: &mut dyn Host) {
     let created = session::get(app).is_some_and(|s| s.record.flags.created);
     let state = collab::with_sync(app, |s| {
         let st = s.status();
-        (s.core.export.force, settled(&st), s.core.polled)
+        (s.core.export.force, settled(&st), s.core.polled, matches!(st.export, ExportPhase::Failed { .. }))
     });
-    if let (Some((force, settled, polled)), true) = (state, created) {
+    let refused = state.is_some_and(|s| s.3);
+    if refused && DOC_LIMIT_MS - remaining >= YIELD_MS && yield_to_others(&mut app.st.export_headless, &doc) {
+        session::close(app, host);
+        return next(app, host);
+    }
+    if let (Some((force, settled, polled, _)), true) = (state, created) {
         if remaining > 0.0 && !forced && polled && session::get(app).is_some_and(|s| s.writable()) {
             collab::with_sync(app, |s| s.core.export.force = true);
             if let Some(c) = app.st.export_headless.cur.as_mut() {
@@ -260,6 +280,16 @@ fn poll(app: &mut App, host: &mut dyn Host) {
         return next(app, host);
     }
     app.sched.timer(host.out(), T_POLL, remaining.min(WATCHDOG_MS));
+}
+
+/// Puts `doc` behind the documents that had no turn yet. False when there are none.
+fn yield_to_others(st: &mut State, doc: &str) -> bool {
+    if st.late.iter().any(|d| d == doc) || st.queue.iter().all(|d| st.late.contains(d)) {
+        return false;
+    }
+    st.late.push(doc.into());
+    st.queue.insert(0, doc.into());
+    true
 }
 
 /// The editor owns the session from the moment navigation starts. Comparing
@@ -292,6 +322,25 @@ fn back_online(app: &mut App, host: &mut dyn Host) {
     if shell::view(app) == View::Home && auth::token(app).is_some() && !shell::offline(app) {
         app.sched.timer(host.out(), T_START, FOREGROUND_DELAY_MS);
     }
+}
+
+/// Something is still pending although nothing is running: try again without waiting for a reconnect (2 s, 8 s, 32 s … 10 min).
+fn again(app: &mut App, host: &mut dyn Host) {
+    if headless(app) || app.st.export_headless.running { return; }
+    let st = &mut app.st.export_headless;
+    st.resume_on_home = true;
+    st.unfinished = (st.unfinished + 1).min(7);
+    if shell::view(app) == View::Home {
+        let wait = (2_000.0 * (1u32 << (2 * (app.st.export_headless.unfinished - 1))) as f64).min(600_000.0);
+        app.sched.timer(host.out(), T_START, wait);
+    }
+}
+
+/// The engine of a document that was left could not finish (an upload was refused, it took too long),
+/// or the runner opened another document before it had finished.
+pub fn left_pending(app: &mut App, host: &mut dyn Host) {
+    app.st.export_headless.left = true;
+    again(app, host)
 }
 
 /// The native queue persists through process death. Never start another
@@ -430,6 +479,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_document_goes_behind_the_others_once() {
+        let mut st = State { queue: vec!["c".into(), "b".into()], ..State::default() };
+        assert!(yield_to_others(&mut st, "a"));
+        assert_eq!(st.queue, ["a", "c", "b"]);
+        assert_eq!(st.queue.pop().as_deref(), Some("b"));
+        assert!(yield_to_others(&mut st, "b"));
+        assert_eq!(st.queue.pop().as_deref(), Some("c"));
+        // Only those that had their turn are left: this one keeps its full time, and so does each of them.
+        assert!(!yield_to_others(&mut st, "c"));
+        assert_eq!(st.queue.pop().as_deref(), Some("a"));
+        assert!(!yield_to_others(&mut st, "a"));
+    }
+
+    #[test]
     fn reconnect_is_remembered_without_claiming_an_editor_session() {
         let (mut app, mut host) = boot(0, |_| {});
         shell::show_view(&mut app, &mut host, View::Editor);
@@ -439,6 +502,23 @@ mod tests {
         assert!(!running(&app));
         shell::signal(&mut app, &mut host, shell::sig::SIGNED_OUT, "");
         assert!(!app.st.export_headless.resume_on_home);
+    }
+
+    #[test]
+    fn a_document_left_while_the_runner_works_is_looked_at_afterwards() {
+        let (mut app, mut host) = boot(0, |_| {});
+        shell::show_view(&mut app, &mut host, View::Home);
+        app.st.export_headless.running = true;
+        left_pending(&mut app, &mut host);
+        assert!(!app.st.export_headless.resume_on_home, "the runner is still busy");
+        stop(&mut app, &mut host);
+        assert!(app.st.export_headless.resume_on_home, "it starts again by itself");
+        // Nothing left: it stays quiet, and the next failure starts with the short wait.
+        let st = &mut app.st.export_headless;
+        (st.running, st.left, st.resume_on_home) = (true, false, false);
+        stop(&mut app, &mut host);
+        assert!(!app.st.export_headless.resume_on_home);
+        assert_eq!(app.st.export_headless.unfinished, 0);
     }
 
     #[test]

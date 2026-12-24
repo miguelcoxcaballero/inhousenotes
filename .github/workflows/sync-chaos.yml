@@ -1,0 +1,39 @@
+name: Sync chaos
+
+# Seeds of the sync simulator that nobody has run yet (docs/native/SYNC-AUDIT.md §5): each run takes a new range.
+on:
+  push:
+    branches: [work/s1]
+    paths: ['rust/crates/ihn-core/**', 'rust/crates/ihn-sync/**', '.github/workflows/sync-chaos.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-chaos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  seeds:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Seeds
+        shell: bash -eo pipefail {0}
+        env:
+          IHN_CHAOS_KEEP: 1
+          IHN_JOBS: 4
+          IHN_SEEDS: 12000
+        run: |
+          export IHN_SEED=$((1000000 + GITHUB_RUN_NUMBER * 100000 + ${{ matrix.shard }} * 12000))
+          echo "seeds $IHN_SEED to $((IHN_SEED + IHN_SEEDS - 1))"
+          timeout 40m cargo +1.90.0 test --manifest-path rust/Cargo.toml -p ihn-sync --release chaos_tests::random 2>/dev/null > chaos.log || true
+          grep -E '^[0-9]+: |seeds failed|test result' chaos.log | cut -c1-300 | tee -a "$GITHUB_STEP_SUMMARY" | tail -40
+          grep -q 'test result: ok' chaos.log

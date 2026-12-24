@@ -31,6 +31,8 @@ pub const TAKEOVER_MS: f64 = 90_000.0;
 /// `appProperties` key: images the exporter did not have (first 8 bytes in hex, comma separated).
 pub const LACK_KEY: &str = "ihn6_lack";
 const LACK_LISTED: usize = 5;
+/// Reads of a revision Drive says it does not have, before its current content is taken instead.
+const UNLISTED_MAX: u32 = 4;
 /// An asset that this many complete revisions did not bring is gone.
 const ABSENT_MAX: u8 = 3;
 const UNWRITTEN_ASSET_MS: f64 = 15_000.0;
@@ -117,7 +119,7 @@ enum St {
     Build(u32),
     Check(u32),
     Fetch { req: u32, head: String, modified: u64, exact: bool },
-    Merge { job: u32, head: String },
+    Merge { job: u32, head: String, exact: bool },
     Put(u32),
     /// After a 412: the head and etag again.
     Recheck(u32),
@@ -145,6 +147,8 @@ pub struct Export {
     fails: u32,
     retry_at: f64,
     leaving: bool,
+    /// Leaving, and no other editor is known to be there now: a record alone can be of a device that is gone.
+    last: bool,
     /// Local time of the latest remote batch (export interval under remote activity).
     remote_at: f64,
     /// Start of the current run of edits without a confirmed PDF.
@@ -172,8 +176,11 @@ pub struct Export {
     lack_since: Option<f64>,
     /// The head and since when it is current (nobody takes over from an editor whose uploads arrive).
     fresh: (String, f64),
-    /// Images missing in the current build.
+    /// Images missing in the current build, and what was held when it was asked for.
     lack: String,
+    held: Vec<Hash>,
+    /// How often Drive did not know the revision its own metadata named.
+    unlisted: u32,
     /// Local additions (`Replica::assets_added`) confirmed by our uploads.
     assets_put: u32,
     assets_built: u32,
@@ -193,6 +200,7 @@ impl Default for Export {
             fails: 0,
             retry_at: f64::NEG_INFINITY,
             leaving: false,
+            last: false,
             remote_at: f64::NEG_INFINITY,
             pending_since: None,
             last_put_at: f64::NEG_INFINITY,
@@ -209,6 +217,8 @@ impl Default for Export {
             lack_since: None,
             fresh: (String::new(), f64::NEG_INFINITY),
             lack: String::new(),
+            held: Vec::new(),
+            unlisted: 0,
             assets_put: 0,
             assets_built: 0,
         }
@@ -216,6 +226,8 @@ impl Default for Export {
 }
 
 fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).collect() }
+
+fn lack_text(missing: &[Hash]) -> String { missing.iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",") }
 
 fn vv_sum(vv: &VersionVector) -> u64 { vv.iter().map(|(_, s)| s as u64).sum::<u64>() + vv.extras().count() as u64 }
 
@@ -279,7 +291,8 @@ impl Export {
     }
 
     fn build(&mut self, cx: &mut Core, r: &dyn Replica) {
-        self.lack = r.missing_visible().iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",");
+        self.lack = lack_text(&r.missing_visible());
+        self.held = r.held_assets();
         self.assets_built = r.assets_added();
         self.job += 1;
         self.base = Self::head(cx).unwrap_or_default();
@@ -307,6 +320,22 @@ impl Export {
         cx.status.export = ExportPhase::Merging;
     }
 
+    /// Drive answered with an older state of the file than its metadata describes: ask again in a moment.
+    fn read_again(&mut self, cx: &mut Core) {
+        self.unlisted += 1;
+        self.retry_at = cx.now + 500.0 * (1u32 << self.unlisted.min(7)) as f64;
+        cx.wake(self.retry_at);
+        self.idle(cx);
+    }
+
+    /// The current content was read (readers may not open revisions), but it is not the PDF whose writer described
+    /// itself in the properties of `head`. It can also be what another app saved over it or a revision restored in Drive:
+    /// both keep those properties, so it is believed after a while.
+    fn another(cx: &Core, head: &str, vv: &VersionVector) -> bool {
+        let tag = cx.meta.as_ref().filter(|(m, _)| m.head == head).and_then(|(m, _)| m.app.iter().find(|x| x.0 == "ihn6_vv"));
+        tag.is_some_and(|t| t.1 != vv_tag(vv))
+    }
+
     fn put(&mut self, cx: &mut Core, etag: &str) {
         let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv)), (LACK_KEY.into(), format!("{}:{}", &vv_tag(&self.vv)[..8], self.lack))];
         let Some(pdf) = cx.export.upload.clone() else { return self.fail(cx, "build") };
@@ -326,7 +355,10 @@ impl Export {
             (self.fails, self.loops, self.fast) = (0, 0, 0);
             return self.idle(cx);
         }
-        let covered = known.is_some_and(|vv| self.vv.covers(&vv));
+        // Built without an image: a head that came meanwhile may have it, which its version vector does not say. It is
+        // read first; the next build stands on it.
+        let blind = meta.head != self.base && !self.lack.is_empty();
+        let covered = !blind && known.is_some_and(|vv| self.vv.covers(&vv));
         // Also for the head we built on: the relay can describe a revision before its strokes reach us.
         if meta.head.is_empty() || covered {
             return self.put(cx, etag);
@@ -356,7 +388,11 @@ impl Export {
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
         cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
-        cx.send_all(&Frame::ExportDone { head: head.clone(), vv });
+        // The wire form leaves out batches above a gap. A description without them would let another device replace
+        // this revision although it lacks those batches: undescribed, it is read first.
+        if vv.whole() {
+            cx.send_all(&Frame::ExportDone { head: head.clone(), vv });
+        }
         // The descriptor goes into our next relay write (§14.2 Done), so relay-only readers need no download.
         cx.flush = cx.flush.max(Flush::Soon);
         cx.export.done = Some(head);
@@ -441,7 +477,7 @@ impl Export {
             cx.export.force = false;
             return;
         }
-        let at = if cx.export.force || (self.leaving && needed && cx.mode == Mode::Alone) {
+        let at = if cx.export.force || (self.leaving && self.last && needed) {
             cx.now
         } else if needed && cx.visible {
             // An image added here exists nowhere else yet: only this device can put it into the PDF.
@@ -475,7 +511,7 @@ impl Export {
             let missing = r.missing_visible();
             if missing.is_empty() {
                 self.lack_since = None;
-            } else if cx.mode != Mode::Alone && !cx.export.force {
+            } else if cx.mode != Mode::Alone && !cx.export.force && !self.leaving {
                 let since = *self.lack_since.get_or_insert(cx.now);
                 if cx.now < since + LACK_WAIT_MS {
                     return cx.wake(since + LACK_WAIT_MS);
@@ -489,6 +525,13 @@ impl Export {
 }
 
 impl Part for Export {
+    #[cfg(test)]
+    fn debug(&self) -> String {
+        format!(
+            "   export {:?} {:?} unknown {:?} gap {:?} looked {:?} wanted {:?} searched {} behind {} absent {:?} lack {:?} since {:?} assets {}/{}\n",
+            self.st, self.why, self.unknown, self.gap, self.looked, self.wanted_at, self.searched, self.behind, self.absent.iter().map(|(h, n)| (lack_tag(h), *n)).collect::<Vec<_>>(), self.lack, self.lack_since, self.assets_put, self.assets_built
+        )
+    }
     fn local_batch(&mut self, _cx: &mut Core, _b: &EncodedBatch, _r: &mut dyn Replica) { self.seen += 1 }
 
     fn meta(&mut self, cx: &mut Core, _r: &mut dyn Replica) {
@@ -526,7 +569,7 @@ impl Part for Export {
                 // each other. Recheck ownership before every automatic PUT,
                 // including retries. The elected writer will merge the edits.
                 let overdue = cx.now >= self.takeover_at(cx);
-                if !cx.export.force && !self.writer(cx, r) && !overdue {
+                if !cx.export.force && !(self.leaving && self.last) && !self.writer(cx, r) && !overdue {
                     self.fast = 0;
                     return self.idle(cx);
                 }
@@ -542,6 +585,11 @@ impl Part for Export {
                 self.head_answer(cx, &meta, etag);
             }
             St::Fetch { req, head, modified, exact } if req == id => {
+                if exact && status == 404 && self.unlisted < UNLISTED_MAX {
+                    // A Drive replica that does not know this revision yet would answer with the content of an older
+                    // one, and that would be recorded as this one. Ask again instead.
+                    return self.read_again(cx);
+                }
                 if exact && matches!(status, 400 | 403 | 404) && !rate_limited(status, body) {
                     return self.fetch_as(cx, head, modified, false);
                 }
@@ -551,7 +599,7 @@ impl Part for Export {
                 self.job += 1;
                 cx.export.merge = Some((self.job, head.clone(), modified, body.to_vec()));
                 cx.export.merged = None;
-                self.st = St::Merge { job: self.job, head };
+                self.st = St::Merge { job: self.job, head, exact };
             }
             St::Put(req) if req == id => match status {
                 s if (200..300).contains(&s) => {
@@ -599,6 +647,7 @@ impl Part for Export {
             Change::Contact if matches!(self.st, St::Build(_) | St::Check(_)) && self.why == Why::Export => self.idle(cx),
             Change::Leave | Change::Suspend => {
                 self.leaving = true;
+                self.last = cx.mode == Mode::Alone || !cx.presence.remotes.values().any(|r| r.link == crate::mode::Link::Open && !r.value.is_empty() && !r.left);
             }
             Change::PageHide if cx.mode == Mode::Alone && cx.can_edit && Self::needed(cx, r) => {
                 // `pagehide` never exports: the headless page or the next session does it (§14.5).
@@ -643,20 +692,34 @@ impl Part for Export {
                         Some((pdf, vv)) => {
                             cx.export.upload = Some(pdf);
                             self.vv = vv;
+                            // The PDF shows the document of a later moment: images placed or received since then may
+                            // or may not be in it. Listed ones only cost one more export.
+                            let mut lack: Vec<String> = self.lack.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+                            let held = r.held_assets();
+                            for tag in r.missing_visible().iter().chain(held.iter().filter(|h| !self.held.contains(h))).map(lack_tag) {
+                                if lack.len() < LACK_LISTED && !lack.contains(&tag) {
+                                    lack.push(tag);
+                                }
+                            }
+                            self.lack = lack.join(",");
                             self.check(cx);
                         }
                         None => self.fail(cx, "build"),
                     }
                 }
             }
-            St::Merge { job, head } => {
+            St::Merge { job, head, exact } => {
                 if let Some((j, vv)) = cx.export.merged.take() {
                     if j != job {
                         return;
                     }
                     cx.export.merge = None;
                     match vv {
+                        Some(vv) if !exact && self.unlisted <= UNLISTED_MAX * (2 - vv.is_empty() as u32) && Self::another(cx, &head, &vv) => {
+                            self.read_again(cx); // merged, but it is not what this revision holds
+                        }
                         Some(vv) => {
+                            self.unlisted = 0;
                             let complete = vv.covers(r.version_vector());
                             cx.persist(SyncRecord::KnownExport { head: head.clone(), vv });
                             cx.need_export = false;
@@ -676,7 +739,7 @@ impl Part for Export {
                             self.seen = vv_sum(r.version_vector());
                             if self.why == Why::Export {
                                 // Merged: build again on the new head (counts as a loop, §14.2).
-                                if cx.mode != Mode::Alone && !cx.export.force && !r.missing_visible().is_empty() {
+                                if cx.mode != Mode::Alone && !cx.export.force && !self.leaving && !r.missing_visible().is_empty() {
                                     self.idle(cx); // `decide` waits for the device that has the image
                                 } else {
                                     self.build(cx, r);

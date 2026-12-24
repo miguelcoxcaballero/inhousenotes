@@ -286,7 +286,10 @@ impl Frame {
                 }
                 put_str(w, head);
                 w.u8(vv.is_some() as u8);
-                vv.iter().for_each(|vv| vv.encode(w));
+                if let Some(vv) = vv {
+                    vv.encode(w);
+                    vv.encode_extras(w); // tabs of one browser: nobody older reads it
+                }
             }
         }
     }
@@ -399,7 +402,14 @@ impl Frame {
                 let n = count(r, 9)?;
                 let sealed = (0..n).map(|_| Some((ActorId(r.u64()?), u32v(r)?))).collect::<Option<Vec<_>>>()?;
                 let head = get_str(r)?.to_string();
-                Frame::Saved { sealed, head, vv: if flag(r)? { Some(VersionVector::decode(r)?) } else { None } }
+                let vv = if flag(r)? {
+                    let mut vv = VersionVector::decode(r)?;
+                    vv.decode_extras(r)?;
+                    Some(vv)
+                } else {
+                    None
+                };
+                Frame::Saved { sealed, head, vv }
             }
             _ => return None,
         })
