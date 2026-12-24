@@ -727,6 +727,39 @@ test('the conversation belongs to the notebook: closed and opened again, it goes
   expect(await past()).toEqual([]);
 });
 
+test('it looks at any page of the notebook by itself and keeps its own exercise word for word', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  const pages = (await cmd(page, 'doc.v5open.doc')).pages.length;
+  const exercise = 'Un tren sale de Madrid a las 9:00 a 80 km/h y otro sale de Sevilla a las 10:30 a 120 km/h por la misma vía. '.repeat(5) + '¿A qué hora se cruzan si hay 530 km?';
+  const steps = [
+    JSON.stringify({ look: [1, pages, 99] }),
+    JSON.stringify({ read: 'pide un ejercicio', items: [{ text: exercise, x: 60, y: 200 }] }),
+    '{"read":"","items":[]}',
+  ];
+  mock.ai.answer = () => steps[chats(mock).length - 1];
+  await page.click('#btn-agent');
+  await say(page, 'ponme un ejercicio con lo de las otras páginas');
+  await expect.poll(() => chats(mock).length, { timeout: 15_000 }).toBe(2);
+  const image = part => Buffer.from(part.image_url.url.split(',')[1], 'base64');
+  // The question: the part on the screen and the whole page. Then the pages it asked for.
+  const [, ask, looked, shown] = chats(mock)[1].body.messages;
+  expect(ask.content.filter(c => c.type === 'image_url')).toHaveLength(2);
+  expect(ask.content[0].text).toContain('The second picture is this whole page');
+  expect(looked.role).toBe('assistant');
+  const numbers = [...new Set([1, pages])];
+  expect(shown.content.find(c => c.type === 'text').text).toContain(`these pages of the notebook, whole: ${numbers.join(', ')}.`);
+  const pictures = shown.content.filter(c => c.type === 'image_url');
+  expect(pictures).toHaveLength(numbers.length);
+  for (const p of pictures) expect(image(p).subarray(0, 2).toString('hex')).toBe('ffd8');
+  if (process.env.IHN_SHOTS) pictures.forEach((p, i) => fs.writeFileSync(`${process.env.IHN_SHOTS}/leaf-${i}.jpg`, image(p)));
+  await written(page);
+  // Rubbed out and asked about later, the model still has every word of it.
+  await page.click('#agent-more');
+  await page.click('#agent-clear');
+  await say(page, '¿cuál era el enunciado?');
+  await expect.poll(() => question(mock)).toContain(exercise);
+});
+
 test('on a phone the file goes below the notebook; one that cannot be read says so', async ({ page, context, mock }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });

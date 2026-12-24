@@ -10,6 +10,9 @@ use crate::Host;
 const LS: &str = "inhouse_agent_past";
 const NOTEBOOKS: usize = 20;
 const TURNS: usize = 30;
+const TOLD: usize = 14;
+/// Characters kept of a notebook: the oldest turns go first.
+const LETTERS: usize = 12_000;
 /// The last answer is kept whole, unless it is longer than this.
 const ANSWER: usize = 4000;
 
@@ -45,7 +48,8 @@ fn all(host: &mut dyn Host) -> Vec<Past> {
 
 pub fn of(host: &mut dyn Host, doc: &str) -> Past { all(host).into_iter().find(|p| p.doc == doc).unwrap_or_default() }
 
-/// Remembers a turn of the notebook `doc`. `raw`: the answer as the model wrote it.
+/// Remembers a turn of the notebook `doc`. `raw`: the answer as the model wrote it. A look without an answer only takes
+/// the place of the one before: they do not push out what was said while somebody solves an exercise.
 pub fn add(host: &mut dyn Host, doc: &str, turn: Turn, raw: &str) {
     if doc.is_empty() {
         return;
@@ -53,9 +57,21 @@ pub fn add(host: &mut dyn Host, doc: &str, turn: Turn, raw: &str) {
     let mut every = all(host);
     let mut p = every.iter().position(|p| p.doc == doc).map(|i| every.remove(i)).unwrap_or_default();
     p.doc = doc.into();
-    p.last = (turn.page.clone(), if raw.len() > ANSWER { String::new() } else { raw.trim().into() });
+    if !turn.said.is_empty() {
+        p.last = (turn.page.clone(), if raw.len() > ANSWER { String::new() } else { raw.trim().into() });
+    } else if p.turns.last().is_some_and(|t| t.said.is_empty() && t.page == turn.page) {
+        p.turns.pop();
+    }
     p.turns.push(turn);
     p.turns.drain(..p.turns.len().saturating_sub(TURNS));
+    let mut left = LETTERS;
+    let fit = p.turns.iter().rev().take_while(|t| {
+        let n = t.read.len() + t.said.len();
+        let fits = n <= left;
+        left = left.saturating_sub(n);
+        fits
+    }).count().max(1);
+    p.turns.drain(..p.turns.len() - fit);
     every.push(p);
     every.drain(..every.len().saturating_sub(NOTEBOOKS));
     let text: Vec<String> = every.iter().map(|p| {
@@ -68,11 +84,11 @@ pub fn add(host: &mut dyn Host, doc: &str, turn: Turn, raw: &str) {
 pub fn forget(host: &mut dyn Host) { host.ls(LsOp::Remove, LS, None); }
 
 impl Past {
-    /// The turns worth telling, oldest first: the last ten, and the last ten of this page.
+    /// The turns worth telling, oldest first: the last ones, and the last ones of this page.
     pub fn relevant(&self, page: &str) -> impl Iterator<Item = &Turn> {
-        let recent = self.turns.len().saturating_sub(10);
+        let recent = self.turns.len().saturating_sub(TOLD);
         let here: Vec<usize> = self.turns.iter().enumerate().filter(|t| t.1.page == page).map(|t| t.0).collect();
-        let first = here[here.len().saturating_sub(10)..].to_vec();
+        let first = here[here.len().saturating_sub(TOLD)..].to_vec();
         self.turns.iter().enumerate().filter(move |(i, _)| *i >= recent || first.contains(i)).map(|t| t.1)
     }
 }
@@ -109,7 +125,23 @@ mod tests {
     fn what_happened_on_this_page_is_told_even_if_it_is_old() {
         let p = Past { turns: (0..30).map(|i| turn(if i < 3 { "p1" } else { "p2" }, &i.to_string())).collect(), ..Past::default() };
         let told: Vec<&str> = p.relevant("p1").map(|t| t.read.as_str()).collect();
-        assert_eq!((told.len(), &told[..4]), (13, &["0", "1", "2", "20"][..]));
-        assert_eq!(p.relevant("p2").count(), 10);
+        assert_eq!((told.len(), &told[..4]), (17, &["0", "1", "2", "16"][..]));
+        assert_eq!(p.relevant("p2").count(), 14);
+    }
+
+    #[test]
+    fn an_exercise_is_not_forgotten_while_they_solve_it() {
+        let mut h = FakeHost::default();
+        let exercise = "Un tren sale a las 9:00… ".repeat(40);
+        add(&mut h, "a", Turn { page: "p".into(), read: "(said) ponme un ejercicio".into(), said: exercise.clone() }, "{\"items\":[1]}");
+        for i in 0..50 {
+            add(&mut h, "a", Turn { page: "p".into(), read: format!("paso {i}"), said: String::new() }, "{\"items\":[]}");
+        }
+        let a = of(&mut h, "a");
+        assert_eq!((a.turns.len(), a.turns[0].said.as_str(), a.turns[1].read.as_str(), a.last.1.as_str()), (2, exercise.as_str(), "paso 49", "{\"items\":[1]}"));
+        for _ in 0..12 {
+            add(&mut h, "a", Turn { page: "p".into(), read: "x".into(), said: "y".repeat(1500) }, "");
+        }
+        assert_eq!(of(&mut h, "a").turns.len(), 7);
     }
 }

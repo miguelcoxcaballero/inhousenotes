@@ -36,7 +36,8 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.7.0: drawings with values and covers in the companion (their texts for the model are data, which stays in `wasm`).
 // 6.8.0: a file of Drive beside the notebook, with notes over its pages (+15 KB in the second module).
 // 6.10.0: edits that were not sent have a second copy, which the boot reads (doc/unsent.rs, +10 KB).
-const LIMITS = { wasm: 708000, wasmGzip: 324000, wasm2: 1236000, wasm2Gzip: 554000, js: 127382 };
+// 6.11.0: whole pages of the notebook for the companion, its full memory and the place it leaves free (+8 KB, +3.6 KB gzip).
+const LIMITS = { wasm: 708000, wasmGzip: 324000, wasm2: 1244000, wasm2Gzip: 557500, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set

@@ -95,6 +95,8 @@ pub struct State {
     missing: Vec<Hash>,
     /// Rasters handed to the editor (test counter).
     renders: u32,
+    /// Pages that need their raster although they are not on the screen ([`want`]).
+    wanted: Vec<Id>,
     /// `reset` is handing the rasters back: `apply` must not queue the pages again.
     resetting: bool,
 }
@@ -132,6 +134,21 @@ pub fn apply(app: &mut App, host: &mut dyn Host, page: Id) {
     }
     queue(app, host, page);
 }
+
+/// The PDF pages among `pages` get their rasters, on the screen or not, and keep them until the next call.
+pub fn want(app: &mut App, host: &mut dyn Host, pages: &[Id]) {
+    if pages.is_empty() && st(app).wanted.is_empty() {
+        return;
+    }
+    st(app).wanted = pages.to_vec();
+    for &page in pages {
+        apply(app, host, page);
+    }
+    prune(app, host);
+}
+
+/// On the screen or asked for.
+fn needed(app: &App, page: Id) -> bool { pages::active(app, page).is_some() || app.st.doc_backgrounds.wanted.contains(&page) }
 
 /// v5: `queuePdfPageRender(i)`.
 fn queue(app: &mut App, host: &mut dyn Host, page: Id) {
@@ -182,7 +199,7 @@ fn process(app: &mut App, host: &mut dyn Host) {
         return;
     }
     while let Some(page) = st(app).queue.pop_front() {
-        if pages::active(app, page).is_none() || st(app).cache.iter().any(|e| e.page == page) {
+        if !needed(app, page) || st(app).cache.iter().any(|e| e.page == page) {
             continue;
         }
         let Some(src) = pdf_of(app, page) else { continue };
@@ -225,7 +242,7 @@ fn drop_entry(app: &mut App, host: &mut dyn Host, at: usize) {
 fn prune(app: &mut App, host: &mut dyn Host) {
     while st(app).cache.len() > MAX_PDF_BACKGROUND_CACHE {
         let victim = (0..st(app).cache.len())
-            .filter(|i| pages::active(app, app.st.doc_backgrounds.cache[*i].page).is_none())
+            .filter(|i| !needed(app, app.st.doc_backgrounds.cache[*i].page))
             .min_by(|a, b| app.st.doc_backgrounds.cache[*a].used.total_cmp(&app.st.doc_backgrounds.cache[*b].used));
         let Some(at) = victim else { return };
         drop_entry(app, host, at);
@@ -247,7 +264,7 @@ fn rendered(app: &mut App, host: &mut dyn Host, r: Render, io: &Io) {
     if !still || app.sched.quiet_for(now) < RECENT_ACTIVITY_MS {
         release(host, &url, io.obj);
         // v5: requeuePdfPageRenderAfterInteraction — only for an active page that still needs its raster.
-        if still && pages::active(app, r.page).is_some() && !st(app).queue.contains(&r.page) {
+        if still && needed(app, r.page) && !st(app).queue.contains(&r.page) {
             st(app).queue.push_front(r.page);
         }
         schedule_resume(app, host);

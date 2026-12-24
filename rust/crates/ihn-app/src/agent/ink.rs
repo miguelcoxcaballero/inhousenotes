@@ -38,6 +38,26 @@ pub fn letter(doc: &Doc, page: Id) -> f64 {
 
 fn is_pen(doc: &Doc, id: Id) -> bool { matches!(doc.live(id).map(|i| &i.body.v), Some(Body::Stroke { tool: Tool::Pen, .. })) }
 
+/// Where they go on writing: the rest of the line of their last strokes, and the lines below it. Nothing after a drawing.
+pub fn next(doc: &Doc, page: Id, w: f64, size: f64) -> Vec<[f64; 4]> {
+    let mut line: Option<[f64; 4]> = None;
+    for b in doc.draw_list(page).strokes.iter().rev().filter(|r| is_pen(doc, r.id)).map(|r| r.bounds).take(60) {
+        line = Some(match line {
+            None => b,
+            Some(l) => {
+                let (middle, slack) = ((b[1] + b[3]) / 2.0, size * 1.2);
+                if middle < l[1] - slack || middle > l[3] + slack || b[2] < l[0] - 70.0 || b[0] > l[2] + 70.0 {
+                    break;
+                }
+                [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])]
+            }
+        });
+    }
+    let Some([l, t, r, b]) = line.filter(|l| l[3] - l[1] < 110.0) else { return Vec::new() };
+    let high = (b - t).clamp(size * hand::LINE, 60.0);
+    vec![[r, t - 3.0, w, b + 3.0], [l - 10.0, b, r.max(l + w * 0.45).min(w), b + high * 3.2]]
+}
+
 const CELL: f64 = 8.0;
 
 /// Which parts of the page are taken, as counts summed from the top left corner.
@@ -103,13 +123,14 @@ impl Taken {
 }
 
 /// The nearest place to `(x, y)` where a `w` × `h` block covers nothing, or covers least: its corner and the cost.
-fn place(taken: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64)) -> (f64, f64, f64) {
+/// `next`: where they go on writing, which is better than on ink and worse than any other place.
+fn place(taken: &Taken, next: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64)) -> (f64, f64, f64) {
     const EDGE: f64 = 10.0;
     let clamp = |x: f64, y: f64| (x.min(page.0 - w - EDGE).max(EDGE), y.min(page.1 - h - EDGE).max(EDGE));
     let (x0, y0) = clamp(x, y);
     let mut best = (x0, y0, f64::INFINITY);
     for dy in -20i32..=45 {
-        for dx in -20i32..=20 {
+        for dx in -45i32..=45 {
             let (px, py) = clamp(x + dx as f64 * CELL, y + dy as f64 * CELL);
             let (ox, oy) = (px - x, py - y);
             // Going up or left reads worse than going down or right.
@@ -117,7 +138,7 @@ fn place(taken: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64)
             if far >= best.2 {
                 continue;
             }
-            let cost = far + taken.count(px, py, w, h) as f64 * 60.0;
+            let cost = far + taken.count(px, py, w, h) as f64 * 60.0 + next.count(px, py, w, h) as f64 * 15.0;
             if cost < best.2 {
                 best = (px, py, cost);
             }
@@ -140,8 +161,12 @@ pub struct Paper<'a> {
 
 /// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
 pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
-    let mut taken = Taken::new(paper.w, paper.h);
+    let (mut taken, mut next) = (Taken::new(paper.w, paper.h), Taken::new(paper.w, paper.h));
     if let Some((doc, page)) = paper.doc {
+        for b in self::next(doc, page, paper.w, paper.size) {
+            next.area(b);
+        }
+        next.sum();
         let list = doc.draw_list(page);
         for r in list.strokes {
             if let Some(Body::Stroke { xy, tool, .. }) = doc.live(r.id).map(|i| &i.body.v) {
@@ -178,7 +203,7 @@ pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
                     }
                     let written = hand::write(text, paper.size, max, seed);
                     // A narrower block costs its extra lines.
-                    let at = place(&taken, (paper.w, paper.h), (x, y), (written.w, written.h));
+                    let at = place(&taken, &next, (paper.w, paper.h), (x, y), (written.w, written.h));
                     let cost = at.2 + (1.0 - share) * 40.0;
                     if best.as_ref().is_none_or(|b| cost < b.1 .2) {
                         best = Some((written, (at.0, at.1, cost)));
@@ -217,7 +242,7 @@ pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
                 l.measure(paper.size);
                 taken.sum();
                 let (w, h) = l.size();
-                let at = place(&taken, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h));
+                let at = place(&taken, &next, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h));
                 (l.x, l.y) = (at.0, at.1);
                 let area = [l.x, l.y, l.x + w, l.y + h];
                 taken.area(area);
@@ -231,7 +256,7 @@ pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
                 let (under, over) = (hand::write(text, paper.size, room - 12.0, seed), hand::write(label, paper.size, room - 24.0, seed ^ 11));
                 let (bw, bh) = (over.w + 18.0, over.h + 6.0);
                 taken.sum();
-                let at = place(&taken, (paper.w, paper.h), (x, y), (under.w.max(bw), under.h.max(bh)));
+                let at = place(&taken, &next, (paper.w, paper.h), (x, y), (under.w.max(bw), under.h.max(bh)));
                 let move_to = |written: hand::Written, dx: f64, dy: f64| -> Vec<Ghost> {
                     written.strokes.into_iter().filter(|s| s.xy.len() >= 4).map(|mut s| {
                         for q in s.xy.chunks_exact_mut(2) {
@@ -287,5 +312,36 @@ mod tests {
         // Both boxes have 4 units around the ink.
         assert!(a[3] - 8.0 < b[1] || b[3] - 8.0 < a[1] || a[2] - 8.0 < b[0] || b[2] - 8.0 < a[0], "{a:?} {b:?}");
         assert_eq!(g.iter().filter(|s| s.group == 2).count(), 2);
+    }
+
+    #[test]
+    fn an_answer_leaves_free_where_they_go_on_writing() {
+        use ihn_core::doc::{Author, Tx};
+        use ihn_core::id::{ActorId, IdGen};
+        use ihn_core::op::{Background, Template};
+        let mut doc = Doc::default();
+        let mut author = Author::new(IdGen::new(ActorId::tab(0x1000_0000, 0), 0), 0);
+        let mut tx = Tx::new(&doc, &mut author, 1_793_354_400_000);
+        let page = tx.page_new(None, Template::Default, (794, 1123), Background::Template);
+        // Two lines of eight letters each.
+        for (y, n) in [(300.0, 8), (330.0, 8)] {
+            for i in 0..n {
+                let x = 80.0 + 16.0 * i as f64;
+                tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: Color::Hex(0), width: 2.0, xy: vec![x, y, x + 6.0, y + 14.0, x + 10.0, y], p: None });
+            }
+        }
+        let batch = tx.commit();
+        doc.apply(&batch);
+        let next = next(&doc, page, 794.0, 9.0);
+        assert_eq!(next.len(), 2);
+        assert!(next[0][0] > 195.0 && next[0][1] > 310.0 && next[0][3] < 360.0 && next[1][3] > 420.0, "{next:?}");
+        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5 };
+        // Right after the line and just below it, where a model likes to write.
+        for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
+            let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y }]).0);
+            for n in &next {
+                assert!(b[0] + 6.0 > n[2] || b[2] - 6.0 < n[0] || b[1] + 6.0 > n[3] || b[3] - 6.0 < n[1], "{b:?} in {n:?}");
+            }
+        }
     }
 }

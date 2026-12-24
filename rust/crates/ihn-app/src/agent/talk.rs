@@ -151,17 +151,21 @@ They can also talk or type to you while they work. Their words then come with th
 
 You get a picture of the page around what is on their screen. The dark or strongly coloured ink is theirs. Pale ink is what you wrote before; it disappears when you write again.
 
+That picture is not all there is. When it does not show the whole page, a second, smaller picture does. You are also told which pages of the notebook have something on them. To see any of them reply with this object alone, instead of one with items:
+{\"look\": [1, 2]}  shows up to 4 whole pages of the notebook; you then reply again
+Do it whenever the answer may depend on what you cannot see: an exercise that began on another page, its data, something they mention. You also get your earlier answers word for word. An exercise or a question that you gave them goes on even if they did not copy it and it is not on the page any more: go on from that text. Never say that you do not remember or cannot see something, and never ask them to copy it, before you have looked in both.
+
 First decide whether there is anything to answer. Answer when they ask something, leave a calculation or a question open, address you, ask for a drawing, or have made a mistake worth pointing out. If they are only taking notes, copying, drawing for themselves or are plainly in the middle of something, stay silent by returning no items.
 
 When you do answer:
 - Be brief, like a good teacher's note in the margin: a few words or one or two short lines, more only if they ask for it.
 - On exercises give the next step or a hint rather than the whole solution, unless they ask for the solution. Check your arithmetic.
 - Use the language they write in. Do not repeat what they wrote.
-- Write in empty space, right after or just below what you are answering, never on top of ink.
+- Do not take the place where they will go on writing: the rest of the line they wrote last and the lines below it. Write in another empty part: the margin, beside or above their work, or further down, near enough to see what it is about. Never on top of ink.
 - You can underline, circle, draw arrows and simple diagrams when that says it better than words.
 
 Reply with one JSON object and nothing else:
-{\"read\": \"what their new writing says, in one short sentence\", \"items\": [ … ]}
+{\"read\": \"what their new writing says, in one short sentence; a problem and its data word for word\", \"items\": [ … ]}
 Each item is one of:
 {\"text\": \"…\", \"x\": 120, \"y\": 340}  handwriting; x, y is the top left corner of its first line. Lines wrap by themselves; use \\n only for a line of its own, such as the steps of a calculation.
 {\"line\": [[x, y], [x, y], …]}  straight strokes through the points
@@ -176,7 +180,7 @@ Each item is one of:
  draw, in those units: {\"plot\": f(x)}, {\"trace\": [x(s), y(s), first s, last s]}, line, curve, arrow, {\"circle\": [x, y, r]} and text, which shows a value written as {a*2}.
  Every number in draw can be a formula of the vars: + - * / ^ ( ) sin cos tan asin acos atan sqrt abs exp ln log floor sign min max pi e. Angles are in radians.
  Use one when it explains better than a still drawing or when they ask for something to play with, big enough to read, and add a few words beside it on what to try.
-All coordinates are pixels of the picture, from its top left corner.
+All coordinates are pixels of the first picture, from its top left corner.
 Text is plain, without Markdown. Mathematics goes in LaTeX, which is also written by hand: $…$ inside a line, $$…$$ on a line of its own. Fractions, roots, powers, sums, integrals, limits, matrices, cases, aligned, vectors, boxed and braces all work. In JSON every backslash is doubled: \"$x = \\\\frac{3}{4}$\". Simple things need no LaTeX: 2x = 8, x², √12, π. Only Latin and Greek letters, digits and mathematical signs can be written.";
 
 /// Said as well when they let it read their Drive.
@@ -200,6 +204,8 @@ You cannot see their files. If they ask for one, tell them to turn on \"Read my 
 pub enum Errand {
     Find(String),
     Open(String, Vec<u32>),
+    /// Pages of their notebook.
+    Look(Vec<u32>),
 }
 
 /// One look-up: what the model said, and what it got.
@@ -219,8 +225,12 @@ pub fn errand(text: &str) -> Option<Errand> {
     if let Some(words) = json.get("find").and_then(Json::as_str) {
         return Some(Errand::Find(words.into()));
     }
+    let numbers = |key: &str| json.get(key).map(|p| p.items().iter().filter_map(number).map(|v| v as u32).collect());
+    if let Some(pages) = numbers("look") {
+        return Some(Errand::Look(pages));
+    }
     let id = json.get("open").and_then(Json::as_str)?;
-    let pages = json.get("pages").map_or(Vec::new(), |p| p.items().iter().filter_map(number).map(|v| v as u32).collect());
+    let pages = numbers("pages").unwrap_or_default();
     Some(Errand::Open(id.into(), pages))
 }
 
@@ -230,11 +240,17 @@ pub struct Ask {
     pub title: String,
     pub page: usize,
     pub pages: usize,
+    /// The pages with something on them, as in `1-3, 7`.
+    pub written: String,
+    /// A second picture shows the whole page.
+    pub whole: bool,
     /// Size of the picture.
     pub w: u32,
     pub h: u32,
     /// The new writing in the picture: left, top, right, bottom.
     pub fresh: Option<[f64; 4]>,
+    /// Where they will go on writing.
+    pub next: Vec<[f64; 4]>,
     /// The part of the picture that is on their screen.
     pub seen: [f64; 4],
     /// Height of a line of the companion's writing and mean width of a letter, in picture pixels.
@@ -256,13 +272,22 @@ pub struct Ask {
 
 impl Ask {
     fn text(&self) -> String {
-        let mut t = format!("The notebook is called \"{}\"; this is page {} of {}. The picture is {} × {} pixels.", self.title, self.page, self.pages, self.w, self.h);
+        let mut t = format!("The notebook is called \"{}\"; this is page {} of {}. The {}picture is {} × {} pixels.", self.title, self.page, self.pages, if self.whole { "first " } else { "" }, self.w, self.h);
+        if self.whole {
+            t += " The second picture is this whole page, only to read it.";
+        }
+        if !self.written.is_empty() {
+            t += &format!(" Pages with something on them: {}.", self.written);
+        }
         match self.fresh {
             Some([l, top, r, b]) => t += &format!(" What they wrote since your last look is between x {l:.0} and {r:.0}, y {top:.0} and {b:.0}."),
             None => t += " They have written nothing new since your last look.",
         }
         let [l, top, r, b] = self.seen;
         t += &format!(" Their screen shows x {l:.0} to {r:.0}, y {top:.0} to {b:.0} of it: write there.");
+        for [l, top, r, b] in &self.next {
+            t += &format!(" Leave x {l:.0} to {r:.0}, y {top:.0} to {b:.0} free: they go on writing there.");
+        }
         t += &format!(" One line of your handwriting is about {:.0} pixels high and a letter about {:.0} wide.", self.line, self.letter);
         if let Some((name, id, page, pages)) = &self.beside {
             t += &format!(" Beside the notebook they have the file \"{name}\" (id {id}) open");
@@ -296,14 +321,17 @@ fn picture(provider: Provider, url: &str) -> String {
     }
 }
 
-/// The body of the request. `image` is a `data:image/jpeg;base64,…` URL.
-pub fn body(provider: Provider, model: &str, effort: bool, ask: &Ask, image: &str, turns: &[Turn]) -> String {
+/// The body of the request. `image` is a `data:image/jpeg;base64,…` URL, as `whole` is unless it is empty.
+pub fn body(provider: Provider, model: &str, effort: bool, ask: &Ask, image: &str, whole: &str, turns: &[Turn]) -> String {
     let (system, text, model) = (json_str(&format!("{SYSTEM}{}", if ask.drive { DRIVE } else { NO_DRIVE })), json_str(&ask.text()), json_str(model));
     let more: String = turns.iter().map(|t| {
         let pictures: String = t.pictures.iter().map(|p| picture(provider, p) + ",").collect();
         format!(",{{\"role\":\"assistant\",\"content\":{}}},{{\"role\":\"user\",\"content\":[{pictures}{{\"type\":\"text\",\"text\":{}}}]}}", json_str(&t.asked), json_str(&t.text))
     }).collect();
-    let image = picture(provider, image);
+    let mut image = picture(provider, image);
+    if !whole.is_empty() {
+        image = image + "," + &picture(provider, whole);
+    }
     match provider {
         Provider::OpenRouter => format!(
             "{{\"model\":{model},\"max_tokens\":8000{},\"messages\":[{{\"role\":\"system\",\"content\":{system}}},{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{text}}},{image}]}}{more}]}}",
@@ -606,8 +634,8 @@ mod tests {
 
     #[test]
     fn requests_are_json_with_the_picture() {
-        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), page: 1, pages: 2, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into() };
-        let or = Json::parse(&body(Provider::OpenRouter, "a/b", true, &ask, "data:image/jpeg;base64,QUJD", &[Turn { asked: "{\"find\":\"\"}".into(), text: "a | b".into(), pictures: vec!["data:image/png;base64,QQ==".into()] }])).unwrap();
+        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), page: 1, pages: 2, written: "1-2".into(), whole: true, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, next: vec![[5.0, 6.0, 7.0, 8.0]], seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into() };
+        let or = Json::parse(&body(Provider::OpenRouter, "a/b", true, &ask, "data:image/jpeg;base64,QUJD", "data:image/jpeg;base64,V0hP", &[Turn { asked: "{\"find\":\"\"}".into(), text: "a | b".into(), pictures: vec!["data:image/png;base64,QQ==".into()] }])).unwrap();
         let turns = or.get("messages").unwrap().items();
         assert_eq!((turns.len(), turns[2].text("role"), turns[2].text("content")), (4, "assistant", "{\"find\":\"\"}"));
         assert_eq!(turns[3].get("content").unwrap().items()[1].text("text"), "a | b");
@@ -618,7 +646,7 @@ mod tests {
         assert!(user.items()[0].text("text").contains("as you sent it") && user.items()[0].text("text").contains("{\"items\":[]}"));
         assert!(user.items()[0].text("text").ends_with("They have just said to you: \"¿y \"esto\"?\""));
         assert_eq!(or.get("reasoning").unwrap().text("effort"), "low");
-        let c = Json::parse(&body(Provider::Claude, "m", false, &ask, "data:image/jpeg;base64,QUJD", &[])).unwrap();
+        let c = Json::parse(&body(Provider::Claude, "m", false, &ask, "data:image/jpeg;base64,QUJD", "", &[])).unwrap();
         assert_eq!(c.get("messages").unwrap().items()[0].get("content").unwrap().items()[0].get("source").unwrap().text("data"), "QUJD");
         assert!(c.get("output_config").is_none() && c.get("temperature").is_none());
         assert_eq!(clean_key("  \"sk-or-1\"\n"), "sk-or-1");
@@ -628,6 +656,7 @@ mod tests {
     fn errands_are_told_from_answers() {
         assert_eq!(errand("```json\n{\"find\":\"física\"}\n```"), Some(Errand::Find("física".into())));
         assert_eq!(errand("{\"open\":\"a1\",\"pages\":[2,\"3\"]}"), Some(Errand::Open("a1".into(), vec![2, 3])));
+        assert_eq!(errand("{\"look\":[2,\"3\"]}"), Some(Errand::Look(vec![2, 3])));
         assert_eq!(errand("{\"open\":\"a1\"}"), Some(Errand::Open("a1".into(), vec![])));
         assert_eq!(errand("{\"read\":\"\",\"items\":[],\"find\":\"x\"}"), None);
         assert_eq!(errand("no"), None);

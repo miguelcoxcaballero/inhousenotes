@@ -17,6 +17,7 @@
 mod beside;
 mod files;
 mod ink;
+mod leaves;
 mod past;
 mod live;
 mod talk;
@@ -66,6 +67,7 @@ const L_VOICE: u32 = tag(Mod::Agent, 21);
 const L_DRIVE: u32 = tag(Mod::Agent, 22);
 const T_PAUSE: u32 = tag(Mod::Agent, 1);
 const T_EAR: u32 = tag(Mod::Agent, 40);
+const T_LEAF: u32 = tag(Mod::Agent, 41);
 
 /// `localStorage` key of the connection.
 const LS: &str = "inhouse_agent";
@@ -113,8 +115,11 @@ struct Asking {
     /// When the picture was taken.
     at: f64,
     ask: Ask,
-    /// The picture, once it is made, and what was looked up since.
+    /// The picture, once it is made, the one of the whole page if the first does not show it, and what was looked up since.
     image: String,
+    whole: String,
+    cut: bool,
+    leaves: Option<leaves::Leaves>,
     files: files::Files,
 }
 
@@ -348,12 +353,13 @@ fn ask(app: &mut App, host: &mut dyn Host, words: String, spoken: bool) {
 
 fn stop_asking(app: &mut App, host: &mut dyn Host) {
     let Some(a) = app.st.agent.asking.take() else { return };
-    match a.picture {
-        Some(s) => {
+    match (a.picture, a.leaves) {
+        (Some(s), _) => {
             pages::with_gfx(app, |_, g| g.cmds.drop_surf(s));
             pages::flush(app, host);
         }
-        None => fx::fetch_abort(host.out(), a.req),
+        (None, Some(l)) => leaves::close(app, host, l),
+        (None, None) => fx::fetch_abort(host.out(), a.req),
     }
     files::close(app, host, a.files);
     show_state(app, host);
@@ -430,14 +436,18 @@ fn look(app: &mut App, host: &mut dyn Host) {
     let last = if past.last.0 == here { past.last.1.clone() } else { String::new() };
     let s = session::get(app);
     let size = s.map_or(9.0, |s| ink::letter(&s.doc, page));
+    let next = s.map_or(Vec::new(), |s| ink::next(&s.doc, page, w, size));
     let ask = Ask {
         title: s.map_or(String::new(), |s| s.doc.name.v.chars().take(120).collect()),
         page: index + 1,
         pages: app.st.editor_pages.rows.len(),
+        written: leaves::written(app),
+        whole: false,
         w: pw as u32,
         h: ph as u32,
         fresh: fresh.map(|f| [f[0] * scale, (f[1] - y0) * scale, f[2] * scale, (f[3] - y0) * scale]),
         seen: [seen[0] * scale, (seen[1] - y0) * scale, seen[2] * scale, (seen[3] - y0) * scale],
+        next: next.iter().map(|b| [b[0] * scale, (b[1] - y0) * scale, b[2] * scale, (b[3] - y0) * scale]).collect(),
         line: hand::LINE * size * scale,
         letter: 0.97 * size * scale,
         tapped: app.st.agent.tapped,
@@ -447,7 +457,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         memory,
         last,
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), files });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files });
     show_state(app, host);
 }
 
@@ -455,11 +465,12 @@ fn look(app: &mut App, host: &mut dyn Host) {
 fn send(app: &mut App, host: &mut dyn Host, image: &str) {
     let Some(a) = app.st.agent.asking.as_mut() else { return };
     a.image = image.into();
+    let (cut, page) = (a.cut, a.page);
     if let Some(s) = a.picture.take() {
         pages::with_gfx(app, |_, g| g.cmds.drop_surf(s));
         pages::flush(app, host);
     }
-    think(app, host);
+    if cut { leaves::whole(app, host, page) } else { think(app, host) }
 }
 
 /// Asks the model, with everything it looked up so far.
@@ -468,7 +479,7 @@ fn think(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.agent;
     let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
     a.req = req;
-    let body = talk::body(l.provider, &l.model.id, l.model.effort, &a.ask, &a.image, &a.files.turns);
+    let body = talk::body(l.provider, &l.model.id, l.model.effort, &a.ask, &a.image, &a.whole, &a.files.turns);
     let headers = l.provider.headers(&l.key);
     let url = l.provider.chat_url();
     fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms: 120_000.0, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
@@ -492,10 +503,17 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         Err(talk::failure(status, json))
     };
     if let Ok(t) = &text {
-        let may = app.st.agent.asking.as_ref().is_some_and(|a| a.ask.drive && a.files.turns.len() < files::STEPS);
-        if let Some(e) = talk::errand(t).filter(|_| may) {
-            files::start(app, host, t, e);
-            return show_state(app, host);
+        let (more, drive) = app.st.agent.asking.as_ref().map_or((false, false), |a| (a.files.turns.len() < files::STEPS, a.ask.drive));
+        match talk::errand(t).filter(|_| more) {
+            Some(talk::Errand::Look(numbers)) => {
+                leaves::look(app, host, t, &numbers);
+                return show_state(app, host);
+            }
+            Some(e) if drive => {
+                files::start(app, host, t, e);
+                return show_state(app, host);
+            }
+            _ => {}
         }
     }
     let Some(mut a) = app.st.agent.asking.take() else { return };
@@ -533,15 +551,14 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         let items = if text.contains('{') { Vec::new() } else { vec![Item::Text { text: plain, x: at.0, y: at.1 }] };
         talk::Reply { items, ..talk::Reply::default() }
     });
-    let answer: Vec<&str> = reply.items.iter().map(|i| if let Item::Text { text, .. } = i { text.as_str() } else { "(a drawing)" }).collect();
-    let mut answer: String = answer.join(" / ").chars().take(300).collect();
+    let mut answer = told(&reply.items);
     if let Some(((file, _), page)) = &show {
         answer += &format!(" (opened \"{}\" at page {page})", file.name);
     }
     if !reply.notes.is_empty() {
         answer += " (notes on the file)";
     }
-    let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(300).collect::<String>()));
+    let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(600).collect::<String>()));
     if !read.is_empty() || !answer.is_empty() {
         let doc = session::doc_id(app).to_string();
         past::add(host, &doc, past::Turn { page: a.page.hex(), read, said: answer }, &text);
@@ -566,6 +583,19 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
     }
     let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
     write(app, host, a.page, &items);
+}
+
+/// An answer in words, whole, for the conversation: what it asked them must not be lost when it leaves the page.
+#[inline(never)]
+fn told(items: &[Item]) -> String {
+    let mut all: Vec<String> = items.iter().map(|i| match i {
+        Item::Text { text, .. } => text.clone(),
+        Item::Cover { label, text, .. } => format!("(under the cover \"{label}\": {text})"),
+        Item::Live(_) => "(a drawing to move)".into(),
+        _ => "(a drawing)".into(),
+    }).collect();
+    all.dedup();
+    all.join(" / ").chars().take(2500).collect()
 }
 
 /// The pen they wrote with last: its colour and width.
@@ -979,7 +1009,7 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     out.class(Ui::AGENT_PANEL, "listening", listening);
     out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.on { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
-    let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files));
+    let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
     out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
     out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty()));
 }
@@ -1516,8 +1546,9 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         }
         Event::Timer(T_PAUSE) => rested(app, host),
         Event::Timer(T_EAR) => listen(app, host),
+        Event::Timer(T_LEAF) => leaves::step(app, host),
         Event::Io(io) => {
-            if files::io(app, host, io) {
+            if leaves::io(app, host, io) || files::io(app, host, io) {
                 return show_state(app, host);
             }
             if beside::io(app, host, io) {
