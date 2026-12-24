@@ -1,5 +1,6 @@
 import com.android.build.api.variant.BuildConfigField
 import java.security.MessageDigest
+import java.time.Duration
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -79,7 +80,7 @@ android {
             if ((findProperty("ihn.host") as String?) == "true") {
                 test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
                 test.inputs.dir(layout.buildDirectory.dir("host"))
-                test.timeout.set(java.time.Duration.ofMinutes(6))
+                test.timeout.set(Duration.ofMinutes(6))
             }
             test.jvmArgs("-XX:+EnableDynamicAgentLoading", "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED")
             test.testLogging {
