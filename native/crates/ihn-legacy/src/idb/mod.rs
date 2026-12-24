@@ -2,6 +2,7 @@
 //! are catalog entries: a record on its own must never revive a deleted DB.
 mod external;
 mod key;
+mod scope;
 mod v8;
 
 use crate::{
@@ -74,11 +75,6 @@ impl<'a> Catalog<'a> {
                     if info.name.replace(name).is_some() {
                         return Err(Error::Invalid("duplicate database id"));
                     }
-                }
-                // A scope with locks is still open. Do not silently import
-                // uncommitted changes if the previous process was killed.
-                50 if r.0.first() == Some(&1) && data.first() == Some(&0x0a) => {
-                    return Err(Error::Unsupported("pending IndexedDB rollback"));
                 }
                 _ => {}
             }
@@ -265,7 +261,8 @@ fn origin(dir: &Path, origin: &str, identifier: &str, p: &mut Profile) -> Result
         }
         return Ok(());
     }
-    let entries = level::read(&db_dir, &mut p.issues)?;
+    let mut entries = level::read(&db_dir, &mut p.issues)?;
+    scope::recover(&mut entries)?;
     let mut catalog = Catalog::default();
     for (key, (seq, value)) in &entries.rows {
         if let Err(e) = catalog.add(identifier, key, *seq, value.as_deref()) {

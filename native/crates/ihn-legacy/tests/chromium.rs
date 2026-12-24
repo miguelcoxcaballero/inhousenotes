@@ -210,6 +210,7 @@ fn offline_notes_match_web_host() {
         "fixture never exercised LevelDB tables"
     );
     compare(dir, &profile);
+    compare(dir, &dir.join("pending"));
     compare(dir, &profile.join("Default"));
     // Damage an external file in the disposable test fixture. It must not
     // be silently substituted by an empty blob, or cost unrelated records.

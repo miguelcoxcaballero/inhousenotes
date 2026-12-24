@@ -184,6 +184,52 @@ async function reference(page, output) {
   console.log('Chromium reference', path.basename(output), data.dbs, 'databases,', data.blobs, 'blobs,', bytes.length, 'bytes');
 }
 
+// Keep a real readwrite transaction alive after Chromium has flushed
+// intermediate batches. The copy represents a kill before the commit marker.
+// It must have exactly the pre-transaction values, including deleted rows.
+async function interrupt(page) {
+  await page.evaluate(async () => {
+    const open = indexedDB.open('Astra-ñ🌵');
+    const db = await new Promise((ok, no) => {
+      open.onsuccess = () => ok(open.result);
+      open.onerror = () => no(open.error);
+    });
+    const tx = db.transaction('plain', 'readwrite');
+    const rows = tx.objectStore('plain');
+    const aborted = new Promise(ok => { tx.onabort = ok; });
+    window.abortPending = async () => { tx.abort(); await aborted; db.close(); };
+    rows.put('must never be visible', 'overwrite');
+    rows.delete('aa');
+    const bytes = crypto.getRandomValues(new Uint8Array(24576));
+    for (let i = 0; i < 80; ++i) rows.put(bytes, 'in-flight-' + i);
+    await new Promise((ok, no) => {
+      const pump = () => {
+        const r = rows.get('overwrite');
+        r.onerror = () => no(r.error);
+        r.onsuccess = () => {
+          if (r.result !== 'must never be visible') return no(new Error('unexpected value in transaction'));
+          pump();
+          ok();
+        };
+      };
+      pump();
+    });
+  });
+  const name = 'https_inhousenotes.com_0.indexeddb.';
+  const source = path.join(profile, 'Default', 'IndexedDB');
+  const pending = path.join(dir, 'pending', 'IndexedDB');
+  try {
+    await fs.mkdir(pending, { recursive: true });
+    for (const suffix of ['leveldb', 'blob']) {
+      await fs.cp(path.join(source, name + suffix), path.join(pending, name + suffix), { recursive: true });
+    }
+    const ldb = path.join(pending, name + 'leveldb');
+    const logs = (await fs.readdir(ldb)).filter(f => f.endsWith('.log'));
+    const bytes = await Promise.all(logs.map(f => fs.readFile(path.join(ldb, f))));
+    assert.ok(bytes.some(x => x.includes(Buffer.from('must never be visible'))), 'missing uncommitted write in fixture');
+  } finally { await page.evaluate(() => window.abortPending()); }
+}
+
 async function run() {
   const { context, mock } = await browser();
   try {
@@ -194,9 +240,13 @@ async function run() {
       await page.goto(origin + '/empty');
       await extraTypes(page);
       await reference(page, path.join(dir, new URL(origin).hostname + '.bin'));
+      if (origin === app) await interrupt(page);
       await page.close();
     }
   } finally { await context.close(); }
+  for (const sub of ['IndexedDB/https_localhost_0.indexeddb.leveldb', 'IndexedDB/https_localhost_0.indexeddb.blob', 'Local Storage']) {
+    await fs.cp(path.join(profile, 'Default', sub), path.join(dir, 'pending', sub), { recursive: true });
+  }
 }
 
 try { await run(); } finally { await server.close(); }
