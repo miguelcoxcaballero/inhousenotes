@@ -306,3 +306,76 @@ fn prompt_open_completion() {
 fn queued_open_completion() {
     check_open_after_ui_stall(true);
 }
+
+// Local storage may hold the signed-in identity and user settings. Restoring one
+// key cannot revive a different setting the user removed after the first try.
+fn local_retry(damaged: bool, unknown_key: bool) {
+    use std::time::Duration;
+    let dir = Sandbox::new();
+    let s = bare(&dir.0);
+    let incoming = |first: bool| {
+        let mut p = Profile::default();
+        let m = p.local_storage.entry(APP.to_owned()).or_default();
+        m.insert("existing".into(), "old".into());
+        m.insert("removed".into(), "yes".into());
+        if first && damaged {
+            p.unread_local.push((
+                APP.into(),
+                (!unknown_key).then(|| "drive-hint-email".into()),
+            ));
+        } else {
+            m.insert("drive-hint-email".into(), generate::ACCOUNT.into());
+        }
+        p
+    };
+    let result = s.import(incoming(true)).unwrap();
+    if damaged {
+        assert!(matches!(result, Outcome::Incomplete(..)));
+    } else {
+        assert!(matches!(result, Outcome::Complete(_)));
+    }
+    assert_eq!(s.ls.get("existing").as_deref(), Some("old"));
+    s.ls.set("existing", "new").unwrap();
+    assert!(s.ls.remove("removed"));
+    s.ls_changed();
+    assert!(s.flush(Duration::from_secs(10)));
+    drop(s);
+    if damaged {
+        let s = bare(&dir.0);
+        assert!(s.import_pending());
+        assert!(matches!(
+            s.import(incoming(false)).unwrap(),
+            Outcome::Complete(_)
+        ));
+        assert!(!s.import_pending());
+    }
+    let s = bare(&dir.0);
+    assert_eq!(s.ls.get("existing").as_deref(), Some("new"));
+    assert_eq!(
+        s.ls.get("removed"),
+        None,
+        "a deleted setting was resurrected"
+    );
+    assert_eq!(
+        s.ls.get("drive-hint-email").as_deref(),
+        Some(generate::ACCOUNT),
+        "migration marked complete although an earlier missing setting was skipped"
+    );
+}
+
+#[test]
+fn complete_local() {
+    local_retry(false, false);
+}
+
+#[test]
+#[ignore = "A4: a later successful import must take a setting that was unreadable"]
+fn recovered_local_key() {
+    local_retry(true, false);
+}
+
+#[test]
+#[ignore = "A4: local storage progress must track keys already taken, including deletes"]
+fn recovered_local_unknown_key() {
+    local_retry(true, true);
+}

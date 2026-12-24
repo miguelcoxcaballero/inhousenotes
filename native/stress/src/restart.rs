@@ -41,7 +41,7 @@ fn edit(actor: u64) -> Doc {
     doc
 }
 
-fn database(origin: &str, doc: &Doc, rows: usize) -> Database {
+pub(super) fn database(origin: &str, doc: &Doc, rows: usize) -> Database {
     let mut vv = Writer::default();
     doc.vv.encode(&mut vv);
     let meta = DocRecord {
