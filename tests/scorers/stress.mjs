@@ -63,7 +63,17 @@ try {
   log('state', await items(page));
 
   await page.mouse.move(600, 500);
-  for (let k = 0; k < 160; k++) { await page.mouse.wheel(0, 240); await sleep(8); }
+  // What the reader sees in the middle of the view while it moves: ink (canvas or preview) or an empty sheet.
+  const seen = { samples: 0, empty: 0 };
+  for (let k = 0; k < 160; k++) {
+    await page.mouse.wheel(0, 240); await sleep(8);
+    const sheet = await page.evaluate(() => {
+      const w = document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('.page-wrapper'); if (!w) return null;
+      return !!w.querySelector('canvas.page-canvas') || /url\("?(data:|blob:)/.test(w.style.backgroundImage);
+    });
+    if (sheet !== null) { seen.samples++; if (!sheet) seen.empty++; }
+  }
+  log('scrollEmptySheets', seen);
   log('scrollLongTasks', await longest(page));
   await page.evaluate(() => { const c = [...document.querySelectorAll('.page-wrapper')].at(-1); c.scrollIntoView({ block: 'center' }); });
   await sleep(1500); log('jumpLongTasks', await longest(page));
