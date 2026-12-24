@@ -42,7 +42,7 @@ class Presenter(
     val fonts = Fonts(assets)
     private val loader = ImageLoader(assets, fetch)
     private val pool = TilePool(48L shl 20)
-    internal val tree = LayerTree(fonts, useNodes).also { it.surfaces = ::drawSurface }
+    internal val tree = LayerTree(fonts, useNodes).also { it.surfaces = ::drawSurface; Lab.keeps(it::kept) }
     private val imageBudget = maxImagePixels
     private var density = 1f
     private var seq = 0

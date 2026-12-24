@@ -12,7 +12,8 @@ import java.io.IOException
 /**
  * Test hooks of the debug and benchmark builds. Intent extras: `ihn.mock` = origin of tests/v6/mock/http.mjs, kept until
  * it is set to "" (every request then goes there, signed in as its first user); `ihn.frames` = a label: logs the frame
- * times measured since the last one.
+ * times measured since the last one; `ihn.off` = "blur", "glass" or both: leaves those filters out until the process ends;
+ * `ihn.watch` = true: logs where the main thread was while the app started.
  */
 internal object Lab {
     private const val PREFS = "ihn-lab"
@@ -25,7 +26,41 @@ internal object Lab {
         e?.getString("ihn.mock")?.let { prefs.edit().putString("mock", it).commit() }
         mock = prefs.getString("mock", "") ?: ""
         if (mock.isNotEmpty()) require(mock.toHttpUrlOrNull()?.host in setOf("10.0.2.2", "127.0.0.1", "localhost")) { "ihn.mock must be this machine" }
+        e?.getString("ihn.off")?.let { off = it.split(',').toSet() }
+        if (e?.getBoolean("ihn.watch") == true) watch()
         e?.getString("ihn.frames")?.let { Log.i("ihn-frames", report(it)) }
+    }
+
+    private var off = emptySet<String>()
+    fun off(what: String) = what in off
+
+    /** What the display system has to keep for us, for the frames report. */
+    private var kept: () -> String = { "" }
+    fun keeps(f: () -> String) { kept = f }
+
+    // -------------------------------------------------------------------------------------------- start
+    @Volatile private var watching = false
+    fun drawn() { watching = false }
+    private fun watch() {
+        val main = android.os.Looper.getMainLooper().thread
+        watching = true
+        Thread({
+            val seen = HashMap<String, Int>(); val timeline = StringBuilder(); var last = ""
+            val from = android.os.SystemClock.uptimeMillis()
+            while (watching && android.os.SystemClock.uptimeMillis() - from < 5000) {
+                val s = main.stackTrace
+                // Where it stands, what the system was doing with us, and the first method of ours.
+                val at = s.take(2).joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName }
+                val step = s.firstOrNull { it.methodName.startsWith("perform") || it.methodName.startsWith("relayout") || (it.methodName.startsWith("handle") && it.className != "android.os.Handler") }?.methodName ?: "-"
+                val ours = s.firstOrNull { it.className.startsWith("com.local.inhousenotes") }?.let { it.className.substringAfterLast('.') + "." + it.methodName } ?: "-"
+                seen.merge("$step | $ours | $at", 1, Int::plus)
+                val now = "$step/$ours"
+                if (now != last) { timeline.append(" ${android.os.SystemClock.uptimeMillis() - from}:$now"); last = now }
+                Thread.sleep(5)
+            }
+            Log.i("ihn-watch", "timeline$timeline")
+            for ((k, n) in seen.entries.sortedByDescending { it.value }.take(14)) Log.i("ihn-watch", "$n x $k")
+        }, "ihn-watch").apply { priority = Thread.MAX_PRIORITY }.start()
     }
 
     // ------------------------------------------------------------------------------------------ network
@@ -103,7 +138,7 @@ internal object Lab {
     fun report(label: String): String {
         val out = JSONObject().put("label", label).put("ui", ui.json()).put("pen", pen.json()).put("missed", missed).put("periodMs", if (period == Long.MAX_VALUE) 0.0 else Math.round(period / 1e4) / 100.0)
         names.forEachIndexed { k, n -> out.put(n, parts[k].json()) }
-        out.put("cpu", cpu.json()).put("slow", org.json.JSONArray(slow.map { it.second }))
+        out.put("cpu", cpu.json()).put("slow", org.json.JSONArray(slow.map { it.second })).put("kept", kept())
         cpu = Times(); slow.clear()
         parts = List(6) { Times() }
         ui = Times(); pen = Times(); missed = 0; chained = false; touched = 0

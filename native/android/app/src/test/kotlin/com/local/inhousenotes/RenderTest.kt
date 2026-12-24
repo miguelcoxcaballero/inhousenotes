@@ -125,6 +125,42 @@ class RenderTest {
         val edge = got.getPixel(2 * 50, 2 * 20); val inside = got.getPixel(2 * 50, 2 * 36)
         assertTrue("%x %x".format(edge, inside), android.graphics.Color.red(edge) in android.graphics.Color.red(inside) + 20..0xf0)
     }
+    /** The system cuts a node with an effect to the node's box: it has to be the box of what is painted, not of the element. */
+    @Test fun effectsReachBeyondTheElement() {
+        for (nodes in listOf(true, false)) {
+            val stage = Stage(400, 400, 2f, nodes)
+            stage.play(Stream().also { s ->
+                s.root(1, c(0xffffffff))
+                s.layer(1, 200f, 200f) { child(2); child(3); child(5); child(6) }
+                // Blurred, with paint above, left of and beyond its own box; scaled about its origin.
+                s.layer(2, 10f, 10f) { rect(Box(-20f, -10f, 60f, 40f), c(0xff000000)) }
+                s.props(2, 40f, 30f, blur = 2f, matrix = FloatArray(16).also { it[0] = 1.5f; it[5] = 1.5f; it[10] = 1f; it[15] = 1f })
+                // Half seen through, with a child that overflows.
+                s.layer(3, 10f, 10f) { rect(Box(0f, 0f, 10f, 10f), c(0xffff0000)); child(4) }
+                s.props(3, 40f, 110f, opacity = 0.5f)
+                s.layer(4, 50f, 30f) { rect(Box(0f, 0f, 50f, 30f), c(0xff0000ff)) }
+                s.props(4, -30f, 15f)
+                // Taller than any surface can be, scrolled away from its start.
+                s.layer(5, 40f, 20000f) { rect(Box(0f, 0f, 40f, 20000f), c(0xff00ff00)) }
+                s.props(5, 150f, -9000f, opacity = 0.5f)
+                // The shadow of a text far down a list: a layer at the origin of the list. It costs nothing until it is near.
+                s.layer(6, 60f, 30f) { rect(Box(20f, 9000f, 60f, 20f), c(0xff000000)) }
+                s.props(6, 0f, 0f, blur = 1f)
+            }.bytes())
+            val got = stage.picture()
+            Stage.save("effects-${if (nodes) "hw" else "sw"}", got)
+            fun at(x: Float, y: Float) = got.getPixel((2 * x).toInt(), (2 * y).toInt()).let { listOf(it shr 16 and 255, it shr 8 and 255, it and 255) }
+            fun near(want: List<Int>, x: Float, y: Float) { val g = at(x, y); assertTrue("$nodes: $g at $x, $y instead of $want", g.zip(want).all { (a, b) -> kotlin.math.abs(a - b) <= 3 }) }
+            // The box is 10..100 by 15..75 after scaling.
+            near(listOf(0, 0, 0), 20f, 24f); near(listOf(0, 0, 0), 90f, 66f); near(listOf(255, 255, 255), 115f, 45f)
+            assertTrue("$nodes: soft edge ${at(10f, 45f)}", at(10f, 45f)[0] in 90..165)
+            near(listOf(255, 128, 128), 45f, 115f); near(listOf(128, 128, 255), 15f, 140f); near(listOf(128, 128, 255), 55f, 150f)
+            near(listOf(128, 255, 128), 170f, 5f); near(listOf(128, 255, 128), 170f, 190f)
+            // Its surfaces are not larger than what the screen shows of them.
+            if (nodes) assertEquals(1, stage.presenter.tree.blursOn)
+            if (nodes) assertTrue(stage.presenter.tree.kept(), Regex("surfaces ([0-9]+) KB").find(stage.presenter.tree.kept())!!.groupValues[1].toInt() < 1000)
+        }
+    }
     /** `mask-image` and `clip-path` shape the whole element, its blurred backdrop included. */
     @Test fun masksShapeTheGlassToo() {
         for (nodes in listOf(true, false)) {

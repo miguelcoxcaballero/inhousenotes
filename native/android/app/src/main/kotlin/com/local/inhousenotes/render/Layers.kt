@@ -7,6 +7,9 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
+import kotlin.math.floor
+import com.local.inhousenotes.lab.Lab
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
@@ -69,6 +72,8 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         val lifted: Int get() = if (props.glass && props.scrollX == 0f && props.scrollY == 0f) wraps else 0
         /** Sigma of the filter that is set on the node. */
         var blurOn = 0f
+        /** The box of the outer node when its result goes through an effect; null = the element's own box. */
+        var frame: Rect? = null
         var glass: Glass? = null
 
         /** What its own items paint and its children, in content coordinates; both follow from [list]. */
@@ -106,11 +111,10 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
     /** Counts everything that can change what lies below a glass layer. */
     private var version = 0
     private val glassLayers = LinkedHashSet<Layer>()
-    /** Layers with a `filter: blur()`. */
-    private val blurLayers = LinkedHashSet<Layer>()
-    private var blurAt = -1
-    /** Blurred layers whose filter is on: each costs the GPU a surface and two passes, seen or not. */
-    val blursOn: Int get() = blurLayers.count { it.blurOn > 0f }
+    /** Layers with a `filter: blur()` or see-through: the system gives each a surface of its own, as large as its node. */
+    private val effectLayers = LinkedHashSet<Layer>()
+    private var effectsAt = -1
+    val blursOn: Int get() = effectLayers.count { it.blurOn > 0f }
     /** Largest text width drift seen with a bundled face, px. */
     var worstDrift = 0f
         private set
@@ -129,7 +133,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         l.wraps = wraps(l.list.items)
         l.contentDirty = true
         l.stamp = ++version
-        l.own.reset(); l.own.add(0f, 0f, l.w, l.h); l.kids.clear()
+        l.own.reset(); l.kids.clear()
         transformed(l.list.items, l.list.items.size) { i, m ->
             if (i is ChildItem) l.kids += i.layer to m?.let(::Matrix)
             else if (m == null) i.bounds(l.own)
@@ -156,13 +160,13 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         l.props = p
         if (l.lifted != lifted) l.contentDirty = true
         if (p.glass) glassLayers += l else glassLayers -= l
-        if (p.blur > 0f || l.blurOn > 0f) blurLayers += l else blurLayers -= l
+        if (p.blur > 0f || (p.opacity > 0f && p.opacity < 1f) || l.blurOn > 0f || l.frame != null) effectLayers += l else effectLayers -= l
         if (Build.VERSION.SDK_INT >= 29) l.nodes?.let { apply(l, it, old, p) }
     }
     fun free(id: Int) {
         val l = layers.remove(id) ?: return
         for (c in l.list.children) if (parents[c] == id) parents.remove(c)
-        glassLayers -= l; blurLayers -= l
+        glassLayers -= l; effectLayers -= l
         if (Build.VERSION.SDK_INT >= 29) { l.nodes?.outer?.discardDisplayList(); l.nodes?.content?.discardDisplayList(); (l.glass as? NodeGlass)?.node?.discardDisplayList() }
         version++
     }
@@ -222,7 +226,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
             if (l.contentDirty || !n.content.hasDisplayList()) {
                 l.contentDirty = false
                 val b = bounds(l)
-                n.content.setPosition(0, 0, max(1, ceil(b.right).toInt()), max(1, ceil(b.bottom).toInt()))
+                n.content.setPosition(0, 0, max(1, ceil(max(b.right, l.w)).toInt()), max(1, ceil(max(b.bottom, l.h)).toInt()))
                 n.content.setClipToBounds(false)
                 n.content.setHasOverlappingRendering(true)
                 val c = n.content.beginRecording()
@@ -231,11 +235,15 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
             }
             if (n.outerDirty || !n.outer.hasDisplayList()) {
                 n.outerDirty = false
-                n.outer.setPosition(0, 0, max(1, ceil(l.w).toInt()), max(1, ceil(l.h).toInt()))
+                val f = l.frame
+                if (f == null) n.outer.setPosition(0, 0, max(1, ceil(l.w).toInt()), max(1, ceil(l.h).toInt())) else n.outer.setPosition(f)
                 n.outer.setClipToBounds(false)
-                n.outer.setPivotX(0f); n.outer.setPivotY(0f)
+                // Scales and turns stay about the element's own origin.
+                val x = f?.left?.toFloat() ?: 0f; val y = f?.top?.toFloat() ?: 0f
+                n.outer.setPivotX(-x); n.outer.setPivotY(-y)
                 val c = n.outer.beginRecording()
                 try {
+                    if (f != null) c.translate(-x, -y)
                     n.matrix?.let(c::concat)
                     around(c, l) {
                         glassNode(l)?.let { drawGlass(c, l, it) }
@@ -263,8 +271,8 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         c.drawColor(background)
         val r = layers[root] ?: return
         if (Build.VERSION.SDK_INT >= 29 && useNodes && c.isHardwareAccelerated) {
+            if (effectLayers.isNotEmpty() && effectsAt != version) updateEffects()
             record()
-            if (Build.VERSION.SDK_INT >= 31 && blurLayers.isNotEmpty() && blurAt != version) updateBlur()
             if (glassLayers.isNotEmpty()) updateGlass()
             c.drawRenderNode(r.nodes!!.outer)
         } else {
@@ -284,7 +292,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         val s = c.save()
         c.translate(p.x, p.y)
         p.matrix?.let(c::concat)
-        val b = if (p.opacity < 1f || p.blur > 0) RectF(bounds(l)) else null
+        val b = if (p.opacity < 1f || p.blur > 0) RectF(bounds(l)).apply { if (p.glass) union(0f, 0f, l.w, l.h) } else null
         if (p.blur > 0.5f) { if (p.glass) (l.glass as? SoftGlass)?.draw(c, l); softBlur(c, l, b!!) }
         else {
             if (b != null) {
@@ -332,7 +340,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         }
     }
 
-    /** What the layer may paint with its children, in content coordinates. Do not keep or change the result. */
+    /** What the layer may paint with its children, in content coordinates; the element's box only counts where it is painted. Do not keep or change the result. */
     fun bounds(l: Layer): RectF {
         if (l.at == version) return l.box
         l.at = version
@@ -595,21 +603,49 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         return if (at.intersects(-v.w, -v.h, 2 * v.w, 2 * v.h)) 0 else -1
     }
 
-    /** The system gives every filtered node a surface of its own and filters it, on screen or not: only near ones get it. */
-    @RequiresApi(31)
-    private fun updateBlur() {
-        blurAt = version
-        for (l in blurLayers) {
-            val want = if (l.props.blur > 0f && chain(l)?.let { near(it) >= 0 } == true) l.props.blur else 0f
-            if (want == l.blurOn) continue
-            l.blurOn = want
-            l.nodes!!.outer.setRenderEffect(ShadowItem.sigmaRadius(want)?.let { RenderEffect.createBlurEffect(it, it, Shader.TileMode.DECAL) })
+    /**
+     * An effect sees only what is inside the node's box, on screen or not. The box is that of everything painted, with
+     * the spread of the blur, but not more of it than the screen and a quarter of one around it; far away there is no filter.
+     */
+    @RequiresApi(29)
+    private fun updateEffects() {
+        effectsAt = version
+        val v = layers[root] ?: return
+        for (l in effectLayers) {
+            val p = l.props; val n = l.nodes!!
+            var frame: Rect? = null
+            var blur = if (Lab.off("blur")) 0f else p.blur
+            val chain = if (blur > 0f || (p.opacity > 0f && p.opacity < 1f)) chain(l) else null
+            if (chain != null) {
+                val box = RectF(bounds(l)).apply { offset(-p.scrollX, -p.scrollY) }
+                p.clip?.let { if (!box.intersect(it.rect)) box.setEmpty() }
+                if (p.glass) box.union(0f, 0f, l.w, l.h)
+                if (blur > 0f && !box.isEmpty) box.inset(-3 * blur, -3 * blur)
+                val m = place(chain); val back = Matrix()
+                if (n.matrix != null) n.matrix!!.mapRect(box)
+                else if (m.isAffine && m.invert(back)) {
+                    val seen = RectF(0f, 0f, v.w, v.h).also(back::mapRect)
+                    val old = l.frame
+                    // What is shown is inside the old box: scrolling does not record again for every pixel.
+                    val need = RectF(seen).apply { inset(-3 * blur, -3 * blur); if (!intersect(box)) setEmpty() }
+                    if (old != null && !need.isEmpty && RectF(old).run { contains(need) && box.contains(this) || contains(box) } && old.width() <= 2 * seen.width() + 2 && old.height() <= 2 * seen.height() + 2) box.set(old)
+                    else if (!box.intersect(RectF(seen).apply { inset(-seen.width() / 4 - 3 * blur, -seen.height() / 4 - 3 * blur) })) box.setEmpty()
+                }
+                if (box.isEmpty) blur = 0f
+                else frame = Rect(floor(box.left).toInt(), floor(box.top).toInt(), ceil(box.right).toInt(), ceil(box.bottom).toInt())
+            } else blur = 0f
+            if (frame != l.frame) { l.frame = frame; n.outerDirty = true }
+            if (Build.VERSION.SDK_INT >= 31 && blur != l.blurOn) {
+                l.blurOn = blur
+                n.outer.setRenderEffect(ShadowItem.sigmaRadius(blur)?.let { RenderEffect.createBlurEffect(it, it, Shader.TileMode.DECAL) })
+            }
         }
     }
 
     @RequiresApi(29)
     private fun updateGlass() {
         glassStale = false
+        if (Lab.off("glass")) return
         var dirty = false
         for (l in glassLayers) {
             val old = l.glass
@@ -641,6 +677,15 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
             } else if (refresh(l, under)) { l.nodes!!.outerDirty = true; dirty = true }
         }
         if (dirty) record()
+    }
+
+    /** Surfaces the display system keeps for layers with an effect, with their size, and the pictures. */
+    fun kept(): String {
+        var n = 0; var px = 0L
+        fun add(w: Int, h: Int) { n++; px += (w + 63L) / 64 * 64 * ((h + 63L) / 64 * 64) }
+        for (l in effectLayers) l.frame?.let { add(it.width(), it.height()) }
+        for (l in glassLayers) if (Build.VERSION.SDK_INT >= 31 && l.glass is NodeGlass) add(ceil(l.w).toInt(), ceil(l.h).toInt())
+        return "${layers.size} layers, ${glassLayers.count { it.glass != null }} of ${glassLayers.size} glass and $blursOn of ${effectLayers.count { it.props.blur > 0f }} blurs on, $n surfaces ${px * 4 / 1024} KB, ${images.size} pictures ${images.values.sumOf { it.allocationByteCount.toLong() } / 1024} KB"
     }
 
     /** Takes a new snapshot when something changed below, but not more often than [GLASS_MS]. */

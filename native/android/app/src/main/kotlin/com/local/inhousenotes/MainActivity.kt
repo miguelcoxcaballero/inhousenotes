@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity(), Services.Window {
                 return true
             }
         })
-        core.onFirstFrame = { core.background = null; Boot.mark("drawn"); Boot.log(); reportFullyDrawn() }
+        core.onFirstFrame = { core.background = null; Boot.mark("drawn"); Boot.log(); Lab.drawn(); reportFullyDrawn() }
     }
 
     private fun bars(fullscreen: Boolean) {
