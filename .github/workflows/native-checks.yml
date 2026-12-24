@@ -3,7 +3,7 @@ name: Native checks
 # The Rust half of the native app (docs/native/PLAN.md) on its own runner; android-native.yml covers the Kotlin half.
 on:
   push:
-    branches: [work/unified, work/s1, work/s2, work/n3, 'astra/**']
+    branches: [work/unified, work/s1, work/s2, work/n3, 'work/android-*', 'astra/**']
     paths: ['native/crates/**', 'native/Cargo.*', 'native/tools/**', 'rust/**', '.github/workflows/native-checks.yml']
   workflow_dispatch:
 
@@ -34,6 +34,21 @@ jobs:
           restore-keys: ${{ matrix.workspace }}-${{ hashFiles('native/Cargo.lock', 'rust/Cargo.lock') }}-
       - name: Tests
         run: cargo +1.90.0 test --manifest-path ${{ matrix.workspace }}/Cargo.toml --workspace --no-fail-fast 2>&1 | tee test.log
+        shell: bash -eo pipefail {0}
+      # What a person does, on the real engine against the Google mock; the data of the old apps comes from a real Chromium.
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() && matrix.workspace == 'native' }}
+        with: { node-version: 22, cache: npm }
+      - name: Flows
+        if: ${{ !cancelled() && matrix.workspace == 'native' }}
+        env: { IHN_SIZE_REPORT_ONLY: '1' }
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium chromium-headless-shell > /dev/null
+          export IHN_CHROMIUM="$(ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell | tail -1)"
+          rustup target add wasm32-unknown-unknown --toolchain 1.90.0
+          npm run build > web.log 2>&1 || { tail -40 web.log; exit 1; }
+          cargo +1.90.0 test --manifest-path native/Cargo.toml -p ihn-native --features ui,testapi --tests --no-fail-fast 2>&1 | tee -a test.log
         shell: bash -eo pipefail {0}
       - name: Failures and warnings
         if: always()
