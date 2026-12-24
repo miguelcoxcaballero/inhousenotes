@@ -306,8 +306,9 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
         value.handles(&mut handles);
         let record = DocRecord::from_value(value);
         if record.account == account {
-            let id = key.text();
-            let info = DocInfo { last_opened_at: record.last_opened_at, pinned: record.pinned, available: with_chunks.binary_search(&id).is_ok(), pending: record.upload_pending() };
+            let key = key.text();
+            let id = Tx::doc_of(&key).to_string();
+            let info = DocInfo { last_opened_at: record.last_opened_at, pinned: record.pinned, available: with_chunks.binary_search(&key).is_ok(), pending: record.upload_pending() };
             infos.push((id, info));
         }
     }

@@ -90,6 +90,12 @@ pub fn set_token_for_test(app: &mut App, token: &str) {
 pub fn signed_out(app: &App) -> bool { app.st.auth.signed_out }
 /// Drive needs a new sign-in and the user has not signed out (5.18.0 `driveAuthNeedsReconnect && !driveSignedOut`).
 pub fn reconnecting(app: &App) -> bool { app.st.auth.needs_reconnect && !app.st.auth.signed_out }
+/// Drive has confirmed that the token in use belongs to `account` (lower-case e-mail).
+pub fn confirmed(app: &App, account: &str) -> bool {
+    let st = &app.st.auth;
+    !st.signed_out && !st.needs_reconnect
+        && st.profile.as_ref().is_some_and(|p| !p.fallback && st.token.as_deref() == Some(&p.token) && p.email.trim().eq_ignore_ascii_case(account))
+}
 pub fn profile(app: &App) -> Option<&Profile> { app.st.auth.profile.as_ref() }
 /// 5.18.0 `InhouseOfflineLibrary.ready()`: this device holds a local library for a known account.
 pub fn local_library(app: &App) -> bool { app.st.auth.local_library }
@@ -435,7 +441,7 @@ pub fn sign_out(app: &mut App, host: &mut dyn Host) {
 // v5: app-v5.js:updateDriveAuthUI
 pub fn update_ui(app: &mut App, host: &mut dyn Host) {
     if app.cfg.has(mode::HEADLESS) {
-        return;
+        return load_profile(app, host); // the runner waits for the account's name
     }
     let st = &app.st.auth;
     let (signed_in, reconnecting, local) = (st.token.is_some(), st.needs_reconnect && !st.signed_out, st.local_library);
