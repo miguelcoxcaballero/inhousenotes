@@ -35,6 +35,18 @@ class InputTest {
     private fun coords(p: P) = MotionEvent.PointerCoords().apply { x = p.x; y = p.y; pressure = p.pressure; setAxisValue(MotionEvent.AXIS_TILT, p.tilt); orientation = p.orientation }
     private val pen = MotionEvent.TOOL_TYPE_STYLUS; private val finger = MotionEvent.TOOL_TYPE_FINGER
 
+    @Test fun aFingerThatLiftsElsewhereHasMoved() {
+        pointers.event(ev(MotionEvent.ACTION_DOWN, P(0, finger, 100f, 900f)))
+        pointers.event(ev(MotionEvent.ACTION_UP, P(0, finger, 100f, 200f), t = 260))
+        assertEquals(listOf(Pointers.DOWN, Pointers.MOVE, Pointers.UP), got.map { it.action })
+        assertEquals(100f, got[1].samples[0][1]); assertEquals(1, got[1].buttons[0])
+        got.clear()
+        // A tap stays a tap: 10 px are 5 dp.
+        pointers.event(ev(MotionEvent.ACTION_DOWN, P(0, finger, 100f, 900f)))
+        pointers.event(ev(MotionEvent.ACTION_UP, P(0, finger, 100f, 910f), t = 60))
+        assertEquals(listOf(Pointers.DOWN, Pointers.UP), got.map { it.action })
+    }
+
     @Test fun historyComesFirstAndComplete() {
         pointers.event(ev(MotionEvent.ACTION_DOWN, P(3, pen, 20f, 40f)))
         val m = ev(MotionEvent.ACTION_MOVE, P(3, pen, 22f, 44f), t = 12)

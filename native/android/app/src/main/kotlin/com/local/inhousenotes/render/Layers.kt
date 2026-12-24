@@ -687,7 +687,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         fun add(w: Int, h: Int) { n++; px += (w + 63L) / 64 * 64 * ((h + 63L) / 64 * 64) }
         for (l in effectLayers) l.frame?.let { add(it.width(), it.height()) }
         for (l in glassLayers) if (Build.VERSION.SDK_INT >= 31 && l.glass is NodeGlass) add(ceil(l.w).toInt(), ceil(l.h).toInt())
-        return "${layers.size} layers, ${glassLayers.count { it.glass != null }} of ${glassLayers.size} glass and $blursOn of ${effectLayers.count { it.props.blur > 0f }} blurs on, $n surfaces ${px * 4 / 1024} KB, ${images.size} pictures ${images.values.sumOf { it.allocationByteCount.toLong() } / 1024} KB"
+        return "${layers.size} layers, ${glassLayers.count { it.glass != null }} of ${glassLayers.size} glass and $blursOn of ${effectLayers.count { it.props.blur > 0f }} blurs on, $n surfaces ${px * 4 / 1024} KB, ${images.size} pictures ${images.values.sumOf { it.allocationByteCount.toLong() } / 1024} KB, scrolled ${layers.values.maxOfOrNull { it.props.scrollY }?.toInt() ?: 0} px"
     }
 
     /** Takes a new snapshot when something changed below, but not more often than [GLASS_MS]. */

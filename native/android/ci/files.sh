@@ -39,4 +39,6 @@ for n in 1 2 3 4 5 6; do adb shell input swipe $((W/2)) $((H*8/10)) $((W/2)) $((
 adb exec-out screencap -p > "$OUT/scrolled.png"
 adb logcat -d | grep -q "ANR in $P" && { echo "Notes stopped responding"; exit 1; }
 [ "$(adb get-state 2>/dev/null)" = device ] && [ -n "$(adb shell pidof $P)" ] || { echo "the emulator or the app ended"; exit 1; }
+n=$(grep '"kept"' "$OUT/kept.txt" | tail -1 | grep -oE 'scrolled [0-9]+' | grep -oE '[0-9]+')
+[ "${n:-0}" -ge "$H" ] || [ "$N" -lt 50 ] || { echo "Files does not scroll: ${n:-no} px"; exit 1; }
 echo "alive with $N documents, off: $OFF"

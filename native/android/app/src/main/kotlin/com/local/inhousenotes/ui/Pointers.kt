@@ -8,6 +8,7 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -19,6 +20,8 @@ class Pointers(private val density: () -> Float, private val send: (ByteBuffer, 
     /** Pointers the core believes to be down: id → type. */
     private val down = LinkedHashMap<Int, Int>()
     private val buttons = HashMap<Int, Int>()
+    /** Where the core believes each finger to be, px. */
+    private val at = HashMap<Int, Pair<Float, Float>>()
     private var penDown = false
     val active: Boolean get() = down.isNotEmpty()
 
@@ -53,6 +56,7 @@ class Pointers(private val density: () -> Float, private val send: (ByteBuffer, 
         down[id] = t
         val held = held(e, i, true)
         buttons[id] = held
+        if (t == TOUCH) at[id] = e.getX(i) to e.getY(i)
         put(DOWN, e, i, button(held), held, false)
     }
 
@@ -63,6 +67,7 @@ class Pointers(private val density: () -> Float, private val send: (ByteBuffer, 
         val held = held(e, i, true)
         // Pressing or releasing the pen's button in contact is a move with `button` set.
         val before = buttons.put(id, held) ?: held
+        if (t == TOUCH) at[id] = e.getX(i) to e.getY(i)
         put(MOVE, e, i, if (before == held) -1 else button(before xor held), held, true)
     }
 
@@ -73,13 +78,16 @@ class Pointers(private val density: () -> Float, private val send: (ByteBuffer, 
         down.remove(id)
         if (t == PEN) penDown = false
         val before = buttons.remove(id) ?: 1
+        // A finger that lifts far from where it was last seen has moved, not tapped: `input swipe` and a very busy system leave the moves out.
+        val seen = at.remove(id)
+        if (t == TOUCH && seen != null && hypot(e.getX(i) - seen.first, e.getY(i) - seen.second) > SLOP * density()) put(MOVE, e, i, -1, before, false)
         put(UP, e, i, button(before), 0, false)
     }
 
     private fun cancel(e: MotionEvent, i: Int) {
         val id = e.getPointerId(i)
         if (down.remove(id) == PEN) penDown = false
-        buttons.remove(id)
+        buttons.remove(id); at.remove(id)
         put(CANCEL, e, i, -1, 0, false)
     }
 
@@ -99,7 +107,7 @@ class Pointers(private val density: () -> Float, private val send: (ByteBuffer, 
             sample(0f, 0f, now, 0f, 0f, 0f, 0)
             send(buf, buf.position())
         }
-        down.clear(); buttons.clear(); penDown = false
+        down.clear(); buttons.clear(); at.clear(); penDown = false
     }
 
     private fun palm(e: MotionEvent, i: Int) = Build.VERSION.SDK_INT >= 29 && (e.getToolType(i) == TOOL_PALM || e.classification == CLASSIFICATION_PALM)
@@ -141,6 +149,8 @@ class Pointers(private val density: () -> Float, private val send: (ByteBuffer, 
         const val DOWN = 1; const val MOVE = 2; const val UP = 3; const val CANCEL = 4; const val HOVER = 5
         const val MOUSE = 1; const val PEN = 2; const val TOUCH = 3
         private const val TOOL_PALM = 5
+        /** Movement a finger may make and still tap, dp (`SLOP` of the core). */
+        private const val SLOP = 8f
         private const val CLASSIFICATION_PALM = 5
 
         fun type(e: MotionEvent, i: Int) = when (e.getToolType(i)) {

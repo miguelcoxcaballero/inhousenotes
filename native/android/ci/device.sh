@@ -151,9 +151,10 @@ if [ -n "$APK" ]; then
   adb exec-out screencap -p > "$OUT/benchmark-long-end.png"
   adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
   kill $LONG 2>/dev/null; LONG=
-  n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
+  # In px of the list, not in frames: a frame takes the emulator's GPU, which is software, up to seconds. 0 when a swipe opened a folder.
+  n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE 'scrolled [0-9]+ px' | grep -oE '[0-9]+' | tail -1)
   hung "long library"
-  [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
+  [ "${n:-0}" -ge "$H" ] || { echo "the long library does not scroll: ${n:-no} px in eight swipes"; status=1; }
   { echo "== long"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-long.txt" | head -8; adb logcat -d -s ihn-frames | grep -oE "ihn-frames.*"; cat "$OUT/meminfo-long.txt"; } | tee -a "$OUT/frames.txt"
 fi
 exit $status
