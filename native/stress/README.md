@@ -299,3 +299,14 @@ The first three cases start independent web and native editors from the same PDF
 The foreign cases instead replace the Drive revision with a non-Notes PDF. A byte-exact sibling must exist before overwriting it and end up in the same folder. One case denies the first copy. Another loses the reply after accepting it. The latter currently reproduces duplicate recovery files.
 
 The separate offline export check keeps both clients offline after different durable edits. It exercises the regular export dialog command and requires the two local PDFs with the appropriate strokes. Allow for the product's Drive confirmation timeout when reproducing a failure.
+
+## Drive-only visible ink
+
+```sh
+npm run build
+node native/stress/cross.mjs --relay-latency
+```
+
+Open one private file on the native Rust engine and in Chromium. A local Drive mock delays every response by 150 ms. Android pointer batches use the same path as the writing probe, with HTTP completion pumped independently. Each stroke has a distinct location. The reader samples the real page canvas on animation frames, verifies an unobstructed viewport and at least 20 new blue pixels, checks the expected live count and compares document-space geometry. The first stroke includes cold discovery. After the last stroke, check convergence of both snapshot and version vector, no peers and confirmation of both saves.
+
+Only a clean run of 48 serial strokes emits `sync.relayP95`. Values are nearest-rank seconds from pen down to committed ink in Chromium, including scheduling, input and rendering. JSON also includes timings from lift and the first stroke separately. `IHN_RELAY_SAMPLES=4` is a short diagnostic run. Neither physical screen presentation nor real Google latency is measured.

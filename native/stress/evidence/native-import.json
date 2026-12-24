@@ -2,8 +2,8 @@
   "native.importExact": {
     "value": true,
     "command": "npm run build && node native/stress/import-exact.mjs",
-    "date": "2026-12-24T03:04:47.826Z",
-    "commit": "f11676ed326aed190ff016a846fc525f7d7efa78",
+    "date": "2026-12-24T04:08:00.287Z",
+    "commit": "8761515594d2876aa0a2d11a359aeb277db2f43b",
     "dirty": false,
     "scope": "Synthetic persistent Chromium profiles on both app origins. Web-host serialization vs Rust, including offline edits, store schema, LevelDB tables, pending scope recovery and external blobs. Checks source bytes and metadata. No real account or physical tablet.",
     "details": {
@@ -11,9 +11,9 @@
       "browser": "Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)",
       "bytesPerComparison": {
         "https://localhost": [
-          552483,
-          552483,
-          552483
+          552484,
+          552484,
+          552484
         ],
         "https://inhousenotes.com": [
           523239,

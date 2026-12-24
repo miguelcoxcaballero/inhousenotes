@@ -1,0 +1,15 @@
+{
+  "variant": "--race-erase",
+  "commit": "8761515594d2876aa0a2d11a359aeb277db2f43b",
+  "dirty": false,
+  "date": "2026-12-24T04:06:54.363Z",
+  "elapsed": 2036,
+  "uploaded": {
+    "bytes": 6463,
+    "live": 2,
+    "attachments": 2,
+    "redPixels": 0
+  },
+  "rejected": 1,
+  "scope": "Independent offline edits, real web PDF replaces the mock Drive file between native preflight and PATCH. Automatic native merge, cold native and web readers."
+}

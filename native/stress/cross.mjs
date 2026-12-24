@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { measureDrive, transport } from './relay.mjs';
 import { historical } from './historical.mjs';
 import { driveRace, races, foreignModes, foreign, interceptCopy } from './race.mjs';
 import { intercept, inFlight, faults } from './in-flight.mjs';
@@ -20,12 +21,13 @@ import { addAccounts, seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs'
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
+const relay = variant === '--relay-latency';
 const race = races.includes(variant);
 const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
 const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
 const fromUpgrade = handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
-assert.ok(race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
+assert.ok(relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -39,6 +41,7 @@ await fs.access(path.join(overlay, 'wasm/ihn-test.wasm'));
 const web = await startServer({ root, overlay });
 const drive = await startMock({ port: 0, host: '127.0.0.1', scenes: fromUpgrade ? upgradeScenes : [] });
 const mock = drive.mock;
+const link = relay ? transport(mock, http) : null;
 const child = spawn('cargo', ['run', '--quiet', '--release', '--locked', '--manifest-path', 'native/stress/Cargo.toml', '--', '__peer'],
   { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
 const ended = once(child, 'exit');
@@ -92,9 +95,10 @@ async function http(request) {
 }
 
 async function native(commands = [], online, restart = false) {
-  const reply = await send({ responses, commands, online, restart });
+  const reply = await send({ responses: link ? link.drain() : responses, commands, online, restart });
   ready = reply.ready;
-  responses = gate ? await gate.deliver(reply.http) : await Promise.all(reply.http.map(http));
+  if (link) link.dispatch(reply.http);
+  else responses = gate ? await gate.deliver(reply.http) : await Promise.all(reply.http.map(http));
   for (const op of reply.unsupported) unsupported.add(op);
   for (const pdf of reply.pdfs) nativePdf = Buffer.from(pdf, 'base64');
   return reply.results;
@@ -449,6 +453,13 @@ async function test() {
   }
   if (variant.startsWith('--native')) return nativeOnly(original);
   const ctx = await boot();
+  if (relay) {
+    const report = await measureDrive({ page, cmd, native, wait, link, mock, id, commit, dirty, date });
+    assert.equal(nativePdf, undefined);
+    assert.deepEqual(problems, []);
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
   const latency = await editSeparately(ctx);
   if (variant === '--offline-export') return offlineExport(original);
   // Only the export test may accept a forced upload. The other modes require automatic publication.
@@ -515,6 +526,7 @@ try {
   process.exitCode = 1;
 } finally {
   if (child.exitCode === null && !child.stdin.destroyed && !pipeError) child.stdin.end('{"stop":true}\n');
+  if (link) await link.finish();
   await Promise.allSettled([browser?.close(),drive.close(),web.close()]);
   const [code] = await ended;
   if (code !== 0) process.exitCode = 1;

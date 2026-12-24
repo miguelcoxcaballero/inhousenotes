@@ -12,8 +12,8 @@ use serde_json::json;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const MOVES: usize = 12;
-fn pen(stroke: usize, step: usize) -> Vec<u8> {
+pub(crate) const MOVES: usize = 12;
+pub(crate) fn pen(stroke: usize, step: usize) -> Vec<u8> {
     let action = match step {
         0 => ptr::DOWN,
         n if n > MOVES => ptr::UP,

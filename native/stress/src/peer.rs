@@ -195,6 +195,12 @@ pub fn run() {
             let name = cmd[0].as_str().unwrap();
             if name == "android.back" {
                 results.push(json!(e.back()));
+            } else if name == "android.pen" {
+                let stroke = usize::try_from(cmd[1][0].as_u64().unwrap()).unwrap();
+                let step = usize::try_from(cmd[1][1].as_u64().unwrap()).unwrap();
+                assert!(stroke < 100 && step <= crate::writing::MOVES + 1);
+                e.pointer(&crate::writing::pen(stroke, step));
+                results.push(json!(step == crate::writing::MOVES + 1));
             } else if name == "read.snapshot" {
                 let bytes = b64_decode(cmd[1].as_str().unwrap().as_bytes()).unwrap();
                 let doc = snapshot::decode(&bytes).unwrap();
