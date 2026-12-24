@@ -126,6 +126,7 @@ def install(spec):
     require(any(k.startswith("Default/IndexedDB/https_inhousenotes.com_0.") for k in expected),
             "missing fixture origin")
     network(False)
+    quiet()
     event("Installing the published Android v1.0.29 on an empty emulator")
     require("Success" in adb("install", spec.old), "old APK installation failed")
     owner = shell("stat -c %u " + DATA)
@@ -256,6 +257,12 @@ def wait_for_frame():
     raise RuntimeError("no native frame drawn by Notes")
 
 
+def quiet():
+    # "Pixel Launcher isn't responding" covers the documents on a busy runner. Stopping it closes a dialog that is
+    # already there; a hang of Notes itself is looked for in the log (capture).
+    shell("settings put global hide_error_dialogs 1; am force-stop com.google.android.apps.nexuslauncher")
+
+
 def visible_documents(image):
     # The only eligible input is our disposable emulator with synthetic notes.
     # Do not keep the OCR text. A loaded toolbar or a skeleton is insufficient.
@@ -293,8 +300,7 @@ def verify(spec, proof):
     require(proof["interrupted"] == spec.kill, "trial does not match the installation")
     initial = tuple(proof["source"])
     require(initial == profile_manifest(), "the provisioned profile changed")
-    # "Pixel Launcher isn't responding" covers the documents on a busy runner.
-    shell("settings put global hide_error_dialogs 1")
+    quiet()
     pieces = interrupt(spec, proof["owner"]) if spec.kill else None
     if spec.kill:
         require(initial == profile_manifest(), "the interrupted importer changed the origin")
