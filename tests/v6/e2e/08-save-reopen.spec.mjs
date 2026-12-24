@@ -754,6 +754,16 @@ for (const stage of ['PDF', 'snapshot', 'truncated snapshot']) {
   });
 }
 
+/** Drive's current PDF of `id` is `body`: its size, and its bytes by file and by revision. An export takes nothing else. */
+async function servePdf(page, id, body) {
+  const file = url => url.pathname.endsWith('/files/' + id), media = url => url.searchParams.get('alt') === 'media';
+  await page.unrouteAll();
+  await page.route(url => file(url) && url.searchParams.get('fields') === 'size,headRevisionId',
+    route => route.fulfill({ json: { size: String(body.length), headRevisionId: 'served' } }));
+  await page.route(url => (file(url) || url.pathname.includes('/files/' + id + '/revisions/')) && media(url),
+    route => route.fulfill({ contentType: 'application/pdf', body }));
+}
+
 test('Android receives exact PDF slices without copying payloads into main wasm', async ({ browser, mock }) => {
   addScene(mock, 'template');
   const id = sceneId('template');
@@ -790,8 +800,7 @@ test('Android receives exact PDF slices without copying payloads into main wasm'
   for (const [i, size] of sizes.entries()) {
     const body = Buffer.alloc(size);
     for (let j = 0; j < size; j++) body[j] = (j * 179 + i) % 251;
-    await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
-      route => route.fulfill({ contentType: 'application/pdf', body }), { times: 1 });
+    await servePdf(page, id, body);
     const name = 'Copy' + i;
     await cmd(page, 'export.user.export', { name });
     await expect.poll(async () => (await cmd(page, 'export.user.state')).log, { timeout: 30_000 }).toContain('native:' + name + '.pdf');
@@ -818,8 +827,7 @@ test('Android receives exact PDF slices without copying payloads into main wasm'
     };
     window.InhouseNative.cancelPdfExport = () => { window.bridge.cancelled = true; };
   });
-  await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
-    route => route.fulfill({ contentType: 'application/pdf', body: Buffer.alloc(360000) }), { times: 1 });
+  await servePdf(page, id, Buffer.alloc(360000));
   await cmd(page, 'export.user.export', { name: 'Interrupted read' });
   await expect.poll(() => page.evaluate(() => window.bridge.cancelled), { timeout: 15_000 }).toBe(true);
   expect(await page.evaluate(() => [window.bridge.chunks.length, 'elapsed' in window.bridge])).toEqual([1, false]);
@@ -855,8 +863,7 @@ test('Android binary export waits for every write, ignores stale replies and nev
   await openDoc(page, id, { app: true });
   const body = Buffer.alloc(360003);
   for (let i = 0; i < body.length; i++) body[i] = i % 251;
-  await page.route(url => url.pathname.endsWith('/files/' + id) && url.searchParams.get('alt') === 'media',
-    route => route.fulfill({ contentType: 'application/pdf', body }));
+  await servePdf(page, id, body);
   const state = () => cmd(page, 'export.user.state');
   const frame = async n => {
     await page.waitForFunction(count => window.framesReceived.length >= count || window.legacy, n, { timeout: 15_000 });
