@@ -32,6 +32,7 @@ impl Platform for Offline {
 
 pub struct Driver {
     pub e: Engine,
+    pub display: crate::display::Display,
     system: Arc<Offline>,
 }
 
@@ -55,7 +56,11 @@ impl Driver {
             system.clone(),
         )
         .unwrap();
-        let mut d = Self { e, system };
+        let mut d = Self {
+            e,
+            system,
+            display: Default::default(),
+        };
         d.until("startup", |d| d.e.is_ready());
         d
     }
@@ -67,7 +72,12 @@ impl Driver {
         }
         self.e.pump();
         self.e.frame(monotonic_ms());
-        self.e.stream().len()
+        let remote = self.e.remote();
+        let data = self.e.stream();
+        self.display
+            .consume(data, |req| remote.complete(req, 1, vec![]))
+            .expect("malformed display stream");
+        data.len()
     }
     pub fn until(&mut self, phase: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(30);

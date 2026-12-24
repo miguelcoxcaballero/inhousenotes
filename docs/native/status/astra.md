@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:06:54 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:08:38 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Done / how to check
 
@@ -23,9 +23,10 @@ Local intermediates built in isolation from efc9974b plus the 16f7c74a native lo
 ### A3 — process-death probe and native fixtures
 `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- kill 1000` on 191e3c1b recorded 0 acknowledged losses across 1,000 confirmed interruptions. Real native SQLite writer and asynchronous completion, page, stroke and external blob verified after each SIGKILL during another transaction. `native/stress/evidence/native-kill.json` passes `node tests/scorers/run.mjs --evidence native/stress/evidence/native-kill.json --out /tmp/ihn-kill.md`. Claude may take the `native.killLosses` entry. No Android performance inferred.
 `native/stress/README.md` lists the commands. The generator runs in a separate process, verifies its persisted snapshot, and the native UI opens it offline. `cycles 3` smoke-tests real Back and session-close signals. `scroll` dispatches paced input to the editor for all 300 pages with 100,000 strokes. Only the Rust part of a frame is measured.
+Real continuous input, live-ink commands, FIFO barrier after each lift, record sequence verification and replay after reopening are ready (`cargo run --manifest-path native/stress/Cargo.toml --release --locked -- write 10`). The scroll probe now also records content availability. `scroll 12` showed 21 of 22 sampled centers without a drawing or preview and zero canvas requests during motion on a cold editor. The host cannot encode Android pixels. Inspect `editor/pages.rs` update_visible and preview_step, which defer both paths during interaction. Will repeat on the dense fixture.
 
 ## In progress / next
-A3. Finish scroll, continuous stylus and PSS probes. Native↔web next. Then A4 (7e20d0a7 salvage, resumable import, a77596b8 paint), then idle and monkey probes requested by Claude.
+A3. Run `cargo run --manifest-path native/stress/Cargo.toml --release --locked --` followed separately by `cycles 100`, `scroll 300`, `write 120` from clean HEAD. Save the JSON in native/stress/evidence. Then real Android MotionEvent / raster tests through the Kotlin host tests and native↔web. A4 targets 7e20d0a7 salvage, resumable import and a77596b8 paint, then idle and monkey.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.

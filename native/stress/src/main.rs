@@ -1,10 +1,12 @@
 //! Host-only stress probes. Run from the repository root on Linux.
+mod display;
 mod driver;
 mod editor;
 mod evidence;
 mod generate;
 mod journal;
 mod kill;
+mod writing;
 
 // Use the actual host's ABI encoder. Do not fork the transaction format here.
 #[rustfmt::skip]
@@ -17,7 +19,16 @@ fn main() {
         Some("__seed") if args.len() == 3 => {
             generate::child(args[1].parse().unwrap(), args[2].parse().unwrap())
         }
-        Some("scroll") if args.len() == 1 => editor::scroll(evidence::Meta::new("scroll")),
+        Some("write") if args.len() <= 2 => {
+            let count = args.get(1).map_or(120, |s| s.parse().unwrap());
+            assert!(count > 0);
+            writing::run(count, evidence::Meta::new(&format!("write {count}")));
+        }
+        Some("scroll") if args.len() <= 2 => {
+            let pages = args.get(1).map_or(300, |s| s.parse().unwrap());
+            assert!((10..=300).contains(&pages));
+            editor::scroll(pages, evidence::Meta::new(&format!("scroll {pages}")));
+        }
         Some("cycles") if args.len() <= 2 => {
             let count = args.get(1).map_or(100, |s| s.parse().unwrap());
             assert!(count > 0);
@@ -31,7 +42,9 @@ fn main() {
         }
         Some("__writer") if args.len() == 2 => kill::writer(args[1].parse().unwrap()),
         _ => {
-            eprintln!("Usage: ihn-stress kill [count=1000] | cycles [count=100] | scroll");
+            eprintln!(
+                "Usage: ihn-stress kill [count=1000] | cycles [count=100] | scroll [pages=300] | write [count=120]"
+            );
             std::process::exit(2)
         }
     }

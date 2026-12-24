@@ -96,3 +96,16 @@ fn nearest_rank() {
     );
     assert_eq!(distribution(&v[..1])["p99"], 100.);
 }
+
+/// Approximate used and mapped allocator bytes for diagnosis, independent of OS PSS.
+/// Never trim caches or change the allocator during the measurements.
+#[cfg(target_env = "gnu")]
+pub fn allocator() -> Value {
+    // SAFETY: mallinfo2 has no arguments and returns a standalone snapshot by value.
+    let m = unsafe { libc::mallinfo2() };
+    json!({"inUseBytes":m.uordblks+m.hblkhd,"arenaBytes":m.arena,"mmappedBytes":m.hblkhd,"freeInArenaBytes":m.fordblks})
+}
+#[cfg(not(target_env = "gnu"))]
+pub fn allocator() -> Value {
+    Value::Null
+}
