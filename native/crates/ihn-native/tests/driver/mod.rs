@@ -213,7 +213,18 @@ impl Platform for Shim {
             },
         });
     }
-    fn intl(&self, _: u32, input: &str) -> String { input.into() }
+    /// Names compare and change case as in `Intl`; the other operations give back what they get.
+    fn intl(&self, op: u32, input: &str) -> String {
+        match op {
+            1 => {
+                let mut names = input.split('\0').map(|n| (n.to_lowercase(), n.to_string()));
+                (names.next().cmp(&names.next()) as i32).to_string()
+            }
+            2 => input.to_lowercase(),
+            3 => input.to_uppercase(),
+            _ => input.into(),
+        }
+    }
     fn log(&self, level: u32, text: &str) {
         // A panic, the test's own ones too: the engine's hook brings them here.
         if level == 3 {

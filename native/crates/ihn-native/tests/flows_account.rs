@@ -21,6 +21,10 @@ fn welcome_sign_in_home_again_and_sign_out() {
     let mut p = Phone::start_with(&net, &a, landscape(), "");
     p.until("Welcome", |p| p.e.is_ready() && p.visible("#welcome-view"));
     assert!(!p.visible("#drive-home"));
+    // The number of the version, wherever it is written.
+    let version = format!("v{}", ihn_native::assets::version());
+    let labels: Vec<String> = p.all("[data-app-version]").into_iter().map(|n| p.e.page().doc.tree.text_content(n)).collect();
+    assert!(!labels.is_empty() && labels.iter().all(|l| *l == version), "{labels:?} is not {version}");
     // The first button explains; Escape and Back close the sheet.
     p.mouse("#btn-welcome-start");
     p.sees("#welcome-sheet");
@@ -203,4 +207,35 @@ fn reduced_motion_is_respected() {
     tab(&mut p, "files");
     p.click(&card("#drive-folders", "lib-folder-school"));
     stack(&mut p, &["My Drive", "School"]);
+}
+
+/// Another Inhouse app of this phone has a grant, though its token has ended: Notes starts signed in. Who signs out of
+/// Notes stays signed out, although that app keeps its grant.
+#[test]
+fn a_grant_of_another_inhouse_app_signs_in_and_signing_out_stays() {
+    let (net, a) = (Net::library(), Dir::new("grant"));
+    let grant = json!({ "email": ANA, "access_token": "old", "refresh_token": format!("refresh-{ANA}"), "client_id": "originating-client", "expiresAt": 1,
+        "scope": "https://www.googleapis.com/auth/drive" }).to_string();
+    let start = || {
+        let p = Phone::start_with(&net, &a, landscape(), "");
+        p.device.secrets.lock().unwrap().insert("google-session".into(), grant.clone());
+        p
+    };
+    let renewed = || net.eval("return mock.calls.filter(c => c.host === 'oauth2.googleapis.com' && c.path === '/token').length");
+    let mut p = start();
+    p.until("signed in without a tap", |p| p.e.is_ready() && p.state("auth")["signedIn"] == true);
+    p.sees("#drive-home");
+    p.quiet();
+    assert_eq!((p.asked(op::OAUTH).len(), renewed()), (0, json!(1)));
+    profile(&mut p);
+    p.reads("#drive-profile-name", "Ana Owner");
+    p.click("#btn-drive-menu-logout");
+    p.sees("#welcome-view");
+    p.run(300);
+    drop(p);
+    let mut p = start();
+    p.until("it starts", |p| p.e.is_ready());
+    p.run(1500);
+    assert!(p.visible("#welcome-view") && !p.visible("#drive-home"));
+    assert_eq!((p.state("auth")["signedIn"].clone(), renewed()), (json!(false), json!(1)));
 }

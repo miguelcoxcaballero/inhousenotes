@@ -156,3 +156,55 @@ fn a_dense_document_keeps_its_history_and_a_milestone_starts_a_new_one() {
     assert_eq!(entries(&mut p).last().unwrap()["summary"], "+1 stroke");
     p.saved();
 }
+
+/// A new line, or the app going away, at any moment while the version of a long document is being made.
+#[test]
+fn a_version_interrupted_at_any_moment_has_each_line_once() {
+    let (net, a) = (Net::with(""), Dir::new("moment"));
+    let mut p = Phone::scene(&net, &a, "dense-page");
+    p.until("drawn", |p| p.state("editor.pages")["rows"][0]["drawn"] == true);
+    let base = strokes(&mut p);
+    let mut lines = 0;
+    for (i, wait) in [1400, 1500, 1540, 1560, 1580, 1600, 1640, 1700, 1800].into_iter().enumerate() {
+        let hide = i % 3 == 2;
+        let before = p.state("doc.versions")["captures"].as_u64().unwrap();
+        // Each round begins an entry of its own.
+        p.ink(150.0 + 20.0 * i as f64);
+        p.run(wait);
+        if hide {
+            p.e.lifecycle(2, 0.0, 0.0, 0.0, "");
+            assert!(p.state("doc.versions")["captures"].as_u64() > Some(before), "it goes away without a version");
+        } else {
+            p.ink(155.0 + 20.0 * i as f64);
+        }
+        lines += if hide { 1 } else { 2 };
+        p.until("a version of all", |p| {
+            let v = p.state("doc.versions");
+            v["dirty"] == false && v["captures"].as_u64() > Some(before)
+        });
+        let last = entries(&mut p).last().unwrap().clone();
+        assert_eq!([&last["stored"], &last["cached"]], [&json!(true), &json!(true)]);
+        assert_eq!(strokes(&mut p), base + lines);
+        capture(&mut p, json!({ "kind": "manual", "milestone": true, "summary": format!("Round {i}") }));
+    }
+}
+
+/// Hours of writing: the versions of one five-minute window become one, and the next one is stored as a difference.
+#[test]
+fn a_long_session_stores_differences() {
+    let (net, a) = (Net::with(""), Dir::new("hours"));
+    let mut p = Phone::scene(&net, &a, "dense-page");
+    p.until("drawn", |p| p.state("editor.pages")["rows"][0]["drawn"] == true);
+    let base = net.eval("return Date.now()").as_f64().unwrap() - 600_000.0;
+    for i in 0..4 {
+        p.ink(200.0 + 30.0 * i as f64);
+        capture(&mut p, json!({ "ts": base + i as f64 * 45_000.0 }));
+    }
+    assert_eq!(p.state("doc.versions")["captures"], 4);
+    let old = entries(&mut p).len();
+    p.ink(420.0);
+    p.until("its version", |p| p.state("doc.versions")["captures"] == 5);
+    let all = entries(&mut p);
+    let last = all.last().unwrap();
+    assert_eq!((all.len(), &last["stored"], &last["cached"], &last["delta"], &last["summary"]), (old + 1, &json!(true), &json!(true), &json!(true), &json!("+1 stroke")));
+}

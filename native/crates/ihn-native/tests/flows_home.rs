@@ -235,6 +235,62 @@ fn a_change_in_drive_moves_only_its_own_card() {
     let titles = p.titles("#drive-recents");
     assert!(titles.contains(&"Better ideas.pdf".into()) && !titles.contains(&"Syllabus.pdf".into()) && !titles.contains(&"Ideas.pdf".into()), "{titles:?}");
     assert_eq!(p.all(&card("#drive-recents", "lib-doc-journal"))[0], neighbour, "the card of another file was replaced");
+    // A folder with a new name comes first, and the other one is still the same card.
+    tab(&mut p, "files");
+    assert_eq!(p.items("#drive-folders"), ["lib-folder-school", "lib-folder-travel"]);
+    let school = p.all(&card("#drive-folders", "lib-folder-school"))[0];
+    net.eval("Object.assign(mock.drive.file('lib-folder-travel'), { name: 'Art', modifiedTime: Date.now() })");
+    p.cmd("home.refresh_quiet", json!([]));
+    p.until("the folder moves", |p| p.items("#drive-folders") == ["lib-folder-travel", "lib-folder-school"]);
+    assert_eq!(p.all(&card("#drive-folders", "lib-folder-school"))[0], school, "the other folder was replaced");
+    p.click(&card("#drive-folders", "lib-folder-travel"));
+    stack(&mut p, &["My Drive", "Art"]);
+}
+
+/// Who is signed in never sees Welcome: placeholders first, then the documents.
+#[test]
+fn a_start_shows_placeholders_and_not_welcome() {
+    let (net, a) = (Net::library(), Dir::new("skeleton"));
+    let mut p = Phone::tablet(&net, &a);
+    p.run(500);
+    drop(p);
+    // Nothing of Home is on this device, and the answers of Drive come later.
+    assert!(driver::live::records(&a, "catalog", |_, _| None) > 0);
+    driver::live::records(&a, "kv", |_, _| None);
+    net.eval("mock.inject({ path: '/drive/v3/files', delay: 900, times: Infinity })");
+    let mut p = Phone::start_with(&net, &a, landscape(), "");
+    let grids = [("#drive-recents", 6), ("#drive-starred", 6), ("#drive-shared", 6), ("#drive-folders", 4), ("#drive-folder-files", 8)];
+    let mut most = [0; 5];
+    p.until("the documents", |p| {
+        assert!(!p.e.is_ready() || !p.visible("#welcome-view"), "Welcome shows");
+        for (i, (g, _)) in grids.iter().enumerate() {
+            most[i] = most[i].max(p.count(&format!("{g} .drive-card-skeleton, {g} .drive-folder-card-skeleton")));
+        }
+        p.items("#drive-recents").len() == 5
+    });
+    assert_eq!(most, grids.map(|g| g.1));
+    p.quiet();
+    assert_eq!(p.count("#drive-home .drive-card-skeleton"), 0);
+}
+
+/// The network comes back and Android says nothing: the app finds out by itself, half a minute later.
+#[test]
+fn a_connection_that_comes_back_in_silence_is_found() {
+    let (net, a) = (Net::library(), Dir::new("silence"));
+    let mut p = Phone::tablet(&net, &a);
+    let probes = || net.eval("return mock.calls.filter(c => c.url === 'https://www.googleapis.com/drive/v3/about?fields=kind').length").as_u64().unwrap();
+    p.online(&net, false);
+    p.reads("#drive-status", "Offline · changes stay on this device");
+    let (before, since) = (probes(), std::time::Instant::now());
+    p.run(3000);
+    net.eval("mock.offline = false");
+    while p.state("shell")["offline"] == true {
+        p.run(100);
+        assert!(since.elapsed().as_secs() < 45, "it never asks again");
+    }
+    let after = since.elapsed().as_secs_f64();
+    assert!((28.0..36.0).contains(&after) && probes() == before + 1, "after {after} s with {} probes", probes() - before);
+    p.gone("#drive-status");
 }
 
 /// `02-home`: a long library scrolls, and a card of a later batch opens.

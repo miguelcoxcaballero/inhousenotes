@@ -198,3 +198,20 @@ fn a_directory_of_three_pages_is_listed_once_and_every_card_works() {
     p.click(&last);
     p.opened("bulk-258");
 }
+
+/// Somebody else filled a folder since: its files are there while the lid still turns, for two requests.
+#[test]
+fn the_first_answer_of_drive_comes_under_the_moving_lid() {
+    let (net, a) = (Net::library(), Dir::new("cold"));
+    let mut p = files(&net, &a, 390.0, 824.0);
+    net.eval("const data = mock.drive.content('lib-doc-syllabus'); for (let i = 0; i < 32; i++) mock.drive.addFile({ id: 'travel-' + i, name: 'Ticket ' + i + '.pdf', owner: lib.ANA, data, parents: ['lib-folder-travel'] })");
+    let requests = || net.eval("return lib.lists(mock).filter(q => q.includes('lib-folder-travel')).length");
+    p.click(&card("#drive-folders", "lib-folder-travel"));
+    p.until("the first card", |p| p.count("#drive-view-files .drive-card-title") > 0);
+    assert!(moving(&mut p), "the folder was open before its files came");
+    assert!(p.titles("#drive-view-files")[0].starts_with("Ticket"));
+    p.until("open", |p| !moving(p));
+    p.until("all", |p| p.items("#drive-view-files").len() == 32);
+    p.quiet();
+    assert_eq!(requests(), 2);
+}

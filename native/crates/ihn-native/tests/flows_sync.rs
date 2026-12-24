@@ -254,9 +254,12 @@ fn people_see_each_other_and_a_reader_writes_nothing() {
 
 /// A phone with two people: what one wrote without a connection never shows for the other, and is sent later.
 #[test]
-fn another_account_never_gets_what_the_owner_had_not_sent() {
+fn another_account_never_gets_what_the_owner_had_not_sent() { two_accounts("writer") }
+#[test]
+fn a_reader_never_gets_what_the_owner_had_not_sent() { two_accounts("reader") }
+fn two_accounts(role: &str) {
     let (net, a, b) = (Net::with(""), Dir::new("shared"), Dir::new("clean"));
-    net.eval("lib.addScene(mock, 'inline-images', { permissions: [{ type: 'user', role: 'writer', emailAddress: lib.BEN }] })");
+    net.eval(&format!("lib.addScene(mock, 'inline-images', {{ permissions: [{{ type: 'user', role: '{role}', emailAddress: lib.BEN }}] }})"));
     let mut p = Phone::link(&net, &a, ANA, DOC);
     p.edit_mode();
     let base = p.live();
