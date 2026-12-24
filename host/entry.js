@@ -390,9 +390,14 @@ function secondPart(host, url, env) {
       if (!instance) instance = new WebAssembly.Instance(part.module(), { env, p: host.ex });
     },
     // The download starts once the first module is ready. Competing with it delays a first load on a slow
-    // network by about 3 s. Offline it starts with the first part (see boot): the service worker's cache answers it
-    // within milliseconds, and `now()` must not need the synchronous request, which that cache does not answer.
+    // network by about 3 s.
     download: null,
+    // The copy this release's service worker keeps on the device, read together with the first part and before the app
+    // starts: `now()` must not need the synchronous request, which that cache does not answer (offline it would fail).
+    kept: path => (window.caches ? caches.match(path, { cacheName: `inhouse-shell-${host.config.version}` }) : Promise.resolve())
+      .then(response => response?.arrayBuffer())
+      .then(buffer => { if (buffer && !bytes) { bytes = new Uint8Array(buffer); part.download ||= Promise.resolve(); } })
+      .catch(() => {}),
     fetch: () => (part.download ||= fetch(url)
       .then(response => { if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`); return response.arrayBuffer(); })
       .then(buffer => { bytes ||= new Uint8Array(buffer); })),
@@ -494,10 +499,12 @@ async function boot() {
   const asset = path => window.InhouseAssetUrl(`${path}?v=${config.version}`);
   performance.mark('ihn-boot-start');
   const env = imports(host);
-  host.split = secondPart(host, asset(config.e2e ? 'wasm/ihn-test-2.wasm' : 'wasm/ihn-2.wasm'), env);
-  if (navigator.onLine === false) host.split.fetch().catch(() => {});
+  const second = config.e2e ? 'wasm/ihn-test-2.wasm' : 'wasm/ihn-2.wasm';
+  host.split = secondPart(host, asset(second), env);
+  const kept = host.split.kept(`/${second}`);
   const wasm = await loadWasm(asset(config.e2e ? 'wasm/ihn-test.wasm' : 'wasm/ihn.wasm'), { env });
   performance.mark('ihn-wasm-ready');
+  await kept;
   const profiling = WebAssembly.Module.imports(wasm.module).some(entry => entry.name === 'host_mark');
   // The boot module has finished downloading. Overlap the next transfer with init.
   if (!profiling) host.split.fetch().catch(() => {});
