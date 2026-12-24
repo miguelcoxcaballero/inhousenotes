@@ -50,7 +50,7 @@ impl Id {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct Atom(pub u32);
 #[derive(Default)]
-struct Names { map: HashMap<&'static str, u32>, list: Vec<&'static str> }
+struct Names { map: crate::hash::Map<&'static str, u32>, list: Vec<&'static str> }
 thread_local!(static NAMES: RefCell<Names> = RefCell::default());
 impl Atom {
     /// Interned for the life of the process: names of the markup, the stylesheets and `ihn-app` are a small fixed set.

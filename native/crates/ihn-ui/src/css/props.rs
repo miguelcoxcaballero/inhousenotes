@@ -269,7 +269,12 @@ pub const IGNORED: &[(&str, &str)] = &[
     ("resize", "there is no resize handle on touch"), ("font-synthesis", "every used weight is bundled"), ("-webkit-touch-callout", "iOS only"), ("speak", "aural"),
 ];
 
+/// What a property name means; looked up once per name.
 pub fn name(s: &str) -> Name {
+    thread_local!(static SEEN: std::cell::RefCell<crate::hash::Map<Box<str>, Name>> = Default::default());
+    SEEN.with_borrow_mut(|m| if let Some(n) = m.get(s) { *n } else { let n = read_name(s); m.insert(s.into(), n); n })
+}
+fn read_name(s: &str) -> Name {
     use Short::*;
     if let Some(p) = prop(s) { return Name::Long(p) }
     if s.starts_with("--") { return Name::Custom(Atom::new(s)) }
@@ -362,7 +367,7 @@ pub struct Work<'a> {
     list_item: bool,
     bg: (Vec<Option<BgImage>>, Vec<(Len, Len)>, Vec<BgSize>, Vec<(bool, bool)>),
     bg_inherit: bool,
-    pub motion: Motion,
+    motion: Option<Motion>,
     /// A non-inherited property was explicitly inherited: changes of the parent matter to this node.
     pub inherits: bool,
 }
@@ -376,9 +381,10 @@ impl<'a> Work<'a> {
         let x = Extra { line_height: parent_x.line_height, list_type: parent_x.list_type, ..Default::default() };
         Work {
             c, x, parent, parent_x, env, bw: Sides::all(3.0), ow: 3.0, list_item: false, bg: (vec![], vec![], vec![], vec![]), bg_inherit: false,
-            motion: Motion::default(), inherits: false,
+            motion: None, inherits: false,
         }
     }
+    fn motion(&mut self) -> &mut Motion { self.motion.get_or_insert_with(Motion::default) }
     /// First pass: `font-size` and `color`, which other values depend on.
     pub fn early(&mut self, n: Name, t: &[Tok]) -> bool {
         match n {
@@ -470,8 +476,8 @@ impl<'a> Work<'a> {
             Name::Short(s) => {
                 if let [Tok::Ident("inherit" | "initial" | "unset" | "revert")] = t {
                     for p in longhands(s) { self.keyword(*p, t); }
-                    if matches!(s, Short::Transition) { let m = Motion::default(); (self.motion.targets, self.motion.durations, self.motion.delays) = (m.targets, m.durations, m.delays) }
-                    if matches!(s, Short::Animation) { self.motion.names = vec![None] }
+                    if matches!(s, Short::Transition) { let m = Motion::default(); let own = self.motion(); (own.targets, own.durations, own.delays) = (m.targets, m.durations, m.delays) }
+                    if matches!(s, Short::Animation) { self.motion().names = vec![None] }
                     if matches!(s, Short::ListStyle) { self.x.list_type = if matches!(t, [Tok::Ident("initial")]) { 1 } else { self.parent_x.list_type } }
                     return true;
                 }
@@ -747,7 +753,7 @@ impl<'a> Work<'a> {
             // Only `rect(0 0 0 0)`, which hides a box visually.
             K::Clip => { if c.is("auto") { self.c.clip = Clip::None } else { let Some(Tok::Func("rect")) = c.next() else { return None }; let mut a = c.args(); while !a.done() { if a.px()? != 0.0 { return None } a.comma(); } self.c.clip = Clip::Inset(Sides { top: Len::ZERO, right: Len::Pct(1.0), bottom: Len::Pct(1.0), left: Len::ZERO }, 0.0) } }
             K::Transition => {
-                let m = &mut self.motion;
+                let m = self.motion();
                 (m.targets, m.durations, m.delays, m.easings) = (vec![], vec![], vec![], vec![]);
                 loop {
                     let (mut target, mut times, mut ease) = (Target::All, vec![], Easing::EASE);
@@ -759,10 +765,10 @@ impl<'a> Work<'a> {
                     if !c.comma() { break }
                 }
             }
-            K::TransitionProperty => self.motion.targets = list(c, |c| c.ident().map(transition_target))?,
-            K::TransitionDuration => self.motion.durations = list(c, |c| c.ms())?, K::TransitionDelay => self.motion.delays = list(c, |c| c.ms())?, K::TransitionTiming => self.motion.easings = list(c, |c| c.easing())?,
+            K::TransitionProperty => self.motion().targets = list(c, |c| c.ident().map(transition_target))?,
+            K::TransitionDuration => self.motion().durations = list(c, |c| c.ms())?, K::TransitionDelay => self.motion().delays = list(c, |c| c.ms())?, K::TransitionTiming => self.motion().easings = list(c, |c| c.easing())?,
             K::Animation => {
-                let mut m = Motion { names: vec![], a_durations: vec![], a_delays: vec![], a_easings: vec![], counts: vec![], directions: vec![], fills: vec![], paused: vec![], ..self.motion.clone() };
+                let mut m = Motion { names: vec![], a_durations: vec![], a_delays: vec![], a_easings: vec![], counts: vec![], directions: vec![], fills: vec![], paused: vec![], ..self.motion().clone() };
                 loop {
                     let (mut name, mut times, mut ease, mut count, mut dir, mut fill, mut paused) = (None, vec![], Easing::EASE, 1.0, Direction::Normal, Fill::None, false);
                     let mut named = false;
@@ -784,14 +790,14 @@ impl<'a> Work<'a> {
                     m.counts.push(count); m.directions.push(dir); m.fills.push(fill); m.paused.push(paused);
                     if !c.comma() { break }
                 }
-                self.motion = m;
+                self.motion = Some(m);
             }
-            K::AnimationName => self.motion.names = list(c, |c| c.ident().map(|k| (k != "none").then(|| Atom::new(k))))?,
-            K::AnimationDuration => self.motion.a_durations = list(c, |c| c.ms())?, K::AnimationDelay => self.motion.a_delays = list(c, |c| c.ms())?, K::AnimationTiming => self.motion.a_easings = list(c, |c| c.easing())?,
-            K::AnimationIteration => self.motion.counts = list(c, |c| if c.is("infinite") { Some(f64::INFINITY) } else { c.num() })?,
-            K::AnimationDirection => self.motion.directions = list(c, |c| Some(match c.ident()? { "normal" => Direction::Normal, "reverse" => Direction::Reverse, "alternate" => Direction::Alternate, "alternate-reverse" => Direction::AlternateReverse, _ => return None }))?,
-            K::AnimationFill => self.motion.fills = list(c, |c| Some(match c.ident()? { "none" => Fill::None, "forwards" => Fill::Forwards, "backwards" => Fill::Backwards, "both" => Fill::Both, _ => return None }))?,
-            K::AnimationPlay => self.motion.paused = list(c, |c| Some(match c.ident()? { "running" => false, "paused" => true, _ => return None }))?,
+            K::AnimationName => self.motion().names = list(c, |c| c.ident().map(|k| (k != "none").then(|| Atom::new(k))))?,
+            K::AnimationDuration => self.motion().a_durations = list(c, |c| c.ms())?, K::AnimationDelay => self.motion().a_delays = list(c, |c| c.ms())?, K::AnimationTiming => self.motion().a_easings = list(c, |c| c.easing())?,
+            K::AnimationIteration => self.motion().counts = list(c, |c| if c.is("infinite") { Some(f64::INFINITY) } else { c.num() })?,
+            K::AnimationDirection => self.motion().directions = list(c, |c| Some(match c.ident()? { "normal" => Direction::Normal, "reverse" => Direction::Reverse, "alternate" => Direction::Alternate, "alternate-reverse" => Direction::AlternateReverse, _ => return None }))?,
+            K::AnimationFill => self.motion().fills = list(c, |c| Some(match c.ident()? { "none" => Fill::None, "forwards" => Fill::Forwards, "backwards" => Fill::Backwards, "both" => Fill::Both, _ => return None }))?,
+            K::AnimationPlay => self.motion().paused = list(c, |c| Some(match c.ident()? { "running" => false, "paused" => true, _ => return None }))?,
             K::ScrollPaddingTop => self.x.scroll_padding.0 = if c.is("auto") { 0.0 } else { c.px()? }, K::ScrollPaddingBottom => self.x.scroll_padding.1 = if c.is("auto") { 0.0 } else { c.px()? },
             // Line clamping lays out a vertical box; the horizontal one is not used.
             K::BoxOrient => { if c.ident()? != "vertical" { return None } }
@@ -824,8 +830,7 @@ impl<'a> Work<'a> {
             size: if size.is_empty() { BgSize::Auto } else { size[i % size.len()] },
             repeat: if rep.is_empty() { (true, true) } else { rep[i % rep.len()] },
         })).collect();
-        let m = Motion::default();
-        if self.motion != m { self.x.motion = Some(Rc::new(self.motion)) }
+        self.x.motion = self.motion.filter(|m| *m != Motion::default()).map(Rc::new);
         (self.c, self.x, self.inherits || self.bg_inherit)
     }
 }

@@ -11,6 +11,7 @@ use crate::css::sheet::{Decl, Diagnostic, Rule, Sheets};
 use crate::css::token::{Tok, Unit};
 use crate::css::value::Env;
 use crate::tree::{dirty, Atom, Id, Kind, Media, Pseudo, Tree, Viewport};
+use crate::hash::Map;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -94,14 +95,14 @@ pub struct Styler {
     order: Vec<u64>,
     media: Vec<crate::css::sheet::Query>,
     on: Vec<bool>,
-    by_id: HashMap<Atom, Vec<u32>>,
-    by_class: HashMap<Atom, Vec<u32>>,
-    by_tag: HashMap<Atom, Vec<u32>>,
+    by_id: Map<Atom, Vec<u32>>,
+    by_class: Map<Atom, Vec<u32>>,
+    by_tag: Map<Atom, Vec<u32>>,
     any: Vec<u32>,
-    effects: HashMap<Feature, Effect>,
+    effects: Map<Feature, Effect>,
     pub(crate) sheets: Sheets,
     slots: Vec<Slot>,
-    cache: HashMap<CacheKey, Rc<Styled>>,
+    cache: Map<CacheKey, Rc<Styled>>,
     /// Parents of cached styles, so that their addresses stay unique.
     keep: Vec<Rc<Styled>>,
     pub vp: Viewport,
@@ -133,8 +134,8 @@ impl Styler {
         let media = std::mem::take(&mut sheets.media);
         let order = rules.iter().enumerate().map(|(i, r)| ((i >= ua) as u64) << 60 | (r.sel.spec as u64) << 24 | i as u64).collect();
         let mut s = Styler {
-            order, on: vec![], by_id: HashMap::new(), by_class: HashMap::new(), by_tag: HashMap::new(), any: vec![], effects: HashMap::new(), sheets, slots: vec![],
-            cache: HashMap::new(), keep: vec![], vp, mq, rem: 16.0, root: Styled::initial(), containers: HashMap::new(), everything: false, computed: 0, media, rules,
+            order, on: vec![], by_id: Map::default(), by_class: Map::default(), by_tag: Map::default(), any: vec![], effects: Map::default(), sheets, slots: vec![],
+            cache: Map::default(), keep: vec![], vp, mq, rem: 16.0, root: Styled::initial(), containers: HashMap::new(), everything: false, computed: 0, media, rules,
         };
         for i in 0..s.rules.len() {
             let c = &s.rules[i].sel.complex.parts[0].1;

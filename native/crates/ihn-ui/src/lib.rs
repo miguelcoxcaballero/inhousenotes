@@ -9,6 +9,7 @@ pub mod computed;
 pub mod css;
 pub mod json;
 pub mod dom;
+mod hash;
 pub mod html;
 pub mod style;
 pub mod anim;
