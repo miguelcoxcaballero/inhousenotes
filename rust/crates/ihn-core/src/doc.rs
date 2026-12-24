@@ -1014,9 +1014,19 @@ pub trait Replica {
     /// Merge, never replace.
     fn load_snapshot(&mut self, s: &EncodedSnapshot, from: PeerRef) -> ReceiveResult;
     fn missing_assets(&self) -> Vec<Hash>;
+    /// The missing assets a page shows now (images, backgrounds). A PDF
+    /// built without them would drop them from Drive.
+    fn missing_visible(&self) -> Vec<Hash> { self.missing_assets() }
+    /// The missing assets a PDF of the document would carry: [`Self::missing_visible`] and the version history's.
+    fn missing_attached(&self) -> Vec<Hash> { self.missing_visible() }
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle);
     /// Serve `AssetWant` / relay asset uploads.
     fn asset(&self, h: &Hash) -> Option<BlobHandle>;
+    /// Every asset stored on this device for the document.
+    fn held_assets(&self) -> Vec<Hash> { Vec::new() }
+    /// Assets the user added here (never one that came out of a PDF): only
+    /// this device can put them into Drive.
+    fn assets_added(&self) -> u32 { 0 }
     /// Drive capability; viewers never send ops.
     fn can_edit(&self) -> bool;
     /// Journal entries covered by peers/tabs/seal/export.
@@ -1110,6 +1120,9 @@ pub struct SyncStatus {
     pub not_created: bool,
     pub export: ExportPhase,
     pub export_pending: bool,
+    /// The PDF in Drive is a revision nobody has described or merged yet:
+    /// what it contains is unknown, so nothing may be called saved.
+    pub head_unknown: bool,
     pub online: bool,
     pub auth_paused: bool,
     pub last_error: Option<SyncError>,

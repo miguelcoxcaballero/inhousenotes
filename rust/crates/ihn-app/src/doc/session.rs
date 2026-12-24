@@ -21,6 +21,7 @@ use crate::{auth, shell, App, Host};
 use ihn_core::doc::{Author, BlobHandle, Changes, Compacted, Doc, PeerRef, ReceiveResult, Replica, SyncStatus, Tx};
 use ihn_core::id::{ActorId, DocId, Hash, Id, IdGen};
 use ihn_core::op::{Background, Batch, Body, Op};
+use ihn_core::codec::Reader;
 use ihn_core::snapshot::{self, BatchDecoder, EncodedBatch, EncodedSnapshot, Loader};
 use ihn_core::stamp::VersionVector;
 use std::collections::VecDeque;
@@ -166,8 +167,13 @@ pub struct Session {
     preparing: Option<snapshot::ChunkEncoder>,
     next_chunk: u32,
     full_compact: bool,
+    /// The store lost a part of the document: what it held. Until all of it is back (or a whole revision from Drive
+    /// is merged) nothing is exported, called saved, compacted or trimmed.
+    lost: Option<VersionVector>,
     assets: Vec<(Hash, BlobHandle)>,
     new_assets: Vec<(Hash, BlobHandle, String, f64)>,
+    /// Images placed by this session's own edits (`Replica::assets_added`).
+    images_added: u32,
     pending: StoreTx,
     changes: Changes,
     /// `sig::CHANGED` was sent for what `changes` holds.
@@ -257,13 +263,26 @@ impl Session {
             preparing: None,
             next_chunk: 1,
             full_compact: false,
+            lost: None,
             assets: Vec::new(),
             new_assets: Vec::new(),
+            images_added: 0,
             pending: StoreTx::new(),
             changes: Changes::default(),
             announced: false,
             sync: None,
         }
+    }
+
+    /// The store lost a part of this document that has not come back yet.
+    pub fn incomplete(&mut self) -> bool {
+        let Some(lost) = &self.lost else { return false };
+        let back = self.doc.vv.covers(lost)
+            || self.record.exports.last().and_then(|(_, vv)| VersionVector::decode(&mut Reader::new(vv))).is_some_and(|vv| self.doc.vv.covers(&vv));
+        if back {
+            self.lost = None;
+        }
+        !back
     }
 
     /// May this tab write ops? (Drive capability and an actor slot.)
@@ -361,6 +380,25 @@ impl Session {
         }
         // Timeline snapshots and their delta bases (W5.3): loaded at open, kept by the GC, wanted from peers.
         ihn_core::history::needed_assets(&self.doc).into_iter().for_each(add);
+        out
+    }
+
+    /// The images a PDF of the document carries: placed on a page or its background (`export::pdf`).
+    fn attached_images(&self) -> Vec<Hash> {
+        let mut out: Vec<Hash> = Vec::new();
+        let items = self.doc.items.values().filter(|i| i.is_live()).filter_map(|i| match i.body.v {
+            Body::Image { asset, .. } => Some(asset),
+            _ => None,
+        });
+        let papers = self.doc.pages.values().filter(|p| !p.deleted.v).filter_map(|p| match p.background.v {
+            Background::Custom { asset } => Some(asset),
+            _ => None,
+        });
+        for h in items.chain(papers) {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
         out
     }
 
@@ -607,6 +645,15 @@ impl Replica for Rep<'_> {
 
     fn missing_assets(&self) -> Vec<Hash> { self.s.referenced_assets().into_iter().filter(|h| self.s.asset_blob(h).is_none()).collect() }
 
+    fn missing_visible(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_none()).collect() }
+    fn missing_attached(&self) -> Vec<Hash> {
+        let mut out = self.missing_visible();
+        out.extend(ihn_core::history::needed_assets(&self.s.doc).into_iter().take(crate::export::pdf::VERSION_ASSETS).filter(|h| self.s.asset_blob(h).is_none()));
+        out
+    }
+    fn held_assets(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_some()).collect() }
+    fn assets_added(&self) -> u32 { self.s.images_added }
+
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) {
         if self.s.asset_add(h, bytes) {
             self.s.new_assets.push((h, bytes, String::new(), -1.0));
@@ -721,7 +768,7 @@ pub fn sync_status(app: &App) -> SyncStatus {
     if s.sync.is_some() {
         st.unsealed_local += s.unstored.len() as u32;
     }
-    st.export_pending |= s.record.flags.export_pending || !s.incoming.is_empty() || s.batches_pending();
+    st.export_pending |= s.lost.is_some() || s.record.flags.export_pending || !s.incoming.is_empty() || s.batches_pending();
     if s.sync.is_none() { st.export_pending |= s.record.upload_pending(); }
     st
 }
@@ -776,6 +823,7 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
         return None;
     }
     let batch = tx.commit();
+    s.images_added += batch.ops.iter().any(|op| matches!(op, Op::ItemPut { body: Body::Image { .. }, .. } | Op::PageNew { background: Background::Custom { .. }, .. } | Op::PageSet { prop: ihn_core::op::PageProp::Background(Background::Custom { .. }), .. })) as u32;
     let inverse = s.doc.inverse(&batch);
     // Encode the intact operations once. The journal and the upload
     // use these bytes, so the document can take the stroke buffers.
@@ -938,6 +986,9 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
     if !s.persistent || degraded || s.compact_req != 0 || s.batches_pending() || !(s.net_holder || force) {
         return;
     }
+    if s.incomplete() {
+        return; // the surviving chunks and the journal are all there is
+    }
     // Keep the append journal and dirty markers intact
     // between slices. A forced save or exit always writes in one transaction.
     let mut prepared = s.checkpoint.take_if(|c| !s.full_compact && c.append(&s.doc));
@@ -1018,11 +1069,13 @@ fn checkpoint(app: &mut App, host: &mut dyn Host, force: bool, background: bool)
     let mut vv = ihn_core::codec::Writer::default();
     s.doc.vv.encode(&mut vv);
     s.record.vv = vv.buf;
+    let count = s.chunks.len() + writes.iter().filter(|w| w.1.is_none() && w.2).count();
+    s.record.chunks = Some(count as u32);
     t.reserve(size + if s.record_stored { 0 } else { 4096 });
     if !std::mem::replace(&mut s.record_stored, true) {
         t.doc_put(&s.doc_id, &s.record);
     } else {
-        t.doc_patch(&s.doc_id, &[(&["vv"], Value::from(&s.record.vv[..]))]);
+        t.doc_patch(&s.doc_id, &[(&["vv"], Value::from(&s.record.vv[..])), (&["chunks"], Value::from(count as f64))]);
     }
     t.chunk_put(&s.doc_id, 0, &header_bytes);
     drop(header_bytes);
@@ -1079,6 +1132,29 @@ pub fn close(app: &mut App, host: &mut dyn Host) {
     app.sched.cancel(W_DRAIN);
     app.sched.cancel(W_MERGE);
     shell::signal(app, host, sig::CLOSED, &s.doc_id);
+}
+
+/// The network lock follows the sync engine: a hidden page gives it to a visible tab and asks again when it returns.
+pub fn hold_net(app: &mut App, host: &mut dyn Host, hold: bool) {
+    let Some(s) = get(app).filter(|s| s.persistent) else { return };
+    let name = locks::net_name(&s.account, &s.doc_id);
+    let asked = app.st.doc_session.net_req;
+    if hold == (asked != 0) {
+        return;
+    }
+    if hold {
+        let req = app.req(Mod::DocSession);
+        app.st.doc_session.net_req = req;
+        locks::request(host, req, &name, false);
+    } else {
+        // Compaction belongs to the holder: finish it while the lock is ours.
+        compact(app, host, false);
+        app.st.doc_session.net_req = 0;
+        if let Some(s) = get_mut(app) {
+            s.net_holder = false;
+        }
+        locks::release(host, asked);
+    }
 }
 
 /// Opens the session of `doc_id` from the store. `notify` (a request id of the caller's module) completes with
@@ -1139,17 +1215,40 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
         let mut loader = Loader::default();
         let mut ok = true;
         let chunks = reply.chunks();
+        let mut header = false;
         for &(id, bytes) in &chunks {
-            ok &= if id == 0 { loader.header(bytes).is_ok() } else { loader.chunk(bytes).is_ok() };
+            ok &= if id == 0 {
+                header = loader.header(bytes).is_ok();
+                header
+            } else {
+                loader.chunk(bytes).is_ok()
+            };
             if let (true, Some(page)) = (id != 0, bytes.get(1..17)) {
                 s.chunks.push((Id(u128::from_le_bytes(page.try_into().unwrap())), id));
                 s.next_chunk = s.next_chunk.max(id + 1);
             }
         }
-        // A damaged chunk: start from the journal alone and rewrite every chunk at the next compaction.
-        s.doc = if ok { loader.finish() } else { Doc::default() };
-        s.full_compact = !ok;
-        local = ok && !chunks.is_empty();
+        let held = s.chunks.len() as u32;
+        ok &= s.record.chunks.is_none_or(|n| held >= n) && (header || (chunks.is_empty() && s.record.vv.is_empty()));
+        s.doc = loader.finish();
+        local = !chunks.is_empty();
+        if !ok {
+            // A chunk is damaged or gone. What is left stays on screen, but the header's version vector speaks for the
+            // whole document: only the journal's batches count as held. Drive's revision counts as unknown and this
+            // installation's relay state as lost, so both are read again and merged before anything is written.
+            let mut all = std::mem::take(&mut s.doc.vv);
+            if let Some(vv) = VersionVector::decode(&mut Reader::new(&s.record.vv)) {
+                all.merge(&vv);
+            }
+            s.full_compact = true;
+            if s.record.flags.created {
+                (s.record.exports, s.record.last_export, s.record.relay) = (Vec::new(), None, Default::default());
+                s.record.flags.export_pending = true;
+                s.lost = Some(all);
+            } else {
+                s.doc.vv = all; // no copy exists anywhere else
+            }
+        }
         for (actor, seq, bytes) in reply.ops() {
             if let Ok(b) = snapshot::decode_batch(bytes) {
                 s.journal_put(actor, seq, b.clock, bytes.to_vec());
@@ -1874,6 +1973,77 @@ mod tests {
         close(&mut app, &mut host);
         open(&mut app, &mut host, &mut db);
         assert_eq!(snap(&app), before);
+    }
+
+    /// A chunk that is damaged or gone, with a stroke that only the journal has: the rest of the document must come
+    /// from Drive before anything is exported, and the journal must survive until then.
+    #[test]
+    fn a_damaged_or_missing_chunk_is_fetched_from_drive_before_any_export() {
+        for damage in ["cut the page", "drop the page", "drop the header", "drop all", "cut the header"] {
+            let (mut app, mut host, mut db) = boot();
+            open(&mut app, &mut host, &mut db);
+            first_page(&mut app, &mut host);
+            for x in 0..5 {
+                stroke(&mut app, &mut host, x as f64);
+            }
+            db.pump(&mut app, &mut host);
+            // The document is in Drive as revision `h1` and folded into chunks.
+            let (vv, drive) = (get(&app).unwrap().doc.vv.clone(), snapshot::encode(&get(&app).unwrap().doc));
+            let bytes = |vv: &VersionVector| {
+                let mut w = Writer::default();
+                vv.encode(&mut w);
+                w.buf
+            };
+            set_meta(&mut app, &mut host, "Notes.pdf", true, Value::Undef, Some(("h1".into(), bytes(&vv))));
+            with_replica(&mut app, &mut host, |r| r.retain(&vv));
+            db.pump(&mut app, &mut host);
+            compact(&mut app, &mut host, true);
+            db.pump(&mut app, &mut host);
+            assert_eq!(db.dbs[store::DB_NAME][2].len(), 0, "the journal is folded");
+            stroke(&mut app, &mut host, 90.0); // not uploaded
+            db.pump(&mut app, &mut host);
+            let whole = get(&app).unwrap().doc.clone();
+            close(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+
+            let chunks = &mut db.dbs.get_mut(store::DB_NAME).unwrap()[1];
+            assert_eq!(chunks.len(), 2, "header and page");
+            let cut = Value::from(&[1u8, 2, 3][..]);
+            match damage {
+                "cut the header" => chunks[0].1 = cut,
+                "cut the page" => chunks[1].1 = cut,
+                "drop the header" => drop(chunks.remove(0)),
+                "drop the page" => drop(chunks.remove(1)),
+                _ => chunks.clear(),
+            }
+            for _ in 0..2 {
+                open(&mut app, &mut host, &mut db);
+                let s = get(&app).unwrap();
+                assert!(!s.doc.vv.covers(&vv), "{damage}: claims to hold what it lost");
+                assert!(s.record.exports.is_empty() && s.record.last_export.is_none(), "{damage}: Drive's revision counts as read");
+                assert!(sync_status(&app).export_pending, "{damage}: looks saved");
+                // Nothing is folded or trimmed in this state, also not by a forced save or a second start.
+                compact(&mut app, &mut host, true);
+                db.pump(&mut app, &mut host);
+                assert_eq!(db.dbs[store::DB_NAME][2].len(), 1, "{damage}: the journal is gone");
+                close(&mut app, &mut host);
+                db.pump(&mut app, &mut host);
+            }
+            open(&mut app, &mut host, &mut db);
+            // The download of the open.
+            with_replica(&mut app, &mut host, |r| r.load_snapshot(&drive, PeerRef::Export));
+            set_meta(&mut app, &mut host, "Notes.pdf", true, Value::Undef, Some(("h1".into(), bytes(&vv))));
+            db.pump(&mut app, &mut host);
+            for _ in 0..2 {
+                let s = get(&app).unwrap();
+                assert_eq!((s.doc.items.len(), &s.doc.vv), (6, &whole.vv), "{damage}");
+                assert_eq!(snap(&app), snapshot::encode(&whole).0, "{damage}: the document is not complete");
+                close(&mut app, &mut host);
+                db.pump(&mut app, &mut host);
+                open(&mut app, &mut host, &mut db);
+            }
+            assert!(get(&app).unwrap().lost.is_none(), "{damage}: the repaired copy is complete");
+        }
     }
 
     #[test]

@@ -10,8 +10,8 @@
 //! repaints the remote overlays when the live table moved.
 //!
 //! The `ihn6-net` Web Lock is the session's (NOTES-W3.1): `Lock { hold: true }` is answered from
-//! `Session::net_holder` (polled while waiting), `Lock { hold: false }` at once (the physical lock stays with the
-//! session until it closes).
+//! `Session::net_holder` (polled while waiting). `Lock { hold: false }` (a hidden or suspended page) also gives the
+//! physical lock back: otherwise the visible tab of the same document could never take over.
 
 pub mod presence;
 
@@ -217,15 +217,17 @@ fn record_of(rec: SyncRecord, record: &DocRecord) -> Record {
         SyncRecord::LastExport { head, vv, etag, at } => Record::LastExport(schema::LastExport { head, vv: vv_bytes(&vv), etag, at: at as f64 }),
         SyncRecord::Flags { relay_pending, export_pending, created } => Record::Flags { relay_pending, export_pending, created },
         SyncRecord::DriveName { v, observed_at: s } => Record::DriveName(schema::DriveName { v, observed_at: schema::Stamp { clock: s.clock, actor: s.actor.0, idx: s.idx } }),
-        SyncRecord::IdPool(ids) => Record::IdPool(ids),
         SyncRecord::RelayFolder(id) => Record::RelayFolder(id),
         SyncRecord::NoLink(v) => Record::NoLink(v),
         SyncRecord::RelayGc(ids) => Record::RelayGc(ids),
     }
 }
 
+/// Documents that can still be created without a connection before more ids are fetched.
+const POOL_LOW: usize = 8;
+
 /// The persisted sync state of the open document (`docs` record + the account's `kv` keys).
-fn stored_of(rec: &DocRecord, kv: &[Value; 4]) -> Stored {
+fn stored_of(rec: &DocRecord, kv: &[Value; 3]) -> Stored {
     let r = &rec.relay;
     let strings = |v: &Value| v.items().iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>();
     let mut perm = [0u8; 8];
@@ -248,10 +250,9 @@ fn stored_of(rec: &DocRecord, kv: &[Value; 4]) -> Stored {
         export_pending: rec.flags.export_pending,
         created: rec.flags.created,
         drive_name: rec.drive_name.as_ref().map(|n| (n.v.clone(), Stamp { clock: n.observed_at.clock, actor: ActorId(n.observed_at.actor), idx: n.observed_at.idx })),
-        id_pool: strings(&kv[0]),
-        relay_folder: kv[1].as_str().filter(|s| !s.is_empty()).map(String::from),
-        no_link: kv[2].as_bool().unwrap_or(false),
-        relay_gc: strings(&kv[3]),
+        relay_folder: kv[0].as_str().filter(|s| !s.is_empty()).map(String::from),
+        no_link: kv[1].as_bool().unwrap_or(false),
+        relay_gc: strings(&kv[2]),
     }
 }
 
@@ -364,8 +365,9 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
         Some(a) => a.actor,
         None => ActorId::tab(if inst_kv != 0 { inst_kv } else { 0x7f00 }, 0),
     };
-    let [_, a, b, c, d] = values;
-    let stored = stored_of(&s.record, &[a, b, c, d]);
+    let [_, pool, a, b, c] = values;
+    let pool_low = pool.items().len() < POOL_LOW;
+    let stored = stored_of(&s.record, &[a, b, c]);
     let profile = auth::profile(app);
     let profile = Profile {
         email: profile.map_or(String::new(), |p| p.email.clone()),
@@ -392,6 +394,7 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
     let st = &mut app.st.collab;
     st.gen += 1;
     let bc = channel_name(&account, &doc);
+    let account_of_pool = account.clone();
     let m = host.out().w.rec(fam::FX, op::BC_OPEN);
     host.out().w.str(&bc);
     host.out().w.end(m);
@@ -409,6 +412,9 @@ fn start(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
         }
         sync.tick(now, r)
     });
+    if pool_low && !shell::offline(app) && auth::token(app).is_some() {
+        relay::fill_pool(app, host, &account_of_pool);
+    }
 }
 
 fn own_presence(save_phase: u8) -> PresenceState { PresenceState { mode: PresenceMode::Editing, page: Id(0), tool_colour: Color::Hex(0), save_phase } }
@@ -594,6 +600,14 @@ fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>)
                 };
                 session::persist(app, host, r);
             }
+            SyncEffect::Mirror(rec) => {
+                // Another tab wrote it to the store: only this session's copy of the record follows.
+                if let Some(s) = connected_session(app).map(|s| s.doc_id.clone()).and_then(|_| session::get_mut(app)) {
+                    let r = record_of(rec, &s.record);
+                    StoreTx::new().persist(&s.account, &s.doc_id, &mut s.record, r);
+                    shell::signal(app, host, session::sig::STATE, "");
+                }
+            }
             SyncEffect::Timer { at } => {
                 let delay = (at - host.now()).max(0.0);
                 app.sched.timer(host.out(), T_TICK, delay);
@@ -601,6 +615,9 @@ fn apply(app: &mut App, host: &mut dyn Host, gen: u32, effects: Vec<SyncEffect>)
             SyncEffect::Lock { hold } => {
                 let Some(run) = app.st.collab.run.as_mut() else { continue };
                 run.want_lock = hold;
+                if connected_session(app).is_some() {
+                    session::hold_net(app, host, hold);
+                }
                 if !hold {
                     follow.push(SyncIo::Locks(LockEvent::Net { held: false }));
                 } else if connected_session(app).is_some_and(|s| s.net_holder) {
@@ -1065,7 +1082,7 @@ mod tests {
         vv.raise(actor, 4);
         t(SyncRecord::KnownExport { head: "h1".into(), vv: vv.clone() }, &mut rec);
         t(SyncRecord::Flags { relay_pending: Some(true), export_pending: None, created: Some(true) }, &mut rec);
-        let s = stored_of(&rec, &[Value::from(vec![Value::from("id1")]), Value::from("fold"), Value::from(true), Value::Undef]);
+        let s = stored_of(&rec, &[Value::from("fold"), Value::from(true), Value::Undef]);
         assert_eq!((s.relay_gen, s.relay_file.as_str(), s.relay_epoch_day), (7, "F1", 20400));
         assert_eq!(s.sealed.get(&actor), Some(&9));
         assert_eq!(s.archives, vec![arch]);
@@ -1073,7 +1090,7 @@ mod tests {
         assert_eq!(s.applied.get(&0x7700), Some(&(3, "abcdefghijklmnop".to_string())));
         assert_eq!(s.exports, vec![("h1".to_string(), vv)]);
         assert!(s.created && s.relay_pending && s.no_link);
-        assert_eq!((s.id_pool, s.relay_folder), (vec!["id1".to_string()], Some("fold".to_string())));
+        assert_eq!(s.relay_folder, Some("fold".to_string()));
     }
 
     #[test]

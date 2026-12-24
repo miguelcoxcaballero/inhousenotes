@@ -7,7 +7,7 @@ use crate::codec::b64_decode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayRef<'a> {
-    /// A pdf-lib object number.
+    /// A PDF object number.
     Object(u32),
     /// The XObject name in the page's Resources.
     Name(&'a str),

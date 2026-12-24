@@ -9,8 +9,7 @@
 use super::{pages, viewport};
 use crate::abi::{ety, ret, DomEvent};
 use crate::doc::{create, open, session};
-use crate::drive::client::{self, Req};
-use crate::shell::{self, Status, StatusOpts};
+use crate::shell;
 use crate::{tag, App, Event, Host, Metric, Mod, Node, Prop, Ui};
 
 /// Broadcasts of the editor view (`Event::Msg`, sent with `shell::signal`).
@@ -37,13 +36,12 @@ pub struct State {
     /// The title shown (to compare on blur when the host reports no text).
     title: String,
     new_doc: bool,
-    rename_req: u32,
     frames: u32,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { read_only: true, toolbar: Vec::new(), eraser_buttons: Vec::new(), title_editing: false, title_original: String::new(), title: "Untitled".into(), new_doc: false, rename_req: 0, frames: 0 }
+        State { read_only: true, toolbar: Vec::new(), eraser_buttons: Vec::new(), title_editing: false, title_original: String::new(), title: "Untitled".into(), new_doc: false, frames: 0 }
     }
 }
 
@@ -235,18 +233,14 @@ fn finish_title(app: &mut App, host: &mut dyn Host, commit: bool, text: &str) {
             if let Some(s) = session::get_mut(app) {
                 s.record.name = format!("{next}.pdf");
             }
+            let id = session::doc_id(app).to_string();
+            crate::home::made_here_named(app, host, &id, &format!("{next}.pdf"));
         } else if let Some(id) = session::get(app).map(|s| s.doc_id.clone()) {
-            let body = format!("{{\"name\":{}}}", crate::testapi::json_str(&format!("{next}.pdf")));
-            let req = Req {
-                method: "PATCH",
-                headers: "Content-Type: application/json\n".into(),
-                body: client::Body::Bytes(body.into_bytes()),
-                ..Req::get(&format!("https://www.googleapis.com/drive/v3/files/{id}"))
-            };
-            app.st.editor_view.rename_req = client::request(app, host, Mod::EditorView, req);
-            // The logical name changes at once; the Drive name follows the answer.
-            let actor = session::get(app).and_then(|s| s.author.as_ref()).map_or(ihn_core::id::ActorId(0), |a| a.actor);
-            crate::export::upload::pushed_name(app, host, format!("{next}.pdf"), actor);
+            // The logical name changes at once; the queue renames the Drive file, with or without a connection.
+            if let Some(s) = session::get_mut(app) {
+                s.record.name = format!("{next}.pdf");
+            }
+            crate::drive::queue::push(app, host, &id, ihn_core::outbox::Op::Name(format!("{next}.pdf")));
         }
     }
     update_title(app, host);
@@ -331,21 +325,6 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Frame(_) => {
             if std::mem::take(&mut app.st.editor_view.frames) & F_FOCUS_TITLE != 0 {
                 host.out().focus(Ui::DOC_TITLE, false);
-            }
-            0
-        }
-        Event::Io(io) if io.req == app.st.editor_view.rename_req => {
-            app.st.editor_view.rename_req = 0;
-            if io.status >= 0 {
-                let body = crate::shell::fx::Response::parse(io.data).text();
-                let name = crate::shell::json::Json::parse(body).map(|j| j.text("name").to_string()).unwrap_or_default();
-                if let (Some(s), false) = (session::get_mut(app), name.is_empty()) {
-                    s.record.name = name;
-                }
-                update_title(app, host);
-            } else {
-                update_title(app, host);
-                shell::status(app, host, "Rename failed", StatusOpts::from(Status::Info).preserve());
             }
             0
         }

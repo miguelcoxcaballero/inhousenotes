@@ -21,8 +21,8 @@ use crate::doc::{
     versions as doc_versions,
 };
 use crate::drive::{
-    client as drive_client, home as drive_home, manage as drive_manage, perms as drive_perms, relay as drive_relay,
-    revisions as drive_revisions,
+    client as drive_client, home as drive_home, manage as drive_manage, perms as drive_perms, queue as drive_queue,
+    relay as drive_relay, revisions as drive_revisions,
 };
 use crate::editor::{
     eraser as editor_eraser, history as editor_history, images as editor_images, input as editor_input,
@@ -89,6 +89,7 @@ modules! {
     DrivePerms drive_perms "drive.perms";
     DriveRevisions drive_revisions "drive.revisions";
     DriveRelay drive_relay "drive.relay";
+    DriveQueue drive_queue "drive.queue";
     DocSession doc_session "doc.session";
     DocOpen doc_open "doc.open";
     DocLinks doc_links "doc.links";
@@ -136,6 +137,8 @@ pub mod worker_role {
     pub const EXPORT: u8 = 1;
     /// Quiet-window preparation of dense edit history.
     pub const HISTORY: u8 = 2;
+    /// Page count, metadata, sizes and embedded files of a PDF → `doc::pdfread::worker` (asked by `host/pdf.js`).
+    pub const PDF: u8 = 3;
 }
 
 /// Timer id of the scheduler's deferred-work poll (module byte `0xff` is never a table index).
@@ -476,6 +479,7 @@ pub fn worker(host: &mut dyn Host, msg: &[u8]) {
         Some(&worker_role::IMPORT) => doc_v5open::worker(host, &msg[1..]),
         Some(&worker_role::EXPORT) => export_pdf::worker(host, &msg[1..]),
         Some(&worker_role::HISTORY) => doc_versions::prepare::worker(host, &msg[1..]),
+        Some(&worker_role::PDF) => crate::doc::pdfread::worker(host, &msg[1..]),
         _ => host.log(3, "ihn: unknown worker role"),
     }
 }

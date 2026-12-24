@@ -4,7 +4,7 @@
 use super::{can_manage, error_of, frame, id, on_overlay, want_frame};
 use crate::abi::{ety, ret, DomEvent, Io};
 use crate::dom::Prop;
-use crate::drive::{home::entry, manage};
+use crate::drive::{home::entry, manage, queue};
 use crate::home::{badges, cards::esc, lists};
 use crate::shell::fx::Response;
 use crate::shell::json::Json;
@@ -12,6 +12,7 @@ use crate::shell::{Status, StatusOpts};
 use crate::testapi::json_str;
 use crate::{doc, shell, App, Host, Mod, Node, Ui};
 use ihn_core::catalog::Entry;
+use ihn_core::outbox::Op;
 
 const L_CANCEL: u32 = id(10);
 const L_CONFIRM: u32 = id(11);
@@ -66,11 +67,8 @@ enum Job {
     Folder(String),
     Upload(u32),
     Put(u32),
-    MoveParents { id: String, folder: String },
-    Move,
     CopyProps { id: String, name: String, folder: String },
     Copy,
-    NewFolder,
 }
 
 #[derive(Default)]
@@ -313,6 +311,10 @@ fn resolve_path(app: &mut App, host: &mut dyn Host, t: &Target) {
         return show_path(app, host, &t.id, &label);
     }
     st(app).path = Some((t.id.clone(), Vec::new(), Vec::new()));
+    if t.parents.is_empty() && shell::offline(app) {
+        let known = app.st.home.catalog.entry(&t.id).and_then(|e| e.parents.as_ref()?.first().cloned());
+        return walk(app, host, known);
+    }
     if t.parents.is_empty() {
         let req = manage::get(app, host, Mod::HomeDialogs, &t.id, "parents");
         return request(app, Job::Parents(t.id.clone()), req);
@@ -332,12 +334,16 @@ fn walk(app: &mut App, host: &mut dyn Host, mut next: Option<String>) {
         };
         visited.push(current.clone());
         let cached = app.st.home_dialogs.picker.meta.iter().find(|m| m.0 == current).cloned();
+        // Drive cannot tell: what the library knows about the folder.
+        let local = shell::offline(app) || app.st.home.catalog.queued(&current);
+        let cached = cached.or_else(|| app.st.home.catalog.entry(&current).filter(|_| local).map(|e| (current.clone(), e.name.clone(), e.parents.clone().unwrap_or_default())));
         match cached {
             Some((_, name, parents)) => {
                 let Some((_, parts, _)) = st(app).path.as_mut() else { return };
                 parts.push(if name.is_empty() { "Folder".into() } else { name });
                 next = parents.first().cloned();
             }
+            None if local => next = None,
             None => {
                 let req = manage::get(app, host, Mod::HomeDialogs, &current, "id,name,parents");
                 return request(app, Job::Folder(current), req);
@@ -377,10 +383,12 @@ fn confirm(app: &mut App, host: &mut dyn Host) {
             let target = s.target.clone();
             close(app, host);
             if let Some(t) = target {
-                // v5: app-v5.js:moveDriveFileToFolder
-                shell::loading(app, host, "Moving file...");
-                let req = manage::get(app, host, Mod::HomeDialogs, &t.id, "parents");
-                request(app, Job::MoveParents { id: t.id, folder }, req);
+                // v5: app-v5.js:moveDriveFileToFolder; the queue sends it.
+                let ok = !app.st.home.catalog.inside(&folder, &t.id);
+                if ok {
+                    queue::push(app, host, &t.id, Op::Parent(folder));
+                }
+                shell::status(app, host, if ok { "File moved" } else { "Move failed" }, StatusOpts::from(Status::Info).preserve());
             }
         }
         Mode::Copy => {
@@ -405,20 +413,21 @@ fn confirm(app: &mut App, host: &mut dyn Host) {
     }
 }
 
-// v5: app-v5.js:uploadDeviceFile (BEHAVIOUR-CHANGES N-13: nothing is queued offline)
+// v5: app-v5.js:uploadDeviceFile. Without a connection, or for a folder Drive does not have yet, the queue keeps the
+// file and uploads it later.
 fn upload(app: &mut App, host: &mut dyn Host, u: &Upload, name: &str, folder: &str) {
     let ticket = st(app).ticket;
     if u.size <= 0.0 {
         return upload_failed(app, host, ticket, "Choose a non-empty file.");
     }
-    if shell::offline(app) {
-        return upload_failed(app, host, ticket, "Connect to upload this file.");
-    }
-    if app.st.home.catalog.entry(folder).is_some_and(|e| e.pending) {
-        return upload_failed(app, host, ticket, "This folder is still waiting to upload. Try again shortly.");
-    }
     let mime = if u.mime.is_empty() { "application/octet-stream" } else { &u.mime };
-    let req = manage::upload_start(app, host, Mod::HomeDialogs, name, mime, u.size, folder);
+    if shell::offline(app) || app.st.home.catalog.unsent(folder) {
+        st(app).upload = None; // the queue releases the file
+        close(app, host);
+        queue::upload(app, host, folder, name, mime, u.size, u.obj);
+        return crate::home::notice(app, host, &format!("Saved on this device: {name}"));
+    }
+    let req = manage::upload_start(app, host, Mod::HomeDialogs, "", name, mime, u.size, folder);
     request(app, Job::Upload(ticket), req);
 }
 
@@ -518,23 +527,6 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             }
         }
         Job::Put(ticket) => uploaded(app, host, ticket, io),
-        Job::MoveParents { id, folder } => {
-            if !ok {
-                shell::status(app, host, "Move failed", StatusOpts::from(Status::Info).preserve());
-                shell::hide_loading(app, host);
-                return true;
-            }
-            let parents = strings(body().as_ref().and_then(|b| b.get("parents")));
-            let req = manage::move_to(app, host, Mod::HomeDialogs, &id, &folder, &parents);
-            request(app, Job::Move, req);
-        }
-        Job::Move => {
-            shell::status(app, host, if ok { "File moved" } else { "Move failed" }, StatusOpts::from(Status::Info).preserve());
-            if ok {
-                crate::home::refresh_quiet(app, host);
-            }
-            shell::hide_loading(app, host);
-        }
         Job::CopyProps { id, name, folder } => {
             if !ok {
                 shell::hide_loading(app, host);
@@ -558,14 +550,6 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
                 None => shell::status(app, host, "Error creating copy.", Status::Error),
             }
         }
-        Job::NewFolder => {
-            if ok {
-                shell::status(app, host, "Folder created", StatusOpts::from(Status::Info).preserve());
-                lists::refresh_folder_contents(app, host, false, None);
-            } else {
-                shell::status(app, host, "Failed to create folder", StatusOpts::from(Status::Info).preserve());
-            }
-        }
     }
     true
 }
@@ -586,20 +570,16 @@ fn open_new_folder(app: &mut App, host: &mut dyn Host) {
 
 fn close_new_folder(host: &mut dyn Host) { host.out().class(Ui::MODAL_NEW_FOLDER, "visible", false); }
 
-// v5: app-v5.js:confirmNewFolderModal / createDriveFolder (BEHAVIOUR-CHANGES N-13: Drive only)
+// v5: app-v5.js:confirmNewFolderModal / createDriveFolder
 fn confirm_new_folder(app: &mut App, host: &mut dyn Host) {
     let name = st(app).folder_name.trim().to_string();
     if name.is_empty() {
         return;
     }
     close_new_folder(host);
-    if shell::offline(app) || crate::auth::token(app).is_none() {
-        shell::status(app, host, "Failed to create folder", StatusOpts::from(Status::Info).preserve());
-        return;
-    }
     let parent = app.st.home.current.clone();
-    let req = manage::create_folder(app, host, Mod::HomeDialogs, &parent, &name);
-    request(app, Job::NewFolder, req);
+    queue::create_folder(app, host, &parent, &name);
+    shell::status(app, host, "Folder created", StatusOpts::from(Status::Info).preserve());
 }
 
 pub fn dom(app: &mut App, host: &mut dyn Host, e: &DomEvent) -> u32 {

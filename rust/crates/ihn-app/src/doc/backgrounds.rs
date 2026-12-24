@@ -159,6 +159,7 @@ fn source(app: &mut App, host: &mut dyn Host, hash: Hash) -> Option<u32> {
     // v5: pdfBackgroundScale = getPdfBackgroundScale(pdf.numPages, blob.size) — the Drive file's pages and size.
     let (pages, size) = session::get(app).map_or((0, 0.0), |s| (s.doc.order().len(), s.export_size));
     let req = app.req(Mod::DocBackgrounds);
+    pdf::prepare(host.out(), true);
     pdf::open(host.out(), req, blob);
     st(app).sources.push(Source { hash, req, doc: 0, scale: scale_for(pages, size), failed: false });
     None

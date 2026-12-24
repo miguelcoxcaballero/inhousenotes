@@ -6,6 +6,7 @@ pub mod create;
 pub mod import;
 pub mod links;
 pub mod open;
+pub mod pdfread;
 pub mod public;
 pub mod save_state;
 pub mod session;

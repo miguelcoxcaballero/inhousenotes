@@ -3,8 +3,8 @@
 use crate::flate::inflate_to;
 use crate::object::{Dict, Obj, Ref};
 use crate::read::{Object, Pdf};
+use crate::util::NumMap;
 use crate::Error;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// A page: its object and what it inherits.
@@ -97,16 +97,18 @@ impl Pdf<'_> {
         let root = self.resolve(&root)?;
         let Some(top) = root.dict().map(|d| d.get("Pages").clone()) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
-        let mut seen = BTreeSet::new();
+        let (mut seen, mut walked) = (NumMap::default(), false);
         let mut stack = vec![(top, Rc::new(Dict::new()))];
         while let Some((kid, inherited)) = stack.pop() {
             let o = self.resolve(&kid)?;
             let Obj::Dict(d) = o.value else { continue };
             let kids = match self.lookup(&d, "Kids")? {
                 Obj::Array(k) if !d.get("Type").is_name("Page") => k,
+                // `/Kids 3 0 R`: one kid without the brackets.
+                Obj::Dict(_) if d.get("Kids").as_ref().is_some() => vec![d.get("Kids").clone()],
                 _ => {
                     // The root of the tree is never a page itself, unless it says so.
-                    if d.get("Type").is_name("Page") || !d.get("Type").is_name("Pages") && !(out.is_empty() && stack.is_empty() && seen.is_empty()) {
+                    if d.get("Type").is_name("Page") || !d.get("Type").is_name("Pages") && walked {
                         if out.len() >= MAX_PAGES {
                             return Err(Error::Limit);
                         }
@@ -116,6 +118,7 @@ impl Pdf<'_> {
                     continue;
                 }
             };
+            walked = true;
             if let Some(r) = kid.as_ref() {
                 if !seen.insert(r.num) {
                     continue;
@@ -233,7 +236,7 @@ impl Pdf<'_> {
         let root = self.trailer().get("Root").clone();
         let Obj::Dict(root) = self.resolve(&root)?.value else { return Ok(out) };
         let Obj::Dict(names) = self.lookup(&root, "Names")? else { return Ok(out) };
-        let mut seen = BTreeSet::new();
+        let mut seen = NumMap::default();
         let mut stack = vec![names.get("EmbeddedFiles").clone()];
         while let Some(node) = stack.pop() {
             if let Some(r) = node.as_ref() {
@@ -256,6 +259,7 @@ impl Pdf<'_> {
                     }
                 }
                 if name.is_empty() {
+                    // The key stands in for it.
                     name = text(key);
                 }
                 let Obj::Dict(ef) = self.lookup(&spec, "EF")? else { continue };

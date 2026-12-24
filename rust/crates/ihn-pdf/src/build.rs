@@ -9,7 +9,7 @@ use crate::page::PageInfo;
 use crate::read::Pdf;
 use crate::write::{Sink, Writer};
 use crate::Error;
-use std::collections::BTreeMap;
+use crate::util::{order, NumMap};
 
 /// Page `page` (0-based) of a source shown as page `slot` of the output.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +69,8 @@ struct Page {
     contents: Vec<Obj>,
     info: PageInfo,
     copied: bool,
+    /// Content streams of the source that only draw one form, `q /Name Do Q`: position and text.
+    calls: Vec<(usize, Vec<u8>)>,
 }
 
 /// Kids per node of the page tree.
@@ -87,13 +89,17 @@ pub struct Builder<'a> {
     /// Content streams of drawn pages by what they draw.
     drawn: Vec<([u64; 2], bool, Option<Picture>, u32)>,
     files: Vec<(Vec<u8>, u32)>,
+    /// Layers (optional content groups) of the copied pages, those hidden at first, and when that changes.
+    layers: Vec<Obj>,
+    hidden: Vec<Obj>,
+    layer_events: Vec<Obj>,
 }
 
 impl<'a> Builder<'a> {
     pub fn new(sink: &'a mut dyn Sink, slots: usize) -> Builder<'a> {
         let mut w = Writer::new(sink);
         let nums = (0..slots).map(|_| w.alloc()).collect();
-        Builder { w, pages: (0..slots).map(|_| None).collect(), nums, states: 0, save: 0, restore: 0, call: None, drawn: Vec::new(), files: Vec::new() }
+        Builder { w, pages: (0..slots).map(|_| None).collect(), nums, states: 0, save: 0, restore: 0, call: None, drawn: Vec::new(), files: Vec::new(), layers: Vec::new(), hidden: Vec::new(), layer_events: Vec::new() }
     }
 
     /// The graphics states the ink refers to: name, opacity, blend mode.
@@ -145,13 +151,60 @@ impl<'a> Builder<'a> {
             if let Some(s) = strip {
                 strip_ink(pdf, &mut dict, &mut contents, s)?;
             }
+            let mut calls = Vec::new();
+            if u.inked {
+                for (i, part) in contents.iter().enumerate() {
+                    calls.extend(short_part(pdf, part)?.filter(|t| t.starts_with(b"q /") && t.ends_with(b" Do Q")).map(|t| (i, t)));
+                }
+            }
             let mut value = Obj::Dict(dict);
             copier.renumber(&mut self.w, &mut value);
             contents.iter_mut().for_each(|c| copier.renumber(&mut self.w, c));
             copier.drain(pdf, &mut self.w)?;
             let Obj::Dict(dict) = value else { continue };
-            self.pages[u.slot] = Some(Page { dict, contents, info, copied: true });
+            self.pages[u.slot] = Some(Page { dict, contents, info, copied: true, calls });
         }
+        self.copy_layers(pdf, &mut copier)
+    }
+
+    /// Which layers of the copied pages are hidden is a property of the document: without it all of them show.
+    fn copy_layers(&mut self, pdf: &mut Pdf, copier: &mut Copier) -> Result<(), Error> {
+        pdf.renew();
+        let root = pdf.trailer().get("Root").clone();
+        let Obj::Dict(root) = pdf.resolve(&root)?.value else { return Ok(()) };
+        let Obj::Dict(all) = pdf.lookup(&root, "OCProperties")? else { return Ok(()) };
+        let state = match pdf.lookup(&all, "D")? {
+            Obj::Dict(d) => d,
+            _ => Dict::new(),
+        };
+        let w = &mut self.w;
+        // Only layers that a copied page uses.
+        let mut list = |pdf: &mut Pdf, d: &Dict, key: &str| -> Result<Vec<Obj>, Error> {
+            let Obj::Array(mut a) = pdf.lookup(d, key)? else { return Ok(Vec::new()) };
+            a.retain(|o| o.as_ref().is_some_and(|r| copier.is_assigned(r.num)));
+            a.iter_mut().for_each(|o| copier.renumber(w, o));
+            Ok(a)
+        };
+        let layers = list(pdf, &all, "OCGs")?;
+        if pdf.lookup(&state, "BaseState")?.is_name("OFF") {
+            let mut on = NumMap::default();
+            list(pdf, &state, "ON")?.iter().filter_map(|o| o.as_ref()).for_each(|r| on.set(r.num, 1));
+            self.hidden.extend(layers.iter().filter(|o| o.as_ref().is_some_and(|r| on.get(r.num).is_none())).cloned());
+        } else {
+            self.hidden.append(&mut list(pdf, &state, "OFF")?);
+        }
+        if let Obj::Array(events) = pdf.lookup(&state, "AS")? {
+            for e in events.iter().take(100) {
+                let Obj::Dict(mut e) = pdf.resolve(e)?.value else { continue };
+                let used = list(pdf, &e, "OCGs")?;
+                let (event, category) = (pdf.lookup(&e, "Event")?, pdf.lookup(&e, "Category")?);
+                if !used.is_empty() {
+                    e = Dict::new().with("Event", event).with("Category", category).with("OCGs", Obj::Array(used));
+                    self.layer_events.push(Obj::Dict(e));
+                }
+            }
+        }
+        self.layers.extend(layers);
         Ok(())
     }
 
@@ -200,12 +253,16 @@ impl<'a> Builder<'a> {
         }
         let rect = [0.0, 0.0, w, h];
         let dict = Dict::new().with("Type", Obj::name("Page")).with("MediaBox", Obj::Array(rect.map(Obj::Real).to_vec())).with("Resources", Obj::Dict(resources));
-        *page = Some(Page { dict, contents, info: PageInfo { media: rect, view: rect, rotate: 0 }, copied: false });
+        *page = Some(Page { dict, contents, info: PageInfo { media: rect, view: rect, rotate: 0 }, copied: false, calls: Vec::new() });
     }
 
     /// Puts `form` on the page as XObject `name`, drawn by one last content stream that is exactly `call`: removing
     /// that stream and that name gives the page back (see [`StripInk`]). The page's own content runs inside `q … Q`, so
     /// its graphics state cannot reach the ink.
+    ///
+    /// The source may already draw a form of that name. Without the form (sources that releases up to 6.2 rebuilt from
+    /// their exports kept the call) the call goes, or the new ink would be drawn twice; with it (an exported page that
+    /// another program put into another PDF) it is something to keep, under another name.
     pub fn ink(&mut self, slot: usize, call: &str, name: &str, form: &Form, placement: Placement) {
         let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) else { return };
         let mut images = Dict::new();
@@ -224,6 +281,17 @@ impl<'a> Builder<'a> {
         // `own_xobjects` made both dictionaries direct.
         let mut resources = if let Some(Obj::Dict(d)) = page.dict.remove("Resources") { d } else { Dict::new() };
         let mut x = if let Some(Obj::Dict(d)) = resources.remove("XObject") { d } else { Dict::new() };
+        let taken = x.get(name).clone();
+        page.calls.retain(|c| c.1 == call.as_bytes());
+        if taken != Obj::Null && !page.calls.is_empty() {
+            let other = (0..).map(|n| format!("{name}{n}")).find(|n| !x.has(n)).unwrap_or_default();
+            let part = self.w.alloc();
+            self.w.stream(part, Dict::new(), format!("q /{other} Do Q").as_bytes());
+            x.set(&other, taken);
+            page.calls.iter().for_each(|c| page.contents[c.0] = Obj::reference(part));
+        } else {
+            page.calls.iter().rev().for_each(|c| drop(page.contents.remove(c.0)));
+        }
         x.set(name, Obj::reference(num));
         resources.set("XObject", Obj::Dict(x));
         page.dict.set("Resources", Obj::Dict(resources));
@@ -285,12 +353,12 @@ impl<'a> Builder<'a> {
         // A balanced tree, level by level from the pages: `(number, pages below)`.
         let mut level: Vec<(u32, usize)> = filled.iter().map(|p| (p.0, 1)).collect();
         let mut nodes: Vec<(u32, Vec<(u32, usize)>)> = Vec::new();
-        let mut parent: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut parent = NumMap::default();
         loop {
             let mut up = Vec::with_capacity(level.len() / FAN + 1);
             for kids in level.chunks(FAN) {
                 let num = self.w.alloc();
-                parent.extend(kids.iter().map(|k| (k.0, num)));
+                kids.iter().for_each(|k| parent.set(k.0, num));
                 up.push((num, kids.iter().map(|k| k.1).sum()));
                 nodes.push((num, kids.to_vec()));
             }
@@ -305,7 +373,7 @@ impl<'a> Builder<'a> {
             level.push((num, 0));
         }
         let top = level[0].0;
-        let up = |num: u32| parent.get(&num).map(|p| Obj::reference(*p));
+        let up = |num: u32| parent.get(num).map(Obj::reference);
         for (num, kids) in &nodes {
             let mut d = Dict::new()
                 .with("Type", Obj::name("Pages"))
@@ -330,10 +398,18 @@ impl<'a> Builder<'a> {
         }
         let mut catalog = Dict::new().with("Type", Obj::name("Catalog")).with("Pages", Obj::reference(top));
         if !self.files.is_empty() {
-            self.files.sort();
-            let names = self.files.drain(..).flat_map(|(key, spec)| [Obj::Str(key), Obj::reference(spec)]).collect();
+            let files = &self.files;
+            let sorted = order(files.len(), &mut |a, b| files[a].0.cmp(&files[b].0));
+            let names = sorted.iter().map(|i| &files[*i as usize]).flat_map(|(key, spec)| [Obj::Str(key.clone()), Obj::reference(*spec)]).collect();
             let tree = Dict::new().with("Names", Obj::Array(names));
             catalog.set("Names", Obj::Dict(Dict::new().with("EmbeddedFiles", Obj::Dict(tree))));
+        }
+        if !self.layers.is_empty() {
+            let mut state = Dict::new().with("OFF", Obj::Array(self.hidden));
+            if !self.layer_events.is_empty() {
+                state.set("AS", Obj::Array(self.layer_events));
+            }
+            catalog.set("OCProperties", Obj::Dict(Dict::new().with("OCGs", Obj::Array(self.layers)).with("D", Obj::Dict(state))));
         }
         let catalog = self.w.add(&Obj::Dict(catalog));
         let num = self.w.alloc();
@@ -375,22 +451,28 @@ fn remove_xobject(page: &mut Dict, hit: impl Fn(&(Vec<u8>, Obj)) -> bool) -> boo
 
 fn strip_ink(pdf: &mut Pdf, page: &mut Dict, contents: &mut Vec<Obj>, s: StripInk) -> Result<(), Error> {
     remove_xobject(page, |e| e.0 == s.name.as_bytes());
-    let mut is = |part: Option<&Obj>, text: &str| {
-        let Some(part) = part else { return Ok(false) };
-        let o = pdf.resolve(part)?;
-        // Only short streams are read.
-        Ok(o.stream.is_some_and(|r| r.1 < 256) && pdf.decode(&o)?.trim_ascii() == text.as_bytes())
-    };
-    if !is(contents.last(), s.call)? {
-        return Ok(());
-    }
-    contents.pop();
-    // The `q … Q` that was put around the page's own content with it.
-    if contents.len() >= 2 && is(contents.first(), "q")? && is(contents.last(), "Q")? {
+    let mut texts = contents.iter().map(|c| short_part(pdf, c)).collect::<Result<Vec<_>, Error>>()?;
+    let is = |part: Option<&Option<Vec<u8>>>, text: &str| part.is_some_and(|p| p.as_deref() == Some(text.as_bytes()));
+    if is(texts.last(), s.call) {
         contents.pop();
-        contents.remove(0);
+        texts.pop();
+        // The `q … Q` that was put around the page's own content with it.
+        if contents.len() >= 2 && is(texts.first(), "q") && is(texts.last(), "Q") {
+            contents.pop();
+            contents.remove(0);
+            texts.remove(0);
+        }
     }
+    // Calls of earlier exports that releases up to 6.2 left behind (see [`Builder::ink`]).
+    let mut texts = texts.iter();
+    contents.retain(|_| !is(texts.next(), s.call));
     Ok(())
+}
+
+/// The text of a content stream, if it is a short one: long ones are not read.
+fn short_part(pdf: &mut Pdf, part: &Obj) -> Result<Option<Vec<u8>>, Error> {
+    let o = pdf.resolve(part)?;
+    Ok(if o.stream.is_some_and(|r| r.1 < 256) { Some(pdf.decode(&o)?.trim_ascii().to_vec()) } else { None })
 }
 
 /// The form's `[0 0 w h]` on the page.
@@ -501,23 +583,23 @@ pub enum Overlay {
 /// (`(page, which)`, 0-based). Returns the size and how many were found and removed.
 pub fn strip(pdf: &mut Pdf, sink: &mut dyn Sink, overlays: &[(usize, Overlay)]) -> Result<(u64, usize), Error> {
     pdf.renew();
-    let mut changed: BTreeMap<u32, Dict> = BTreeMap::new();
+    let mut changed: Vec<(u32, Dict)> = Vec::new();
     let mut removed = 0;
     for (index, which) in overlays {
         let Some(id) = pdf.pages.get(*index).map(|p| p.id.num).filter(|n| *n != 0) else { continue };
-        let mut page = match changed.remove(&id) {
-            Some(d) => d,
-            None => {
+        let at = match changed.binary_search_by_key(&id, |c| c.0) {
+            Ok(at) => at,
+            Err(at) => {
                 let mut d = pdf.page(*index)?;
                 own_xobjects(pdf, &mut d)?;
-                d
+                changed.insert(at, (id, d));
+                at
             }
         };
-        removed += remove_xobject(&mut page, |e| match which {
+        removed += remove_xobject(&mut changed[at].1, |e| match which {
             Overlay::Name(n) => e.0 == n.as_bytes(),
             Overlay::Number(n) => e.1.as_ref().is_some_and(|r| r.num == *n),
         }) as usize;
-        changed.insert(id, page);
     }
     let mut w = Writer::new(sink);
     let mut copier = Copier::new(false);
