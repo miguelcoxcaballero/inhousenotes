@@ -32,6 +32,8 @@ PAGE = 16 * 1024
 VENDOR = ROOT / "vendor/inhouse-services-updater"
 FORBIDDEN = re.compile(
     rb"androidx?[./]webkit[./]|com[./]getcapacitor[./]|org[./]apache[./]cordova[./]"
+    rb"|org[./]mozilla[./]geckoview[./]|com[./]facebook[./](?:react|hermes)[./]"
+    rb"|org[./]liquidplayer[./]|app[./]cash[./]quickjs[./]|com[./]eclipsesource[./]v8[./]"
     rb"|capacitor(?:webview|bridge)|html[-_]runtime", re.I
 )
 
@@ -169,30 +171,81 @@ def elf(data, abi, name):
 def native_path(path):
     name = path.lower()
     require("\\" not in name and not name.startswith("/") and ".." not in name.split("/"), "Invalid ZIP path")
-    require(not re.search(r"\.(?:[cm]?js|wasm|x?html?|webmanifest)(?:[./]|$)", name)
+    require(not re.search(r"\.(?:[cm]?js|wasm|x?html?|webmanifest|css|jsbundle|hbc)(?:[./]|$)", name)
             and not name.startswith(("assets/www/", "assets/public/", "assets/inhouse-native/"))
             and not any(part in name for part in ("capacitor", "html-runtime", "html_runtime", "libwebview")),
             f"Web runtime asset in APK: {path}")
+    if name.startswith("lib/") and name.endswith(".so"):
+        # ABI arm64-v8a is a directory, not the V8 JavaScript library.
+        require(not re.search(r"webview|chromium|cronet|hermes|jsc|v8|quickjs|geckoview",
+                              name.rsplit("/", 1)[-1]), f"Web runtime library in APK: {path}")
 
 
 def runtime_check(data, name):
+    # The frozen installer delegates URI serving to AndroidX FileProvider.
+    # getType uses this exact framework lookup-table descriptor. Allow no
+    # other android.webkit reference, reflected class name or nested type.
+    if name.endswith(".dex"):
+        data = data.replace(b"Landroid/webkit/MimeTypeMap;\x00", b"\x00")
     hit = FORBIDDEN.search(data)
     if hit:
         raise ValueError(f"Forbidden web runtime in {name}: {hit[0].decode('ascii')}")
 
 
+REQUIRED_SYMBOLS = {
+    b"Lcom/local/inhousenotes/core/NativeCore;",
+    b"Lcom/inhouse/services/updater/UpdateFileProvider;",
+    b"Lcom/inhouse/services/updater/InstallActivity;",
+    b"Lcom/inhouse/services/updater/InstallReceiver;",
+    b"Lcom/inhouse/services/oauth/GoogleSessionProvider;",
+    b"android.intent.action.VIEW",
+    b"application/vnd.android.package-archive",
+    b".update-provider",
+}
+
+
+def shared_library(data, abi, name):
+    elf(data, abi, name)
+    runtime_check(data, name)
+    if name.endswith("/libihn.so"):
+        for method in (b"create", b"frame", b"pointer", b"destroy"):
+            require(JNI + method + b"\0" in data, f"Missing {method.decode()} in {name}")
+
+
+def dex_symbols(data, name, missing):
+    require(re.fullmatch(r"classes(?:[2-9]|[1-9]\d+)?\.dex", name), f"Unexpected DEX location {name}")
+    require(data.startswith(b"dex\n"), f"Invalid {name}")
+    runtime_check(data, name)
+    return {symbol for symbol in missing if symbol not in data}
+
+
+def components(build):
+    """Check Gradle intermediates on a machine without signing keys or an APK."""
+    intermediates = build / "intermediates"
+    folder = intermediates / "dex/release/minifyReleaseWithR8"
+    missing = REQUIRED_SYMBOLS
+    for dex in folder.glob("classes*.dex"):
+        missing = dex_symbols(dex.read_bytes(), dex.name, missing)
+    require(not missing and (folder / "classes.dex").is_file(), f"Missing DEX symbols: {sorted(missing)}")
+    for abi in ABIS:
+        data = (build / "jniLibs" / abi / "libihn.so").read_bytes()
+        shared_library(data, abi, f"lib/{abi}/libihn.so")
+    resources = list((intermediates / "shrunk_resources_proto_format/release").rglob("*.ap_"))
+    require(len(resources) == 1, "Expected shrunk release resources")
+    with tempfile.TemporaryDirectory() as work:
+        pack = Path(work) / "resources.ap_"
+        sdk("aapt2", "convert", "--output-format", "binary", "-o", pack, resources[0])
+        badging = sdk("aapt", "dump", "badging", pack)
+        identity(badging)
+        resource = manifest_checks(badging, sdk("aapt", "dump", "xmltree", pack, "AndroidManifest.xml"))
+        update_paths(pack, resource)
+    print("Release components passed: manifest, frozen provider, DEX and JNI for " + ", ".join(ABIS))
+    print("Not checked in components mode: packaged APK, ZIP alignment, certificate, version or release catalog")
+
+
 def payload(apk):
     libraries, names = set(), set()
-    symbols = {
-        b"Lcom/local/inhousenotes/core/NativeCore;",
-        b"Lcom/inhouse/services/updater/UpdateFileProvider;",
-        b"Lcom/inhouse/services/updater/InstallActivity;",
-        b"Lcom/inhouse/services/updater/InstallReceiver;",
-        b"Lcom/inhouse/services/oauth/GoogleSessionProvider;",
-        b"android.intent.action.VIEW",
-        b"application/vnd.android.package-archive",
-        b".update-provider",
-    }
+    symbols = REQUIRED_SYMBOLS
     with ZipFile(apk) as archive:
         for entry in archive.infolist():
             name = entry.filename
@@ -203,19 +256,11 @@ def payload(apk):
                 parts = name.split("/")
                 require(len(parts) == 3 and parts[0] == "lib" and parts[1] in ABIS, f"Wrong ABI or path: {name}")
                 require(entry.compress_type == ZIP_STORED, f"Compressed native library {name}")
-                data = archive.read(entry)
-                elf(data, parts[1], name)
-                runtime_check(data, name)
+                shared_library(archive.read(entry), parts[1], name)
                 if parts[2] == "libihn.so":
                     libraries.add(parts[1])
-                    for method in (b"create", b"frame", b"pointer", b"destroy"):
-                        require(JNI + method + b"\0" in data, f"Missing {method.decode()} in {name}")
             elif name.lower().endswith(".dex"):
-                require(re.fullmatch(r"classes(?:[2-9]|[1-9]\d+)?\.dex", name), f"Unexpected DEX location {name}")
-                data = archive.read(entry)
-                require(data.startswith(b"dex\n"), f"Invalid {name}")
-                runtime_check(data, name)
-                symbols = {symbol for symbol in symbols if symbol not in data}
+                symbols = dex_symbols(archive.read(entry), name, symbols)
             elif name.startswith("assets/") and not entry.is_dir():
                 with archive.open(entry) as asset:
                     header = asset.read(256).lstrip()
@@ -267,14 +312,18 @@ def check_previous(previous, latest):
     return signer
 
 
-def verify(apk, previous, version, code, latest):
-    signer = check_previous(previous, latest)
-    require(certificate(apk) == signer, "Signing certificate changed")
+def check_contents(apk, version, code):
     badging = sdk("aapt", "dump", "badging", apk)
     require(identity(badging) == (version, code), "Version differs from requested versionName/versionCode")
     resource = manifest_checks(badging, sdk("aapt", "dump", "xmltree", apk, "AndroidManifest.xml"))
     update_paths(apk, resource)
     payload(apk)
+
+
+def verify(apk, previous, version, code, latest):
+    signer = check_previous(previous, latest)
+    require(certificate(apk) == signer, "Signing certificate changed")
+    check_contents(apk, version, code)
     print(f"Verified {PACKAGE} {version} ({code}), unchanged signer, 16 KB and native runtime. SHA-256 {digest(apk)}")
 
 
@@ -311,13 +360,20 @@ def self_test(previous):
         raise RuntimeError(f"Guard accepted invalid input: {fn.__name__}")
 
     for name in ("assets/INDEX.HTML", "assets/app.js.br", "assets/runtime.mjs", "any/ink.wasm",
-                 "assets/public/file", "assets/capacitor.config.json", "../bad/name"):
+                 "assets/public/file", "assets/capacitor.config.json", "../bad/name", "lib/x86_64/libv8.so"):
         rejects(native_path, name)
     native_path("assets/fonts/Roboto.ttf")
+    native_path("lib/arm64-v8a/libihn.so")
     for value in (b"Landroid/webkit/WebView;", b"android.webkit.CookieManager",
                   b"Landroidx/webkit/WebSettingsCompat;", b"Lcom/getcapacitor/Bridge;", b"html-runtime"):
         rejects(runtime_check, value, "classes2.dex")
     runtime_check(b"Landroidx/browser/customtabs/CustomTabsIntent;", "classes.dex")
+    mime = b"Landroid/webkit/MimeTypeMap;\x00"
+    runtime_check(mime, "classes.dex")
+    for value in (b"android.webkit.MimeTypeMap", b"Landroid/webkit/MimeTypeMapExtra;\x00",
+                  b"Landroid/webkit/MimeTypeMap$Nested;\x00", mime + b"Landroid/webkit/WebView;\x00"):
+        rejects(runtime_check, value, "classes.dex")
+    rejects(runtime_check, mime, "libihn.so")
     for abi, (cls, machine) in ABIS.items():
         data = bytearray(128)
         data[:6] = b"\x7fELF" + bytes([cls, 1])
@@ -355,9 +411,12 @@ def self_test(previous):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--previous", type=Path, help="Last catalogued APK")
-    parser.add_argument("--apk", type=Path, help="Candidate signed APK")
+    binary = parser.add_mutually_exclusive_group()
+    binary.add_argument("--self-test", action="store_true")
+    binary.add_argument("--components", type=Path, help="Local Gradle app/build directory, no packaging or signing")
+    binary.add_argument("--unsigned", type=Path, help="Screen a release before exposing the signing key")
+    binary.add_argument("--apk", type=Path, help="Candidate signed APK")
     parser.add_argument("--version-name", default=os.environ.get("VERSION_NAME"))
     parser.add_argument("--version-code", default=os.environ.get("VERSION_CODE"))
     parser.add_argument("--changelog", default=os.environ.get("CHANGELOG"))
@@ -365,8 +424,12 @@ def main():
     parser.add_argument("--public-copy", type=Path, help="Downloaded immutable public APK")
     parser.add_argument("--catalog-dir", type=Path, help="New artifact directory for verified public bytes")
     args = parser.parse_args()
-    if args.self_test:
-        self_test(args.previous)
+    if args.self_test or args.components:
+        require(not (args.catalog_dir or args.public_copy or args.github_output), "Local checks cannot publish metadata")
+        if args.components:
+            components(args.components)
+        else:
+            self_test(args.previous)
         return
     version = args.version_name or ""
     require(re.fullmatch(r"[1-9][0-9]{0,9}", args.version_code or ""), "Expected a positive decimal versionCode")
@@ -374,6 +437,11 @@ def main():
     note = args.changelog or ""
     latest, history = baseline()
     check_inputs(version, code, note, latest, history)
+    if args.unsigned:
+        require(not (args.catalog_dir or args.public_copy or args.github_output), "Unsigned input cannot stage metadata")
+        check_contents(args.unsigned, version, code)
+        print("Unsigned release passed the native content checks")
+        return
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as out:
             print(f"previous_tag=android-v{latest['version']}", file=out)
