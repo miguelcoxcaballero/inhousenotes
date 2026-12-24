@@ -8,6 +8,8 @@ mod journal;
 mod kill;
 mod peer;
 mod raster;
+#[cfg(test)]
+mod recovery;
 mod samples;
 mod writing;
 

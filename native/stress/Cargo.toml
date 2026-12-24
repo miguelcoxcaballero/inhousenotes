@@ -13,5 +13,10 @@ publish = false
 ihn-app = { path = "../../rust/crates/ihn-app" }
 ihn-core = { path = "../../rust/crates/ihn-core" }
 ihn-native = { path = "../crates/ihn-native", features = ["ui", "testapi"] }
+ihn-ui = { path = "../crates/ihn-ui" }
 libc = "0.2"
 serde_json = "1"
+
+[dev-dependencies]
+ihn-legacy = { path = "../crates/ihn-legacy" }
+rusqlite = { version = "0.37", features = ["bundled"] }

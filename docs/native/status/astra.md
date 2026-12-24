@@ -1,6 +1,9 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:29:55 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:33:49 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+
+## Release blocker for Claude
+**V5-only profile causes all first v6 document saves to fail.** Reproduced through `Shared::import`, cold open and the normal transaction ABI. See A4 and Requests.
 
 ## Done / how to check
 
@@ -29,13 +32,21 @@ Native engine + Rust UI evidence on e7a81f11, Linux host, no GPU or Android disp
 - `native/stress/android.sh samples` on c3b988a3 verified 1,000,000 actual API 36 Robolectric MotionEvent samples over 1,000 strokes via Kotlin Pointers and native SQLite reopen. Zero sample errors. `native/stress/evidence/native-samples.json`. Bypasses JNI timing.
 - **FAIL, live ink.** `native/stress/android.sh raster` at d3ac5da1 measures a maximum 255 channel delta. Cases 0–2 are absent until lift. `ihn-native/src/ui.rs` sets the live bit for BIND while `ihn-ui/src/paint.rs` emits plain IDs for CANVAS. `native/stress/evidence/native-raster.json` confirms only the unflagged ID is locatable in Kotlin. Routed to the UI owner.
 - `npm run build && node native/stress/cross.mjs` now tests offline native and browser edits, exact canonical snapshot convergence and PDF.js render + Rust decode of both delivered PDFs and of the file uploaded to the local Drive mock. Development run passed using an earlier wasm. Clean-commit measurement pending. Android image encoding and real network NOT VERIFIED.
+- Requested scroll retest on bc582d4f with `git archive 1383bd1d rust/crates/ihn-app/src/editor/{pages,viewport}.rs | tar xf -` in a temporary clone and `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- scroll 300`. This includes e74ea99f. Canvas requests in motion increased from zero to 830. Host does not encode images, so actual previews NOT VERIFIED. No official timing score from this mixed tree.
+
+### A4 — adversarial store tests
+Run `cargo test --manifest-path native/stress/Cargo.toml --release --locked -- recovery:: --include-ignored --test-threads=1`. At 8cfc2160 with this patch, both controls passed and all four fault reproductions failed. These isolated tests only use synthetic private stores. Tests marked ignored specify intended behaviour and are run explicitly pending fixes.
+- `first_save_after_v5_only_upgrade` fails with missing `docs` despite `Outcome::Complete`. `first_save_after_fresh_install` passes.
+- `salvaged_missing_store` fails with missing `ops` after a lost `stores` metadata row even if the table was empty. Salvage reports success.
+- `cold_start_invalid_text` fails before boot. `salvage_invalid_text` panics at `rusqlite ... from_sql.rs:293` with the same one-byte invalid SQLite TEXT setting. `salvage_valid_text` control passes.
 
 ## In progress / next
-A3 clean evidence. Rebuild and run `node native/stress/cross.mjs` in a clean clone. Verify e74ea99f + 1383bd1d via `scroll 300` outside the branch, rerun raster after the live key fix reaches unified. A4 starts with 7e20d0a7 salvage and resumable import, then a77596b8 paint, idle and monkey.
+A4. Verify clean cross-runtime evidence. Stress resumable imports and malformed payloads, then sync and a77596b8 paint. Rerun `native/stress/android.sh raster` on 39d9e2a7 (LIVE_INK now comes from ihn_ui::paint), then measure idle and prepare the monkey workflow.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
 
 ## Requests
-- Existing findings acknowledged in d7b8fcf1. I will retest once the fixes reach unified. Selective handling of `unread` / `unread_local` and the global gate belong together.
-- Keep `native-monkey.yml` reserved for Astra.
+1. **Release blocker** `store/import.rs::migrate_again` creates `inhouse-notes-v6` at DB_VERSION with just `kv` when a device has 5.x data only. `store/db.rs::open_database` early returns on equal version. Ensure all `ihn_app::store::STORES` are created together, and repair an already partial v6 schema on equal-version open, including after salvage. Preserve data and invalidate schema caches.
+2. **High** `Shared::open` calls `db.ls_all()?` which fails the entire boot on a single invalid TEXT. `salvage::rows` reads `rusqlite::types::Value` which panics converting invalid UTF-8. Use fallible decoding of ValueRef::Text, flag partial and retain the original. Continue with the healthy settings.
+3. Earlier live ink and PSS findings already routed. e74ea99f confirmed issuing canvas requests. I will retest once the fixes reach unified.
