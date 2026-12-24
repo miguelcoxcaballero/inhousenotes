@@ -6,12 +6,14 @@
 // and writes, per state and viewport, native/crates/ihn-ui/tests/fixtures/<state>.<viewport>.json.gz:
 //   { state, viewport, css, media, html, els, texts }
 // `html` is the live DOM (without scripts and styles). `els` and `texts` follow its pre-order: see `snapshot`.
-// Screenshots (PNG, device px) go to --shots (default test-results/ihn-ui-shots, not committed).
+// Screenshots (PNG, device px) go to --shots (default test-results/ihn-ui-shots, not committed), and with them the
+// pixels of every shown canvas and large image as <state>.<viewport>.<element>.png: the fixtures do not carry those.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pageCss } from './page-css.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)), REPO = path.resolve(HERE, '..', '..');
 const shell = '/opt/pw-browsers';
@@ -52,9 +54,15 @@ function snapshot() {
   const round = v => Math.round(v * 1000) / 1000;
   const rect = r => [round(r.x), round(r.y), round(r.width), round(r.height)];
   const text = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\u00a0/g, '&nbsp;');
-  const out = [], els = [], texts = [];
+  const out = [], els = [], texts = [], pictures = {}, blobs = new Map();
+  const pixels = n => {
+    const copy = document.createElement('canvas');
+    copy.width = n.naturalWidth || n.width; copy.height = n.naturalHeight || n.height;
+    copy.getContext('2d').drawImage(n, 0, 0);
+    return copy.toDataURL();
+  };
   const range = document.createRange();
-  const attrs = n => Array.from(n.attributes, a => ` ${a.name}="${a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join('');
+  const attrs = n => Array.from(n.attributes, a => ` ${a.name}="${a.value.replace(/^blob:.*/, b => blobs.get(b) || (blobs.set(b, `blob:${blobs.size + 1}`), blobs.get(b))) /* random */.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join('');
   // What animations in flight show right now: the reader applies it as inline style. They stand still until the
   // screenshot is taken.
   const moving = new Map();
@@ -90,14 +98,12 @@ function snapshot() {
     if (tag === 'img' && n.naturalWidth) {
       e.n = [n.naturalWidth, n.naturalHeight];
       // The mock's covers are tiny: their pixels go along.
-      if (n.naturalWidth <= 64 && n.naturalHeight <= 64 && !n.src.startsWith('data:')) try {
-        const copy = document.createElement('canvas');
-        copy.width = n.naturalWidth; copy.height = n.naturalHeight;
-        copy.getContext('2d').drawImage(n, 0, 0);
-        e.p = copy.toDataURL();
-      } catch { /* another origin */ }
+      if (!n.src.startsWith('data:')) try {
+        const data = pixels(n);
+        if (n.naturalWidth <= 64 && n.naturalHeight <= 64) e.p = data; else if (box) pictures[index] = data;
+      } catch { e.p = n.currentSrc; /* another origin: `fetched` has it */ }
     }
-    if (tag === 'canvas') e.n = [n.width, n.height];
+    if (tag === 'canvas') { e.n = [n.width, n.height]; if (box && n.width && n.height) pictures[index] = pixels(n); }
     if (tag === 'dialog' && n.open && n.matches(':modal')) e.m = 1;
     if (moving.has(n)) e.a = moving.get(n);
     if (n === hovered) e.y = 1;
@@ -119,18 +125,21 @@ function snapshot() {
   };
   walk(document.body, false);
   return {
-    root: attrs(document.documentElement), html: out.join(''), els, texts,
+    root: attrs(document.documentElement), html: out.join(''), els, texts, pictures,
     media: { dark: matchMedia('(prefers-color-scheme: dark)').matches, hover: matchMedia('(hover: hover)').matches, fine: matchMedia('(pointer: fine)').matches },
     vp: [innerWidth, innerHeight, devicePixelRatio], doc: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
     top: Array.from(document.querySelectorAll('dialog')).filter(d => d.open && d.matches(':modal')).map(d => d.id),
   };
 }
 
-/** One system font on every machine: the app names several platform fonts, and fontconfig would guess for each. */
+/** The fonts of Android on every machine, and no others: the app names several platform fonts, and fontconfig would guess. */
 function pinSystemFont() {
-  const file = path.join(os.tmpdir(), `ihn-fonts-${process.pid}.conf`);
-  const rules = ['system-ui', 'sans-serif', 'Roboto', 'Google Sans Text', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI'].map(f => `<match target="pattern"><test qual="any" name="family"><string>${f}</string></test><edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit></match>`);
-  fs.writeFileSync(file, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include>/etc/fonts/fonts.conf</include>${rules.join('')}</fontconfig>`);
+  const file = path.join(os.tmpdir(), `ihn-fonts-${process.pid}.conf`), fonts = path.join(REPO, 'native/crates/ihn-ui/tests/fixtures/fonts');
+  const rule = (from, to) => `<match target="pattern"><test qual="any" name="family"><string>${from}</string></test><edit name="family" mode="assign_replace" binding="strong"><string>${to}</string></edit></match>`;
+  // Without these a density of 1 gets fully hinted glyphs with whole-pixel advances.
+  const plain = '<match target="pattern"><edit name="hintstyle" mode="append"><const>hintslight</const></edit><edit name="antialias" mode="append"><bool>true</bool></edit><edit name="rgba" mode="append"><const>none</const></edit></match>';
+  const rules = ['system-ui', 'sans-serif', 'Google Sans Text', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI'].map(f => rule(f, 'Roboto')).concat(rule('monospace', 'Droid Sans Mono'));
+  fs.writeFileSync(file, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>${fonts}</dir><cachedir>${path.join(os.tmpdir(), 'ihn-fonts-cache')}</cachedir>${plain}${rules.join('')}</fontconfig>`);
   process.env.FONTCONFIG_FILE = file;
 }
 
@@ -141,9 +150,7 @@ async function main() {
   const out = path.resolve(opt('out', path.join(REPO, 'native/crates/ihn-ui/tests/fixtures'))), shots = path.resolve(opt('shots', path.join(REPO, 'test-results/ihn-ui-shots')));
   const themes = opt('themes', 'light').split(',');
   fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(shots, { recursive: true });
-  // The same files the pages below are served from: the build where it has one.
-  const served = f => fs.readFileSync([path.join(REPO, 'build', f), path.join(REPO, f)].find(p => fs.existsSync(p)), 'utf8');
-  const css = [served('offline-v5.css'), served('vendor/fonts/ui.css'), /<style>([\s\S]*?)<\/style>/.exec(served('index.html'))[1], served('shared/inhouse-services-updater/updater.css')].join('\n');
+  const css = pageCss(REPO, path.join(REPO, 'build'));
   fs.writeFileSync(path.join(out, 'app.css.gz'), zlib.gzipSync(css, { level: 9 }));
 
   // Other state files (e2e helpers) may register states too: only those named above run.
@@ -152,7 +159,7 @@ async function main() {
   for (const s of run.states()) registry.set(s.name, s);
 
   const server = await startServer({ root: REPO, overlay: path.join(REPO, 'build') });
-  let failed = 0;
+  let failed = 0, chromium = '';
   for (const [name, keep] of Object.entries(STATES)) {
     if (only.length && !only.some(o => name.includes(o))) continue;
     const state = registry.get(name);
@@ -161,12 +168,18 @@ async function main() {
       const cell = { viewport: view, theme, mode: state.only?.modes?.[0] || 'web' };
       if (state.only?.viewports && !state.only.viewports.includes(view) && !(view === 'tablet-820' && state.only.viewports.includes('tablet-800'))) continue;
       const browser = await run.launchBrowser(), t = new run.Driver({ browser, baseUrl: server.url, cell, side: 'b', state, trace: false });
-      let count = 0;
+      chromium = browser.version();
+      let count = 0, fetched = null;
       t.capture = async label => {
+        // The app draws its own update sheet, which knows no pointer: nothing is hovered. Elsewhere the reader repeats the hover.
+        if (name.startsWith('updater/')) await t.page.mouse.move(1, 1);
         await t.settle();
         if (keep && !keep.includes(label)) return;
         const id = `${name.replace('/', '-')}${label ? `-${label}` : ''}.${view}${theme === 'light' ? '' : `.${theme}`}`;
-        const data = await t.page.evaluate(snapshot);
+        const { pictures, ...data } = await t.page.evaluate(snapshot);
+        for (const e of data.els) if (/^http/.test(e.p || '')) e.p = fetched.get(e.p);
+        for (const f of fs.readdirSync(shots)) if (f.startsWith(`${id}.`)) fs.rmSync(path.join(shots, f));
+        for (const [n, url] of Object.entries(pictures)) fs.writeFileSync(path.join(shots, `${id}.${n}.png`), Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
         const pending = Date.now();
         await t.page.screenshot({ path: path.join(shots, `${id}.png`), caret: 'hide', animations: 'allow', scale: 'device' });
         await t.page.evaluate(() => { for (const a of window.__still) a.play(); });
@@ -176,6 +189,8 @@ async function main() {
       };
       try {
         await t.start();
+        fetched = new Map();
+        t.page.on('response', r => { if (/^image\/(?!svg)/.test(r.headers()['content-type'] || '')) r.body().then(b => fetched.set(r.url(), `data:${r.headers()['content-type']};base64,${b.toString('base64')}`), () => {}); });
         // A lazy image inside a hidden view is never fetched; newer Chromium reports it as not complete, and the
         // harness would wait for it.
         await t.context.addInitScript(() => {
@@ -188,6 +203,10 @@ async function main() {
       if (t.problems.length) console.log('     ' + t.problems.slice(0, 5).join('\n     '));
       await t.stop(); await browser.close();
     }
+  }
+  if (!only.length) {
+    const version = /APP_VERSION = '([^']+)'/.exec(fs.readFileSync(path.join(REPO, 'index.html'), 'utf8'))[1];
+    fs.writeFileSync(path.join(out, 'recorded.json'), JSON.stringify({ version, date: new Date().toISOString(), chromium, viewports: views }) + '\n');
   }
   await server.close();
   process.exit(failed ? 1 : 0);

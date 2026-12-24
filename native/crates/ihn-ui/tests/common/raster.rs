@@ -21,6 +21,7 @@ pub enum Fill { Color(u32), Linear { p: R, repeat: bool, stops: Vec<(f32, u32)> 
 #[derive(Clone, Debug)]
 pub enum Op {
     Box(R, K, Fill), Border(R, K, [f32; 4], [u32; 4], u8), Shadow(R, K, [f32; 4], u32, bool),
+    /** Blurs the next text. */ TextBlur(f32),
     Text { x: f32, y: f32, family: u8, weight: u16, size: f32, spacing: f32, color: u32, deco: u8, width: f32, s: String },
     Path { m: H, fill: Option<u32>, evenodd: bool, stroke: Option<(u32, f32, u8, u8)>, dash: Vec<f32>, path: Option<Path> },
     Image(u32, R, K, R, f32), Canvas(u32, R, K), Child(u32), Clip(R, K), ClipPath(Option<Path>), Opacity(f32), Matrix(H), Mask(R, Fill), Restore, Colour([f32; 20]),
@@ -112,7 +113,7 @@ fn items(r: &mut Rd) -> Vec<Op> {
             6 => { let m: [f32; 6] = r.fs(); let f = r.u8(); let (fc, sc, w, cap, join) = (r.u32(), r.u32(), r.f(), r.u8(), r.u8()); let n = r.u16(); let dash = (0..n).map(|_| r.f()).collect(); Op::Path { m: affine(&m), fill: (f & 1 != 0).then_some(fc), evenodd: f & 4 != 0, stroke: (f & 2 != 0).then_some((sc, w, cap, join)), dash, path: r.path() } }
             7 => Op::Image(r.u32(), r.fs(), r.fs(), r.fs(), r.f()), 8 => Op::Canvas(r.u32(), r.fs(), r.fs()), 9 => Op::Child(r.u32()),
             10 => { open += 1; Op::Clip(r.fs(), r.fs()) } 11 => { open += 1; Op::ClipPath(r.path()) } 12 => { open += 1; Op::Opacity(r.f()) }
-            13 => { open += 1; Op::Matrix(affine(&r.fs::<6>())) } 14 => { open += 1; Op::Mask(r.fs(), r.fill()) } 15 => { open -= 1; assert!(open >= 0); Op::Restore } 16 => { open += 1; Op::Colour(r.fs()) }
+            13 => { open += 1; Op::Matrix(affine(&r.fs::<6>())) } 14 => { open += 1; Op::Mask(r.fs(), r.fill()) } 15 => { open -= 1; assert!(open >= 0); Op::Restore } 16 => { open += 1; Op::Colour(r.fs()) } 17 => Op::TextBlur(r.f()),
             k => panic!("item {k}"),
         });
     }
@@ -280,8 +281,10 @@ impl Pen<'_> {
         enum Save { State(St), Group(St, f32), Mask(St, R, Fill), Colour(St, [f32; 20]) }
         let mut st = first;
         let mut stack = vec![];
+        let mut soft = 0.0;
         for o in ops {
             match o {
+                Op::TextBlur(b) => { soft = *b; self.begin() }
                 Op::Box(r, k, f) => if let Some(p) = rrect(*r, *k) { self.paint_with(&st, f, &p, FillRule::Winding) },
                 Op::Border(r, k, w, c, style) => self.border(&st, *r, *k, *w, *c, *style),
                 Op::Shadow(r, k, v, c, inset) => self.shadow(&st, *r, *k, *v, *c, *inset),
@@ -298,6 +301,7 @@ impl Pen<'_> {
                     }
                     if let Some(p) = b.finish() { self.paint_with(&st, &Fill::Color(*color), &p, FillRule::Winding) }
                     if *deco & 1 != 0 { let t = (size / 10.0).max(1.0).round(); if let Some(p) = rrect([*x, (y + (size / 20.0).ceil().max(1.0)).round(), *width, t], [0.0; 8]) { self.paint_with(&st, &Fill::Color(*color), &p, FillRule::Winding) } }
+                    if soft > 0.0 { let z = soft / 2.0 * scale(&st.m); blur(self.top(), z); self.end(&st, 1.0); soft = 0.0 }
                 }
                 Op::Path { m, fill, evenodd, stroke, dash, path } => {
                     let Some(p) = path else { continue };

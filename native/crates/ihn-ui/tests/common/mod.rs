@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub mod raster;
 
 pub fn dir() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures") }
+/// Where the recorder leaves Chromium's pictures.
+pub fn shots() -> PathBuf { let d = std::env::var("IHN_SHOTS").map_or_else(|_| dir().join("../../../../../test-results/ihn-ui-shots"), PathBuf::from); d.canonicalize().unwrap_or(d) }
 pub fn gunzip(p: &Path) -> String { let mut s = String::new(); GzDecoder::new(std::fs::File::open(p).unwrap()).read_to_string(&mut s).unwrap(); s }
 pub fn css() -> String { gunzip(&dir().join("app.css.gz")) }
 /// Names of the recorded states (`IHN_ONLY=a,b` keeps those that contain one of the parts).
@@ -24,22 +26,27 @@ pub fn names() -> Vec<String> {
     v
 }
 
-/// The fonts this Chromium falls back to, when the machine has them.
-pub struct System(Vec<(Family, bool, ttf_parser::Face<'static>, rustybuzz::Face<'static>)>);
+/// The fonts of the recording: parts of Android's Roboto, Droid Sans Mono and Noto Sans Symbols (fixtures/fonts).
+pub struct System(Vec<(Family, u16, ttf_parser::Face<'static>, rustybuzz::Face<'static>)>);
 impl System {
     pub fn load() -> System {
-        let f = |family, bold, path: &str| { let b: &'static [u8] = Box::leak(std::fs::read(format!("/usr/share/fonts/truetype/{path}")).ok()?.into_boxed_slice()); Some((family, bold, ttf_parser::Face::parse(b, 0).ok()?, rustybuzz::Face::from_slice(b, 0)?)) };
-        System([f(Family::System, false, "liberation/LiberationSans-Regular.ttf"), f(Family::System, true, "liberation/LiberationSans-Bold.ttf"), f(Family::Mono, false, "dejavu/DejaVuSansMono.ttf"), f(Family::Comfortaa, false, "dejavu/DejaVuSans.ttf")].into_iter().flatten().collect())
+        let font = |n: &str| dir().join(format!("fonts/{n}.ttf"));
+        let f = |family, weight: u16, path: PathBuf| { let b: &'static [u8] = Box::leak(std::fs::read(path).ok()?.into_boxed_slice()); Some((family, weight, ttf_parser::Face::parse(b, 0).ok()?, rustybuzz::Face::from_slice(b, 0)?)) };
+        System([f(Family::System, 400, font("Roboto-Regular")), f(Family::System, 500, font("Roboto-Medium")), f(Family::System, 700, font("Roboto-Bold")), f(Family::Mono, 400, font("DroidSansMono")), f(Family::Comfortaa, 400, font("NotoSansSymbols"))].into_iter().flatten().collect())
     }
-    fn face(&self, k: &FontKey) -> Option<&ttf_parser::Face<'static>> { let m = if k.family == Family::Mono { Family::Mono } else { Family::System }; self.0.iter().find(|f| f.0 == m && f.1 == (k.weight >= 600)).or_else(|| self.0.iter().find(|f| f.0 == m)).map(|f| &f.2) }
+    fn pick(&self, k: &FontKey) -> Option<usize> {
+        let m = if k.family == Family::Mono { Family::Mono } else { Family::System };
+        let near = |w: u16| (k.weight > 500 && w < k.weight, w.abs_diff(k.weight));
+        (0..self.0.len()).filter(|i| self.0[*i].0 == m).min_by_key(|i| near(self.0[*i].1))
+    }
+    fn face(&self, k: &FontKey) -> Option<&ttf_parser::Face<'static>> { self.pick(k).map(|i| &self.0[i].2) }
     /// The face and glyph that draw `c`.
     pub fn glyph(&self, k: &FontKey, c: char) -> Option<(&ttf_parser::Face<'static>, ttf_parser::GlyphId)> { self.face(k).into_iter().chain(self.0.iter().map(|f| &f.2)).find_map(|f| f.glyph_index(c).map(|g| (f, g))) }
 }
 impl Fallback for System {
     fn advance(&mut self, k: &FontKey, text: &str, out: &mut Vec<f32>) {
         // With kerning when one face has it all.
-        let m = if k.family == Family::Mono { Family::Mono } else { Family::System };
-        if let Some(f) = self.0.iter().find(|f| f.0 == m && f.1 == (k.weight >= 600)).filter(|f| text.chars().all(|c| f.2.glyph_index(c).is_some())) {
+        if let Some(f) = self.pick(k).map(|i| &self.0[i]).filter(|f| text.chars().all(|c| f.2.glyph_index(c).is_some())) {
             let mut b = rustybuzz::UnicodeBuffer::new();
             b.push_str(text);
             let g = rustybuzz::shape(&f.3, &[rustybuzz::Feature::new(ttf_parser::Tag::from_bytes(b"liga"), 0, ..)], b);
@@ -121,6 +128,12 @@ impl Page {
             if let Some(w) = self.layout.content_width(id) { again |= self.doc.style.set_container(&mut self.doc.tree, id, w) }
         }
         again
+    }
+    /// Scrolls a box, and lets the layout know.
+    pub fn scroll(&mut self, id: Id, y: f32) {
+        self.doc.tree[id].scroll.1 = y;
+        self.doc.tree.mark(id, ihn_ui::tree::dirty::SCROLL);
+        self.layout.update(&mut self.doc.tree, &self.vp);
     }
     /// The first paint, with the pictures that need no network; ends with a stream that shows everything.
     pub fn first_paint(&mut self) -> Vec<u8> {

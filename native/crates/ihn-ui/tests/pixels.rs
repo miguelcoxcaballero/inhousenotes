@@ -9,7 +9,7 @@ use tiny_skia::{FillRule, Mask, Pixmap, PixmapPaint, Transform};
 #[test]
 fn pixels_match_chromium() {
     let css = css();
-    let shots = std::env::var("IHN_SHOTS").map_or_else(|_| dir().join("../../../../../test-results/ihn-ui-shots"), Into::into);
+    let shots = shots();
     let out = std::env::var("IHN_OUT").ok();
     let all = std::env::var("IHN_ONLY").is_ok_and(|v| !v.is_empty());
     let bad = std::sync::Mutex::new(vec![]);

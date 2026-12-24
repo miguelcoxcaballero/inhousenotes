@@ -85,7 +85,7 @@ Display list items (`u8` code):
 | 7 `IMAGE` | `u32 image, rect dst, radii8, rect src (0..1), f32 opacity` |
 | 8 `CANVAS` | `u32 key, rect dst, radii8` |
 | 9 `CHILD` | `u32 layer` — draw that layer here |
-| 10 `SAVE_CLIP` | `rect, radii8` · 11 `SAVE_CLIP_PATH` (path) · 12 `SAVE_OPACITY f32` · 13 `SAVE_MATRIX [f32;6]` · 14 `SAVE_MASK rect, paint` (multiplies by the alpha of the paint) · 15 `RESTORE` · 16 `SAVE_COLOUR [f32;20]` (what follows goes through a colour matrix: rows r, g, b, a × 5 columns, colours 0..1 not premultiplied, so Android's offsets are column 5 × 255) |
+| 10 `SAVE_CLIP` | `rect, radii8` · 11 `SAVE_CLIP_PATH` (path) · 12 `SAVE_OPACITY f32` · 13 `SAVE_MATRIX [f32;6]` · 14 `SAVE_MASK rect, paint` (multiplies by the alpha of the paint) · 15 `RESTORE` · 16 `SAVE_COLOUR [f32;20]` (what follows goes through a colour matrix: rows r, g, b, a × 5 columns, colours 0..1 not premultiplied, so Android's offsets are column 5 × 255) · 17 `TEXT_BLUR f32 blur` (a `text-shadow`: the next item, always a `TEXT` in the shadow's colour and place, is drawn through a blur with sigma = blur / 2) |
 
 `rect` = 4×f32 x,y,w,h. `paint` = `u8 kind`: 0 `u32 argb`; 1 linear gradient `f32 x0,y0,x1,y1, u8 repeat, u8 n, n×(f32 offset, u32 argb)`;
 2 image pattern `u32 image, rect tile`. A stream captured in Rust must replay identically on a hardware canvas

@@ -53,11 +53,49 @@ fn the_device_measures_a_text_once_per_layout_of_it() {
     asked.borrow_mut().clear();
     let mut out = vec![];
     p.layout.paint(&mut p.doc.tree, &p.vp, &mut out);
-    let home = p.find("drive-home");
-    p.doc.tree[home].scroll.1 = 300.0;
+    let home = p.find("drive-main-scroll");
+    out.clear();
+    p.scroll(home, 300.0);
     p.layout.paint(&mut p.doc.tree, &p.vp, &mut out);
+    assert!(!out.is_empty());
     assert_eq!(asked.borrow().len(), 0, "{:?}", asked.borrow());
     p.doc.set_html(cards[0], "Another name");
     p.settle();
     assert_eq!(asked.borrow().len(), 0, "{:?}", asked.borrow());
+}
+
+/// How long a layout takes (limits hold for release builds).
+#[test]
+fn layout_timings() {
+    use common::{css, fonts, Page};
+    use std::time::Instant;
+    let best = |v: Vec<f64>| v.into_iter().fold(f64::MAX, f64::min);
+    let n = if cfg!(debug_assertions) { 2 } else { 60 };
+    let mut p = Page::load("home-long-list-top.phone-360", &css());
+    let class = |p: &Page, c: &str| p.els.iter().copied().filter(|e| p.doc.tree.element(*e).unwrap().classes.iter().any(|x| x.as_str() == c)).collect::<Vec<_>>();
+    // The recorded library is larger: 60 cards stay.
+    for c in class(&p, "drive-card").into_iter().skip(60) { p.doc.remove(c) }
+    p.els.retain(|e| p.doc.tree[*e].connected);
+    p.settle();
+    let cards = class(&p, "drive-card").len();
+    let full = best((0..n).map(|_| { p.layout = ihn_ui::layout::Layout::new(fonts()); let t = Instant::now(); p.layout.update(&mut p.doc.tree, &p.vp); t.elapsed().as_secs_f64() * 1e3 }).collect());
+    let mut out = vec![];
+    p.layout.paint(&mut p.doc.tree, &p.vp, &mut out);
+    let title = class(&p, "drive-card-title")[7];
+    let mut paint = vec![];
+    let text = best((0..n).map(|i| {
+        p.doc.set_html(title, &format!("Name number {i}"));
+        p.doc.style.flush(&mut p.doc.tree, &mut p.doc.anims);
+        let t = Instant::now();
+        p.layout.update(&mut p.doc.tree, &p.vp);
+        let e = t.elapsed().as_secs_f64() * 1e3;
+        out.clear();
+        let t = Instant::now();
+        p.layout.paint(&mut p.doc.tree, &p.vp, &mut out);
+        paint.push(t.elapsed().as_secs_f64() * 1e3);
+        e
+    }).collect());
+    println!("{cards} cards: full layout {full:.2} ms, layout after a text change {text:.3} ms, its paint {:.3} ms", best(paint));
+    assert_eq!(cards, 60);
+    if !cfg!(debug_assertions) { assert!(full < 4.0 && text < 0.5) }
 }

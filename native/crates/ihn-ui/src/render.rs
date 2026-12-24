@@ -31,6 +31,7 @@ pub mod item {
     pub const SAVE_MASK: u8 = 14;
     pub const RESTORE: u8 = 15;
     pub const SAVE_COLOUR: u8 = 16;
+    pub const TEXT_BLUR: u8 = 17;
 }
 
 /// x, y, w, h in CSS px.
@@ -106,6 +107,8 @@ impl List {
         self.u8(item::TEXT); self.fs(&[x, baseline]); self.u8(family); self.u16(weight); self.u8(italic as u8);
         self.fs(&[size, spacing]); self.u32(color.0); self.u8(decoration); self.f(width); self.str(s)
     }
+    /// A blurred `text-shadow`: the next item, a text, is drawn through a blur of this radius (sigma: half of it).
+    pub fn text_blur(&mut self, radius: f32) { if radius > 0.0 { self.u8(item::TEXT_BLUR); self.f(radius) } }
     fn verbs(&mut self, path: &[Verb]) {
         self.u32(path.len() as u32);
         for v in path {

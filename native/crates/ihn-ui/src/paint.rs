@@ -485,7 +485,6 @@ impl Rec<'_> {
     }
     /// The blurred copy behind a `drop-shadow()`.
     fn shade(&mut self, id: Id) {
-        if let Kind::Text(_) = self.t[id].kind { return self.text_shade(id) }
         let Some(Filter::DropShadow(s)) = self.t.style(id).filter.iter().find(|f| matches!(f, Filter::DropShadow(_))).cloned() else { return };
         let ch = |k: u32| (s.color.0 >> k & 255) as f32 / 255.0;
         self.list.save_colour(&[0., 0., 0., 0., ch(16), 0., 0., 0., 0., ch(8), 0., 0., 0., 0., ch(0), 0., 0., 0., ch(24), 0.]);
@@ -560,7 +559,7 @@ impl Rec<'_> {
         if c.clip != Clip::None { self.clip_shape(id, &c); saves += 1 }
         if let Some(m) = &c.mask { let r = self.rect(id); if let Some(p) = gradient(m, r) { self.list.save_mask(r, &p); saves += 1 } }
         self.decor(id, &c);
-        if self.l.scroller(self.t, id) { self.scroll_layer(id) } else { self.content(id) }
+        if self.l.scroller(self.t, id) { self.scroll_context(id) } else { self.content(id) }
         self.outline(id, &c);
         if id == Id::HTML { self.top_layer() }
         for _ in 0..saves { self.list.restore() }
@@ -636,6 +635,15 @@ impl Rec<'_> {
             Clip::Inset(s, r) => self.list.save_clip(R { x: x + v(s.left, g.w), y: y + v(s.top, g.h), w: (g.w - v(s.left, g.w) - v(s.right, g.w)).max(0.0), h: (g.h - v(s.top, g.h) - v(s.bottom, g.h)).max(0.0) }, &[*r; 8]),
             Clip::None => self.list.save_clip(R { x, y, w: g.w, h: g.h }, &[0.0; 8]),
         }
+    }
+    /// A scroller that is a stacking context: what it holds without scrolling it (`position: fixed`) is painted around its content.
+    fn scroll_context(&mut self, id: Id) {
+        let mut items: Vec<Item> = self.s.escapes.get(&id).map_or(vec![], |e| e.iter().map(|o| self.item(id, *o, self.t.style(*o).z_index.unwrap_or(0))).collect());
+        items.sort_by_key(|i| i.z);
+        let first = items.partition_point(|i| i.z < 0);
+        for i in &items[..first] { self.paint_item(id, i, false) }
+        self.scroll_layer(id);
+        for i in &items[first..] { self.paint_item(id, i, false) }
     }
     fn scroll_layer(&mut self, id: Id) {
         let (x, y) = self.at(id);
@@ -854,23 +862,10 @@ impl Rec<'_> {
         let c = t.style(owner);
         if c.visibility == Visibility::Hidden || c.color.alpha() == 0 && c.text_shadows.is_empty() { return }
         if !self.s.show_edited && t.focus.some() && t.focus == owner { return }
-        if !c.text_shadows.is_empty() && !self.copy {
-            for s in c.text_shadows.iter().rev() {
-                if s.blur <= 0.0 { let (col, d) = (s.color, (s.dx, s.dy)); self.text_in(id, owner, col, d); continue }
-                self.child(key(id, SHADE), id, Props { blur: s.blur / 2.0, ..Props::default() }, (0.0, 0.0), None);
-            }
-        }
-        self.text_in(id, owner, c.color, (0.0, 0.0))
+        for s in c.text_shadows.iter().rev() { let (colour, d) = (s.color, (s.dx, s.dy)); self.text_in(id, owner, colour, d, s.blur) }
+        self.text_in(id, owner, c.color, (0.0, 0.0), 0.0)
     }
-    /// The copy a blurred `text-shadow` shows: recorded in the coordinates of the layer around it.
-    fn text_shade(&mut self, id: Id) {
-        let owner = if let Kind::Text(_) = self.t[id].kind { self.t[id].parent } else { id };
-        let up = self.s.layers.get(&key(id, SHADE)).map_or(0, |l| l.up);
-        let Some((node, frac)) = self.s.layers.get(&up).map(|l| (l.node, l.frac)) else { return };
-        (self.root, self.frac) = (node, frac);
-        for s in self.t.style(owner).text_shadows.clone() { if s.blur > 0.0 { self.text_in(id, owner, s.color, (s.dx, s.dy)) } }
-    }
-    fn text_in(&mut self, id: Id, owner: Id, colour: Rgba, d: (f32, f32)) {
+    fn text_in(&mut self, id: Id, owner: Id, colour: Rgba, d: (f32, f32), blur: f32) {
         let c = self.t.style(owner);
         let weight = self.l.fonts.weight(c.family, c.font_weight);
         let deco = c.underline as u8 | (c.line_through as u8) << 1;
@@ -881,8 +876,8 @@ impl Rec<'_> {
                 let (end, dots) = match f.cut { Some((e, at)) => (e, Some(at)), None => (f.end, None) };
                 let text = ifc.text.get(f.start as usize..end as usize).unwrap_or("");
                 let w = if let Some(at) = dots { at - f.x } else { f.w };
-                if !text.is_empty() && !(text == " " && deco == 0) { s.list.text(x, base, c.family as u8, weight, c.italic, c.font_size, c.letter_spacing, colour, deco, w, text) }
-                if let Some(at) = dots { let w = s.l.dots(c); s.list.text(x - f.x + at, base, c.family as u8, weight, c.italic, c.font_size, c.letter_spacing, colour, deco, w, ELLIPSIS) }
+                if !text.is_empty() && !(text == " " && deco == 0) { s.list.text_blur(blur); s.list.text(x, base, c.family as u8, weight, c.italic, c.font_size, c.letter_spacing, colour, deco, w, text) }
+                if let Some(at) = dots { let w = s.l.dots(c); s.list.text_blur(blur); s.list.text(x - f.x + at, base, c.family as u8, weight, c.italic, c.font_size, c.letter_spacing, colour, deco, w, ELLIPSIS) }
             }
         })
     }

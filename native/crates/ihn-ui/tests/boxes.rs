@@ -1,7 +1,8 @@
 //! Every element and text line of the recorded app states against Chromium: within half a pixel.
 //!
 //! `cargo test -p ihn-ui --release --test boxes -- --nocapture` prints the share per state and viewport.
-//! `IHN_ONLY=home,share` selects states, `IHN_LIST=40` prints that many mismatches per state.
+//! `IHN_ONLY=home,share` selects states, `IHN_LIST=40` prints that many mismatches per state,
+//! `IHN_REPORT=<file>` writes the counts and every mismatch as JSON (tests/scorers/parity.mjs).
 mod common;
 use common::*;
 use std::collections::BTreeMap;
@@ -67,6 +68,7 @@ fn boxes_match_chromium() {
     let mut table: BTreeMap<String, BTreeMap<String, (usize, usize)>> = BTreeMap::new();
     let (mut total, mut wrong, mut mt, mut mw) = (0, 0, 0, 0);
     let mut worst = vec![];
+    let mut report = vec![];
     for name in names() {
         let p = Page::load(&name, &css);
         let (n, miss, m, w) = compare(&p);
@@ -74,6 +76,7 @@ fn boxes_match_chromium() {
         let (state, view) = name.split_once('.').unwrap();
         table.entry(state.into()).or_default().insert(view.into(), (n, boxes));
         (total, wrong, mt, mw) = (total + n, wrong + boxes, mt + m, mw + w);
+        report.push(serde_json::json!({ "state": name, "boxes": n, "off": boxes, "misses": miss.iter().map(|m| [m.what, &m.path, &m.chrome, &m.ours]).collect::<Vec<_>>() }));
         for m in miss.iter().take(list) { println!("{name}: {} {}\n    chrome {}\n    ours   {}", m.what, m.path, m.chrome, m.ours) }
         let share = 100.0 * (n - boxes) as f64 / n.max(1) as f64;
         if share < 99.0 { worst.push(format!("{name} {share:.2}%")) }
@@ -84,5 +87,6 @@ fn boxes_match_chromium() {
         println!("{s:<44}{:>16}{:>16}{:>16}{:>16}", cell("phone-360"), cell("phone-412"), cell("tablet-820"), cell("desktop-1280"));
     }
     println!("boxes and text lines: {}/{total} within 0.5 px ({:.3}%); client/offset/scroll sizes: {}/{mt} within 1 px", total - wrong, 100.0 * (total - wrong) as f64 / total as f64, mt - mw);
+    if let Ok(f) = std::env::var("IHN_REPORT") { std::fs::write(f, serde_json::json!({ "boxes": total, "off": wrong, "sizes": mt, "sizesOff": mw, "states": report }).to_string()).unwrap() }
     assert!(worst.is_empty(), "below 99%: {worst:#?}");
 }
