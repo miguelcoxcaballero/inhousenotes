@@ -396,7 +396,8 @@ function secondPart(host, url, env) {
     fetch: () => (part.download ||= fetch(url)
       .then(response => { if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`); return response.arrayBuffer(); })
       .then(buffer => { bytes ||= new Uint8Array(buffer); })),
-    prefetch: () => part.fetch()
+    ready: null,
+    prefetch: () => part.ready ||= part.fetch()
       .then(() => module || WebAssembly.compile(bytes))
       .then(compiled => { module ||= compiled; part.now(); performance.mark('ihn-wasm2-ready'); })
       .catch(error => console.warn('Inhouse Notes: the second part of the app will load when needed', error))

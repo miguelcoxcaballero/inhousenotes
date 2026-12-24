@@ -136,6 +136,8 @@ pub mod worker_role {
     pub const EXPORT: u8 = 1;
     /// Quiet-window preparation of dense edit history.
     pub const HISTORY: u8 = 2;
+    /// Page count, metadata, sizes and embedded files of a PDF → `doc::pdfread::worker` (asked by `host/pdf.js`).
+    pub const PDF: u8 = 3;
 }
 
 /// Timer id of the scheduler's deferred-work poll (module byte `0xff` is never a table index).
@@ -476,6 +478,7 @@ pub fn worker(host: &mut dyn Host, msg: &[u8]) {
         Some(&worker_role::IMPORT) => doc_v5open::worker(host, &msg[1..]),
         Some(&worker_role::EXPORT) => export_pdf::worker(host, &msg[1..]),
         Some(&worker_role::HISTORY) => doc_versions::prepare::worker(host, &msg[1..]),
+        Some(&worker_role::PDF) => crate::doc::pdfread::worker(host, &msg[1..]),
         _ => host.log(3, "ihn: unknown worker role"),
     }
 }
