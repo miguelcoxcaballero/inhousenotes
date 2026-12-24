@@ -288,6 +288,7 @@ test('(e) a Drive-side rename reaches the open document and stays', async ({ bro
   const token = mock.drive.accounts.get(BEN).token;
   mock.drive.handle({ method: 'PATCH', url: 'https://www.googleapis.com/drive/v3/files/v6-doc?fields=id,name', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ name: 'Renamed.pdf' })) });
   await expect.poll(async () => (await session(A.page)).name, { timeout: 30_000 }).toBe('Renamed');
+  await expect(A.page.locator('#doc-title')).toHaveText('Renamed');
   await A.page.waitForTimeout(2_000);
   expect((await session(A.page)).name).toBe('Renamed');
   expect([...A.problems, ...problems]).toEqual([]);
