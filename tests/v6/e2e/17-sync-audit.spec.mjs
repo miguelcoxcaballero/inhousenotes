@@ -7,7 +7,7 @@
 import { test, expect, seedSession, addScene, sceneId, ANA } from '../mock/fixtures.mjs';
 
 test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
-test.describe.configure({ timeout: 180_000 });
+test.describe.configure({ timeout: 420_000 });
 
 const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
 const session = page => cmd(page, 'doc.session.state');
@@ -91,7 +91,7 @@ test('reopening with strokes written offline over a newer PDF of another device 
   // B writes a newer PDF meanwhile.
   const pb = await open(b, id);
   await stroke(pb);
-  await green(pb);
+  await green(pb, 150_000); // A may count as the one that writes the PDF for 90 s
   await b.close();
   // Uploads are refused at first: whatever A shows, it is not green.
   await a.route(/upload\/drive\/v3\/files/, r => r.fulfill({ status: 503, body: '{"error":{"errors":[{"reason":"backendError"}]}}' }));
