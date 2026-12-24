@@ -159,7 +159,9 @@ fn the_answer_comes_after_a_pause_in_a_lighter_ink_and_stays_out_of_the_notebook
         return '```json\n' + JSON.stringify({ read: '2 + 2 =', items: [{ text: '4  ¡bien!', x: m[1] + 16, y: m[2] - 10 }, { text: 'Ahora prueba con 12 + 15: suma primero las unidades y luego las decenas.', x: m[0], y: m[3] + 30 }, { circle: [(m[0] + m[1]) / 2, (m[2] + m[3]) / 2, (m[1] - m[0]) / 2 + 24, 40] }] }) + '\n```'; }"#);
     let lines = p.live();
     sum(&mut p, 300.0, 300.0);
-    p.has("#btn-agent.thinking");
+    // Nobody asked: that it is looking is not shown.
+    p.until("asked", |_| asked(&net) == 1);
+    p.has("#btn-agent:not(.thinking)");
     written(&mut p);
     p.has("#btn-agent:not(.thinking)");
     assert_eq!(asked(&net), 1);
@@ -229,7 +231,6 @@ fn writing_again_calls_the_question_off_and_no_credit_is_said_once() {
     connect(&mut p, false);
     net.eval(r#"mock.ai.delay = 1500; mock.ai.answer = () => '{"items":[{"text":"tarde","x":200,"y":500}]}'"#);
     sum(&mut p, 300.0, 200.0);
-    p.has("#btn-agent.thinking");
     p.until("asked", |_| asked(&net) == 1);
     sum(&mut p, 300.0, 280.0);
     p.has("#btn-agent:not(.thinking)");

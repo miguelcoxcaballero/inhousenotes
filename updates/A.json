@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.3",
-    "versionCode": 35,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.3/inhouse-notes-release-v2.0.3.apk",
-    "apkSha256": "3f9d07c1d8822c9c3d495cd513bbd9814d8f1966364c33139a0a6b88bf1b4578",
-    "apkSizeBytes": 32726214,
-    "changelog": "Sin barra de estado, carpetas fluidas y IA más rápida",
-    "releasedAt": "2026-12-24T22:04:15+00:00"
+    "version": "2.0.4",
+    "versionCode": 36,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.4/inhouse-notes-release-v2.0.4.apk",
+    "apkSha256": "8d70eb67bf631b98d883c3465be74c40d6ee862522e65ca448c381bc2d9a397c",
+    "apkSizeBytes": 32812230,
+    "changelog": "La IA escribe justo donde toca",
+    "releasedAt": "2026-12-24T23:36:24+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.4",
+      "versionCode": 36,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.4/inhouse-notes-release-v2.0.4.apk",
+      "apkSha256": "8d70eb67bf631b98d883c3465be74c40d6ee862522e65ca448c381bc2d9a397c",
+      "apkSizeBytes": 32812230,
+      "changelog": "La IA escribe justo donde toca",
+      "releasedAt": "2026-12-24T23:36:24+00:00"
+    },
     {
       "version": "2.0.3",
       "versionCode": 35,
