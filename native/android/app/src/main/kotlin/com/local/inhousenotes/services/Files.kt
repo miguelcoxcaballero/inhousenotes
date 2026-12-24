@@ -17,10 +17,12 @@ internal object Files {
     }
 
     fun copy(context: Context, uri: Uri, dir: File, w: Writer) {
+        // Never a path of this app's own files.
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw IOException("Unsupported source")
         val r = context.contentResolver
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
         var modified = System.currentTimeMillis()
-        if (uri.scheme == ContentResolver.SCHEME_CONTENT) try {
+        try {
             r.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { i -> c.getString(i)?.let { name = it } }
