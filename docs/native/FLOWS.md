@@ -288,7 +288,7 @@ its row here, or the command fails.
 
 | Web test | Android | Native proof | Why, or what differs |
 |---|---|---|---|
-| Diary and Agenda answer "Soon" and nothing else (390px) | yes | `flows_account::diary_and_agenda_answer_soon` |  |
+| Diary and Agenda answer "Soon" and nothing else (390px) | yes | `flows_account::diary_and_agenda_answer_soon_on_a_phone` |  |
 | Diary and Agenda answer "Soon" and nothing else (1280px) | yes | `flows_account::diary_and_agenda_answer_soon` |  |
 | a second tap restarts the 1.8 s and the toast node is reused | yes | `flows_account::diary_and_agenda_answer_soon` |  |
 
@@ -296,7 +296,7 @@ its row here, or the command fails.
 
 | Web test | Android | Native proof | Why, or what differs |
 |---|---|---|---|
-| Scan answers "Soon" and nothing else (390px) | yes | `flows_account::scan_answers_soon` |  |
+| Scan answers "Soon" and nothing else (390px) | yes | `flows_account::scan_answers_soon_on_a_phone` |  |
 | Scan answers "Soon" and nothing else (1280px) | yes | `flows_account::scan_answers_soon` |  |
 
 ## 16-timeline.spec.mjs

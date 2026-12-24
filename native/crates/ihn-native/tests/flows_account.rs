@@ -6,6 +6,7 @@ mod driver;
 
 use driver::user::*;
 use driver::*;
+use ihn_native::engine::Options;
 use ihn_native::platform::op;
 use serde_json::json;
 
@@ -129,10 +130,16 @@ fn the_profile_menu_night_mode_and_the_loading_screen() {
     p.until("gone", |p| p.attr("#loading-overlay", "class").is_empty());
 }
 
+/// A phone held upright.
+fn phone() -> Options { Options { viewport: ihn_native::ui::Viewport { w: 390.0, h: 824.0, dpr: 2.0, safe: [0.0; 4] }, ..Options::default() } }
+
 #[test]
-fn diary_and_agenda_answer_soon() {
-    let (net, a) = (Net::library(), Dir::new("soon"));
-    let mut p = Phone::tablet(&net, &a);
+fn diary_and_agenda_answer_soon() { soon("soon", landscape()) }
+#[test]
+fn diary_and_agenda_answer_soon_on_a_phone() { soon("soon-phone", phone()) }
+fn soon(name: &str, like: Options) {
+    let (net, a) = (Net::library(), Dir::new(name));
+    let mut p = Phone::of(&net, &a, like, ANA);
     for (id, label) in [("#btn-drive-menu-diary", "Diary"), ("#btn-drive-menu-agenda", "Agenda")] {
         profile(&mut p);
         assert!(p.text(id).contains(label));
@@ -165,9 +172,16 @@ fn diary_and_agenda_answer_soon() {
 }
 
 #[test]
-fn scan_answers_soon() {
-    let (net, a) = (Net::with(""), Dir::new("scan"));
-    let mut p = Phone::scene(&net, &a, "template");
+fn scan_answers_soon() { scan("scan", landscape()) }
+#[test]
+fn scan_answers_soon_on_a_phone() { scan("scan-phone", phone()) }
+fn scan(name: &str, like: Options) {
+    let (net, a) = (Net::with("lib.addScene(mock, 'template')"), Dir::new(name));
+    let mut p = Phone::of(&net, &a, like, ANA);
+    p.click(&card("#drive-recents", "scene-template"));
+    p.opened("scene-template");
+    p.click("#mode-toggle-label");
+    p.has("#editor-view:not(.read-only)");
     p.click("#btn-edit-pages");
     p.has("#pages-panel.visible");
     p.click("#btn-scan-page");
