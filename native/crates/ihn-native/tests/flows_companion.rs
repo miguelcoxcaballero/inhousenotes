@@ -247,7 +247,7 @@ fn with_the_switch_off_it_answers_only_when_asked() {
     p.run(300);
     p.click(".agent-menu .eraser-toggle");
     p.has("#agent-auto-toggle:not(:checked)");
-    p.tap_at((195.0, 500.0));
+    p.tap_at((195.0, 600.0));
     p.gone("#agent-menu");
     answers(&net, "'Plain words, no JSON'");
     sum(&mut p, 300.0, 300.0);
