@@ -156,6 +156,8 @@ pub struct State {
     retry: Vec<(f64, usize, Job)>,
     /// Completions to deliver from a timer: `(caller, status)`.
     later: Vec<(u32, i32)>,
+    /// Blob handles given back while a write that stores them had not ended.
+    released: Vec<u32>,
     slot: locks::Slot,
     selftest: Option<Box<selftest::SelfTest>>,
     /// Completions for the store's own request ids that nothing consumed (read by `fake::MemDb`).
@@ -206,6 +208,31 @@ const SPLIT_TX: usize = 512 << 10;
 const TX_PIECE: usize = 256 << 10;
 
 pub fn tx(app: &mut App, host: &mut dyn Host, req: u32, tx: Tx) { submit(app, host, MAIN, Job { caller: req, tx, attempt: 0 }) }
+
+/// Gives a Blob handle back. A write that stores the Blob may still wait for the one ahead of it, or be sent again:
+/// without its handle it would store a record without the bytes, so the handle goes when that write has ended.
+pub fn release(app: &mut App, host: &mut dyn Host, obj: u32) {
+    if obj != 0 {
+        app.st.store.released.push(obj);
+        settle(app, host);
+    }
+}
+
+fn settle(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.store;
+    if st.released.is_empty() {
+        return;
+    }
+    let waiting = st.conns.iter().flat_map(|c| &c.queue).chain(st.pending.iter().map(|p| &p.2)).chain(st.retry.iter().map(|r| &r.2));
+    let used: Vec<u32> = waiting.flat_map(|j| j.tx.blobs.iter().copied()).collect();
+    st.released.retain(|obj| {
+        let keep = used.contains(obj);
+        if !keep {
+            host.out().obj_release(*obj);
+        }
+        keep
+    });
+}
 
 /// Deletes a whole database (the migration's last step, tests). Completion: [`status::OK`],
 /// [`status::BLOCKED`] when another connection still holds it after `BLOCKED_MS` (the deletion then happens when
@@ -273,7 +300,11 @@ fn dispatch(app: &mut App, host: &mut dyn Host, c: usize, job: Job) {
     match conn(app, c).health {
         Health::Ready => send(app, host, c, job),
         Health::Degraded(Cause::Quota) if !job.tx.write => send(app, host, c, job),
-        _ => later(app, host, job.caller, status::DEGRADED),
+        _ => {
+            later(app, host, job.caller, status::DEGRADED);
+            drop(job);
+            settle(app, host);
+        }
     }
 }
 
@@ -415,7 +446,10 @@ fn done(app: &mut App, host: &mut dyn Host, c: usize, mut job: Job, io: &Io) {
         }
         _ => {}
     }
-    forward(app, host, Io { req: job.caller, ..*io });
+    let caller = job.caller;
+    drop(job);
+    settle(app, host);
+    forward(app, host, Io { req: caller, ..*io });
     flush(app, host, c);
 }
 
@@ -1057,6 +1091,37 @@ mod tests {
         let stored = Value::obj([("refs", 1.0.into()), ("blob", blob), ("mime", "image/png".into()), ("size", 10.0.into())]);
         assert_eq!(r[1..3], [stored.clone(), stored], "the second put finds them; the count is kept");
         assert_eq!(r[3..], [0.0.into(), Value::Undef], "collected at zero");
+    }
+
+    #[test]
+    fn a_blob_handle_lives_until_the_write_that_stores_it_has_ended() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        host.take();
+        // Behind a write that is in flight, and then sent again after a quota failure.
+        db.fail_writes.extend([status::OK, status::QUOTA]);
+        let mut t = Tx::new();
+        t.ops_put(DOC, ACTOR, 1, b"x");
+        let first = app.req(Mod::Store);
+        tx(&mut app, &mut host, first, t);
+        let mut t = Tx::new();
+        t.asset_put(&[7u8; 32], 41, "image/png", 10.0);
+        let image = app.req(Mod::Store);
+        tx(&mut app, &mut host, image, t);
+        release(&mut app, &mut host, 41);
+        release(&mut app, &mut host, 42);
+        assert_eq!(app.st.store.released, [41], "nothing stores 42: it goes at once");
+        db.pump_io(&mut app, &mut host);
+        assert!(db.take(image).is_none());
+        assert_eq!(app.st.store.released, [41], "the write is sent again");
+        host.advance(RETRY_MS);
+        let mut w = ihn_core::codec::Writer::default();
+        w.u32(T_RETRY);
+        app.event(&mut host, crate::abi::kind::TIMER, &w.buf);
+        db.pump(&mut app, &mut host);
+        assert_eq!(db.take(image).unwrap().0, status::OK);
+        assert!(app.st.store.released.is_empty());
     }
 
     #[test]

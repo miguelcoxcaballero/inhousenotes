@@ -306,9 +306,9 @@ pub fn clear_media(app: &mut App, host: &mut dyn Host) {
 
 fn finish(app: &mut App, host: &mut dyn Host, at: usize, url: Option<String>) {
     let job = app.st.drive_home.jobs.remove(at);
-    host.out().obj_release(job.stored);
+    store::release(app, host, job.stored);
     if job.blob != job.stored {
-        host.out().obj_release(job.blob);
+        store::release(app, host, job.blob);
     }
     if let Some(url) = &url {
         let now = host.now();
@@ -391,6 +391,7 @@ fn media_io(app: &mut App, host: &mut dyn Host, at: usize, io: &crate::Io) {
             let url = (io.status >= 0).then(|| String::from_utf8_lossy(io.data).into_owned()).filter(|u| !u.is_empty());
             if fresh && url.is_some() {
                 let mut tx = Tx::new();
+                tx.uses(job.blob);
                 tx.put_with(Store::Catalog, Put::Replace, Key::Pair(&thumbs(&job.account), &job.id), |w| {
                     w.obj(2);
                     w.key("blob");

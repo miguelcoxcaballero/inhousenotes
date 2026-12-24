@@ -1084,10 +1084,11 @@ pub fn put_asset(app: &mut App, host: &mut dyn Host, hash: Hash, blob: BlobHandl
 pub fn asset_damaged(app: &mut App, host: &mut dyn Host, hash: Hash) {
     let Some(s) = get_mut(app) else { return };
     let Some(at) = s.assets.iter().position(|a| a.0 == hash) else { return };
-    host.out().obj_release(s.assets.swap_remove(at).1);
+    let blob = s.assets.swap_remove(at).1;
     s.new_assets.retain(|a| a.0 != hash);
     s.damaged.push(hash);
     s.assets_lost += 1;
+    store::release(app, host, blob);
 }
 
 /// Sets the Drive facts of the open document (`doc::open` after the metadata arrived) and stores the record.
@@ -1323,7 +1324,7 @@ pub fn close(app: &mut App, host: &mut dyn Host) {
     }
     let Some(s) = st.s.take() else { return };
     for (_, blob) in s.assets {
-        host.out().obj_release(blob);
+        store::release(app, host, blob); // an image placed just now may still wait to be stored
     }
     app.sched.cancel(W_COMPACT);
     app.sched.cancel(W_DRAIN);
