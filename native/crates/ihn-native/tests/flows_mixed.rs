@@ -99,7 +99,7 @@ fn lines_of_the_phone_written_offline_join_the_pdf_of_the_last_web_release() {
     open_web(&net, "old", DOC);
     let before = net.revisions(DOC);
     web(&net, "return web.stroke('old')");
-    p.until("the PDF of the web", |_| net.revisions(DOC) > before);
+    p.until_in(150, "the PDF of the web", |_| net.revisions(DOC) > before);
     p.device.offline.store(false, std::sync::atomic::Ordering::Relaxed);
     p.e.lifecycle(4, 0.0, 0.0, 0.0, "");
     p.until("every line there", |p| {

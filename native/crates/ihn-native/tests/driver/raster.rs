@@ -151,7 +151,8 @@ impl Raster {
                 for n in 0..=48 {
                     let a = v[3] + (v[4] - v[3]) * n as f32 / 48.0;
                     let (x, y) = (v[0] + v[2] * a.cos(), v[1] + v[2] * a.sin());
-                    if n == 0 && p.is_empty() { p.move_to(x, y) } else if n == 0 { p.move_to(x, y) } else { p.line_to(x, y) }
+                    // The outline goes on from where it was, as on a canvas.
+                    if p.is_empty() { p.move_to(x, y) } else { p.line_to(x, y) }
                 }
             })),
             cmd::RECT | cmd::ROUND_RECT => {

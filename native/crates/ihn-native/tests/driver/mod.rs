@@ -335,8 +335,12 @@ impl Phone {
             at += 6 + n;
         }
     }
-    pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Phone) -> bool) {
-        let end = Instant::now() + Duration::from_secs(40);
+    #[track_caller]
+    pub fn until(&mut self, what: &str, done: impl FnMut(&mut Phone) -> bool) { self.until_in(40, what, done) }
+    /// `until` with as many seconds as it may take. (Who left without a word counts as the writer of the PDF for 90 s.)
+    #[track_caller]
+    pub fn until_in(&mut self, seconds: u64, what: &str, mut done: impl FnMut(&mut Phone) -> bool) {
+        let end = Instant::now() + Duration::from_secs(seconds);
         while !done(self) {
             if Instant::now() > end {
                 let states = ["shell", "auth", "home", "drive.home", "doc.open", "doc.session", "doc.save_state", "collab", "export.pdf", "export.upload", "editor.input", "editor.toolbar", "editor.selection", "home.dialogs"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]")));
