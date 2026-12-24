@@ -15,7 +15,7 @@ const saved = page => page.evaluate(() => document.getElementById('save-indicato
 async function green(page, timeout = 60_000) {
   const end = Date.now() + timeout;
   while (!await saved(page)) {
-    if (Date.now() > end) throw new Error(`not green: ${JSON.stringify([await page.locator('#save-indicator').getAttribute('class'), await cmd(page, 'collab.state')]).slice(0, 3000)}`);
+    if (Date.now() > end) throw new Error(`not green: ${JSON.stringify([await page.locator('#save-indicator').getAttribute('class'), await cmd(page, 'collab.state'), await cmd(page, 'doc.save_state.state'), await session(page)]).slice(0, 3000)}`);
     await page.waitForTimeout(100);
   }
 }
@@ -47,6 +47,9 @@ async function inDrive(browser, mock, id) {
   mock.drive.addFile({ id: copy, name: 'copy.pdf', owner: ANA, data: mock.drive.content(id) });
   const context = await device(browser, mock), page = await open(context, copy, { edit: false });
   await expect.poll(async () => !(await cmd(page, 'doc.open.state')).running).toBe(true);
+  // Images of a PDF are stored a moment after its strokes are on screen.
+  const end = Date.now() + 20_000;
+  while ((await session(page)).missing && Date.now() < end) await page.waitForTimeout(100);
   const s = await session(page), images = await cmd(page, 'editor.images.list');
   await context.close();
   return { live: s.live, missing: s.missing, images: Array.isArray(images) ? images.length : 0 };
@@ -187,7 +190,7 @@ test('an image pasted on one device reaches the other and stays in the PDF', asy
   await green(pa, 120_000);
   await green(pb, 120_000);
   const drive = await inDrive(browser, mock, id);
-  expect(drive).toMatchObject({ missing: 0, images: 1, live: (await session(pb)).live });
+  expect(drive, JSON.stringify([await cmd(pa, 'collab.state'), await cmd(pb, 'collab.state'), await session(pa), await session(pb), mock.drive.file(id).revisions.map(r => [r.id, r.size ?? r.data?.length, r.lastModifyingUser]), mock.drive.file(id).appProperties])).toMatchObject({ missing: 0, images: 1, live: (await session(pb)).live });
   await a.close();
   await b.close();
 });
