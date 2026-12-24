@@ -298,17 +298,31 @@ pub struct Live {
     /// The value that moves by itself, and the seconds it takes from end to end.
     pub run: Option<usize>,
     pub seconds: f64,
+    /// Room for the names and numbers beside the rows ([`Live::measure`]).
+    pub names: f64,
     pub shapes: Vec<Shape>,
 }
 
 /// Height of a value's row, and the space of its play sign and of its name.
 const ROW: f64 = 28.0;
 const SIGN: f64 = 24.0;
-const NAME: f64 = 78.0;
 
 /// What is under the tip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit { Value(usize), Play }
+
+fn label(v: &Var, value: f64) -> String { format!("{} = {}", v.name, short(value)) }
+
+/// A small round mark. The hand's own ovals are for shapes: their sway is as large as this.
+fn ring(x: f64, y: f64, rx: f64, ry: f64) -> hand::Stroke {
+    let n = 26;
+    let xy = (0..=n).flat_map(|i| {
+        let t = (i as f64 / (n - 2) as f64) * 2.0 * PI - 2.2;
+        let r = 1.0 + 0.05 * jsmath::sin(2.0 * t + 0.6);
+        [x + rx * r * jsmath::cos(t), y + ry * r * jsmath::sin(t)]
+    }).collect();
+    hand::Stroke { xy, p: vec![0.5; n + 1] }
+}
 
 fn short(v: f64) -> String {
     let k = if v.abs() >= 100.0 { 1.0 } else if v.abs() >= 10.0 { 10.0 } else { 100.0 };
@@ -317,6 +331,13 @@ fn short(v: f64) -> String {
 
 impl Live {
     pub fn size(&self) -> (f64, f64) { (self.w, self.h + if self.vars.is_empty() { 0.0 } else { 8.0 } + ROW * self.vars.len() as f64) }
+
+    /// Leaves room for the widest name and number in letters `size` high.
+    pub fn measure(&mut self, size: f64) {
+        let widest = self.vars.iter().flat_map(|v| [0.0, 0.337, 0.683, 1.0].map(|t| hand::write(&label(v, v.from + (v.to - v.from) * t), size * 0.92, 1e4, 1).w)).fold(0.0, f64::max);
+        self.names = widest * 1.06 + 16.0;
+        self.w = self.w.max(self.names + SIGN + if self.vars.is_empty() { 0.0 } else { 90.0 });
+    }
 
     /// Makes a unit as long upwards as sideways, so that circles stay round and angles true.
     pub fn even(&mut self) {
@@ -340,7 +361,7 @@ impl Live {
 
     fn row(&self, i: usize) -> (f64, f64, f64) {
         let y = self.y + self.h + 8.0 + ROW * (i as f64 + 0.5);
-        (self.x + if self.run == Some(i) { SIGN } else { 7.0 }, self.x + self.w - NAME, y)
+        (self.x + if self.run == Some(i) { SIGN } else { 7.0 }, self.x + self.w - self.names, y)
     }
 
     pub fn hit(&self, x: f64, y: f64) -> Option<Hit> {
@@ -485,7 +506,7 @@ impl Live {
                     // A dot is still a dot.
                     let (rx, ry) = (rx.max(1.2), ry.max(1.2));
                     if x - rx >= self.x && x + rx <= self.x + self.w && y - ry >= self.y && y + ry <= self.y + self.h {
-                        push(hand::oval(x, y, rx, ry, seed), pen);
+                        push(if rx.max(ry) < 14.0 { ring(x, y, rx, ry) } else { hand::oval(x, y, rx, ry, seed) }, pen);
                     } else {
                         let pts: Vec<(f64, f64)> = (0..=96).map(|i| i as f64 * PI / 48.0).map(|t| (x + rx * jsmath::cos(t), y + ry * jsmath::sin(t))).collect();
                         for run in self.runs(&pts) {
@@ -506,10 +527,9 @@ impl Live {
             let (a, b, y) = self.row(i);
             push(hand::trace(&[(a, y), (b, y)], false, next()), pen * 0.7);
             let at = a + (v.value - v.from) / (v.to - v.from) * (b - a);
-            let seed = next();
-            push(hand::oval(at, y, 6.0, 6.0, seed), pen);
-            push(hand::oval(at, y, 2.6, 2.6, seed ^ 5), pen * 1.3);
-            text(&format!("{} = {}", v.name, short(v.value)), b + 12.0, y - size * 1.25, next(), &mut push);
+            push(ring(at, y, 6.0, 6.0), pen);
+            push(ring(at, y, 2.2, 2.2), pen * 1.6);
+            text(&label(v, v.value), b + 12.0, y - size * 1.25, next(), &mut push);
             let seed = next();
             if self.run == Some(i) {
                 let x = self.x + 2.0;
@@ -632,7 +652,7 @@ mod tests {
         let e = |t: &str| Expr::parse(t, &["x", "s", "a"]).unwrap();
         Live {
             x: 100.0, y: 200.0, w: 300.0, h: 200.0, xs: [-5.0, 5.0], ys: [-3.0, 3.0], axes: true,
-            vars: vec![Var { name: "a".into(), from: -2.0, to: 2.0, step: 0.5, value: 1.0 }], run: Some(0), seconds: 4.0,
+            vars: vec![Var { name: "a".into(), from: -2.0, to: 2.0, step: 0.5, value: 1.0 }], run: Some(0), seconds: 4.0, names: 78.0,
             shapes: vec![
                 Shape::Plot(e("a*x^2")), Shape::Plot(e("1/x")), Shape::Trace(e("cos(s)"), e("sin(s)"), 0.0, 6.3), Shape::Circle([e("a"), e("9"), e("1"), e("1")]),
                 Shape::Path { points: vec![(e("0"), e("0")), (e("a"), e("99"))], smooth: false, head: true }, Shape::Text(parts("area {a*2} {zzz}", &["x", "s", "a"]), e("4.9"), e("a")),

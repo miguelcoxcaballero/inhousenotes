@@ -169,6 +169,8 @@ pub struct State {
     more: bool,
     /// The utterance being listened to, and what was understood so far.
     ear: Option<u32>,
+    /// That microphone is really open.
+    hearing: bool,
     heard: String,
     typed: String,
     /// The last question was spoken: the microphone opens again after the answer.
@@ -934,7 +936,7 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
 /// Shows what it is doing.
 fn show_state(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.agent;
-    let (thinking, listening) = (st.asking.is_some(), st.ear.is_some());
+    let (thinking, listening) = (st.asking.is_some(), st.ear.is_some() && st.hearing);
     let out = host.out();
     out.class(Ui::BTN_AGENT, "thinking", thinking);
     out.attr(Ui::BTN_AGENT, "aria-busy", thinking.then_some("true"));
@@ -943,10 +945,10 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     }
     out.class(Ui::AGENT_PANEL, "thinking", thinking);
     out.class(Ui::AGENT_PANEL, "listening", listening);
-    out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if listening { "true" } else { "false" }));
+    out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.ear.is_some() { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
     let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files));
-    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if listening { "Listening…" } else if thinking { "Thinking…" } else { "Ask anything" }));
+    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if listening { "Listening…" } else if st.ear.is_some() { "Opening the microphone…" } else if thinking { "Thinking…" } else { "Ask anything" }));
     out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty()));
 }
 
@@ -961,6 +963,7 @@ fn listen(app: &mut App, host: &mut dyn Host) {
     let req = app.req(Mod::Agent);
     fx::listen(host.out(), req, &voice);
     app.st.agent.ear = Some(req);
+    app.st.agent.hearing = false;
     app.st.agent.heard.clear();
     show_state(app, host);
 }
@@ -985,6 +988,12 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
         return;
     }
     let text = std::str::from_utf8(text).unwrap_or("");
+    if *what < 2 && !std::mem::replace(&mut app.st.agent.hearing, true) {
+        show_state(app, host);
+    }
+    if *what == 0 {
+        return;
+    }
     if *what == 1 {
         app.st.agent.heard = text.into();
         return host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(text));
@@ -995,7 +1004,11 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
         return ask(app, host, words, true);
     }
     match text {
-        "unsupported" => app.st.agent.deaf = true,
+        "unsupported" => {
+            app.st.agent.deaf = true;
+            shell::toast(app, host, "Voice does not work here. Use your keyboard's microphone.");
+        }
+        "silent" => shell::toast(app, host, "The microphone did not open. Try your keyboard's."),
         "not-allowed" | "service-not-allowed" => shell::toast(app, host, "Allow the microphone to talk."),
         "audio-capture" => shell::toast(app, host, "No microphone was found."),
         "language-not-supported" => shell::toast(app, host, "This language cannot be spoken here."),

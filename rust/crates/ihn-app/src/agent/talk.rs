@@ -454,7 +454,7 @@ fn live(j: &Json) -> Option<Live> {
     }
     let run = vars.iter().position(|v| v.name == j.text("play"));
     let seconds = j.get("seconds").and_then(number).unwrap_or(5.0).clamp(1.0, 60.0);
-    let mut live = Live { x, y, w, h, xs: range("x"), ys: range("y"), axes: j.get("axes").is_some_and(Json::truthy), vars, run, seconds, shapes };
+    let mut live = Live { x, y, w, h, xs: range("x"), ys: range("y"), axes: j.get("axes").is_some_and(Json::truthy), vars, run, seconds, names: 0.0, shapes };
     if round || j.get("even").is_some_and(Json::truthy) {
         live.even();
     }

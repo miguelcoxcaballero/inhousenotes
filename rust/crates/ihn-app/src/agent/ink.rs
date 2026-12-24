@@ -212,6 +212,7 @@ pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
                 let rows = l.size().1 - l.h;
                 let k = (l.w.min(paper.w - 24.0).max(170.0) / l.w).min((paper.h - 24.0 - rows) / l.h);
                 (l.w, l.h) = (l.w * k, (l.h * k).max(90.0));
+                l.measure(paper.size);
                 taken.sum();
                 let (w, h) = l.size();
                 let at = place(&taken, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h));

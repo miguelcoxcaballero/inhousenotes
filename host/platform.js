@@ -235,28 +235,47 @@ export default function install(host) {
         setTimeout(() => URL.revokeObjectURL(url), revokeMs);
       }
     },
-    // listen(u32 req, str lang): one utterance, as text, from the browser's own recogniser → messages
-    // [u32 req][u8 1][text so far] and one [u32 req][u8 2][why it ended]. hush(): closes the microphone.
+    // listen(u32 req, str lang): one utterance, as text, from the browser's own recogniser → messages [u32 req][u8 what]:
+    // 0 the microphone is open, 1 [text so far] and, once, 2 [why it ended]. hush(): closes the microphone.
     [FX | 0xba]: r => {
-      const req = r.u32(), lang = r.str(), Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const req = r.u32(), lang = r.str(), media = navigator.mediaDevices;
+      // The WebView of the Android app has the interface, but nothing behind it.
+      const Recognition = app ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
+      const own = { abort() {} };
+      let opening = 0;
       const tell = (what, value) => {
+        if (ear !== own) return;
         const words = text(value), data = new Uint8Array(5 + words.length);
         new DataView(data.buffer).setUint32(0, req, true);
         data[4] = what;
         data.set(words, 5);
         host.message(CHAN.SPEECH, data);
       };
+      const end = why => { clearTimeout(opening); tell(2, why); if (ear === own) ear = null; };
+      const opened = () => { if (opening) { clearTimeout(opening); opening = 0; tell(0, ''); } };
+      const start = () => {
+        if (ear !== own) return;
+        const it = new Recognition();
+        let why = '';
+        own.abort = () => { clearTimeout(opening); it.abort(); };
+        it.lang = lang || navigator.language;
+        it.interimResults = true;
+        it.onaudiostart = opened;
+        it.onresult = event => { opened(); tell(1, Array.from(event.results, result => result[0].transcript).join('')); };
+        it.onerror = event => { why = event.error; };
+        it.onend = () => end(why || (opening ? 'silent' : ''));
+        // Some browsers never start, and never say so.
+        opening = setTimeout(() => { end('silent'); it.abort(); }, 6000);
+        try { it.start(); } catch (_) { end('unsupported'); }
+      };
       ear?.abort();
-      ear = null;
-      if (!Recognition) return void Promise.resolve().then(() => tell(2, 'unsupported'));
-      const own = ear = new Recognition();
-      let why = '';
-      own.lang = lang || navigator.language;
-      own.interimResults = true;
-      own.onresult = event => tell(1, Array.from(event.results, result => result[0].transcript).join(''));
-      own.onerror = event => { why = event.error; };
-      own.onend = () => { if (ear === own) ear = null; tell(2, why); };
-      try { own.start(); } catch (_) { ear = null; Promise.resolve().then(() => tell(2, 'unsupported')); }
+      ear = own;
+      if (!Recognition) return void Promise.resolve().then(() => end('unsupported'));
+      if (!media?.getUserMedia) return start();
+      // Asked for here, so that a refusal is an answer; the recogniser opens a microphone of its own.
+      Promise.resolve(navigator.permissions?.query({ name: 'microphone' })).then(it => it?.state === 'granted', () => false)
+        .then(granted => granted || media.getUserMedia({ audio: true }).then(stream => stream.getTracks().forEach(track => track.stop())))
+        .then(start, error => end(error?.name === 'NotFoundError' ? 'audio-capture' : 'not-allowed'));
     },
     [FX | 0xbb]: () => { ear?.abort(); ear = null; },
     // fullscreen(u8 on). v5: app-v5.js:toggleFullscreen

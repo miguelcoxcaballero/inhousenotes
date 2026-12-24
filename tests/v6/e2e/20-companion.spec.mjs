@@ -219,9 +219,15 @@ test('formulas in LaTeX are written by hand, also when the model forgets to doub
 
 // A recogniser that hears what the test says.
 const EARS = () => {
-  window.ears = { starts: 0, langs: [], on: null };
+  window.ears = { starts: 0, langs: [], on: null, asked: 0, refuse: false, mute: false };
+  navigator.mediaDevices.getUserMedia = async () => {
+    ears.asked++;
+    if (ears.refuse) throw new DOMException('', 'NotAllowedError');
+    return { getTracks: () => [{ stop() {} }] };
+  };
+  navigator.permissions.query = async () => ({ state: 'prompt' });
   window.SpeechRecognition = class {
-    start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; }
+    start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; if (!ears.mute) setTimeout(() => this.onaudiostart?.()); }
     abort() { if (ears.on === this) { ears.on = null; setTimeout(() => { this.onerror?.({ error: 'aborted' }); this.onend?.(); }); } }
   };
   window.hear = text => ears.on.onresult({ results: [[{ transcript: text }]] });
@@ -280,6 +286,49 @@ test('the panel at the top right listens, shows the words, answers on the page a
   expect(await page.evaluate(() => ears.on)).toBe(null);
 });
 
+test('it says that it listens only when the microphone is open, and asks for it first', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  await open(page, context, mock, { ...LINK, auto: false });
+  const panel = page.locator('#agent-panel'), say = page.locator('#agent-say');
+  await page.evaluate(() => { ears.refuse = true; });
+  await page.click('#btn-agent');
+  await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
+  expect(await page.evaluate(() => [ears.asked, ears.starts])).toEqual([1, 0]);
+  await expect(say).toHaveAttribute('placeholder', 'Ask anything');
+  // A recogniser that never starts, and says nothing.
+  await page.evaluate(() => { ears.refuse = false; ears.mute = true; });
+  await page.click('#agent-mic');
+  await expect(say).toHaveAttribute('placeholder', 'Opening the microphone…');
+  await expect.poll(() => page.evaluate(() => ears.starts)).toBe(1);
+  await page.waitForTimeout(800);
+  await expect(panel).not.toHaveClass(/listening/);
+  await expect(page.locator('#soon-toast')).toHaveText("The microphone did not open. Try your keyboard's.", { timeout: 8000 });
+  await expect(say).toHaveAttribute('placeholder', 'Ask anything');
+  await page.evaluate(() => { ears.mute = false; });
+  await page.click('#agent-mic');
+  await expect(say).toHaveAttribute('placeholder', 'Listening…');
+  await expect(panel).toHaveClass(/listening/);
+});
+
+test('the popup can be read at night', async ({ page, context, mock }) => {
+  await context.addInitScript(() => localStorage.setItem('inhouse-theme', 'dark'));
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await page.waitForTimeout(400);
+  const faint = await page.evaluate(() => {
+    const light = c => { const [r, g, b] = c.match(/[\d.]+/g).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const under = light(getComputedStyle(document.getElementById('agent-panel')).backgroundColor);
+    const of = (el, pseudo) => { const v = light(getComputedStyle(el, pseudo).color); return (Math.max(v, under) + 0.05) / (Math.min(v, under) + 0.05); };
+    const all = [...document.querySelectorAll('#agent-panel :is(input:not([type=checkbox]), button, label, a, small, select)')].filter(el => el.offsetWidth).map(el => [el.id || el.tagName, of(el)]);
+    all.push(['placeholder', of(document.getElementById('agent-say'), '::placeholder')]);
+    return all.filter(it => it[1] < 4.5);
+  });
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-dark.png` });
+  expect(faint).toEqual([]);
+});
+
 test('it can be typed to; a failed question comes back; a refused microphone and a browser without one', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
@@ -310,6 +359,7 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-phone.png` });
   await page.evaluate(() => { window.SpeechRecognition = window.webkitSpeechRecognition = undefined; });
   await page.click('#agent-mic');
+  await expect(page.locator('#soon-toast')).toContainText('Voice does not work here.');
   await expect(page.locator('#agent-mic')).toBeHidden();
 });
 
@@ -367,7 +417,7 @@ const PARABOLA = '{"read":"-","items":[{"text":"Mueve a","x":620,"y":330},{"live
 test('a drawing with values moves under the pen, a finger or by itself, and a cover opens; nothing is saved', async ({ page, context, mock }) => {
   mock.ai.answer = () => PARABOLA;
   await open(page, context, mock, { ...LINK, auto: false, mute: true });
-  const before = await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state', ''));
+  const before = await cmd(page, 'doc.session.state');
   await page.click('#btn-agent');
   await page.fill('#agent-say', 'explícame la parábola');
   await page.press('#agent-say', 'Enter');
@@ -378,18 +428,14 @@ test('a drawing with values moves under the pen, a finger or by itself, and a co
   const at = async (x, y) => page.evaluate(([x, y]) => { const c = document.querySelector('.agent-ink').parentElement.getBoundingClientRect(); const w = document.querySelector('.agent-ink').parentElement.offsetWidth; return { x: c.x + x * c.width / w, y: c.y + y * c.height / document.querySelector('.agent-ink').parentElement.offsetHeight }; }, [x, y]);
   const row = async i => { const a = (await agent(page)).pieces[0].area; return { a, y: a[3] - 28 * (2 - i) + 14 }; };
   const { a, y } = await row(0);
-  const from = await at(a[0] + 60, y), to = await at(a[0] + 9, y);
   await page.evaluate(() => { document.querySelector('.agent-ink').scrollIntoView({ block: 'center' }); });
   await page.waitForTimeout(400);
   const p1 = await at(a[0] + 60, y), p2 = await at(a[0] + 9, y);
-  void from; void to;
-  const strokes = () => page.evaluate(() => JSON.parse(window.__IHN_TEST_API__.cmd('editor.input.state', '')).events);
-  const events = await strokes();
   await page.mouse.move(p1.x, p1.y); await page.mouse.down(); await page.mouse.move(p2.x, p2.y, { steps: 8 });
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live.png` });
   await page.mouse.up();
   await expect.poll(async () => (await agent(page)).pieces[0].values[0]).toBeLessThan(-1.7);
-  expect(await strokes()).toBe(events); // the pen wrote nothing
+  expect(await cmd(page, 'doc.session.state')).toEqual(before); // the pen wrote nothing
   // Its play sign stops it and starts it.
   const second = await row(1), sign = await at(a[0] + 8, second.y);
   await page.mouse.click(sign.x, sign.y);
@@ -406,12 +452,11 @@ test('a drawing with values moves under the pen, a finger or by itself, and a co
   await expect.poll(async () => (await agent(page)).pieces[0].values[0]).toBeGreaterThan(-0.5);
   expect(await page.evaluate(() => document.querySelector('.agent-ink').getBoundingClientRect().top)).toBeCloseTo(top, 0);
   // The cover opens at a touch.
-  const c = (await agent(page)).pieces[1].area, points = (await agent(page)).points;
+  const c = (await agent(page)).pieces[1].area;
   const mid = await at((c[0] + c[2]) / 2, (c[1] + c[3]) / 2);
   await page.mouse.click(mid.x, mid.y);
   await expect.poll(async () => (await agent(page)).pieces.length).toBe(1);
   await expect.poll(async () => { const s = await agent(page); return s.shown === s.points; }, { timeout: 15000 }).toBe(true);
-  void points;
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/live-open.png` });
-  expect(await page.evaluate(() => window.__IHN_TEST_API__.cmd('doc.session.state', ''))).toBe(before);
+  expect(await cmd(page, 'doc.session.state')).toEqual(before);
 });
