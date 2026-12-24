@@ -1032,3 +1032,88 @@ fn b44_a_leader_that_does_not_know_the_head_makes_no_tab_green() {
         green(s, 0) && green(s, tab) && pdf_has(s, &doc, &snapshot)
     }));
 }
+
+/// B45 (seed 2107724): a tab uploads, is hidden and hands over; the other tab writes the next PDF. Then the answer to the
+/// first upload arrives. The revision it names is not the current one any more: the tab stayed unsaved for ever.
+#[test]
+fn b45_a_late_answer_to_an_upload_does_not_bring_its_revision_back() {
+    for seed in 0..24 {
+        let (mut sim, doc) = world(4700 + seed, false);
+        let tab = sim.add_sibling(0);
+        sim.open(0, &doc);
+        go(&mut sim, 1_000.0);
+        sim.open(tab, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, tab)));
+        let first = sim.drive.files[&doc].head_id();
+        sim.edit(0);
+        sim.upload_ms = 40_000.0;
+        let mut own = first.clone();
+        assert!(until(&mut sim, 200_000.0, |s| { own = s.drive.files[&doc].head_id(); own != first }));
+        sim.upload_ms = 0.0;
+        sim.io(0, SyncIo::Locks(LockEvent::Net { held: false }));
+        sim.io(tab, SyncIo::Locks(LockEvent::Net { held: true }));
+        sim.edit(tab);
+        assert!(until(&mut sim, 30_000.0, |s| s.drive.files[&doc].head_id() != own && green(s, tab)), "the other tab writes the next one");
+        let head = sim.drive.files[&doc].head_id();
+        go(&mut sim, 200_000.0);
+        assert_eq!(sim.core(0).head.as_ref(), Some(&head), "seed {seed}");
+        assert!(green(&sim, 0) && green(&sim, tab), "seed {seed}: {:?}", sim.sync(0).status());
+    }
+}
+
+/// B46 (seed 2152026): the head is read while an image of it is erased here, so the image is not kept. The erasure is
+/// undone before the next PDF is written. "Read already" is not "nothing left in it".
+#[test]
+fn b46_an_image_shown_again_after_the_head_was_read_is_fetched_before_the_head_is_replaced() {
+    let (mut sim, doc) = world(48, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    sim.edit_with(0, SimReplica::image);
+    let image = sim.devs[0].replica.images()[0];
+    assert!(until(&mut sim, 200_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1) && pdf_has(s, &doc, &image)));
+    sim.crash(0);
+    sim.devs[1].replica.assets.clear();
+    sim.edit_with(1, SimReplica::hide_images);
+    let reads = |s: &Sim| s.drive.log.iter().filter(|l| l.kind == "media" && l.dev == 1).count();
+    let before = reads(&sim);
+    sim.sync(1).core.need_export = true;
+    sim.tick(1);
+    assert!(until(&mut sim, 5_000.0, |s| reads(s) > before && !s.core(1).need_export), "the head is read");
+    assert!(sim.devs[1].replica.assets.is_empty() && pdf_has(&sim, &doc, &image));
+    sim.edit_with(1, SimReplica::show_images);
+    let puts_before = puts(&sim);
+    assert!(until(&mut sim, 400_000.0, |s| {
+        assert!(pdf_has(s, &doc, &image), "the only copy in Drive was replaced");
+        puts(s) > puts_before && green(s, 1)
+    }));
+    assert!(sim.devs[1].replica.missing_visible().is_empty());
+}
+
+/// B47 (seed 2110235): an image is shown again between the request for a PDF and its encoding. The PDF has it, the list
+/// made with the request says that it does not, and the next writer believes the list.
+#[test]
+fn b47_the_writer_never_lists_an_image_that_its_pdf_has() {
+    let (mut sim, doc) = world(49, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    sim.edit_with(0, SimReplica::image);
+    let image = sim.devs[0].replica.images()[0];
+    assert!(until(&mut sim, 200_000.0, |s| green(s, 0) && pdf_has(s, &doc, &image)));
+    let first = sim.drive.files[&doc].head_id();
+    sim.edit_with(0, SimReplica::hide_images);
+    let mut raced = false;
+    let end = sim.now + 400_000.0;
+    while sim.now < end && sim.drive.files[&doc].head_id() == first {
+        sim.run(10.0);
+        if !raced && sim.core(0).export.build.is_some() {
+            raced = true;
+            sim.edit_with(0, SimReplica::show_images);
+        }
+        serve(&mut sim); // encodes it
+    }
+    let app = &sim.drive.files[&doc].app;
+    assert!(raced && pdf_has(&sim, &doc, &image));
+    assert!(!app[crate::export::LACK_KEY].contains(&crate::export::lack_tag(&image)), "{app:?}");
+}

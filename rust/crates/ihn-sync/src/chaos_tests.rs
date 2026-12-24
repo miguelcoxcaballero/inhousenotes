@@ -64,6 +64,16 @@ impl World {
                 Some((held, wanted)) => {
                     let gone = wanted.iter().filter(|h| self.had.contains(h) && !held.contains(h)).count();
                     assert!(gone == 0, "seed {}: {} at {:.0} lacks {gone} images or snapshots that Drive had\n{}", self.seed, self.last, self.sim.now - T0, story(self));
+                    let app = |key: &str| f.app.get(key).and_then(|v| v.strip_prefix(&f.app["ihn6_vv"][..8])?.strip_prefix(':'));
+                    if let (Some(lack), Some(hist)) = (app(crate::export::LACK_KEY), app(crate::export::HIST_KEY)) {
+                        let doc = pdf_parts(&f.bytes).unwrap().1.decode().unwrap();
+                        let shown = images_of(&doc);
+                        for h in wanted {
+                            let said = if shown.contains(&h) { lack.split(',').any(|x| x == crate::export::lack_tag(&h)) } else { hist.as_bytes().chunks(6).any(|x| x == crate::export::hist_tag(&h).as_bytes()) };
+                            let whole = lack.split(',').count() < 5 && hist.len() < 17 * 6;
+                            assert!(said != held.contains(&h) || !said && !whole, "seed {}: {} at {:.0} says {} of an asset it {}\n{}", self.seed, self.last, self.sim.now - T0, if said { "it lacks" } else { "nothing" }, if held.contains(&h) { "has" } else { "lacks" }, story(self));
+                        }
+                    }
                     self.had = held;
                 }
                 None => self.had.clear(), // another application's file

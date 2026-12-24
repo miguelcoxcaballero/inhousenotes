@@ -222,6 +222,22 @@ impl SimReplica {
         self.journal.insert((batch.actor, batch.seq), bytes.clone());
         bytes
     }
+    /// Erases every image, or takes that back.
+    pub fn hide_images(&mut self, wall_ms: u64, _: &mut Rng) -> EncodedBatch { self.show(wall_ms, false) }
+    pub fn show_images(&mut self, wall_ms: u64, _: &mut Rng) -> EncodedBatch { self.show(wall_ms, true) }
+    fn show(&mut self, wall_ms: u64, on: bool) -> EncodedBatch {
+        self.wall = wall_ms;
+        let all: Vec<_> = self.doc.items.iter().filter(|(_, i)| matches!(i.body.v, Body::Image { .. })).map(|(id, _)| *id).collect();
+        let mut tx = Tx::new(&self.doc, &mut self.author, wall_ms);
+        for item in all {
+            tx.push(ihn_core::op::Op::ItemDel { item, deleted: !on });
+        }
+        let batch = tx.commit();
+        let bytes = snapshot::encode_batch(&batch);
+        self.doc.apply(&batch);
+        self.journal.insert((batch.actor, batch.seq), bytes.clone());
+        bytes
+    }
     /// Images on the pages.
     pub fn images(&self) -> Vec<Hash> {
         images_of(&self.doc)
@@ -870,6 +886,7 @@ impl Sim {
         let now = self.now;
         let dev = &mut self.devs[d];
         dev.boot += 1; // answers to an earlier session of this tab reach nobody
+        dev.building = None; // the app retires the build of the old session too (`export::upload::stop`)
         dev.booted = now;
         if dev.doc != doc {
             dev.replica = SimReplica::new(doc, dev.replica.author.actor);
@@ -1127,7 +1144,7 @@ impl Sim {
                 let account = self.devs[dev].account.clone();
                 let (status, etag, body) = self.drive.faulty(dev, &account, &req, self.now, &mut self.rng);
                 if self.drive.trace && matches!(req, HttpReq::Pdf { .. } | HttpReq::Put { .. }) {
-                    println!("[{:9.0}] dev {dev} {} -> {status}, images {:?}", self.now - T0, match &req { HttpReq::Pdf { rev, .. } => format!("reads {rev:?}"), _ => "puts".into() }, pdf_parts(&body).map(|p| p.0.len()));
+                    println!("[{:9.0}] dev {dev} {} -> {status}, images {:?}", self.now - T0, match &req { HttpReq::Pdf { rev, .. } => format!("reads {rev:?}"), HttpReq::Put { app, .. } => format!("puts, {:?},", app.iter().filter(|x| x.0 != "ihn6").map(|x| format!("{} {}", &x.0[5..], x.1.chars().take(70).collect::<String>())).collect::<Vec<_>>()), _ => String::new() }, pdf_parts(&body).map(|p| p.0.len()));
                 }
                 let down = self.latency(&req);
                 self.push(down, Ev::Io { dev, boot, io: SyncIo::Http { id, status, etag, body } });

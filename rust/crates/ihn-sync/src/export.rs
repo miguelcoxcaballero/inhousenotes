@@ -176,6 +176,8 @@ pub struct Export {
     searched: String,
     /// The last head merged, whatever it brought.
     read: String,
+    /// What was still missing right after that: it is not in it.
+    not_there: Vec<Hash>,
     /// The last `Replica::assets_lost`.
     lost: u32,
     /// Downloads of the current head that returned an older revision.
@@ -189,6 +191,8 @@ pub struct Export {
     /// Images missing in the current build, and what was held when it was asked for.
     lack: String,
     held: Vec<Hash>,
+    /// All that was missing then.
+    gone: Vec<Hash>,
     /// Snapshots missing in the current build.
     hist: Vec<Hash>,
     /// The PDF this session wrote last, and what it holds.
@@ -229,12 +233,14 @@ impl Default for Export {
             behind: 0,
             searched: String::new(),
             read: String::new(),
+            not_there: Vec::new(),
             lost: 0,
             absent: Vec::new(),
             lack_since: None,
             fresh: (String::new(), f64::NEG_INFINITY),
             lack: String::new(),
             held: Vec::new(),
+            gone: Vec::new(),
             hist: Vec::new(),
             own: Default::default(),
             own_lacks: (false, f64::NEG_INFINITY),
@@ -245,11 +251,16 @@ impl Default for Export {
     }
 }
 
-fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).collect() }
+pub(crate) fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).collect() }
 
 fn lack_text(missing: &[Hash]) -> String { missing.iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",") }
 
 pub(crate) fn hist_tag(h: &Hash) -> String { h[..3].iter().map(|b| format!("{b:02x}")).collect() }
+
+fn sorted(mut v: Vec<Hash>) -> Vec<Hash> {
+    ihn_core::sort::ord(&mut v);
+    v
+}
 
 /// The snapshots of the version history that are not here.
 fn missing_hist(r: &dyn Replica) -> Vec<Hash> {
@@ -302,8 +313,17 @@ impl Export {
     /// often earlier revisions came without it.
     fn unread(&self, cx: &Core, r: &dyn Replica) -> bool {
         let (lack, hist) = (Self::lack_list(cx), Self::hist_said(cx).unwrap_or(""));
-        cx.head.as_ref().is_some_and(|h| !h.is_empty() && *h != self.read && *h != self.own.0)
-            && r.missing_attached().iter().any(|h| !lack.split(',').any(|x| x == lack_tag(h)) && !Self::hist_names(hist, h))
+        // An image that was erased here when the head was read was not kept: undone since then, it is still only there.
+        let Some(head) = cx.head.as_ref().filter(|h| !h.is_empty()) else { return false };
+        r.missing_attached().iter().any(|h| {
+            if *head == self.read {
+                !self.not_there.contains(h)
+            } else if *head == self.own.0 {
+                self.own.1.contains(h)
+            } else {
+                !lack.split(',').any(|x| x == lack_tag(h)) && !Self::hist_names(hist, h)
+            }
+        })
     }
     /// Of the current head only: a peer can announce a newer one than the last poll described.
     /// `None`: the writer did not say (6.2.132 and older).
@@ -349,7 +369,8 @@ impl Export {
 
     fn build(&mut self, cx: &mut Core, r: &dyn Replica) {
         self.lack = lack_text(&r.missing_visible());
-        self.held = r.held_attached();
+        self.held = sorted(r.held_attached());
+        self.gone = sorted(r.missing_attached());
         self.hist = missing_hist(r);
         self.assets_built = r.assets_added();
         self.job += 1;
@@ -452,17 +473,25 @@ impl Export {
         if self.checked != head {
             cx.replaced(&self.checked);
         }
-        cx.see_head(&head);
+        // The upload replaced `checked`. A head learnt since then, other than ours, came after ours: the answer is late.
+        let newer = cx.head.clone().filter(|h| !h.is_empty() && *h != self.checked && *h != head);
+        if newer.is_none() {
+            cx.see_head(&head);
+        }
         let (lack, hist) = (&self.lack, &self.hist);
         self.held.retain(|h| !hist.contains(h) && !lack.split(',').any(|x| x == lack_tag(h)));
         self.own = (head.clone(), std::mem::take(&mut self.held));
         self.look_at_own(cx, r);
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
-        cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
+        if let Some(now) = &newer {
+            cx.see_head(now); // the current head stays last in the record
+        } else {
+            cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
+        }
         // The wire form leaves out batches above a gap. A description without them would let another device replace
         // this revision although it lacks those batches: undescribed, it is read first.
-        if vv.whole() {
+        if vv.whole() && newer.is_none() {
             cx.send_all(&Frame::ExportDone { head: head.clone(), vv });
         }
         // The descriptor goes into our next relay write (§14.2 Done), so relay-only readers need no download.
@@ -787,21 +816,22 @@ impl Part for Export {
                         Some((pdf, vv)) => {
                             cx.export.upload = Some(pdf);
                             self.vv = vv;
-                            // The PDF shows the document of a later moment: images placed or received since then may
-                            // or may not be in it. Listed ones only cost one more export.
-                            let mut lack: Vec<String> = self.lack.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
-                            let (shown, held) = (r.held_assets(), r.held_attached());
-                            for h in missing_hist(r).into_iter().chain(held.iter().copied().filter(|h| !shown.contains(h) && !self.held.contains(h))) {
-                                if !self.hist.contains(&h) {
-                                    self.hist.push(h);
+                            // The PDF shows the document of a later moment. If images came, went or were shown again since
+                            // `build`, nobody knows which of them it has, and the next writer trusts what is said about it.
+                            if self.held != sorted(r.held_attached()) || self.gone != sorted(r.missing_attached()) {
+                                cx.export.upload = None;
+                                self.loops += 1;
+                                if self.loops > LOOPS {
+                                    self.loops = 0;
+                                    self.retry_at = cx.now + LOOP_PAUSE_MS;
+                                    cx.wake(self.retry_at);
+                                    return self.idle(cx);
                                 }
-                            }
-                            for tag in r.missing_visible().iter().chain(shown.iter().filter(|h| !self.held.contains(h))).map(lack_tag) {
-                                if lack.len() < LACK_LISTED && !lack.contains(&tag) {
-                                    lack.push(tag);
+                                if self.unread(cx, r) {
+                                    return self.idle(cx); // `decide` reads the head first: what is missing now may be in it
                                 }
+                                return self.build(cx, r);
                             }
-                            self.lack = lack.join(",");
                             self.check(cx);
                         }
                         None => self.fail(cx, "build"),
@@ -832,6 +862,7 @@ impl Part for Export {
                             }
                             self.looked = Default::default();
                             self.read = head.clone();
+                            self.not_there = r.missing_attached();
                             if complete || self.behind >= 5 {
                                 (self.searched, self.behind) = (head, 0);
                             } else {
