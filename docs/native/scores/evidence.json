@@ -1,1 +1,142 @@
-{}
+{
+ "a11y.named": {
+  "value": 1,
+  "command": "node tests/scorers/a11y.mjs",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "web only; 944 controls, 56 layouts"
+ },
+ "a11y.targets": {
+  "value": 0.916,
+  "command": "node tests/scorers/a11y.mjs",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "web only; 944 controls, 56 layouts"
+ },
+ "native.commitP95": {
+  "value": 9.000638,
+  "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- write 120",
+  "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
+  "date": "2026-12-24T01:09:26Z",
+  "scope": "Native Rust host, real editor, offline, continuous stylus. Lift to FIFO barrier after the SQLite commit. Input and display-list CPU costs exclude the Android digitizer, GPU and compositor."
+ },
+ "native.killLosses": {
+  "value": 0,
+  "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- kill 1000",
+  "commit": "191e3c1b605562d3864fa74db0782c9b7ea2ba34",
+  "date": "2026-12-24T00:55:37Z",
+  "scope": "Linux host, production native SQLite WAL. A strict transaction acknowledges a new page, stroke and external asset. SIGKILL during the next strict save. Cold store reopen after every attempt. Not a power-loss test."
+ },
+ "native.leakPct": {
+  "value": 80.76795212765957,
+  "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100",
+  "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
+  "date": "2026-12-24T01:08:44Z",
+  "scope": "Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded."
+ },
+ "native.liveFinalDelta": {
+  "value": 255,
+  "command": "native/stress/android.sh raster",
+  "commit": "d3ac5da13140db3f0406fa9304e985430ae14041",
+  "date": "2026-12-24T01:20:02Z",
+  "scope": "Robolectric API 36 native graphics, production Kotlin Presenter/CanvasEngine software draw, real Rust display lists. Max absolute RGBA channel difference across the ink area just before and after identical-position pen lift. Physical display/front buffer unmeasured."
+ },
+ "native.penSampleErrors": {
+  "value": 0,
+  "command": "native/stress/android.sh samples",
+  "commit": "c3b988a3d9acdecb667f2a8ace4089540ab44ff1",
+  "date": "2026-12-24T01:17:02Z",
+  "scope": "Robolectric API 36 MotionEvent history → production Pointers → Rust engine pointer ABI → native SQLite reopen. Accelerated, no digitizer or JNI timing. One calibrated page transform, exact ordered pressures including carry on lift."
+ },
+ "native.stressWorst": {
+  "value": 114.554798,
+  "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- scroll 300",
+  "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
+  "date": "2026-12-24T01:08:52Z",
+  "scope": "Linux host native Rust UI and SQLite, offline. Wheel, pump, frame, display list. Target 120 Hz, no Android GPU or compositor. Includes stream parsing. Sampling and pacing excluded. Cold scroll, canvas encoding unavailable. Check content coverage separately."
+ },
+ "web.desktopFrames": {
+  "value": 0.9977,
+  "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
+ },
+ "web.desktopHome": {
+  "value": 236.7,
+  "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
+ },
+ "web.desktopOpen": {
+  "value": 1185.5,
+  "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
+ },
+ "web.desktopPenP95": {
+  "value": 2.9,
+  "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
+ },
+ "web.desktopZoomP95": {
+  "value": 2,
+  "command": "node tests/scorers/web.mjs --profile desktop --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock"
+ },
+ "web.memoryMb": {
+  "value": 3.9,
+  "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
+ },
+ "web.mobileFrames": {
+  "value": 0.9848,
+  "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
+ },
+ "web.mobileHome": {
+  "value": 720.6,
+  "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
+ },
+ "web.mobileOpen": {
+  "value": 2408.3,
+  "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
+ },
+ "web.mobilePenP95": {
+  "value": 12.6,
+  "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
+ },
+ "web.responsive": {
+  "value": 1,
+  "command": "node tests/scorers/a11y.mjs",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "web only; 944 controls, 56 layouts"
+ },
+ "web.slowFirst": {
+  "value": 8.2,
+  "command": "node tests/scorers/web.mjs --profile mobile --runs 5",
+  "commit": "6171b3105b131453fad23ade554b2e447e1dbc27",
+  "date": "2026-12-24",
+  "scope": "GitHub ubuntu runner, headless Chromium, Drive mock, 4x CPU slowdown"
+ }
+}
