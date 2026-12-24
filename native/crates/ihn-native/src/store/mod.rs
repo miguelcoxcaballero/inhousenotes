@@ -244,7 +244,7 @@ impl Shared {
         db.checkpoint(true);
         let reader = Db::open(&file, blobs.clone(), true)?;
         let core = Arc::new(Core {
-            ls: ls::Ls::new(settings),
+            ls: ls::Ls::new(settings, db.import_pending()?),
             blobs,
             sched: Mutex::default(),
             wake_writer: Condvar::new(),

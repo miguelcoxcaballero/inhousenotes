@@ -16,6 +16,12 @@ pub(super) struct State {
     /// Changes whose write failed.
     late: BTreeSet<String>,
     pub(super) size: usize,
+    /// More settings of the previous app may come: also what is deleted without being there has to be known.
+    pub(super) pending: bool,
+}
+impl State {
+    /// Changed, and the change is not on the disk yet.
+    pub(super) fn changed(&self, key: &str) -> bool { self.dirty.contains(key) || self.late.contains(key) }
 }
 
 pub struct Ls(pub(super) Mutex<State>);
@@ -23,10 +29,10 @@ pub struct Ls(pub(super) Mutex<State>);
 pub(super) fn units(s: &str) -> usize { s.encode_utf16().count() }
 
 impl Ls {
-    pub fn new(rows: Vec<(String, String)>) -> Ls {
+    pub fn new(rows: Vec<(String, String)>, pending: bool) -> Ls {
         let map: HashMap<String, String> = rows.into_iter().collect();
         let size = map.iter().map(|(k, v)| units(k) + units(v)).sum();
-        Ls(Mutex::new(State { map, size, ..Default::default() }))
+        Ls(Mutex::new(State { map, size, pending, ..Default::default() }))
     }
     pub fn get(&self, key: &str) -> Option<String> { lock(&self.0).map.get(key).cloned() }
     /// Whether the value changed; `None` when the quota is exceeded (nothing changes).
@@ -49,7 +55,12 @@ impl Ls {
     /// Whether the key existed.
     pub fn remove(&self, key: &str) -> bool {
         let mut s = lock(&self.0);
-        let Some(old) = s.map.remove(key) else { return false };
+        let Some(old) = s.map.remove(key) else {
+            if s.pending {
+                s.dirty.insert(key.into());
+            }
+            return false;
+        };
         s.size -= units(&old) + units(key);
         s.dirty.insert(key.into());
         true

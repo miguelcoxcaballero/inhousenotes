@@ -14,7 +14,7 @@
 use super::db::Work;
 use super::{key, lock, Core, Db, Fail, Res};
 use std::path::Path;
-use crate::blob::{Blob, BlobFile};
+use crate::blob::{Blob, BlobFile, BlobReader};
 use ihn_app::store::schema::{kv, DocRecord};
 use ihn_app::store::sv::{hex, Value};
 use ihn_app::store::{v5, DB_NAME};
@@ -120,31 +120,34 @@ impl Core {
         let (tx, rx) = std::sync::mpsc::channel();
         let core = self.clone();
         self.call(move |db| {
-            let mut local = false;
+            let mut local = Vec::new();
             let result = db.import(&profile, &mut local);
-            if local {
-                core.ls.adopt(&profile);
-            }
+            core.ls.adopt(local, db.import_pending().unwrap_or(true));
             drop(tx.send(result));
         });
         rx.recv().unwrap_or_else(|_| Err(Fail::closed()))
     }
 }
 
-/// The app's own origin first: where both have a setting, that one counts.
+/// The app's own origin first: where both have a setting, that one counts, also when it could not be read.
 fn local(p: &Profile) -> impl Iterator<Item = (&String, &String)> {
     let of = |o: &str| p.local_storage.get(o);
-    of(ihn_legacy::APP).into_iter().chain(of(ihn_legacy::SHELL)).flatten()
+    let unread = |k: &String| p.unread_local.iter().any(|u| u.0 == ihn_legacy::APP && u.1.as_ref() == Some(k));
+    of(ihn_legacy::APP).into_iter().chain(of(ihn_legacy::SHELL)).flatten().filter(move |e| !unread(e.0))
 }
 
+/// The mark of a setting that was taken over, or that the app has deleted since: it does not come back.
+pub(super) fn local_mark(k: &str) -> String { format!("{TAKEN}local:{k}") }
+
 impl super::ls::Ls {
-    /// Imported keys that the app has not set itself. They are on the disk already.
-    fn adopt(&self, p: &Profile) {
+    /// Imported keys, on the disk already. What the app has done with one in the meantime counts.
+    fn adopt(&self, new: Vec<(String, String)>, pending: bool) {
         let mut s = lock(&self.0);
-        for (k, v) in local(p) {
-            if !s.map.contains_key(k) {
-                s.size += super::ls::units(k) + super::ls::units(v);
-                s.map.insert(k.clone(), v.clone());
+        s.pending = pending;
+        for (k, v) in new {
+            if !s.map.contains_key(&k) && !s.changed(&k) {
+                s.size += super::ls::units(&k) + super::ls::units(&v);
+                s.map.insert(k, v);
             }
         }
     }
@@ -212,14 +215,31 @@ fn merge(doc_id: &str, mine: &Parts, other: &Parts) -> Option<(DocRecord, Vec<(V
     Some((r, chunks))
 }
 
-/// Same content, whatever the handles of the blobs are.
-fn same(a: &Value, b: &Value) -> bool {
+/// Same content; `blob` compares the blobs of two handles.
+fn same(a: &Value, b: &Value, blob: &mut dyn FnMut(u32, u32) -> bool) -> bool {
     match (a, b) {
-        (Value::Blob { size: x, mime: m, .. }, Value::Blob { size: y, mime: n, .. }) => x == y && m == n,
-        (Value::Arr(a), Value::Arr(b)) | (Value::Set(a), Value::Set(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b)),
-        (Value::Obj(a), Value::Obj(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.iter().any(|(l, b)| k == l && same(a, b))),
-        (Value::Map(a), Value::Map(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(&a.0, &b.0) && same(&a.1, &b.1)),
+        (Value::Blob { obj: a, size: x, mime: m }, Value::Blob { obj: b, size: y, mime: n }) => x == y && m == n && blob(*a, *b),
+        (Value::Arr(a), Value::Arr(b)) | (Value::Set(a), Value::Set(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b, blob)),
+        (Value::Obj(a), Value::Obj(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.iter().find(|f| f.0 == *k).is_some_and(|f| same(a, &f.1, blob))),
+        (Value::Map(a), Value::Map(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(&a.0, &b.0, blob) && same(&a.1, &b.1, blob)),
         _ => a == b,
+    }
+}
+
+/// Byte by byte; what cannot be read is not equal to anything.
+fn same_bytes(a: &Blob, b: &Blob) -> bool {
+    let (mut a, mut b) = (BlobReader::new(a), BlobReader::new(b));
+    let (mut x, mut y) = (vec![0; 64 << 10], vec![0; 64 << 10]);
+    let mut at = 0;
+    a.len == b.len && loop {
+        let n = (a.len - at).min(x.len() as u64) as usize;
+        if n == 0 {
+            break true;
+        }
+        if a.read_at(at, &mut x[..n]).is_err() || b.read_at(at, &mut y[..n]).is_err() || x[..n] != y[..n] {
+            break false;
+        }
+        at += n as u64;
     }
 }
 
@@ -317,10 +337,10 @@ impl<'a> Source<'a> {
 }
 
 impl Db {
-    fn import_pending(&self) -> Res<bool> { Ok(self.meta(MARK)?.as_deref() != Some(DONE)) }
+    pub(super) fn import_pending(&self) -> Res<bool> { Ok(self.meta(MARK)?.as_deref() != Some(DONE)) }
 
-    /// `took_local`: the settings were taken over now.
-    fn import(&mut self, p: &Profile, took_local: &mut bool) -> Res<Outcome> {
+    /// `new`: the settings that were taken over now.
+    fn import(&mut self, p: &Profile, new: &mut Vec<(String, String)>) -> Res<Outcome> {
         if !self.import_pending()? {
             return Ok(Outcome::Already);
         }
@@ -417,9 +437,9 @@ impl Db {
             }
         }
         let left: usize = lost + sources.iter().map(|s| s.1.len()).sum::<usize>();
-        let first = self.meta(&format!("{TAKEN}local"))?.is_none();
+        let first = self.meta(&format!("{TAKEN}stores"))?.is_none();
         let (keys, kept) = self.import_run(&incoming, |db, work| {
-            let (mut keys, mut kept) = (0, 0);
+            let (mut keys, mut kept) = (Vec::new(), 0);
             for (whole, rest) in &sources {
                 if rest.len() > 0 {
                     kept += db.keep_source("salvage", rest, work)?;
@@ -429,11 +449,15 @@ impl Db {
                     whole.stores.iter().try_for_each(|s| db.create_store(whole.name, s.0))?;
                 }
             }
-            if first {
-                for (k, v) in local(p) {
-                    keys += db.import_local(k, v)?;
+            db.set_meta(&format!("{TAKEN}stores"), "")?;
+            for (k, v) in local(p) {
+                let mark = local_mark(k);
+                if db.meta(&mark)?.is_none() {
+                    if db.import_local(k, v)? == 1 {
+                        keys.push((k.clone(), v.clone()));
+                    }
+                    db.set_meta(&mark, "")?;
                 }
-                db.set_meta(&format!("{TAKEN}local"), "")?;
             }
             if left == 0 {
                 db.set_meta(MARK, DONE)?;
@@ -441,8 +465,8 @@ impl Db {
             }
             Ok((keys, kept))
         })?;
-        *took_local = first;
-        report.keys = keys;
+        report.keys = keys.len();
+        *new = keys;
         Ok(if left == 0 { Outcome::Complete(report) } else { Outcome::Incomplete(format!("{lost} records could not be read"), kept, report) })
     }
 
@@ -459,6 +483,14 @@ impl Db {
         Ok(())
     }
 
+    /// The value of the store `old` has the content of the incoming `new`.
+    fn stored(&self, old: &Value, new: &Value, work: &Work) -> bool {
+        same(old, new, &mut |a, b| match (self.load_blob(a as i64), work.incoming.get(b as usize)) {
+            (Ok(a), Some(b)) => same_bytes(&a, b),
+            _ => false,
+        })
+    }
+
     /// A whole copy under a name of its own.
     fn keep_source(&mut self, prefix: &str, s: &Source, work: &mut Work) -> Res<usize> {
         let name = format!("{prefix}:{}:{}", s.origin, s.name);
@@ -468,7 +500,7 @@ impl Db {
             self.create_store(&name, store)?;
             for (k, r) in rows {
                 // An earlier attempt may have kept the same record.
-                if self.import_get(&name, store, k)?.is_none_or(|old| !same(&old, &r.value)) {
+                if self.import_get(&name, store, k)?.is_none_or(|old| !self.stored(&old, &r.value, work)) {
                     self.import_put(&name, store, k, &r.value, work)?;
                 }
                 n += 1;
@@ -494,7 +526,7 @@ impl Db {
                 }
                 let value = match self.import_get(s.name, store, k)? {
                     None => Some(r.value.clone()),
-                    Some(old) if same(&old, &r.value) => None,
+                    Some(old) if self.stored(&old, &r.value, work) => None,
                     Some(old) if s.name == DB_NAME => together(store, &r.key, &old, &r.value),
                     Some(_) => {
                         conflict = true;
@@ -562,7 +594,7 @@ fn together(store: &str, k: &Value, old: &Value, new: &Value) -> Option<Value> {
         "kv" => {
             let name = k.items().get(1).and_then(Value::as_str).unwrap_or("");
             if let (true, Value::Arr(a), Value::Arr(b)) = (matches!(name, kv::RECOVERIES | kv::RELAY_GC | kv::IDPOOL), old, new) {
-                let more: Vec<Value> = b.iter().filter(|b| !a.iter().any(|a| same(a, b))).cloned().collect();
+                let more: Vec<Value> = b.iter().filter(|b| !a.iter().any(|a| same(a, b, &mut |_, _| false))).cloned().collect();
                 return Some(Value::Arr([a.clone(), more].concat()));
             }
             // An empty one: the app looked before there was anything.
@@ -862,5 +894,33 @@ mod tests {
         let values = |name: &str| read(&s, name, "s").into_iter().map(|r| r.1.as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(values("v5"), ["app", "app", "shell"]);
         assert_eq!(values("kept:https://localhost:v5"), ["shell", "shell"]);
+    }
+
+    /// The size and the type of two blobs say nothing about their content.
+    #[test]
+    fn records_that_differ_in_the_bytes_of_a_blob_are_both_kept() {
+        let (dir, source) = (Dir::new("bytes"), Dir::new("bytes-source"));
+        // Kept as files and inside of the database.
+        for (round, len) in [200_000usize, 100].into_iter().enumerate() {
+            let dir = Dir(dir.0.join(round.to_string()));
+            let mut bytes = vec![7u8; len];
+            let one = source.0.join("one");
+            std::fs::write(&one, &bytes).unwrap();
+            bytes[len - 1] = 8;
+            let two = source.0.join("two");
+            std::fs::write(&two, &bytes).unwrap();
+            let blob = |path: &Path| ihn_legacy::Blob { path: Some(path.into()), size: len as u64, mime: "a/b".into() };
+            let v = |obj| Value::Arr(vec![Value::obj([("b", Value::Blob { obj, size: len as f64, mime: "a/b".into() })])]);
+            let p = Profile {
+                databases: vec![db(APP, "v5", vec![("s", vec![("same".into(), v(0)), ("other".into(), v(0))])]), db(SHELL, "v5", vec![("s", vec![("same".into(), v(1)), ("other".into(), v(2))])])],
+                blobs: vec![blob(&one), blob(&one), blob(&two)],
+                ..Default::default()
+            };
+            let s = dir.open();
+            assert!(matches!(s.import(p).unwrap(), Outcome::Complete(_)));
+            let last = |name: &str| read(&s, name, "s")[0].2.iter().map(|b| (b.len(), b[len - 1])).collect::<Vec<_>>();
+            assert_eq!(last("v5"), [(len, 7), (len, 7)]);
+            assert_eq!(last("kept:https://localhost:v5"), [(len, 8), (len, 7)], "in the order of the keys");
+        }
     }
 }

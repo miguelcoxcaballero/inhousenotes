@@ -97,7 +97,7 @@ pub struct Db {
 /// State of one write transaction.
 pub(super) struct Work<'a> {
     /// Blobs that came with the transaction, by index.
-    incoming: &'a [Blob],
+    pub(super) incoming: &'a [Blob],
     /// Their stored ids once written.
     stored: HashMap<u32, i64>,
     /// Files written for this transaction (removed on rollback).
@@ -424,7 +424,7 @@ impl Db {
         Ok(())
     }
 
-    fn load_blob(&self, id: i64) -> Res<Blob> {
+    pub(super) fn load_blob(&self, id: i64) -> Res<Blob> {
         self.conn
             .prepare_cached("SELECT size, mime, name, modified, data FROM blobs WHERE id = ?1")?
             .query_row([id], |r| {
@@ -840,8 +840,12 @@ impl Db {
     pub fn ls_write(&mut self, changes: &[(String, Option<String>)]) -> Res<()> {
         self.conn.execute_batch("PRAGMA synchronous = FULL")?;
         self.full_sync = Some(true);
+        let importing = changes.iter().any(|c| c.1.is_none()) && self.import_pending()?;
         let tx = self.conn.unchecked_transaction()?;
         for (k, v) in changes {
+            if importing && v.is_none() {
+                self.set_meta(&super::import::local_mark(k), "")?;
+            }
             match v {
                 Some(v) => self.conn.prepare_cached("INSERT INTO ls(k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v")?.execute([k, v])?,
                 None => self.conn.prepare_cached("DELETE FROM ls WHERE k = ?1")?.execute([k])?,
