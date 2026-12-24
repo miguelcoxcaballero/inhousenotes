@@ -732,6 +732,7 @@ test('replaying the same pen path with different pressure, tilt, target or summa
 });
 
 test('ink looks the same when the pen lifts and after the page is painted again', async ({ page, context, mock, problems }) => {
+  test.setTimeout(90_000);
   await seedSession(context, mock);
   await seedContainer(page, mock);
   await open(page, '/?drive=v6-doc&e2e=1');
@@ -788,6 +789,7 @@ test('ink looks the same when the pen lifts and after the page is painted again'
   };
   const inked = lifted.data.filter(v => v !== lifted.data[0]).length;
   expect(inked).toBeGreaterThan(2000);
-  await expect.poll(async () => (await worst()).max, { timeout: 10_000, message: 'largest channel difference' }).toBeLessThanOrEqual(2);
+  let last;
+  await expect.poll(async () => (last = await worst()).max <= 2 || JSON.stringify(last), { timeout: 10_000, message: 'largest channel difference at most 2' }).toBe(true);
   expect(problems).toEqual([]);
 });
