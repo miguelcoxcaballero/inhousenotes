@@ -41,6 +41,9 @@ pub mod kv {
     pub const PREFERENCES: &str = "preferences";
     /// `{recents?, starred?, shared?}`: the last Drive order per Home row.
     pub const HOME_VIEWS: &str = "home-views";
+    /// Prefixes of the library's operation queue (`drive::queue`): a queued change, a Drive id reserved for one.
+    pub const QUEUE: &str = "q:";
+    pub const QUEUE_IDS: &str = "fid:";
     /// `{remoteId}`: the Drive root id.
     pub const DRIVE_ROOT: &str = "drive-root";
     /// Migration progress per 5.x source, with the dump fingerprints (ARCHITECTURE §10.2).

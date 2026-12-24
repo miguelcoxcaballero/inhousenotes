@@ -5,5 +5,6 @@ pub mod client;
 pub mod home;
 pub mod manage;
 pub mod perms;
+pub mod queue;
 pub mod relay;
 pub mod revisions;

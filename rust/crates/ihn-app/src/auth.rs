@@ -85,6 +85,12 @@ pub fn token(app: &App) -> Option<&str> { app.st.auth.token.as_deref() }
 pub fn signed_out(app: &App) -> bool { app.st.auth.signed_out }
 /// Drive needs a new sign-in and the user has not signed out (5.18.0 `driveAuthNeedsReconnect && !driveSignedOut`).
 pub fn reconnecting(app: &App) -> bool { app.st.auth.needs_reconnect && !app.st.auth.signed_out }
+/// Drive has confirmed that the token in use belongs to `account` (lower-case e-mail).
+pub fn confirmed(app: &App, account: &str) -> bool {
+    let st = &app.st.auth;
+    !st.signed_out && !st.needs_reconnect
+        && st.profile.as_ref().is_some_and(|p| !p.fallback && st.token.as_deref() == Some(&p.token) && p.email.trim().eq_ignore_ascii_case(account))
+}
 pub fn profile(app: &App) -> Option<&Profile> { app.st.auth.profile.as_ref() }
 /// 5.18.0 `InhouseOfflineLibrary.ready()`: this device holds a local library for a known account.
 pub fn local_library(app: &App) -> bool { app.st.auth.local_library }
@@ -445,7 +451,7 @@ pub fn update_ui(app: &mut App, host: &mut dyn Host) {
     for control in [Ui::DRIVE_SEARCH, Ui::BTN_DRIVE_NEW, Ui::BTN_DRIVE_NEW_FOLDER] {
         out.prop(control, "disabled", Prop::Bool(!signed_in && !local));
     }
-    out.prop(Ui::BTN_DRIVE_BIN, "disabled", Prop::Bool(!signed_in));
+    out.prop(Ui::BTN_DRIVE_BIN, "disabled", Prop::Bool(!signed_in && !local));
     // Home enables Back when its folder stack is deeper than the root (it follows `sig::AUTH`).
     out.prop(Ui::BTN_DRIVE_BACK, "disabled", Prop::Bool(true));
     out.text(Ui::DRIVE_STATUS, match () {
