@@ -6,6 +6,7 @@ mod evidence;
 mod generate;
 mod journal;
 mod kill;
+mod raster;
 mod samples;
 mod writing;
 
@@ -17,6 +18,8 @@ mod encoder;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("__trace") if args.len() == 1 => raster::trace(),
+        Some("__raster") if args.len() == 1 => raster::report(evidence::Meta::android("raster")),
         Some("__samples") if args.len() == 1 => samples::replay(evidence::Meta::android("samples")),
         Some("__seed") if args.len() == 3 => {
             generate::child(args[1].parse().unwrap(), args[2].parse().unwrap())

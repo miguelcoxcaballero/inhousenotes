@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 case "${1:-}" in
     samples) test_name='*PenBridgeTest.motionHistory' ;;
-    *) echo 'Usage: native/stress/android.sh samples' >&2; exit 2 ;;
+    raster) test_name='*PenPixelsTest.liveAndFinal' ;;
+    *) echo 'Usage: native/stress/android.sh samples|raster' >&2; exit 2 ;;
 esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -16,8 +17,9 @@ git archive HEAD -- native/android index.html vendor/fonts vendor/inhouse-servic
 app="$work/native/android"
 cp native/stress/android/*.kt "$app/app/src/test/kotlin/com/local/inhousenotes/"
 run=(cargo run --manifest-path native/stress/Cargo.toml --release --locked --)
+if [[ $1 == raster ]]; then "${run[@]}" __trace; fi
 (
     cd "$app"
     ./gradlew --no-daemon :app:testDebugUnitTest --tests "$test_name" -Pihn.rust=false --console=plain
 ) >&2
-"${run[@]}" __samples
+"${run[@]}" "__$1"

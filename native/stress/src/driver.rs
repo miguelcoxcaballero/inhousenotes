@@ -34,10 +34,14 @@ pub struct Driver {
     pub e: Engine,
     pub display: crate::display::Display,
     system: Arc<Offline>,
+    pub recording: Option<crate::raster::Recording>,
 }
 
 impl Driver {
     pub fn new(f: &Fixture) -> Self {
+        Self::record(f, None)
+    }
+    pub fn record(f: &Fixture, recording: Option<crate::raster::Recording>) -> Self {
         let system = Arc::new(Offline::default());
         let opts = Options {
             language: "en".into(),
@@ -60,6 +64,7 @@ impl Driver {
             e,
             system,
             display: Default::default(),
+            recording,
         };
         d.until("startup", |d| d.e.is_ready());
         d
@@ -74,6 +79,9 @@ impl Driver {
         self.e.frame(monotonic_ms());
         let remote = self.e.remote();
         let data = self.e.stream();
+        if let Some(recording) = &mut self.recording {
+            recording.write(data);
+        }
         self.display
             .consume(data, |req| remote.complete(req, 1, vec![]))
             .expect("malformed display stream");
