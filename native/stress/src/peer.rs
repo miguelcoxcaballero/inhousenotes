@@ -31,7 +31,7 @@ impl Platform for Queue {
         s.to_owned()
     }
     fn log(&self, level: u32, text: &str) {
-        if level >= 3 {
+        if level >= 3 || (level == 2 && std::env::var_os("IHN_STRESS_DEBUG").is_some()) {
             eprintln!("native test engine: {text}");
         }
     }

@@ -50,10 +50,14 @@ fn main() {
             assert!((10..=300).contains(&pages));
             editor::scroll(pages, evidence::Meta::new(&format!("scroll {pages}")));
         }
-        Some("cycles") if args.len() <= 2 => {
+        Some(op @ ("cycles" | "cycles-settled")) if args.len() <= 2 => {
             let count = args.get(1).map_or(100, |s| s.parse().unwrap());
             assert!(count > 0);
-            editor::cycles(count, evidence::Meta::new(&format!("cycles {count}")));
+            editor::cycles(
+                count,
+                op == "cycles-settled",
+                evidence::Meta::new(&format!("{op} {count}")),
+            );
         }
         Some("kill") if args.len() <= 2 => {
             let count = args.get(1).map_or(1000, |s| s.parse().unwrap());
@@ -64,7 +68,7 @@ fn main() {
         Some("__writer") if args.len() == 2 => kill::writer(args[1].parse().unwrap()),
         _ => {
             eprintln!(
-                "Usage: ihn-stress kill [count=1000] | cycles [count=100] | scroll [pages=300] | write [count=120] | idle [seconds=60]"
+                "Usage: ihn-stress kill [count=1000] | cycles [count=100] | cycles-settled [count=100] | scroll [pages=300] | write [count=120] | idle [seconds=60]"
             );
             std::process::exit(2)
         }

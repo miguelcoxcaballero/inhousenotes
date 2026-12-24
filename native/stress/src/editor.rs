@@ -4,7 +4,20 @@ use crate::generate::Fixture;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-pub fn cycles(count: usize, meta: Meta) {
+/// Keep dispatching the real engine's messages after Back. In particular
+/// the native host purges free allocator pages on a delayed callback. Never
+/// call the allocator from the stress harness to change the measured result.
+fn settle(d: &mut Driver) {
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        let start = Instant::now();
+        d.tick();
+        pace(start);
+    }
+    assert_eq!(d.state("shell")["view"], "home");
+}
+
+pub fn cycles(count: usize, settled: bool, meta: Meta) {
     let f = Fixture::new(20, 16_000);
     let mut d = Driver::new(&f);
     let mut open = Vec::new();
@@ -14,6 +27,10 @@ pub fn cycles(count: usize, meta: Meta) {
     d.verify(&f);
     let first = pss_kib();
     d.close();
+    let at_first_back = pss_kib();
+    if settled {
+        settle(&mut d);
+    }
     let baseline = pss_kib();
     let alloc0 = crate::evidence::allocator();
     for _ in 0..count {
@@ -21,6 +38,10 @@ pub fn cycles(count: usize, meta: Meta) {
         d.verify(&f);
         close.push(d.close());
         memory.push(pss_kib() as f64);
+    }
+    let at_last_back = pss_kib();
+    if settled {
+        settle(&mut d);
     }
     let end = pss_kib();
     let alloc1 = crate::evidence::allocator();
@@ -36,7 +57,9 @@ pub fn cycles(count: usize, meta: Meta) {
         "the previous session must be released on reopen"
     );
     let growth = (end as f64 / baseline as f64 - 1.) * 100.;
-    let key = if meta.official() && count == 100 {
+    let key = if settled {
+        "stress.hostCycleSettledGrowthPct"
+    } else if meta.official() && count == 100 {
         "native.leakPct"
     } else {
         "stress.hostCycleGrowthPct"
@@ -44,6 +67,7 @@ pub fn cycles(count: usize, meta: Meta) {
     meta.report(key,json!(growth),
         "Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded.",
         json!({"cycles":count,"closedSessions":closed,"pages":f.pages,"strokes":f.strokes,"firstOpenPssKiB":first,"initialAllocator":alloc0,"finalAllocator":alloc1,
+        "settleSeconds":if settled {2} else {0}, "firstBackPssKiB":at_first_back,"lastBackPssKiB":at_last_back,
         "baselineHomePssKiB":baseline,"finalHomePssKiB":end,"homePssKiB":distribution(&memory),
         "pssAfterEveryTenCyclesKiB":memory.iter().skip(9).step_by(10).collect::<Vec<_>>(),
         "openMs":distribution(&open),"backMs":distribution(&close)}));
