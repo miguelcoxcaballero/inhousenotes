@@ -7,6 +7,8 @@ publish.workspace = true
 description = "Native host of ihn-app: effect executors, SQLite store, worker thread and the Ui bridge"
 
 [features]
+# The real `ihn-ui`; without it the engine has a UI that shows nothing.
+ui = ["dep:ihn-ui"]
 # `Engine::test` answers `__IHN_TEST_API__.cmd` (e2e builds and the desktop driver only).
 testapi = ["ihn-app/testapi"]
 
@@ -14,7 +16,8 @@ testapi = ["ihn-app/testapi"]
 ihn-app = { path = "../../../rust/crates/ihn-app" }
 ihn-core = { path = "../../../rust/crates/ihn-core" }
 ihn-pdf = { path = "../../../rust/crates/ihn-pdf" }
-ihn-ui = { path = "../ihn-ui" }
+ihn-legacy = { path = "../ihn-legacy" }
+ihn-ui = { path = "../ihn-ui", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 flate2 = "1.1"
 sha2 = "0.10"

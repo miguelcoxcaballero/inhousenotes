@@ -123,6 +123,8 @@ pub struct Form {
     pub sel: (usize, usize),
     /// The value when focus arrived: `change` fires on blur when it differs.
     pub at_focus: String,
+    /// Edited by the user since then.
+    pub edited: bool,
 }
 
 pub struct Element {
@@ -138,6 +140,8 @@ pub struct Element {
     pub canvas: (u32, u32),
     /// Shown with `showModal()` / `show()`.
     pub open_modal: bool,
+    /// The inline style, in declaration order.
+    pub(crate) inline: Vec<crate::css::sheet::Decl>,
     pub before: Id,
     pub after: Id,
     pub backdrop: Id,
@@ -166,6 +170,10 @@ pub struct Node {
     /// In the document (reachable from [`Id::DOCUMENT`]).
     pub connected: bool,
     pub live: bool,
+    /// Interaction states (`css::selector::state`): hover, active, focus.
+    pub state: u8,
+    /// Pending style work (`style::need`).
+    pub(crate) restyle: u8,
 }
 impl Node {
     pub fn element(&self) -> Option<&Element> { if let Kind::Element(e) = &self.kind { Some(e) } else { None } }
@@ -219,6 +227,7 @@ impl Images {
         id
     }
     pub fn get(&self, id: u32) -> Option<&Image> { self.list.get(&id) }
+    pub fn find(&self, url: &str) -> Option<u32> { self.by_url.get(url).copied() }
     /// Natural size in px once loaded.
     pub fn size(&self, id: u32) -> Option<(u32, u32)> { self.list.get(&id)?.size }
     pub(crate) fn get_mut(&mut self, id: u32) -> Option<&mut Image> { self.list.get_mut(&id) }
@@ -354,7 +363,7 @@ fn blank(kind: Kind) -> Node {
     thread_local!(static STYLE: Rc<Computed> = Rc::new(Computed::default()));
     Node {
         parent: Id::NONE, first: Id::NONE, last: Id::NONE, prev: Id::NONE, next: Id::NONE, kind,
-        style: STYLE.with(Rc::clone), scroll: (0.0, 0.0), dirty: 0, connected: false, live: true,
+        style: STYLE.with(Rc::clone), scroll: (0.0, 0.0), dirty: 0, connected: false, live: true, state: 0, restyle: 0,
     }
 }
 

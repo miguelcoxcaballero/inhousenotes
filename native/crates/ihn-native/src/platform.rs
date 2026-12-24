@@ -39,6 +39,7 @@ pub mod op {
     pub const CANVAS_ENCODE: u8 = 17;
     pub const CANCEL: u8 = 18;
     pub const EXIT: u8 = 19;
+    pub const SELECT: u8 = 20;
 }
 
 /// Answers.

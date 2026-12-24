@@ -212,6 +212,7 @@ name = "ihn-app"
 version = "6.0.0"
 dependencies = [
  "ihn-core",
+ "ihn-pdf",
  "ihn-sync",
 ]
 
@@ -242,6 +243,7 @@ dependencies = [
  "flate2",
  "ihn-app",
  "ihn-core",
+ "ihn-legacy",
  "ihn-pdf",
  "ihn-ui",
  "libc",

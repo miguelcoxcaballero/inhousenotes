@@ -9,7 +9,8 @@ use crate::inbox::{Inbox, Msg};
 use crate::platform::{self, op, Args, Platform};
 use crate::store::{import, Shared};
 use crate::timers::Alarm;
-use crate::ui::{Media, Sink, Ui, Viewport};
+use crate::ui::{Media, Request, Sink, Ui, Viewport};
+use crate::host::Answer;
 use ihn_app::abi::{kind, life, mode, Config};
 use ihn_app::{App, Host};
 use ihn_core::codec::{Reader, Writer};
@@ -40,6 +41,9 @@ pub mod ret {
     pub const CONSUMED: u32 = 4;
 }
 
+/// Shown when the old data is still where it was, but not here.
+const NOT_YET: &str = "Notes of the previous version that were not uploaded could not be read yet. They are safe and will be tried again.";
+
 /// Reads the profile of the previous (WebView) app. It must not change anything in the directory.
 pub type Importer = fn(&Path) -> Result<import::Profile, String>;
 
@@ -60,6 +64,7 @@ pub struct Options {
     /// `<dataDir>/app_webview`; empty = nothing to import.
     pub legacy: PathBuf,
     pub version: String,
+    /// `ihn_legacy::read_profile` when empty.
     pub importer: Option<Importer>,
 }
 
@@ -86,7 +91,7 @@ impl Options {
     }
 }
 
-fn media(bits: u8) -> Media { Media { dark: bits & 1 != 0, reduced_motion: bits & 2 != 0, hover: bits & 4 != 0, fine_pointer: bits & 8 != 0 } }
+pub fn media(bits: u8) -> Media { Media { dark: bits & 1 != 0, reduced_motion: bits & 2 != 0, hover: bits & 4 != 0, fine_pointer: bits & 8 != 0 } }
 
 /// The part of an engine any thread may use. It may outlive the engine.
 #[derive(Clone)]
@@ -104,10 +109,9 @@ pub struct Engine {
     core: Core,
     alarm: Alarm,
     options: Options,
+    begun: bool,
     /// Something changed what is on the screen since the last paint.
     dirty: bool,
-    /// The UI has an animation or a fling under way.
-    moving: bool,
     /// Time and length of the last frame.
     frame: (f64, f64),
     panics: Vec<f64>,
@@ -146,7 +150,7 @@ fn enter<T>(app: &mut App, ui: Option<&mut Ui>, core: &mut Core, call: impl FnOn
 }
 
 impl Engine {
-    /// Opens the store and starts the app; its answers come through `platform.wake` + `pump`.
+    /// Opens the store. The app starts at the first [`Engine::pump`], for which `platform.wake` was called.
     pub fn create(options: Options, files: &Path, cache: &Path, platform: Arc<dyn Platform>) -> Result<Engine, String> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         crate::hook(&platform);
@@ -164,8 +168,8 @@ impl Engine {
             ui: None,
             core,
             alarm,
+            begun: false,
             dirty: true,
-            moving: false,
             frame: (0.0, 1000.0 / 60.0),
             panics: Vec::new(),
             handed: Vec::new(),
@@ -173,9 +177,10 @@ impl Engine {
         };
         engine.core.sys.viewport = engine.viewport_now();
         if !engine.core.headless() {
-            engine.ui = Some(Ui::new(crate::assets::HTML, crate::assets::CSS, engine.options.viewport, engine.options.media));
+            engine.ui = Some(crate::ui::new(crate::assets::HTML, crate::assets::CSS, engine.options.viewport, engine.options.media));
         }
-        engine.import();
+        // Nothing is asked of the platform before it knows this engine: the first pump starts the app.
+        engine.core.inbox.push(Msg::Tick);
         Ok(engine)
     }
 
@@ -188,7 +193,10 @@ impl Engine {
 
     /// The first start after the update from the WebView app takes over its data before the app looks at the store.
     fn import(&mut self) {
-        let Some(read) = self.options.importer.filter(|_| self.options.legacy.is_dir()) else { return self.start() };
+        if self.options.legacy.as_os_str().is_empty() || !self.options.legacy.is_dir() {
+            return self.start();
+        }
+        let read: Importer = self.options.importer.unwrap_or(|dir| ihn_legacy::read_profile(dir).map_err(|e| e.to_string()));
         // Both engines may start at once: the lock lets one import and the other find it done.
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let (shared, inbox, dir, platform) = (self.core.shared.clone(), self.core.inbox.clone(), self.options.legacy.clone(), self.core.platform.clone());
@@ -205,10 +213,15 @@ impl Engine {
             }
             let done = std::panic::catch_unwind(|| read(&dir)).unwrap_or_else(|_| Err("the reader failed".into())).and_then(|p| shared.import(p).map_err(|e| e.1));
             match done {
-                Ok(r) => platform.log(1, &format!("Imported {} records and {} settings of the previous app ({} skipped)", r.records, r.keys, r.skipped)),
+                Ok(import::Outcome::Already) => {}
+                Ok(import::Outcome::Complete(r)) => platform.log(1, &format!("Took over the previous app's data: {r:?}")),
+                Ok(import::Outcome::Incomplete(why, kept)) => {
+                    platform.log(3, &format!("The previous app's data could not be read completely: {why}; {kept} records kept aside"));
+                    platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
+                }
                 Err(e) => {
-                    platform.log(3, &format!("Import of the previous app's data failed: {e}"));
-                    shared.import_failed();
+                    platform.log(3, &format!("The previous app's data could not be read: {e}"));
+                    platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
                 }
             }
         });
@@ -273,13 +286,12 @@ impl Engine {
         loop {
             if let Some(ui) = &mut self.ui {
                 let mut sink = Bridge { app, core: &mut self.core, panicked: false };
-                ui.settle(&mut sink);
+                ui.pump(&mut sink);
                 if sink.panicked {
                     self.panics.push(self.core.now());
                 }
             }
             let Some(Event { kind, payload }) = self.core.queue.pop_front() else { break };
-            self.dirty = true;
             match enter(app, self.ui.as_mut(), &mut self.core, |app, host| app.event(host, kind, &payload)) {
                 Some(b) => bits |= b,
                 None => self.panics.push(self.core.now()),
@@ -306,11 +318,17 @@ impl Engine {
         if self.core.start {
             self.start();
         }
+        if !self.core.ui_answers.is_empty() {
+            self.ui_answers();
+        }
         self.settle();
     }
 
     /// Delivers what other threads sent and the timers that are due, for at most about [`SLICE`] ms.
     pub fn pump(&mut self) -> u32 {
+        if !std::mem::replace(&mut self.begun, true) {
+            self.import();
+        }
         let until = self.core.now() + SLICE;
         let mut first = true;
         loop {
@@ -416,21 +434,23 @@ impl Engine {
         }
         self.frame.0 = now;
         self.settle();
+        // The order of a browser frame: scrolling and animations, frame callbacks, layout and its observers, paint.
+        self.with_ui(|ui, sink| drop(ui.frame(sink, now)));
+        self.settle();
         if self.core.timers.raf {
-            self.dirty = true;
             self.app_frame(now);
             self.settle();
         }
-        if let (Some(ui), Some(app)) = (&mut self.ui, &mut self.app) {
+        if let (Some(ui), Some(_)) = (&mut self.ui, &self.app) {
             crate::shell::frame(&mut Ctx { ui: Some(ui), core: &mut self.core }, now);
-            let mut sink = Bridge { app, core: &mut self.core, panicked: false };
-            self.moving = ui.frame(&mut sink, now);
         }
+        self.with_ui(|ui, sink| ui.settle(sink));
         self.settle();
         if let Some(ui) = &mut self.ui {
             ui.paint(&mut self.core.stream);
         }
         self.dirty = false;
+        self.requests();
         // The rest of the frame, minus what the platform needs to replay the stream.
         let left = self.frame.1 * 0.75 - (self.core.now() - start.min(now.max(start - self.frame.1)));
         if left >= IDLE_MIN {
@@ -442,7 +462,7 @@ impl Engine {
     }
 
     fn status(&self) -> u32 {
-        let frame = self.ui.is_some() && (self.dirty || self.moving || self.core.timers.raf || self.core.shell.moving());
+        let frame = self.ui.is_some() && (self.dirty || self.ui.as_ref().is_some_and(Ui::wants_frame) || self.core.timers.raf || self.core.shell.moving());
         (if frame { ret::FRAME } else { 0 }) | (if self.core.stream.is_empty() { 0 } else { ret::STREAM })
     }
 
@@ -468,25 +488,95 @@ impl Engine {
 
     // ---- input ----
 
-    fn input(&mut self, act: impl FnOnce(&mut Ui, &mut dyn Sink) -> u32) -> u32 {
-        let mut bits = 0;
-        if let (Some(ui), Some(app)) = (&mut self.ui, &mut self.app) {
-            let mut sink = Bridge { app, core: &mut self.core, panicked: false };
-            bits = act(ui, &mut sink);
-            if sink.panicked {
-                self.panicked();
-            }
-            self.dirty = true;
+    /// Runs `act` with the UI connected to the app.
+    fn with_ui<T>(&mut self, act: impl FnOnce(&mut Ui, &mut dyn Sink) -> T) -> Option<T> {
+        let (Some(ui), Some(app)) = (&mut self.ui, &mut self.app) else { return None };
+        let mut sink = Bridge { app, core: &mut self.core, panicked: false };
+        // The UI itself may fail on something unforeseen: the app goes on without that event.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(ui, &mut sink)));
+        if sink.panicked || result.is_err() {
+            self.panicked();
         }
+        result.ok()
+    }
+
+    fn input(&mut self, act: impl FnOnce(&mut Ui, &mut dyn Sink) -> bool) -> u32 {
+        let used = self.with_ui(act).unwrap_or(false);
         self.settle();
+        self.requests();
         self.arm();
-        self.status() | if bits & ihn_app::abi::ret::PREVENT_DEFAULT != 0 { ret::CONSUMED } else { 0 }
+        self.status() | if used { ret::CONSUMED } else { 0 }
     }
     /// One pointer batch (docs/native/CONTRACTS.md §3.1).
-    pub fn pointer(&mut self, batch: &[u8]) -> u32 { self.input(|ui, sink| ui.pointer(sink, batch)) }
-    pub fn key(&mut self, down: bool, key: &str, code: &str, meta: u32) -> u32 { self.input(|ui, sink| ui.key(sink, down, key, code, meta)) }
-    pub fn text_edit(&mut self, key: u32, value: &str, start: u32, end: u32, action: u32) -> u32 { self.input(|ui, sink| ui.text_edit(sink, key, value, start, end, action)) }
-    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, meta: u32) -> u32 { self.input(|ui, sink| ui.wheel(sink, x, y, dx, dy, meta)) }
+    pub fn pointer(&mut self, batch: &[u8]) -> u32 {
+        let origin = self.core.origin;
+        self.input(|ui, sink| crate::ui::pointer(ui, sink, batch, origin).unwrap_or(false))
+    }
+    /// `meta`: `abi::ev` bits (modifiers, `REPEAT`).
+    pub fn key(&mut self, down: bool, key: &str, code: &str, meta: u32) -> u32 {
+        let now = self.core.now();
+        self.input(|ui, sink| ui.key(sink, down, key, code, meta & !ihn_app::abi::ev::REPEAT, meta & ihn_app::abi::ev::REPEAT != 0, now))
+    }
+    pub fn text_edit(&mut self, key: u32, value: &str, start: u32, end: u32, action: u32) -> u32 {
+        self.input(|ui, sink| {
+            ui.text_edit(sink, key, value, (start as usize, end as usize), action as u8);
+            true
+        })
+    }
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, meta: u32) -> u32 {
+        let now = self.core.now();
+        self.input(|ui, sink| ui.wheel(sink, x as f64, y as f64, dx as f64, dy as f64, meta, now))
+    }
+
+    /// What the UI wants from the platform.
+    fn requests(&mut self) {
+        for r in self.ui.as_mut().map(Ui::take_requests).unwrap_or_default() {
+            match r {
+                Request::PickFiles { key, accept, multiple } => {
+                    let args = Args::new().str(&accept).u8(multiple as u8).path(self.core.shared.temp.dir());
+                    self.core.ask(op::PICK_FILES, args, move |core, code, data| {
+                        if let Some(files) = (code == 0).then(|| platform::read_files(&mut Reader::new(&data))).flatten().filter(|f| !f.is_empty()) {
+                            let obj = core.objs.hold(crate::blob::Obj::Files(files));
+                            core.ui_answers.push(Answer::Files(key, obj));
+                        }
+                    });
+                }
+                Request::Select { key, rect, options, selected } => {
+                    let mut args = Args::new();
+                    for v in rect {
+                        args = args.u32((v as f32).to_bits());
+                    }
+                    args = args.u32(selected as u32).u32(options.len() as u32);
+                    for (label, disabled) in &options {
+                        args = args.str(label).u8(*disabled as u8);
+                    }
+                    self.core.ask(op::SELECT, args, move |core, code, data| {
+                        if let Some(i) = Reader::new(&data).i32().filter(|_| code == 0) {
+                            core.ui_answers.push(Answer::Option(key, i));
+                        }
+                    });
+                }
+                Request::OpenLink { href, download: Some(name), .. } => self.core.download(&href, &name),
+                Request::OpenLink { href, .. } => {
+                    let url = crate::net::resolve(self.core.sys.url(), &href).unwrap_or(href);
+                    self.core.open_url(&url);
+                }
+                Request::Haptic(kind) => self.core.stream.extend([5, 9, 1, 0, 0, 0, kind]),
+            }
+        }
+    }
+
+    /// Answers of the platform that go to the UI, not to the app.
+    fn ui_answers(&mut self) {
+        for a in std::mem::take(&mut self.core.ui_answers) {
+            self.dirty = true;
+            self.with_ui(|ui, sink| match a {
+                Answer::Files(key, obj) => ui.files_chosen(sink, key, obj),
+                Answer::Option(key, i) => ui.select_option(sink, key, i),
+                Answer::Transfer { ty, x, y, obj, files } => drop(ui.transfer(sink, ty, x, y, obj, files)),
+            });
+        }
+    }
     /// The Back gesture; true when the app used it.
     pub fn back(&mut self) -> bool {
         let Some(ui) = &mut self.ui else { return false };
@@ -520,6 +610,10 @@ impl Engine {
                 }
                 if self.app.is_some() {
                     self.core.life(code, a, b, c, s);
+                    self.settle();
+                }
+                if matches!(code, life::BLUR | life::FOCUS) {
+                    self.with_ui(|ui, sink| ui.focus_change(sink, code == life::FOCUS));
                     self.settle();
                 }
                 self.arm();

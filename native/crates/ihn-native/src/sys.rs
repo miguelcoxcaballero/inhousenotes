@@ -166,6 +166,14 @@ impl Core {
         self.tell(op::OPEN_URL, Args::new().str(url));
     }
 
+    /// `<a download>`.
+    pub(crate) fn download(&mut self, url: &str, name: &str) {
+        match self.urls.get(url).cloned() {
+            Some(blob) => self.publish(0, Some(blob), name.into(), |_, _, _, _| ()),
+            None => self.open_url(url),
+        }
+    }
+
     fn done(&mut self, req: u32, code: i32, text: &str) {
         if req != 0 {
             self.io(req, code, 0, text.as_bytes());
