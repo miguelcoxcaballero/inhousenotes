@@ -1,9 +1,11 @@
 //! Takes over the databases and the localStorage of the previous app (the WebView profile `ihn-legacy` reads).
 //!
-//! * The import is **complete** only when the reader found everything, every record and every blob file could be
-//!   written, and the transaction that also holds the marker was committed. Anything less leaves the app's own
-//!   databases as they are, keeps what could be read in databases of its own (`salvage:…`), and is tried again at the
-//!   next start: a document that lacks part of its content must never be exported over the one in Drive.
+//! * What belongs together is taken over together, or not at all yet: a document with all its rows and blobs, or a record
+//!   that belongs to none. One that could not be read completely is kept aside in a database of its own (`salvage:…`) and
+//!   tried again at the next start, because a document that lacks a part must never be exported over the one in Drive.
+//!   When the reader cannot say what it missed, that is so for everything.
+//! * The import is **complete** only when nothing is left. It goes on where it was stopped: what is committed is marked
+//!   in the same transaction, and never taken over twice (the app may have changed or deleted it since).
 //! * What is imported is **merged** into what is there: into nothing at the first start, into the work done since when
 //!   an earlier attempt failed, and into the first origin's data when two origins of the old app hold the same
 //!   database. Documents merge like the replicas of two devices; nothing is decided by which copy looks newer.
@@ -14,17 +16,26 @@ use super::{key, lock, Core, Db, Fail, Res};
 use std::path::Path;
 use crate::blob::{Blob, BlobFile};
 use ihn_app::store::schema::{kv, DocRecord};
-use ihn_app::store::sv::Value;
-use ihn_app::store::DB_NAME;
+use ihn_app::store::sv::{hex, Value};
+use ihn_app::store::{v5, DB_NAME};
 use ihn_core::codec::Writer;
+use ihn_core::doc::Doc;
+use ihn_core::op::{Background, Body};
 use ihn_core::snapshot::{self, Loader};
 pub use ihn_legacy::Profile;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 const TRIED: &str = "import-tried";
-/// A failure can pass (a full disk, a file still being written), but not for ever.
-const TRIES: u32 = 3;
+/// What one attempt counts: a little when it starts, for a profile that ends the process every time, and much when the
+/// reader has answered, because it will say the same again. A full disk or the user closing the app is not its fault.
+const STARTED: u32 = 1;
+const ANSWERED: u32 = 9;
+const ENOUGH: u32 = 30;
+/// Before the name of what is taken over already.
+const TAKEN: &str = "imported:";
+/// About as much is written in one transaction.
+const BATCH: (usize, u64) = (500, 64 << 20);
 const MARK: &str = "legacy_import";
 const DONE: &str = "done";
 
@@ -41,8 +52,8 @@ pub enum Outcome {
     /// An earlier start did it.
     Already,
     Complete(Report),
-    /// Nothing of the app's own data changed; why, and how many records were kept aside.
-    Incomplete(String, usize),
+    /// Something is left for the next start: why, how many records of it were kept aside, and what was taken over.
+    Incomplete(String, usize, Report),
 }
 
 /// The blobs of the profile; `None` when one of their files is missing or has another size.
@@ -77,19 +88,22 @@ fn fingerprint(dir: &Path, version: &str) -> String {
 }
 
 impl Core {
-    /// Counts an attempt to read the profile `dir`. False: this version has failed [`TRIES`] times on the same files,
-    /// and would again; only the start would be slower.
-    pub fn import_try(&self, dir: &Path, version: &str) -> bool {
+    /// Starts an attempt to read the profile `dir`. False: this version has failed often enough on the same files, and
+    /// would again; only the start would be slower.
+    pub fn import_try(&self, dir: &Path, version: &str) -> bool { self.import_count(dir, version, STARTED) }
+    /// The attempt ended, and something in the profile could not be read.
+    pub fn import_failed(&self, dir: &Path, version: &str) { self.import_count(dir, version, ANSWERED); }
+
+    fn import_count(&self, dir: &Path, version: &str, add: u32) -> bool {
         let print = fingerprint(dir, version);
         let (tx, rx) = std::sync::mpsc::channel();
         self.call(move |db| {
             let old = db.meta(TRIED).ok().flatten().unwrap_or_default();
             let n = old.strip_prefix(&print).and_then(|n| n.trim().parse::<u32>().ok()).unwrap_or(0);
-            let go = n < TRIES;
-            if go {
-                let _ = db.set_meta(TRIED, &format!("{print} {}", n + 1));
+            if n < ENOUGH {
+                let _ = db.set_meta(TRIED, &format!("{print} {}", n + add));
             }
-            drop(tx.send(go));
+            drop(tx.send(n < ENOUGH));
         });
         rx.recv().unwrap_or(true)
     }
@@ -106,8 +120,9 @@ impl Core {
         let (tx, rx) = std::sync::mpsc::channel();
         let core = self.clone();
         self.call(move |db| {
-            let result = db.import(&profile);
-            if matches!(result, Ok(Outcome::Complete(_))) {
+            let mut local = false;
+            let result = db.import(&profile, &mut local);
+            if local {
                 core.ls.adopt(&profile);
             }
             drop(tx.send(result));
@@ -208,8 +223,34 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// What is taken over together.
+fn unit(database: &str, store: &str, k: &Value) -> String {
+    match (database, store) {
+        (DB_NAME, "docs" | "chunks" | "ops") => format!("doc:{}", doc_of(k)),
+        // The working copy of one document, spread over all its stores.
+        (v5::NOTEBOOK_DB | v5::BACKGROUND_NOTEBOOK_DB, _) => "all".into(),
+        // A document and what waits for its upload.
+        (v5::OFFLINE_DB, "documents" | "outbox") => format!("doc:{}", k.as_str().or_else(|| k.items().iter().rev().find_map(Value::as_str)).unwrap_or("")),
+        _ => format!("{store}:{}", hex(&key::encode(k).unwrap_or_default())),
+    }
+}
+
+/// The keys in `assets` of what the pages of a document show.
+fn assets(doc: &Doc) -> BTreeSet<String> {
+    let pages = doc.pages.values().filter_map(|p| match p.background.v {
+        Background::Pdf { asset, .. } | Background::Custom { asset } => Some(asset),
+        Background::Template => None,
+    });
+    let images = doc.items.values().filter_map(|i| match (&i.body.v, i.deleted.v) {
+        (Body::Image { asset, .. }, false) => Some(*asset),
+        _ => None,
+    });
+    pages.chain(images).chain(ihn_core::history::needed_assets(doc)).map(|h| hex(&h)).collect()
+}
+
 type Rows<'a> = Vec<(Vec<u8>, &'a ihn_legacy::Record)>;
 
+#[derive(Clone)]
 struct Source<'a> {
     origin: &'a str,
     name: &'a str,
@@ -217,54 +258,185 @@ struct Source<'a> {
     stores: Vec<(&'a str, Rows<'a>)>,
 }
 
+impl<'a> Source<'a> {
+    fn empty(&self) -> Source<'a> { Source { stores: self.stores.iter().map(|s| (s.0, Vec::new())).collect(), ..*self } }
+    fn len(&self) -> usize { self.stores.iter().map(|s| s.1.len()).sum() }
+    fn mark(&self, unit: &str) -> String { format!("{TAKEN}{}:{}:{unit}", self.origin, self.name) }
+
+    fn documents(&self) -> BTreeMap<&'a str, Parts> {
+        let mut out: BTreeMap<&str, Parts> = BTreeMap::new();
+        for (store, rows) in &self.stores {
+            for (k, r) in rows {
+                let part = || (k.clone(), r.value.clone());
+                match *store {
+                    "docs" => out.entry(doc_of(&r.key)).or_default().record = Some(DocRecord::from_value(&r.value)),
+                    "chunks" => out.entry(doc_of(&r.key)).or_default().chunks.push(part()),
+                    "ops" => out.entry(doc_of(&r.key)).or_default().ops.push(part()),
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Splits off the rows of the units in `held`.
+    fn split(&mut self, held: &BTreeSet<String>) -> Source<'a> {
+        let mut out = self.empty();
+        for ((store, rows), o) in self.stores.iter_mut().zip(&mut out.stores) {
+            (o.1, *rows) = std::mem::take(rows).into_iter().partition(|(_, r)| held.contains(&unit(self.name, store, &r.key)));
+        }
+        out
+    }
+
+    /// The rows as pieces for one transaction each, with the units in them. The documents come last: what they refer
+    /// to, and the numbers of this device, are there before them.
+    fn pieces(&self) -> Vec<(Source<'a>, Vec<String>)> {
+        let mut units: BTreeMap<(bool, String), Vec<(usize, &(Vec<u8>, &'a ihn_legacy::Record))>> = BTreeMap::new();
+        for (i, (store, rows)) in self.stores.iter().enumerate() {
+            for row in rows {
+                let unit = unit(self.name, store, &row.1.key);
+                units.entry((unit.starts_with("doc:"), unit)).or_default().push((i, row));
+            }
+        }
+        let mut out: Vec<(Source, Vec<String>)> = Vec::new();
+        let mut full = (BATCH.0, 0);
+        for ((_, unit), rows) in units {
+            if full.0 >= BATCH.0 || full.1 >= BATCH.1 {
+                out.push((self.empty(), Vec::new()));
+                full = (0, 0);
+            }
+            let Some((piece, names)) = out.last_mut() else { break };
+            names.push(unit);
+            for (i, row) in rows {
+                full = (full.0 + 1, full.1 + size(&row.1.value));
+                piece.stores[i].1.push((row.0.clone(), row.1));
+            }
+        }
+        out
+    }
+}
+
 impl Db {
     fn import_pending(&self) -> Res<bool> { Ok(self.meta(MARK)?.as_deref() != Some(DONE)) }
 
-    fn import(&mut self, p: &Profile) -> Res<Outcome> {
+    /// `took_local`: the settings were taken over now.
+    fn import(&mut self, p: &Profile, took_local: &mut bool) -> Res<Outcome> {
         if !self.import_pending()? {
             return Ok(Outcome::Already);
         }
         let found = blobs(p);
         let mut lost = 0;
-        let mut sources: Vec<Source> = Vec::new();
+        // What is complete, and what is not, of every database.
+        let mut sources: Vec<(Source, Source)> = Vec::new();
         for d in &p.databases {
-            let mut stores = Vec::new();
+            let (mut stores, mut held) = (Vec::new(), BTreeSet::new());
             for s in &d.stores {
-                let rows: Rows = s.records.iter().filter_map(|r| Some((key::encode(&r.key)?, r))).filter(|(_, r)| handles(&r.value).iter().all(|h| matches!(found.get(*h as usize), Some(Some(_))))).collect();
-                lost += s.records.len() - rows.len();
+                let whole = |r: &ihn_legacy::Record| handles(&r.value).iter().all(|h| matches!(found.get(*h as usize), Some(Some(_))));
+                let mut rows: Rows = Vec::new();
+                for r in &s.records {
+                    match key::encode(&r.key).filter(|_| whole(r)) {
+                        Some(k) => rows.push((k, r)),
+                        None => {
+                            lost += 1;
+                            held.insert(unit(&d.name, &s.name, &r.key));
+                        }
+                    }
+                }
                 stores.push((&s.name[..], rows));
             }
-            sources.push(Source { origin: &d.origin, name: &d.name, version: u32::try_from(d.version).unwrap_or(u32::MAX), stores });
-        }
-        sources.sort_by_key(|s| s.origin != ihn_legacy::APP);
-        let incoming: Vec<Blob> = found.into_iter().map(Option::unwrap_or_default).collect();
-        let why = match (p.is_complete(), lost) {
-            (true, 0) => None,
-            (false, _) => Some(format!("{} parts of the profile could not be read ({})", p.issues.len(), p.issues.first().map_or(String::new(), |e| e.to_string()))),
-            (true, n) => Some(format!("{n} records could not be read")),
-        };
-        if why.is_none() {
-            let result = self.import_run(&incoming, |db, work| {
-                let mut report = Report::default();
-                for s in &sources {
-                    db.merge_source(s, work, &mut report)?;
+            let mut source = Source { origin: &d.origin, name: &d.name, version: u32::try_from(d.version).unwrap_or(u32::MAX), stores };
+            if d.name == DB_NAME && held.iter().any(|u| u.starts_with("assets:")) {
+                for (id, parts) in source.documents() {
+                    let missing = |a: &String| held.contains(&unit(DB_NAME, "assets", &a.as_str().into()));
+                    if parts.doc().is_some_and(|doc| assets(&doc).iter().any(missing)) {
+                        held.insert(format!("doc:{id}"));
+                    }
                 }
-                for (k, v) in local(p) {
-                    report.keys += db.import_local(k, v)?;
-                }
-                db.set_meta(MARK, DONE)?;
-                Ok(report)
-            });
-            return result.map(Outcome::Complete);
-        }
-        let kept = self.import_run(&incoming, |db, work| {
-            let mut n = 0;
-            for s in &sources {
-                n += db.keep_source("salvage", s, work)?;
             }
-            Ok(n)
-        });
-        Ok(Outcome::Incomplete(why.unwrap_or_default(), kept?))
+            let rest = source.split(&held);
+            sources.push((source, rest));
+        }
+        sources.sort_by_key(|s| s.0.origin != ihn_legacy::APP);
+        let incoming: Vec<Blob> = found.into_iter().map(Option::unwrap_or_default).collect();
+        if !p.is_complete() {
+            let why = format!("{} parts of the profile could not be read ({})", p.issues.len(), p.issues.first().map_or(String::new(), |e| e.to_string()));
+            let kept = self.import_run(&incoming, |db, work| {
+                let mut n = 0;
+                for (a, b) in &sources {
+                    n += db.keep_source("salvage", a, work)? + db.keep_source("salvage", b, work)?;
+                }
+                Ok(n)
+            })?;
+            return Ok(Outcome::Incomplete(why, kept, Report::default()));
+        }
+
+        let mut report = Report::default();
+        for (s, _) in &mut sources {
+            let mut taken = BTreeSet::new();
+            for (store, rows) in &s.stores {
+                for (_, r) in rows {
+                    let unit = unit(s.name, store, &r.key);
+                    if !taken.contains(&unit) && self.meta(&s.mark(&unit))?.is_some() {
+                        taken.insert(unit);
+                    }
+                }
+            }
+            s.split(&taken);
+            for (piece, units) in s.pieces() {
+                let mut now = report;
+                self.import_run(&incoming, |db, work| {
+                    if v5::DATABASES.contains(&s.name) {
+                        db.migrate_again(work)?;
+                    }
+                    db.merge_source(&piece, work, &mut now)?;
+                    units.iter().try_for_each(|u| Ok(db.set_meta(&piece.mark(u), "")?))
+                })?;
+                report = now;
+                #[cfg(test)]
+                tests::piece()?;
+            }
+        }
+        let left: usize = lost + sources.iter().map(|s| s.1.len()).sum::<usize>();
+        let first = self.meta(&format!("{TAKEN}local"))?.is_none();
+        let (keys, kept) = self.import_run(&incoming, |db, work| {
+            let (mut keys, mut kept) = (0, 0);
+            for (whole, rest) in &sources {
+                if rest.len() > 0 {
+                    kept += db.keep_source("salvage", rest, work)?;
+                } else if first {
+                    // Also the databases and stores without records.
+                    db.import_database(whole.name, whole.version)?;
+                    whole.stores.iter().try_for_each(|s| db.create_store(whole.name, s.0))?;
+                }
+            }
+            if first {
+                for (k, v) in local(p) {
+                    keys += db.import_local(k, v)?;
+                }
+                db.set_meta(&format!("{TAKEN}local"), "")?;
+            }
+            if left == 0 {
+                db.set_meta(MARK, DONE)?;
+                db.forget_meta(TAKEN)?;
+            }
+            Ok((keys, kept))
+        })?;
+        *took_local = first;
+        report.keys = keys;
+        Ok(if left == 0 { Outcome::Complete(report) } else { Outcome::Incomplete(format!("{lost} records could not be read"), kept, report) })
+    }
+
+    /// The app looks once for data of 5.x and then never again; now there is some.
+    fn migrate_again(&mut self, work: &mut Work) -> Res<()> {
+        self.import_database(DB_NAME, 1)?;
+        self.create_store(DB_NAME, "kv")?;
+        for (k, mut v) in self.import_all(DB_NAME, "kv")? {
+            if key::decode(&k).is_some_and(|k| k.items().get(1).and_then(Value::as_str) == Some(kv::MIGRATION)) && v.get("deleted").flag() {
+                v.set("deleted", false.into());
+                self.import_put(DB_NAME, "kv", &k, &v, work)?;
+            }
+        }
+        Ok(())
     }
 
     /// A whole copy under a name of its own.
@@ -323,18 +495,7 @@ impl Db {
 
     /// Merges the documents that exist on both sides; true when one of them could not be merged.
     fn merge_docs(&mut self, s: &Source, work: &mut Work, report: &mut Report, done: &mut BTreeSet<String>) -> Res<bool> {
-        let mut theirs: BTreeMap<&str, Parts> = BTreeMap::new();
-        for (store, rows) in &s.stores {
-            for (k, r) in rows {
-                let part = || (k.clone(), r.value.clone());
-                match *store {
-                    "docs" => theirs.entry(doc_of(&r.key)).or_default().record = Some(DocRecord::from_value(&r.value)),
-                    "chunks" => theirs.entry(doc_of(&r.key)).or_default().chunks.push(part()),
-                    "ops" => theirs.entry(doc_of(&r.key)).or_default().ops.push(part()),
-                    _ => {}
-                }
-            }
-        }
+        let theirs = s.documents();
         for store in ["docs", "chunks", "ops"] {
             self.create_store(s.name, store)?;
         }
@@ -384,10 +545,27 @@ fn together(store: &str, k: &Value, old: &Value, new: &Value) -> Option<Value> {
                 let more: Vec<Value> = b.iter().filter(|b| !a.iter().any(|a| same(a, b))).cloned().collect();
                 return Some(Value::Arr([a.clone(), more].concat()));
             }
+            // An empty one: the app looked before there was anything.
+            if name == kv::MIGRATION && old.get("docs").items().is_empty() {
+                return Some(new.clone());
+            }
             // Ids are never given out twice.
             (name.starts_with(kv::CTR) && new.as_f64() > old.as_f64()).then(|| new.clone())
         }
         _ => None,
+    }
+}
+
+/// The bytes of a value's blobs and largest parts.
+fn size(v: &Value) -> u64 {
+    match v {
+        Value::Blob { size, .. } => *size as u64,
+        Value::Bytes(b) => b.len() as u64,
+        Value::Str(s) => s.len() as u64,
+        Value::Arr(a) | Value::Set(a) => a.iter().map(size).sum(),
+        Value::Obj(f) => f.iter().map(|f| size(&f.1)).sum(),
+        Value::Map(m) => m.iter().map(|(k, v)| size(k) + size(v)).sum(),
+        _ => 0,
     }
 }
 
@@ -414,7 +592,7 @@ fn handles(v: &Value) -> Vec<u32> {
 mod tests {
     use super::*;
     use crate::store::{tests::Dir, Shared};
-    use ihn_core::doc::{Author, Doc, Tx};
+    use ihn_core::doc::{Author, Tx};
     use ihn_core::id::{ActorId, IdGen};
     use ihn_legacy::{Database, Error, KeyPath, Record, Store, APP, SHELL};
 
@@ -431,7 +609,7 @@ mod tests {
             databases: vec![db(APP, "old", vec![("s", rows)])],
             local_storage: [(APP, "app"), (SHELL, "shell")].map(|(o, v)| (o.to_string(), [("k", v), ("mine", v), (v, v)].map(|(k, v)| (k.to_string(), v.to_string())).into())).into(),
             blobs: vec![ihn_legacy::Blob { path: Some(file), size: 200_000, mime: "a/b".into() }, ihn_legacy::Blob { path: None, size: 0, mime: "a/b".into() }],
-            issues: vec![],
+            ..Default::default()
         }
     }
     fn read(s: &Shared, name: &str, store: &str) -> Vec<(Value, Value, Vec<Vec<u8>>)> {
@@ -468,6 +646,15 @@ mod tests {
         assert_eq!(std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&source).unwrap()), 1, "copied, not linked");
     }
 
+    // Pieces that are still written before the process "ends".
+    thread_local!(static PIECES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) });
+    pub(super) fn piece() -> Res<()> {
+        match PIECES.get() {
+            Some(0) => Err(Fail::closed()),
+            n => Ok(PIECES.set(n.map(|n| n - 1))),
+        }
+    }
+
     #[test]
     fn a_partial_profile_changes_nothing_and_is_tried_again() {
         let (dir, source) = (Dir::new("partial"), Dir::new("partial-source"));
@@ -482,19 +669,82 @@ mod tests {
         for (what, spoil) in breaks.drain(..) {
             let mut p = profile(&source.0);
             spoil(&mut p);
+            let blocked = !p.is_complete();
             assert!(matches!(s.import(p).unwrap(), Outcome::Incomplete(..)), "{what}");
             assert!(s.import_pending(), "{what}");
-            assert!(read(&s, "old", "s").is_empty(), "{what}: the app must not see part of the data");
-            assert_eq!(s.ls.get("k"), None, "{what}");
+            if blocked {
+                assert!(read(&s, "old", "s").is_empty() && s.ls.get("k").is_none(), "{what}: any record may lack something");
+            }
         }
+        // The first record was whole in the last attempts, and so were the settings.
+        assert_eq!((read(&s, "old", "s").len(), s.ls.get("k").unwrap()), (1, "app".into()));
         assert!(!read(&s, "salvage:https://inhousenotes.com:old", "s").is_empty());
-        // Hopeless attempts end until something is different.
-        let tries = |v: &str| (0..5).filter(|_| s.import_try(&source.0, v)).count();
+        // Hopeless attempts end until something is different; closing the app is not one.
+        let tries = |v: &str| (0..5).filter(|_| s.import_try(&source.0, v) && { s.import_failed(&source.0, v); true }).count();
         assert_eq!((tries("6.3.0"), tries("6.3.0"), tries("6.3.1")), (3, 0, 3));
         std::fs::write(source.0.join("changed"), b"x").unwrap();
-        assert_eq!(tries("6.3.1"), 3);
+        assert_eq!((0..20).filter(|_| s.import_try(&source.0, "6.3.1")).count(), 20);
         assert!(matches!(s.import(profile(&source.0)).unwrap(), Outcome::Complete(_)));
         assert_eq!(read(&s, "old", "s").len(), 2);
+    }
+
+    #[test]
+    fn a_document_that_cannot_be_read_waits_alone() {
+        let dir = Dir::new("alone");
+        let s = dir.open();
+        let ((mut d, _), (mut e, _)) = (doc("d", 1, true), doc("e", 3, false));
+        d.origin = APP.into();
+        d.stores.iter_mut().zip(e.stores.drain(..)).for_each(|(t, a)| if t.name != "kv" { t.records.extend(a.records) });
+        let old = || db(APP, v5::OFFLINE_DB, vec![("documents", vec![(Value::Arr(vec!["a".into(), "x".into()]), Value::from("x"))])]);
+        // The first page of `d` refers to a blob that is gone; the 5.x data is not found either.
+        let good = d.stores[1].records[1].value.clone();
+        d.stores[1].records[1].value = Value::Blob { obj: 0, size: 9.0, mime: String::new() };
+        let gone = || ihn_legacy::Blob { path: Some("/nowhere".into()), size: 9, mime: String::new() };
+        let mut p = Profile { databases: vec![d], blobs: vec![gone()], ..Default::default() };
+        let run = |p: &Profile| s.import(Profile { databases: p.databases.iter().map(copy).collect(), blobs: p.blobs.iter().map(|_| gone()).collect(), ..Default::default() }).unwrap();
+        let ids = |store| read(&s, DB_NAME, store).into_iter().map(|r| doc_of(&r.0).to_string()).collect::<BTreeSet<_>>();
+        for _ in 0..2 {
+            assert!(matches!(run(&p), Outcome::Incomplete(..)));
+            assert_eq!((ids("docs"), ids("ops"), ids("chunks")), (["e".into()].into(), ["e".into()].into(), [].into()));
+        }
+        // Meanwhile the app deletes `e` and finds no data of 5.x.
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.call(move |db| {
+            let r = db.import_run(&[], |db, work| {
+                db.import_delete(DB_NAME, "docs", &key::encode(&"e".into()).unwrap(), work)?;
+                db.import_put(DB_NAME, "kv", &key::encode(&Value::Arr(vec!["a".into(), kv::MIGRATION.into()])).unwrap(), &Value::obj([("deleted", true.into())]), work)
+            });
+            tx.send(r.is_ok()).unwrap();
+        });
+        assert!(rx.recv().unwrap());
+        p.databases[0].stores[1].records[1].value = good;
+        p.databases.push(old());
+        assert!(matches!(run(&p), Outcome::Complete(_)));
+        assert_eq!((ids("docs"), ids("chunks")), (["d".into()].into(), ["d".into()].into()), "what was taken over does not come back");
+        let migration = read(&s, DB_NAME, "kv").into_iter().find(|r| r.0.items()[1].as_str() == Some(kv::MIGRATION)).unwrap();
+        assert!(!migration.1.get("deleted").flag(), "the app looks for data of 5.x again");
+    }
+
+    fn copy(d: &Database) -> Database {
+        let stores = d.stores.iter().map(|s| (&s.name[..], s.records.iter().map(|r| (r.key.clone(), r.value.clone())).collect())).collect();
+        db(&d.origin, &d.name, stores)
+    }
+
+    #[test]
+    fn an_import_that_was_stopped_goes_on() {
+        let dir = Dir::new("stopped");
+        let rows = || (0..1800).map(|i| (Value::Num(i as f64), Value::from("v"))).collect::<Vec<_>>();
+        let p = || Profile { databases: vec![db(APP, "old", vec![("s", rows())])], ..Default::default() };
+        for n in [500, 1000, 1500] {
+            let s = dir.open();
+            s.call(|_| PIECES.set(Some(0)));
+            assert!(s.import(p()).is_err() && s.import_pending());
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.call(move |db| tx.send(db.import_all("old", "s").unwrap().len()).unwrap());
+            assert_eq!(rx.recv().unwrap(), n);
+        }
+        let s = dir.open();
+        assert_eq!(s.import(p()).unwrap(), Outcome::Complete(Report { records: 300, merged: 0, keys: 0 }));
     }
 
     /// The rows of a document with one stroke per actor that wrote in it; `folded`: in chunks, else in the journal.

@@ -123,6 +123,10 @@ fn a_transaction_is_all_or_nothing_and_survives_a_restart() {
     run(&s, 1, 1, t, &blobs[..1]).unwrap();
     assert_eq!(blobs[0].read().unwrap(), big);
     drop(blobs);
+    // The writer lets go of the job, and with it of the blob, before it takes the next one.
+    let (tx, rx) = mpsc::channel();
+    s.call(move |_| tx.send(()).unwrap());
+    rx.recv().unwrap();
     assert_eq!(std::fs::read_dir(d.0.join("files/ihn/blobs")).unwrap().count(), 1);
     let mut t = Tx::new();
     t.del(Store::Assets, Range::All);
@@ -299,10 +303,11 @@ fn a_lost_blob_row_breaks_only_that_blob() {
 
 #[test]
 fn a_document_that_lost_a_page_does_not_claim_to_be_whole() {
-    use ihn_app::store::schema::DocRecord;
+    use ihn_app::store::schema::{DocRecord, LastExport, Relay};
     let d = Dir::new("claims");
     let name = ihn_app::store::DB_NAME;
     let row = |doc: usize, n: usize| vec![(1 + doc * 40 + n) as u8; 3000];
+    let op = |doc: usize, n: usize| [vec![200 + doc as u8; 2999], vec![n as u8]].concat();
     {
         let s = d.open();
         open(&s, 1, 1, name, 1).unwrap();
@@ -315,11 +320,16 @@ fn a_document_that_lost_a_page_does_not_claim_to_be_whole() {
                     let mut r = DocRecord { account: "a".into(), ..Default::default() };
                     if doc < 2 {
                         r.exports.push(("head".into(), vec![1]));
+                        r.last_export = Some(LastExport { head: "head".into(), ..Default::default() });
+                        r.relay.file_id = "relay".into();
+                        r.relay.applied.insert(7, (1, [1; 16]));
                     }
                     t.doc_put(&id, &r);
                     t.put(Store::Kv, Put::Replace, Key::Pair("a", "inst"), &"0000000000000100".into());
                 }
                 t.chunk_put(&id, n as u32, &row(doc, n));
+                // The journal of edits the relay does not have yet.
+                t.put(Store::Ops, Put::Replace, Key::Op(&id, 5, n as u32), &Value::Bytes(op(doc, n)));
                 run(&s, 1, 1, t, &[]).unwrap();
             }
         }
@@ -327,10 +337,16 @@ fn a_document_that_lost_a_page_does_not_claim_to_be_whole() {
     }
     let file = d.0.join("files/ihn/store.db");
     let whole = std::fs::read(&file).unwrap();
-    let damage = |doc: usize, n: usize| {
+    let damage = |rows: &[Vec<u8>]| {
         let mut bytes = whole.clone();
-        let at = bytes.windows(3000).position(|w| w == row(doc, n)).unwrap() / 4096 * 4096;
-        bytes[at..at + 100].fill(0x5a);
+        for row in rows {
+            let at = whole.windows(3000).position(|w| w == row).unwrap() / 4096 * 4096;
+            bytes[at..at + 100].fill(0x5a);
+        }
+        // Connections that close at the same time leave their log; it is not the one of this file.
+        for log in ["store.db-wal", "store.db-shm"] {
+            let _ = std::fs::remove_file(d.0.join("files/ihn").join(log));
+        }
         std::fs::write(&file, &bytes).unwrap();
         std::fs::write(d.0.join("files/ihn/store.db.damaged"), b"").unwrap();
         let s = d.open();
@@ -343,15 +359,36 @@ fn a_document_that_lost_a_page_does_not_claim_to_be_whole() {
         let mut t = Tx::new();
         t.get(Store::Kv, Key::Pair("a", "inst"));
         assert_eq!(run(&s, 1, 1, t, &[]).unwrap().0[0], Value::Undef, "ids start anew");
-        (["doc0", "doc1", "doc2"].map(left), s.salvaged.clone().unwrap().reset)
+        let records = ["doc0", "doc1", "doc2"].map(|id| {
+            let mut t = Tx::new();
+            t.doc_get(id);
+            let r = DocRecord::from_value(&run(&s, 1, 1, t, &[]).unwrap().0[0]);
+            assert!(r.account == "a" && r.relay == Relay::default() && r.flags.relay_pending, "{id} {r:?} {:?}", s.salvaged);
+            // What the app knows of the file in Drive: all or nothing.
+            assert_eq!(r.exports.is_empty(), r.last_export.is_none());
+            !r.exports.is_empty()
+        });
+        let mut t = Tx::new();
+        t.ops_scan("doc1");
+        let journal = run(&s, 1, 1, t, &[]).unwrap().0[0].items().len() / 2;
+        (["doc0", "doc1", "doc2"].map(left), s.salvaged.clone().unwrap().reset, records, journal)
     };
-    let (left, reset) = damage(1, 20);
+    let (left, reset, knows, journal) = damage(&[row(1, 20)]);
+    assert_eq!((knows, journal), ([true, false, false], 40), "the file in Drive is merged before one is written");
     assert_eq!((left[0], left[1], left[2]), (40, 0, 40), "{reset:?}");
     assert_eq!(reset, ["doc1"]);
     // Nothing in Drive could replace what is left of this one.
-    let (left, reset) = damage(2, 7);
+    let (left, reset, knows, _) = damage(&[row(2, 7)]);
+    assert_eq!(knows, [true, true, false]);
     assert_eq!((left[0], left[1]), (40, 40), "{reset:?}");
     assert!((38..40).contains(&left[2]), "{left:?}");
+    // Every page gone: no row is left that would lead to the record.
+    let (left, reset, knows, journal) = damage(&(0..40).map(|n| row(1, n)).collect::<Vec<_>>());
+    assert_eq!((left[1], &reset[..], knows, journal > 30), (0, &["doc1".to_string()][..], [true, false, false], true));
+    // A lost edit may be in the file already; what is here is whole and stays.
+    let (left, reset, knows, journal) = damage(&[op(1, 20)]);
+    assert_eq!((left[1], &reset[..], knows), (40, &["doc1".to_string()][..], [true, false, false]));
+    assert!((38..40).contains(&journal), "{journal}");
 }
 
 #[test]

@@ -184,8 +184,6 @@ pub struct Shared {
     pub salvaged: Option<salvage::Report>,
     core: Arc<Core>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// Holds the directory for this process.
-    _process: File,
 }
 
 impl std::ops::Deref for Shared {
@@ -244,9 +242,14 @@ impl Shared {
             conns: Arc::default(),
         });
         let mut threads = Vec::new();
+        let process = Arc::new(process);
         for (name, db, writer) in [("ihn-store-write", db, true), ("ihn-store-read", reader, false)] {
-            let core = core.clone();
-            threads.push(std::thread::Builder::new().name(name.into()).spawn(move || core.run(db, writer))?);
+            let (core, process) = (core.clone(), process.clone());
+            threads.push(std::thread::Builder::new().name(name.into()).spawn(move || {
+                // The directory belongs to this process until both connections are closed.
+                let _process = process;
+                core.run(db, writer)
+            })?);
         }
         let shared = Arc::new(Shared {
             dir: dir.clone(),
@@ -256,7 +259,6 @@ impl Shared {
             salvaged,
             core,
             threads: Mutex::new(threads),
-            _process: process,
         });
         open.push((dir, Arc::downgrade(&shared)));
         Ok(shared)

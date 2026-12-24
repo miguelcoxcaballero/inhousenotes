@@ -11,12 +11,13 @@
 //! 5. The marker goes away.
 //!
 //! A document that lost a part would still claim to hold every edit (its version vector is in one row, its pages in
-//! others), and its next upload would replace the good file in Drive. Such a document keeps only its journal here, so
-//! the app takes the rest from Drive first; what else was readable of it stays in a database `salvage:…`.
+//! others), and its next upload would replace the good file in Drive. Such a document keeps only its journal here and
+//! forgets which files in Drive it has: the app never writes over a file it does not know, it takes it first. What else
+//! was readable of the document stays in a database `salvage:…`.
 
 use super::db::blob_ids;
 use super::{key, Blobs, Db};
-use ihn_app::store::schema::{kv, DocRecord};
+use ihn_app::store::schema::{kv, DocRecord, Relay};
 use ihn_app::store::sv::Value;
 use ihn_app::store::DB_NAME;
 use rusqlite::config::DbConfig;
@@ -277,9 +278,11 @@ fn doc_of(k: &[u8]) -> Option<String> {
     k.as_str().or_else(|| k.items().first()?.as_str()).map(String::from)
 }
 
-/// Takes the chunks out of every document that lost some (see above). `unsure`: which stores there were is not certain.
+/// Brings every document that lost some of its rows to a state that claims no more than it has (see above). `unsure`:
+/// which stores there were is not certain.
 fn reset(new: &Connection, lost: &HashMap<i64, Option<Vec<Vec<u8>>>>, unsure: bool, report: &mut Report) -> Res<()> {
     let store = |name: &str| new.query_row("SELECT stores.id FROM stores JOIN dbs ON dbs.id = stores.db WHERE dbs.name = ?1 AND stores.name = ?2", [DB_NAME, name], |r| r.get::<_, i64>(0)).ok();
+    let keys = |id: i64| -> Res<Vec<Vec<u8>>> { Ok(new.prepare(&format!("SELECT k FROM s{id}"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?) };
     let (docs, chunks, ops, kvs) = (store("docs"), store("chunks"), store("ops"), store("kv"));
     let of = |id: Option<i64>| id.map_or(Some(&[][..]), |id| lost.get(&id).and_then(|l| l.as_deref()));
     let whole = !unsure && [docs, chunks, ops, kvs].into_iter().all(|id| of(id).is_some_and(<[_]>::is_empty));
@@ -288,42 +291,60 @@ fn reset(new: &Connection, lost: &HashMap<i64, Option<Vec<Vec<u8>>>>, unsure: bo
     }
     // The counters of this device may be older than what it has given out: new ids, new numbers.
     if let Some(kvs) = kvs {
-        let keys: Vec<Vec<u8>> = new.prepare(&format!("SELECT k FROM s{kvs}"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        for k in keys {
+        for k in keys(kvs)? {
             if key::decode(&k).is_some_and(|k| k.items().get(1).and_then(Value::as_str) == Some(kv::INST)) {
                 new.execute(&format!("DELETE FROM s{kvs} WHERE k = ?1"), [k])?;
             }
         }
     }
-    let Some(chunks) = chunks else { return Ok(()) };
-    let keys: Vec<Vec<u8>> = new.prepare(&format!("SELECT k FROM s{chunks}"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    let affected: Option<HashSet<String>> = match (of(Some(chunks)), of(docs), unsure) {
-        (Some(c), Some(d), false) => Some(c.iter().chain(d).filter_map(|k| doc_of(k)).collect()),
-        _ => None,
-    };
-    let mut verdict: HashMap<String, bool> = HashMap::new();
-    let mut aside = None;
-    for k in keys {
-        let Some(doc) = doc_of(&k) else { continue };
-        let take = match verdict.get(&doc) {
-            Some(v) => *v,
-            None => {
-                let mut take = affected.as_ref().is_none_or(|a| a.contains(&doc));
-                if take {
-                    // One that was never uploaded has nothing in Drive to take or to spoil: what is left of it stays.
-                    let record: Option<Vec<u8>> = docs.and_then(|docs| new.query_row(&format!("SELECT v FROM s{docs} WHERE k = ?1"), [key::encode(&Value::from(doc.as_str()))?], |r| r.get(0)).ok());
-                    let record = record.and_then(|v| Db::decode(&v).ok()).map(|v| DocRecord::from_value(&v));
-                    take = !record.is_some_and(|r| r.exports.is_empty() && r.last_export.is_none());
-                }
-                if take {
-                    report.reset.push(doc.clone());
-                }
-                verdict.insert(doc, take);
-                take
+    // The documents of the lost rows; none: it may be any.
+    let named = |ids: &[Option<i64>]| -> Option<HashSet<String>> {
+        let mut out = HashSet::new();
+        for id in ids {
+            for k in of(*id).filter(|_| !unsure)? {
+                out.insert(doc_of(k)?);
             }
-        };
-        if !take {
+        }
+        Some(out)
+    };
+    let (parts, journal) = (named(&[docs, chunks]), named(&[ops]));
+    let hit = |set: &Option<HashSet<String>>, doc: &str| set.as_ref().is_none_or(|s| s.contains(doc));
+    // Documents that were never uploaded: nothing in Drive could replace what is left of them, or be spoiled by it.
+    let mut only_here = HashSet::new();
+    for k in docs.map(keys).transpose()?.unwrap_or_default() {
+        let docs = docs.unwrap_or_default();
+        let v: Vec<u8> = new.query_row(&format!("SELECT v FROM s{docs} WHERE k = ?1"), [&k], |r| r.get(0))?;
+        let (Some(doc), Ok(mut v)) = (doc_of(&k), Db::decode(&v)) else { continue };
+        let mut r = DocRecord::from_value(&v);
+        if r.exports.is_empty() && r.last_export.is_none() {
+            only_here.insert(doc);
+        } else if hit(&parts, &doc) || hit(&journal, &doc) {
+            // The head in Drive is one nobody merged here: it is taken before anything is written.
+            r.exports.clear();
+            r.last_export = None;
+            v.set("last_export", Value::Undef);
+            report.reset.push(doc);
+        }
+        // The relay file belongs to the old id, and what was read from the others may be among what is lost.
+        r.relay = Relay::default();
+        r.flags.relay_pending = true;
+        for (name, value) in match r.to_value() {
+            Value::Obj(fields) => fields,
+            _ => continue,
+        } {
+            v.set(&name, value);
+        }
+        new.execute(&format!("UPDATE s{docs} SET v = ?2 WHERE k = ?1"), params![k, v.encode()])?;
+    }
+    let Some(chunks) = chunks else { return Ok(()) };
+    let mut aside = None;
+    for k in keys(chunks)? {
+        let Some(doc) = doc_of(&k) else { continue };
+        if only_here.contains(&doc) || !hit(&parts, &doc) {
             continue;
+        }
+        if !report.reset.contains(&doc) {
+            report.reset.push(doc);
         }
         let aside = match aside {
             Some(id) => id,

@@ -753,6 +753,11 @@ impl Db {
             self.conn.prepare_cached(&format!("SELECT k, v FROM s{} WHERE k >= ?1 AND k < ?2 ORDER BY k", t.id))?.query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         rows.into_iter().map(|(k, v)| Ok((k, Db::decode(&v)?))).collect()
     }
+    pub(super) fn import_all(&mut self, database: &str, store: &str) -> Res<Vec<(Vec<u8>, Value)>> {
+        let t = self.table(database, store)?;
+        let rows: Vec<(Vec<u8>, Vec<u8>)> = self.conn.prepare(&format!("SELECT k, v FROM s{} ORDER BY k", t.id))?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        rows.into_iter().map(|(k, v)| Ok((k, Db::decode(&v)?))).collect()
+    }
     pub(super) fn import_delete(&mut self, database: &str, store: &str, k: &[u8], work: &mut Work) -> Res<()> {
         let t = self.table(database, store)?;
         self.delete(t, &Range::Only(k.to_vec()), work)
@@ -798,6 +803,8 @@ impl Db {
     pub fn set_meta(&self, k: &str, v: &str) -> rusqlite::Result<()> {
         self.conn.execute("INSERT INTO meta(k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v", [k, v]).map(drop)
     }
+    /// Removes every key that starts with `prefix`.
+    pub(super) fn forget_meta(&self, prefix: &str) -> rusqlite::Result<()> { self.conn.execute("DELETE FROM meta WHERE substr(k, 1, length(?1)) = ?1", [prefix]).map(drop) }
     pub fn ls_all(&self) -> rusqlite::Result<Vec<(String, String)>> {
         self.conn.prepare("SELECT k, v FROM ls")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
     }

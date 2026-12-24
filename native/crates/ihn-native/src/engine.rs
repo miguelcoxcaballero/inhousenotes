@@ -233,21 +233,33 @@ impl Engine {
             }
             let _go = Go(inbox);
             let _one = crate::store::lock(&ONE);
-            if !shared.import_pending() || !shared.import_try(&dir, &version) {
+            if !shared.import_pending() {
                 return;
             }
-            let done = std::panic::catch_unwind(|| read(&dir)).unwrap_or_else(|_| Err("the reader failed".into())).and_then(|p| shared.import(p).map_err(|e| e.1));
-            match done {
+            let tell = || platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
+            if !shared.import_try(&dir, &version) {
+                return tell();
+            }
+            let failed = |why: String| {
+                platform.log(3, &format!("The previous app's data could not be read completely: {why}"));
+                tell();
+            };
+            let profile = match std::panic::catch_unwind(|| read(&dir)).unwrap_or_else(|_| Err("the reader failed".into())) {
+                Ok(p) => p,
+                Err(e) => {
+                    shared.import_failed(&dir, &version);
+                    return failed(e);
+                }
+            };
+            match shared.import(profile) {
                 Ok(import::Outcome::Already) => {}
                 Ok(import::Outcome::Complete(r)) => platform.log(1, &format!("Took over the previous app's data: {r:?}")),
-                Ok(import::Outcome::Incomplete(why, kept)) => {
-                    platform.log(3, &format!("The previous app's data could not be read completely: {why}; {kept} records kept aside"));
-                    platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
+                Ok(import::Outcome::Incomplete(why, kept, r)) => {
+                    shared.import_failed(&dir, &version);
+                    failed(format!("{why}; {kept} records kept aside; taken over: {r:?}"));
                 }
-                Err(e) => {
-                    platform.log(3, &format!("The previous app's data could not be read: {e}"));
-                    platform.request(0, op::NOTIFY, &Args::new().str(NOT_YET).u8(1).0);
-                }
+                // The store's fault, not the profile's.
+                Err(e) => failed(e.1),
             }
         });
     }
