@@ -54,7 +54,10 @@ async function run(browser, url) {
     });
     const db = await read(indexedDB.open('inhouse-notes-v6'));
     try {
-      const row = await read(db.transaction('docs','readonly').objectStore('docs').get(id));
+      // The first account's row, also while it waits under `<id>\n<account>` because the second one uses the file.
+      const store = db.transaction('docs','readonly').objectStore('docs');
+      const rows = await Promise.all([id, id + '\n' + owner].map(key => read(store.get(key))));
+      const row = rows.find(r => r?.account === owner) || rows[0];
       return row && { firstAccount: row.account === owner, secondAccount: row.account === peer,
         pendingPdf: row.flags.export_pending, pendingInk: row.flags.relay_pending, created: row.flags.created };
     } finally { db.close(); }
