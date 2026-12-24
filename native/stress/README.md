@@ -64,6 +64,8 @@ native/stress/android.sh raster
 
 The test drives the production Rust editor through actual pointer events on a blank document. It records display lists before, during and immediately after each contact, including a tap, short segments, curves and variable pressure. The lift repeats the last coordinate. The Android test plays exactly those streams with the production Kotlin Presenter and CanvasEngine on Robolectric's API 36 native graphics backend (software canvas). It compares all four channels within each stroke region. A blank live and final pair aborts the test. A missing live stroke with a visible final is a real difference and contributes to the score. The result also records whether the high-bit live surface bindings can be located in the layer tree. A measured pixel difference above the threshold is reported to the scorer even when the probe itself ran correctly.
 
+The first series preserves the original sample counts. The second keeps the point count fixed and changes spacing. The third uses closely spaced samples on either side of the live ink chunk boundaries. For each case, `tileCenters` lists the live drawing surface centers, `peak` locates the largest error and `extentX` spans the columns outside tolerance. All coordinates are in pixels relative to the contact origin. This separates small contour differences from seams when a new live surface appears.
+
 This does not test a physical panel or the optional Android front buffer. The command creates a host-test source set in a private temporary directory just like the samples test.
 
 ## Native and web editing the same document

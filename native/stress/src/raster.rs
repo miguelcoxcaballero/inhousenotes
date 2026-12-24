@@ -30,7 +30,7 @@ impl Recording {
 
 /// Each stroke has the exact same geometry at the last move and the lift.
 /// The final release at identical coordinates is deliberately not another sample.
-fn batch(case: usize, step: usize, count: usize) -> Vec<u8> {
+fn batch(series: usize, case: usize, step: usize, count: usize) -> Vec<u8> {
     let action = if step == 0 {
         ptr::DOWN
     } else if step == count {
@@ -40,18 +40,19 @@ fn batch(case: usize, step: usize, count: usize) -> Vec<u8> {
     };
     let n = step.min(count - 1);
     let u = n as f32;
-    let x = 185. + (case % 2) as f32 * 220. + u * 4.;
+    let x = 185. + (case % 2) as f32 * 220. + u * spacing(series, case);
     let y = 330.
         + (case / 2) as f32 * 95.
-        + match case % 4 {
-            0 => 0.,
-            1 => u * 0.8,
-            2 => 18. * (u * 0.4).sin(),
-            _ => 22. * (u * 0.85).cos(),
+        + match (series, case % 4) {
+            (0, 0) => 0.,
+            (0, 1) => u * 0.8,
+            (0, 3) => 22. * (u * 0.85).cos(),
+            (2, _) => 18. * (u * 0.14).sin(),
+            _ => 18. * (u * 0.4).sin(),
         };
     let p = if action == ptr::UP {
         0.
-    } else if case % 2 == 1 {
+    } else if series == 0 && case % 2 == 1 {
         0.2 + (n % 10) as f32 * 0.08
     } else {
         0.65
@@ -73,9 +74,29 @@ fn batch(case: usize, step: usize, count: usize) -> Vec<u8> {
     w.buf
 }
 
-const CONTACTS: [usize; 12] = [1, 2, 12, 25, 29, 30, 31, 32, 33, 34, 35, 36];
+// Isolate tile movement from the geometry of the stroke. Only spacing
+// varies in the second series. Only sample count varies in the third.
+const SERIES: [[usize; 12]; 3] = [
+    [1, 2, 12, 25, 29, 30, 31, 32, 33, 34, 35, 36],
+    [35; 12],
+    [46, 47, 48, 49, 50, 51, 60, 64, 80, 95, 96, 98],
+];
+fn spacing(series: usize, i: usize) -> f32 {
+    match series {
+        0 => 4.,
+        1 => [0.75, 1., 1.5, 2., 2.25, 2.5, 2.75, 3., 3.25, 3.5, 4., 4.375][i],
+        2 => 1.,
+        _ => unreachable!(),
+    }
+}
 pub fn trace() {
-    let out = std::fs::File::create_new(file("ink.bin")).unwrap();
+    for (series, contacts) in SERIES.iter().enumerate() {
+        record(series, contacts)
+    }
+}
+fn record(series: usize, contacts: &[usize]) {
+    let path = file(&format!("ink-{series}.bin"));
+    let out = std::fs::File::create_new(path).unwrap();
     let fixture = Fixture::new(1, 0);
     let mut d = Driver::record(&fixture, Some(Recording(BufWriter::new(out))));
     d.open();
@@ -84,17 +105,17 @@ pub fn trace() {
     });
     d.e.test("editor.view.edit", "[]");
     d.tick();
-    for (i, &n) in CONTACTS.iter().enumerate() {
+    for (i, &n) in contacts.iter().enumerate() {
         d.recording.as_mut().unwrap().marker(-1);
         let before = d.display.ink;
         for j in 0..n {
-            d.e.pointer(&batch(i, j, n));
+            d.e.pointer(&batch(series, i, j, n));
             d.tick();
         }
         assert!(d.display.ink > before);
         assert_eq!(d.state("editor.pen")["points"], n);
         d.recording.as_mut().unwrap().marker(-2);
-        d.e.pointer(&batch(i, n, n));
+        d.e.pointer(&batch(series, i, n, n));
         d.tick();
         assert_eq!(d.state("editor.pen")["strokes"], i + 1);
         d.recording.as_mut().unwrap().marker(-3);
@@ -105,9 +126,21 @@ pub fn trace() {
 }
 
 pub fn report(meta: Meta) {
-    let result: serde_json::Value =
+    let mut result: serde_json::Value =
         serde_json::from_slice(&std::fs::read(file("raster.json")).unwrap()).unwrap();
-    assert_eq!(result["contacts"], CONTACTS.len());
+    assert_eq!(
+        result["contacts"],
+        SERIES.iter().map(|s| s.len()).sum::<usize>()
+    );
+    let cases = result["cases"].as_array_mut().unwrap();
+    assert_eq!(cases.len(), SERIES.len() * 12);
+    for (index, row) in cases.iter_mut().enumerate() {
+        let series = row["series"].as_u64().unwrap() as usize;
+        let case = row["case"].as_u64().unwrap() as usize;
+        assert_eq!((series, case), (index / 12, index % 12));
+        row["points"] = SERIES[series][case].into();
+        row["spacingPx"] = spacing(series, case).into();
+    }
     let largest = result["largestChannelDelta"].as_u64().unwrap();
     assert!(largest <= 255);
     let key = if meta.official() {
