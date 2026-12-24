@@ -166,12 +166,14 @@ export async function driveRace({ variant, id, name, ctx, page, browser, native,
         }
         if (process.env.IHN_STRESS_DEBUG) console.error('early publication', { phase, changed: !current.equals(competing),
           live: s.live, missing: s.missing, redPixels: rendered.red, expected: hash, actual: asset?.hash });
-        assert.equal(asset?.hash, hash, 'corrupt image accepted before a verified source was available');
+        // No revision has the picture: the edits may be published without it, but never as saved, and never with
+        // other bytes under its name (REPRODUCTIONS.md).
+        assert.ok(asset ? asset.hash === hash : phase !== 'saved', 'corrupt image accepted before a verified source was available');
         break;
       }
       await new Promise(resolve => setTimeout(resolve, 30));
     }
-    if (remote().equals(competing)) replaceOnDrive(mock, id, pdf);
+    replaceOnDrive(mock, id, pdf);
   }
   let confirmed, published;
   await wait('automatic native reconciliation after real 412', async () => {

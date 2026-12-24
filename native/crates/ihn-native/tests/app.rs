@@ -83,6 +83,12 @@ fn a_salvaged_document_takes_the_file_in_drive_before_it_writes_one() {
     assert!(log.contains("has been rebuilt") && log.contains(&id), "{log}");
     p.open(&id);
     p.until("merged", |p| p.live() == 4);
+    // The rebuilt store is a new installation. For the 90 s of `export::TAKEOVER_MS` the old one may still count as the
+    // device that writes the PDF.
+    let end = Instant::now() + Duration::from_secs(100);
+    while !p.is_saved() && Instant::now() < end {
+        p.turn();
+    }
     p.saved();
     p.until("exported", |_| net.revisions(&id) > before);
     let calls = net.content_calls(&id);

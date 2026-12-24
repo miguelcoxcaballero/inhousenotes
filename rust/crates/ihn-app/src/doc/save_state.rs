@@ -55,6 +55,8 @@ pub struct Inputs {
     pub catching_up: bool,
     /// A writable Drive document is open (5.18.0 `driveAutosave && driveFileId`).
     pub connected: bool,
+    /// Everything else is saved, but a page shows an image this device does not have: the PDF in Drive lacks it too.
+    pub missing: bool,
 }
 
 /// The §6.6 table, first match wins: the indicator phase and the Home badge `(text, data-phase)`.
@@ -86,6 +88,9 @@ pub fn derive(i: &Inputs) -> (Phase, Option<(&'static str, &'static str)>) {
     if unsynced {
         let offline = !s.online && !s.auth_paused;
         return (Phase::Paused, Some((if offline { "Saved offline" } else { "Waiting to upload" }, if offline { "offline" } else { "queued" })));
+    }
+    if i.missing {
+        return (Phase::Paused, Some(("Waiting for an image", "queued")));
     }
     (if i.connected { Phase::Saved } else { Phase::Paused }, None)
 }
@@ -127,6 +132,7 @@ pub fn present(i: &Inputs) -> View {
         Phase::Paused if !i.connected && local.saved_at > 0.0 => "Saved on this device",
         Phase::Paused if !i.connected => "No pending changes",
         Phase::Paused if reconnect => "Reconnect to Google Drive",
+        Phase::Paused if i.missing => "Waiting for an image",
         Phase::Paused if offline => "Waiting for connection",
         Phase::Paused => "Waiting to save to Drive",
         Phase::Saved => match (i.connected, local.saved_at > 0.0) {
@@ -172,11 +178,13 @@ pub fn present(i: &Inputs) -> View {
         _ if unsynced && s.last_error.is_some() => ("Upload failed", "active"),
         _ if unsynced => ("Waiting", "active"),
         _ if i.catching_up || (s.head_unknown && s.online) => ("Receiving changes", "syncing"),
+        _ if i.missing => ("Waiting", "active"),
         _ => ("Saved", ""),
     };
     let notice = match &s.last_error {
         _ if local.failed => "Keep this document open and retry.".to_string(),
         Some(e) if unsynced => e.detail.clone(),
+        _ if i.missing => "An image of this document is not on this device. It is looked for in Drive and on your other devices.".to_string(),
         _ => String::new(),
     };
     let running = local.pending || s.relay_writing || exporting;
@@ -229,7 +237,9 @@ pub fn inputs(app: &App) -> Inputs {
         status.online = !shell::offline(app);
         status.auth_paused = auth::reconnecting(app);
     }
-    Inputs { local: session::local(app), status, catching_up: app.st.doc_save_state.catching_up, connected: session::get(app).is_some_and(|s| s.writable()) }
+    let mut i = Inputs { local: session::local(app), status, catching_up: app.st.doc_save_state.catching_up, connected: session::get(app).is_some_and(|s| s.writable()), missing: false };
+    i.missing = derive(&i).0 == Phase::Saved && !session::complete(app);
+    i
 }
 
 /// The current phase (presence `save_phase`, Home's active-job badge).
@@ -517,6 +527,8 @@ mod tests {
     fn presentation_texts_are_5_18_0s() {
         let v = present(&base());
         assert_eq!((v.title, v.short_label, v.local_label, v.drive_label, v.action), ("Saved in Google Drive", "Saved", "No pending changes", "Saved", ""));
+        let v = present(&Inputs { missing: true, ..base() });
+        assert_eq!((v.phase, v.title, v.short_label, v.drive_label, v.action), (Phase::Paused, "Waiting for an image", "Pending", "Waiting", ""));
         let v = present(&Inputs { connected: false, ..base() });
         assert_eq!((v.title, v.short_label, v.drive_label, v.drive_class), ("No pending changes", "Local", "Not connected", "idle"));
         let mut i = base();
