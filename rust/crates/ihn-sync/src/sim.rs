@@ -127,7 +127,20 @@ pub struct SimReplica {
     pub can_edit: bool,
     /// Every source a batch or snapshot was received from, in order.
     pub received: Vec<PeerRef>,
+    /// Images added here.
+    pub added: u32,
     wall: u64,
+}
+
+/// A simulated export: `IHN6:`, the attached assets, the snapshot.
+pub fn pdf_of(r: &SimReplica) -> Vec<u8> {
+    let held: Vec<Hash> = r.images().into_iter().filter(|h| r.assets.contains_key(h)).collect();
+    [b"IHN6:".to_vec(), vec![held.len() as u8], held.concat(), snapshot::encode(&r.doc).0].concat()
+}
+pub fn pdf_parts(bytes: &[u8]) -> Option<(Vec<Hash>, EncodedSnapshot)> {
+    let (&n, rest) = bytes.strip_prefix(b"IHN6:")?.split_first()?;
+    let (held, snap) = rest.split_at_checked(n as usize * 32)?;
+    Some((held.chunks(32).map(|h| h.try_into().unwrap()).collect(), EncodedSnapshot(snap.to_vec())))
 }
 
 impl SimReplica {
@@ -140,6 +153,7 @@ impl SimReplica {
             assets: BTreeMap::new(),
             can_edit: true,
             received: Vec::new(),
+            added: 0,
             wall: 0,
         }
     }
@@ -198,6 +212,29 @@ impl SimReplica {
         self.journal.insert((batch.actor, batch.seq), bytes.clone());
         bytes
     }
+    /// Images on the pages.
+    pub fn images(&self) -> Vec<Hash> {
+        let mut out: Vec<Hash> = self.doc.items.values().filter(|i| i.is_live()).filter_map(|i| if let Body::Image { asset, .. } = i.body.v { Some(asset) } else { None }).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    /// The user inserts an image.
+    pub fn image(&mut self, wall_ms: u64, rng: &mut Rng) -> EncodedBatch {
+        let Some(&page) = self.doc.order().first() else { return self.edit(wall_ms, rng) };
+        self.wall = wall_ms;
+        let mut asset = [0; 32];
+        asset.iter_mut().for_each(|b| *b = rng.next() as u8);
+        self.assets.insert(asset, 1);
+        self.added += 1;
+        let mut tx = Tx::new(&self.doc, &mut self.author, wall_ms);
+        tx.add_stroke(page, Body::Image { asset, cx: 90.0, cy: 90.0, w: 50.0, h: 50.0, rotation: 0.0 });
+        let batch = tx.commit();
+        let bytes = snapshot::encode_batch(&batch);
+        self.doc.apply(&batch);
+        self.journal.insert((batch.actor, batch.seq), bytes.clone());
+        bytes
+    }
     /// Canonical state bytes: equal on converged replicas.
     pub fn state(&self) -> Vec<u8> { snapshot::encode(&self.doc).0 }
 }
@@ -243,7 +280,9 @@ impl Replica for SimReplica {
         self.received.push(from);
         ReceiveResult { applied: 1, changed_pages: changes.pages, ..Default::default() }
     }
-    fn missing_assets(&self) -> Vec<Hash> { Vec::new() }
+    fn missing_assets(&self) -> Vec<Hash> { self.images().into_iter().filter(|h| !self.assets.contains_key(h)).collect() }
+    fn held_assets(&self) -> Vec<Hash> { self.assets.keys().copied().collect() }
+    fn assets_added(&self) -> u32 { self.added }
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) { self.assets.insert(h, bytes); }
     fn asset(&self, h: &Hash) -> Option<BlobHandle> { self.assets.get(h).copied() }
     fn can_edit(&self) -> bool { self.can_edit }
@@ -315,6 +354,8 @@ pub struct Drive {
     /// Accounts whose policy refuses link sharing (record flag `x`).
     pub no_link: BTreeSet<String>,
     pub injected: Vec<Inject>,
+    /// PDF revisions by (file, head).
+    pub revs: BTreeMap<(String, String), Vec<u8>>,
     /// `Props` writes allowed per file per window: `(count, window ms)`; more answer 403 `rateLimitExceeded`.
     pub rate_limit: Option<(usize, f64)>,
     pub log: Vec<Logged>,
@@ -359,12 +400,13 @@ pub fn kind(req: &HttpReq) -> &'static str {
         HttpReq::Delete { .. } => "delete",
         HttpReq::GenerateIds { .. } => "ids",
         HttpReq::SyncFolder => "folder",
+        HttpReq::OwnFiles { .. } => "list",
     }
 }
 
 fn file_of(req: &HttpReq) -> &str {
     match req {
-        HttpReq::Meta { file } | HttpReq::Media { file } | HttpReq::Pdf { file } | HttpReq::Create { file, .. } | HttpReq::Update { file, .. } | HttpReq::Props { file, .. } | HttpReq::Put { file, .. } | HttpReq::Delete { file } => file,
+        HttpReq::Meta { file } | HttpReq::Media { file } | HttpReq::Pdf { file, .. } | HttpReq::Create { file, .. } | HttpReq::Update { file, .. } | HttpReq::Props { file, .. } | HttpReq::Put { file, .. } | HttpReq::Delete { file } => file,
         _ => "",
     }
 }
@@ -441,6 +483,11 @@ impl Drive {
                 };
                 ok(if self.no_link.contains(account) { format!("{id}\n1") } else { id }.into_bytes())
             }
+            HttpReq::OwnFiles { doc, inst } => {
+                let has = |f: &DFile, k: &str, v: &str| f.app.get(k).is_some_and(|x| x == v);
+                let mine = |f: &&DFile| f.owner == account && f.app.contains_key("ihn6Kind") && has(f, "ihn6Doc", doc) && has(f, "ihn6Inst", inst);
+                ok(self.files.iter().filter(|(_, f)| mine(f)).map(|(id, _)| id.as_str()).collect::<Vec<_>>().join("\n").into_bytes())
+            }
             HttpReq::Create { file, name, app, bytes, .. } => {
                 if self.files.contains_key(file) {
                     return err(409, "conflict");
@@ -472,6 +519,12 @@ impl Drive {
                         };
                         (200, f.etag_id(), meta.encode())
                     }
+                    HttpReq::Pdf { file, rev } if !rev.is_empty() => match self.revs.get(&(file.clone(), rev.clone())) {
+                        _ if !can_edit => err(403, "insufficientFilePermissions"),
+                        Some(bytes) => (200, String::new(), bytes.clone()),
+                        None if *rev == f.head_id() => (200, String::new(), f.bytes.clone()),
+                        None => err(404, "revisionNotFound"),
+                    },
                     HttpReq::Media { .. } | HttpReq::Pdf { .. } => (200, f.etag_id(), f.bytes.clone()),
                     _ if !can_edit => err(403, "insufficientFilePermissions"),
                     HttpReq::Update { bytes, .. } => {
@@ -519,6 +572,7 @@ impl Drive {
                         f.bytes = bytes.clone();
                         f.app.extend(app.iter().cloned());
                         f.touch(now, true);
+                        self.revs.insert((file_of(req).to_string(), f.head_id()), bytes.clone());
                         (200, f.etag_id(), f.head_id().into_bytes())
                     }
                     HttpReq::Delete { .. } => {
@@ -555,6 +609,7 @@ impl Drive {
             return (status, String::new(), body.into());
         }
         let read = matches!(req, HttpReq::Meta { .. } | HttpReq::Media { .. } | HttpReq::Pdf { .. });
+        let read = read && !matches!(req, HttpReq::Pdf { rev, .. } if !rev.is_empty()); // a revision never changes
         if read && rng.chance(f.stale) {
             let at = now - rng.range(0.0, f.stale_ms);
             let old = self.past.get(&file).and_then(|p| p.iter().rev().find(|(t, _)| *t <= at).or(p.first())).map(|p| p.1.clone());
@@ -571,6 +626,7 @@ impl Drive {
                 return answer;
             }
         }
+        let read = read || matches!(req, HttpReq::Pdf { .. });
         if !read && self.past.get(&file).is_none_or(Vec::is_empty) {
             self.remember(&file, T0);
         }
@@ -585,7 +641,8 @@ impl Drive {
             return (0, String::new(), Vec::new());
         }
         if !answer.2.is_empty() && rng.chance(f.cut) {
-            if matches!(req, HttpReq::Media { .. } | HttpReq::Pdf { .. }) {
+            // A browser reports a PDF body that ends early as a failed request (`revisions`, blob read).
+            if matches!(req, HttpReq::Media { .. }) {
                 answer.2.truncate(rng.below(answer.2.len() as u64) as usize);
             } else {
                 answer = (0, String::new(), Vec::new());
@@ -903,6 +960,7 @@ impl Sim {
                     x.stored.apply(&rec);
                 }
             }
+            SyncEffect::Mirror(_) => {}
             SyncEffect::Timer { at } => {
                 self.devs[d].timer += 1;
                 let timer = self.devs[d].timer;
@@ -1064,6 +1122,15 @@ impl Sim {
 /// `"ihn6_" + inst13`.
 /// The host side of the export desk and of renames (what W4.5/W5.4 will do), then a tick.
 pub fn serve(sim: &mut Sim) {
+    // Assets are the browser's: every tab reads what another one stored.
+    for d in 0..sim.devs.len() {
+        for o in 0..d {
+            if sim.devs[o].browser == sim.devs[d].browser && !sim.devs[o].replica.assets.keys().eq(sim.devs[d].replica.assets.keys()) {
+                let all: BTreeMap<Hash, BlobHandle> = sim.devs[o].replica.assets.iter().chain(&sim.devs[d].replica.assets).map(|(h, b)| (*h, *b)).collect();
+                (sim.devs[o].replica.assets, sim.devs[d].replica.assets) = (all.clone(), all);
+            }
+        }
+    }
     for d in 0..sim.devs.len() {
         let wall = sim.local(d) as u64;
         let dev = &mut sim.devs[d];
@@ -1072,15 +1139,16 @@ pub fn serve(sim: &mut Sim) {
         let desk = &mut sync.core.export;
         let mut touched = false;
         if let (Some(job), None) = (desk.build, &desk.built) {
-            desk.built = Some((job, Some((crate::PdfFile::Bytes([b"IHN6:".to_vec(), rep.snapshot().unwrap().0].concat()), rep.doc.vv.clone()))));
+            desk.built = Some((job, Some((crate::PdfFile::Bytes(pdf_of(rep)), rep.doc.vv.clone()))));
             dev.builds += 1;
             touched = true;
         }
         if let (Some((job, _, _, bytes)), None) = (&desk.merge, &desk.merged) {
-            let vv = if let Some(snap) = bytes.strip_prefix(b"IHN6:") {
-                let snap = EncodedSnapshot(snap.to_vec());
+            let vv = if let Some((held, snap)) = pdf_parts(bytes) {
                 let vv = snap.decode().ok().map(|d| d.vv);
                 rep.load_snapshot(&snap, PeerRef::Export);
+                let wanted = rep.missing_assets();
+                rep.assets.extend(held.into_iter().filter(|h| wanted.contains(h)).map(|h| (h, 1)));
                 vv
             } else if let Some(batch) = bytes.strip_prefix(b"STROKES_") {
                 let b = EncodedBatch(batch.to_vec());
@@ -1786,7 +1854,8 @@ mod tests {
         assert_eq!(sim.devs[a].replica.journal.len(), 2);
         let mut vv = VersionVector::default();
         vv.raise(actor, 1);
-        sim.sync(a).core.persist(SyncRecord::KnownExport { head: "rev-2".into(), vv: vv.clone() });
+        let head = sim.drive.files[&doc].head_id();
+        sim.sync(a).core.persist(SyncRecord::KnownExport { head, vv: vv.clone() });
         let all = sim.devs[a].replica.doc.vv.clone();
         sim.sync(a).core.peer_vv.insert(PeerRef::Tab, all);
         sim.run(21_000.0);

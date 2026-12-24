@@ -2,13 +2,13 @@
 //! refused / lost / repeated / truncated / overtaking / stale Drive answers, crashes at any effect, offline periods,
 //! wall-clock jumps, hidden tabs, foreign overwrites. After the faults stop, everything must settle.
 //!
+//! `IHN_CHAOS_KEEP=1` lists all failing seeds, on `IHN_JOBS` threads (default 2).
 //! `IHN_SEEDS=<n>` runs n seeds (default 40), `IHN_SEED=<k>` starts at seed k, `IHN_CHAOS_LOG=1` prints the story.
 
 use super::sim::*;
 use crate::relay::{Record, RelayFile};
 use crate::*;
 use ihn_core::doc::ExportPhase;
-use ihn_core::snapshot::EncodedSnapshot;
 use ihn_core::testutil::Rng;
 
 fn env(name: &str, or: u64) -> u64 { std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or) }
@@ -22,7 +22,7 @@ fn green(sim: &Sim, d: usize) -> bool {
 }
 
 fn head_vv(sim: &Sim, doc: &str) -> Option<VersionVector> {
-    EncodedSnapshot(sim.drive.files[doc].bytes.strip_prefix(b"IHN6:")?.to_vec()).version_vector()
+    pdf_parts(&sim.drive.files[doc].bytes)?.1.version_vector()
 }
 
 struct World {
@@ -32,8 +32,8 @@ struct World {
     acked: Vec<(usize, ActorId, u32)>,
     log: bool,
     seed: u64,
-    /// True time of the last foreign overwrite.
-    foreign_at: f64,
+    /// Heads another application replaced.
+    replaced: Vec<String>,
     gens: std::collections::BTreeMap<u64, u64>,
 }
 
@@ -54,7 +54,11 @@ impl World {
     fn invariants(&mut self) {
         let head = head_vv(&self.sim, &self.doc);
         for d in 0..self.sim.devs.len() {
-            if self.sim.now - self.foreign_at < 120_000.0 || !green(&self.sim, d) {
+            if !green(&self.sim, d) {
+                continue;
+            }
+            // Another application replaced the PDF: a device learns it from its next answer, not before.
+            if self.sim.core(d).head.as_ref().is_some_and(|h| self.replaced.contains(h)) || (self.sim.core(d).head.is_none() && !self.replaced.is_empty()) {
                 continue;
             }
             let rv = &self.sim.devs[d].replica.doc.vv;
@@ -116,7 +120,7 @@ fn run(seed: u64) {
     let hard = rng.unit() * 0.25;
     let mut f = |on: f64, max: f64| if rng.chance(on) { rng.unit() * max } else { 0.0 };
     sim.drive.faults = Faults { refuse: f(0.7, hard), lost: f(0.6, 0.15), twice: f(0.4, 0.1), cut: f(0.4, 0.1), stale: f(0.5, 0.5), stale_ms: 1.0 + f(1.0, 20_000.0), slow: f(0.4, 0.1) };
-    let mut w = World { sim, doc, acked: Vec::new(), log, seed, foreign_at: f64::NEG_INFINITY, gens: Default::default() };
+    let mut w = World { sim, doc, acked: Vec::new(), log, seed, replaced: Vec::new(), gens: Default::default() };
     w.say(format!("seed {seed}: {n} devices {:?} {:?}", w.sim.devs.iter().map(|d| (&d.account, d.browser)).collect::<Vec<_>>(), w.sim.drive.faults));
     for d in 0..n {
         if d == 0 || rng.chance(0.7) {
@@ -135,7 +139,7 @@ fn run(seed: u64) {
             0..=59 => {
                 if w.sim.devs[d].replica.can_edit {
                     for _ in 0..1 + rng.below(4) {
-                        let b = w.sim.edit_with(d, SimReplica::act);
+                        let b = w.sim.edit_with(d, if rng.chance(0.03) { SimReplica::image } else { SimReplica::act });
                         let (a, s, _) = b.header().unwrap();
                         w.say(format!("edit {d} {:x}/{s}", a.0));
                         w.acked.push((d, a, s));
@@ -172,8 +176,8 @@ fn run(seed: u64) {
             }
             92 if foreign => {
                 w.say("foreign overwrite".into());
+                w.replaced.push(w.sim.drive.files[&w.doc].head_id());
                 w.sim.drive.overwrite(&w.doc.clone(), b"%PDF-other app", w.sim.now);
-                w.foreign_at = w.sim.now;
             }
             _ => {}
         }
@@ -205,7 +209,7 @@ fn settle(w: &mut World, n: usize) {
     let mut waited = 0.0;
     let done = |w: &World| {
         let head = head_vv(&w.sim, &w.doc);
-        w.sim.converged(&all) && editors.iter().all(|&d| green(&w.sim, d) || w.sim.devs[d].replica.doc.vv.is_empty())
+        w.sim.converged(&all) && all.iter().all(|&d| w.sim.devs[d].replica.missing_assets().is_empty()) && editors.iter().all(|&d| green(&w.sim, d) || w.sim.devs[d].replica.doc.vv.is_empty())
             && (w.acked.is_empty() || head.is_some_and(|h| h.covers(&w.sim.devs[0].replica.doc.vv)))
     };
     while !done(w) {
@@ -213,7 +217,7 @@ fn settle(w: &mut World, n: usize) {
             let head = head_vv(&w.sim, &w.doc);
             let apart: Vec<usize> = all.iter().copied().filter(|&d| w.sim.devs[d].replica.state() != w.sim.devs[0].replica.state()).collect();
             let waiting: Vec<String> = editors.iter().filter(|&&d| !green(&w.sim, d)).map(|&d| format!("{d}{}", if w.sim.devs[d].sync.as_ref().is_some_and(|s| !s.core.leader) { "(follower)" } else { "" })).collect();
-            panic!("seed {}: not settled after 15 min: apart {apart:?}, not green {waiting:?}, pdf complete {}\n{}", w.seed, head.is_some_and(|h| h.covers(&w.sim.devs[0].replica.doc.vv)), story(w));
+            panic!("seed {}: not settled after 15 min: apart {apart:?}, not green {waiting:?}, images missing {:?}, pdf complete {}\n{}", w.seed, all.iter().map(|&d| w.sim.devs[d].replica.missing_assets().len()).collect::<Vec<_>>(), head.is_some_and(|h| h.covers(&w.sim.devs[0].replica.doc.vv)), story(w));
         }
         w.step(1000.0);
         waited += 1000.0;
@@ -231,8 +235,8 @@ fn settle(w: &mut World, n: usize) {
     let fresh = w.sim.add_dev("ann@x", 0x77_0000_0000, 0.0, crate::parts);
     w.open(fresh);
     let mut waited = 0.0;
-    while !w.sim.converged(&[0, fresh]) {
-        assert!(waited < 120_000.0, "seed {}: a fresh device does not get the document from Drive\n{}", w.seed, story(w));
+    while !w.sim.converged(&[0, fresh]) || !w.sim.devs[fresh].replica.missing_assets().is_empty() {
+        assert!(waited < 120_000.0, "seed {}: a fresh device does not get the document from Drive, images missing {}\n{}", w.seed, w.sim.devs[fresh].replica.missing_assets().len(), story(w));
         w.step(500.0);
         waited += 500.0;
     }
@@ -242,7 +246,8 @@ fn settle(w: &mut World, n: usize) {
 }
 
 fn story(w: &World) -> String {
-    let mut out = format!(" pdf head {} vv {:?}\n", w.sim.drive.files[&w.doc].head_id(), head_vv(&w.sim, &w.doc));
+    let f = &w.sim.drive.files[&w.doc];
+    let mut out = format!(" pdf head {} images {:?} lack {:?} vv {:?}\n", f.head_id(), pdf_parts(&f.bytes).map(|p| p.0.len()), f.app.get(crate::export::LACK_KEY), head_vv(&w.sim, &w.doc));
     for (d, dev) in w.sim.devs.iter().enumerate() {
         let Some(s) = dev.sync.as_ref() else {
             out += &format!(" dev {d} closed vv {:?}\n", dev.replica.doc.vv);
@@ -250,9 +255,9 @@ fn story(w: &World) -> String {
         };
         let st = s.status();
         out += &format!(
-            " dev {d} {} b{} inst {:x} {:?} mode {:?} leader {} green {} unsealed {} export {:?}/{} err {:?} need {} reads {}\n   vv {:?}\n   exports {:?}\n   sealed {:?}\n",
+            " dev {d} {} b{} inst {:x} {:?} mode {:?} leader {} green {} unsealed {} export {:?}/{} err {:?} need {} reads {}\n   images held {} missing {} vv {:?}\n   exports {:?}\n   sealed {:?}\n",
             dev.account, dev.browser, dev.inst, s.phase(), s.core.mode, s.core.leader, green(&w.sim, d), st.unsealed_local, st.export, st.export_pending, st.last_error, s.core.need_export, s.core.presence.remotes.len(),
-            dev.replica.doc.vv, s.core.stored.exports, s.core.stored.sealed
+            dev.replica.assets.len(), dev.replica.missing_assets().len(), dev.replica.doc.vv, s.core.stored.exports, s.core.stored.sealed
         );
     }
     for (k, v) in &w.sim.drive.files[&w.doc].props {
@@ -274,13 +279,26 @@ fn random_faults_lose_nothing_converge_and_never_show_green_early() {
     let count = env("IHN_SEEDS", 40);
     // `IHN_CHAOS_KEEP=1` lists every failing seed instead of stopping at the first.
     if env("IHN_CHAOS_KEEP", 0) != 0 {
-        let mut bad = Vec::new();
-        for seed in first..first + count {
-            if let Err(e) = std::panic::catch_unwind(|| run(seed)) {
-                let text = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                bad.push(format!("{seed}: {}", text.lines().next().unwrap_or("")));
+        let jobs = env("IHN_JOBS", 2);
+        let next = std::sync::atomic::AtomicU64::new(first);
+        let bad = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..jobs {
+                scope.spawn(|| loop {
+                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if seed >= first + count {
+                        return;
+                    }
+                    if let Err(e) = std::panic::catch_unwind(|| run(seed)) {
+                        let text = e.downcast_ref::<String>().cloned().or(e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                        bad.lock().unwrap().push((seed, format!("{seed}: {}", text.lines().next().unwrap_or(""))));
+                    }
+                });
             }
-        }
+        });
+        let mut bad = bad.into_inner().unwrap();
+        bad.sort();
+        let bad: Vec<String> = bad.into_iter().map(|x| x.1).collect();
         assert!(bad.is_empty(), "{} of {count} seeds failed:\n{}", bad.len(), bad.join("\n"));
         return;
     }

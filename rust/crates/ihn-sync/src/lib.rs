@@ -16,6 +16,8 @@ pub mod relay;
 pub mod sim;
 #[cfg(test)]
 mod chaos_tests;
+#[cfg(test)]
+mod audit_tests;
 pub mod wire;
 
 use ihn_core::codec::{Reader, Writer};
@@ -83,7 +85,9 @@ pub enum HttpReq {
     /// A PDF revision is consumed by the export desk, never parsed by sync.
     /// The browser holds the Blob until the desk takes it and returns an
     /// empty body. In-memory hosts may return the PDF bytes instead.
-    Pdf { file: String },
+    /// `rev`: that revision exactly (`revisions/{rev}?alt=media`, editors only). Empty: whatever Drive serves
+    /// as the current content, which can be older or newer than the head a poll named.
+    Pdf { file: String, rev: String },
     /// Multipart create with a reserved id in the sync folder (§8.3), `application/octet-stream`.
     Create { file: String, name: String, app: Vec<(String, String)>, bytes: Vec<u8>, keepalive: bool },
     /// Media `PATCH` of a relay file (single writer, no `If-Match`).
@@ -94,6 +98,9 @@ pub enum HttpReq {
     /// The export upload: media `PUT` with `If-Match` (§14.2); 412 when the etag moved.
     Put { file: String, if_match: String, pdf: PdfFile, app: Vec<(String, String)> },
     Delete { file: String },
+    /// The relay and archive files installation `inst` (`inst13`) wrote for `doc`, listed from the account's own
+    /// sync folder: ids, one per line.
+    OwnFiles { doc: String, inst: String },
     /// `files/generateIds`; the answer is the ids, one per line.
     GenerateIds { count: u32 },
     /// Find or create the account's sync folder and share it by link (§8.2). The answer is the folder id followed
@@ -240,6 +247,9 @@ pub enum SyncEffect {
     /// deflate-raw (effect family 3.10).
     Deflate { id: u32, inflate: bool, bytes: Vec<u8> },
     Persist(SyncRecord),
+    /// Another tab of this browser has persisted this already: only the
+    /// host's in-memory copy of the record follows.
+    Mirror(SyncRecord),
     /// Call `tick` at `at` (host time, ms). Replaces the previous timer.
     Timer { at: f64 },
     /// Request (`hold`) or release the `ihn6-net` Web Lock; the answer is `LockEvent::Net`.
@@ -287,6 +297,9 @@ pub struct AssetRef {
 pub enum SyncRecord {
     Seq { actor: ActorId, seq: u32 },
     /// Before the upload (§8.5 step 4).
+    /// `epoch_day` is 0 until the write is confirmed. Whoever resumes from
+    /// an unconfirmed write starts a new file: the old request may still
+    /// arrive late, and must not replace newer bytes.
     RelayPlan { gen: u64, file_id: String, epoch_day: u32 },
     /// After both PATCHes succeeded; clears `flags.relay_pending`.
     RelaySealed { sealed: Vec<(ActorId, u32)>, archives: Vec<ArchiveRef>, assets: Vec<AssetRef>, perm: u64 },
@@ -295,7 +308,6 @@ pub enum SyncRecord {
     LastExport { head: String, vv: VersionVector, etag: String, at: u64 },
     Flags { relay_pending: Option<bool>, export_pending: Option<bool>, created: Option<bool> },
     DriveName { v: String, observed_at: Stamp },
-    IdPool(Vec<String>),
     RelayFolder(String),
     NoLink(bool),
     RelayGc(Vec<String>),
@@ -321,7 +333,6 @@ pub struct Stored {
     pub export_pending: bool,
     pub created: bool,
     pub drive_name: Option<(String, Stamp)>,
-    pub id_pool: Vec<String>,
     pub relay_folder: Option<String>,
     pub no_link: bool,
     pub relay_gc: Vec<String>,
@@ -350,7 +361,6 @@ impl Stored {
                 self.created = created.unwrap_or(self.created);
             }
             SyncRecord::DriveName { v, observed_at } => self.drive_name = Some((v, observed_at)),
-            SyncRecord::IdPool(ids) => self.id_pool = ids,
             SyncRecord::RelayFolder(id) => self.relay_folder = Some(id),
             SyncRecord::NoLink(v) => self.no_link = v,
             SyncRecord::RelayGc(ids) => self.relay_gc = ids,
@@ -469,6 +479,14 @@ pub struct Core {
     /// Known VV of every open peer and tab (written by `entropy.rs`; feeds journal retention, §7.3).
     /// One entry per peer, tab or relay (W6.2y: sorted vector; only looked up and folded with `min` in `covered`).
     pub peer_vv: VecMap<PeerRef, VersionVector>,
+    /// Head revision of the PDF in Drive, as far as this device knows: the
+    /// latest answer, our own upload, or another device's `ExportDone`.
+    pub head: Option<String>,
+    /// Heads we know were replaced. Drive never goes back to one, so an
+    /// answer that still names it was overtaken.
+    dead_heads: Vec<String>,
+    /// What the other tabs should be told has changed ([`Frame::Saved`]).
+    saved_dirty: bool,
     /// The relay cannot fill a gap: the export must be downloaded (§8.6 step 3; set by `relay.rs`, cleared by `export.rs`).
     pub need_export: bool,
     /// Remote live ink / erase previews (written by `live.rs`, drawn by the remote-ink overlay).
@@ -495,6 +513,8 @@ pub struct Core {
     poll_at: f64,
     polled_at: f64,
     poll_fails: u32,
+    /// Consecutive 404 answers of the poll.
+    gone: u32,
     discovery_left: u8,
     retained_at: f64,
     migration: ActorId,
@@ -502,7 +522,14 @@ pub struct Core {
 
 const SELF: u8 = u8::MAX;
 const LEAVE_LIMIT_MS: f64 = 30_000.0;
+/// This many 404 answers in a row close the document.
+const GONE_POLLS: u32 = 3;
 const RETAIN_EVERY_MS: f64 = 10_000.0;
+
+fn rate_limited(status: u16, body: &[u8]) -> bool {
+    let has = |word: &str| body.windows(word.len()).any(|w| w == word.as_bytes());
+    status == 429 || (status == 403 && (has("ateLimitExceeded") || has("uotaExceeded")))
+}
 
 impl Core {
     fn request(&mut self) -> u32 {
@@ -536,8 +563,50 @@ impl Core {
     }
     /// Persists and folds into [`Core::stored`].
     pub fn persist(&mut self, rec: SyncRecord) {
+        self.saved_dirty |= matches!(rec, SyncRecord::RelaySealed { .. } | SyncRecord::KnownExport { .. });
         self.stored.apply(&rec);
         self.effects.push(SyncEffect::Persist(rec));
+    }
+    /// Folds a record another tab has already persisted.
+    pub fn mirror(&mut self, rec: SyncRecord) {
+        self.stored.apply(&rec);
+        self.effects.push(SyncEffect::Mirror(rec));
+    }
+
+    /// What revision `head` contains, if anyone has described or merged it.
+    pub fn known(&self, head: &str) -> Option<&VersionVector> { self.stored.exports.iter().rev().find(|(h, _)| h == head).map(|(_, vv)| vv) }
+    /// What the PDF in Drive contains now; `None` while that is unknown.
+    pub fn drive_vv(&self) -> Option<&VersionVector> {
+        match &self.head {
+            Some(head) => self.known(head),
+            None => self.stored.export_vv(),
+        }
+    }
+    pub fn head_unknown(&self) -> bool { self.head.as_ref().is_some_and(|h| self.known(h).is_none()) }
+    /// `head` is the PDF's current revision. The newest entry of the
+    /// persisted table is always the current head when that is known, so a
+    /// later session without a connection starts from the right one.
+    pub fn see_head(&mut self, head: &str) {
+        if head.is_empty() || self.dead_heads.iter().any(|h| h == head) {
+            return;
+        }
+        if self.head.as_deref() != Some(head) {
+            self.head = Some(head.into());
+            self.saved_dirty = true;
+        }
+        if self.stored.exports.last().is_some_and(|(h, _)| h != head) {
+            if let Some(vv) = self.known(head).cloned() {
+                self.persist(SyncRecord::KnownExport { head: head.into(), vv });
+            }
+        }
+    }
+    /// Our upload replaced `old`.
+    pub fn replaced(&mut self, old: &str) {
+        if !old.is_empty() && !self.dead_heads.iter().any(|h| h == old) {
+            self.dead_heads.push(old.into());
+            let extra = self.dead_heads.len().saturating_sub(16);
+            self.dead_heads.drain(..extra);
+        }
     }
     /// Ask for a `tick` at `at` at the latest.
     pub fn wake(&mut self, at: f64) { self.wake = self.wake.min(at) }
@@ -649,10 +718,10 @@ impl Core {
     fn covered(&self, r: &dyn Replica) -> VersionVector {
         let mut out = VersionVector::default();
         for (actor, mut seq) in r.version_vector().iter() {
-            for vv in self.peer_vv.values().chain(self.stored.export_vv()) {
+            for vv in self.peer_vv.values().chain(self.drive_vv()) {
                 seq = seq.min(vv.get(actor));
             }
-            if self.stored.exports.is_empty() {
+            if self.drive_vv().is_none() {
                 seq = 0;
             }
             if self.relays(actor) {
@@ -735,6 +804,9 @@ impl Sync {
             mail_changed: false,
             mail_in: Vec::new(),
             peer_vv: Default::default(),
+            head: None,
+            dead_heads: Vec::new(),
+            saved_dirty: false,
             need_export: false,
             live: live::Previews::default(),
             export: export::Desk::default(),
@@ -756,6 +828,7 @@ impl Sync {
             poll_at: 0.0,
             polled_at: f64::NEG_INFINITY,
             poll_fails: 0,
+            gone: 0,
             discovery_left: 0,
             retained_at: 0.0,
         };
@@ -809,7 +882,7 @@ impl Sync {
                 Change::Visible
             }
             Lifecycle::Online if !c.online => {
-                (c.online, c.catching_up, c.poll_fails) = (true, c.polled, 0);
+                (c.online, c.catching_up, c.poll_fails) = (true, c.polled && c.leader, 0);
                 c.poll_now();
                 Change::Online
             }
@@ -862,10 +935,17 @@ impl Sync {
         let Some(meta) = meta else {
             match status {
                 404 => {
-                    c.error("poll", "404", "The document no longer exists");
-                    return self.close();
+                    // One lookup can miss a document that exists. A deleted
+                    // or unshared one keeps answering 404.
+                    c.gone += 1;
+                    if c.gone >= GONE_POLLS {
+                        c.error("poll", "404", "The document no longer exists");
+                        return self.close();
+                    }
+                    c.poll_at = c.now + c.backoff(1_000.0, 2_000.0, c.gone);
+                    return;
                 }
-                403 if c.can_edit => {
+                403 if c.can_edit && !rate_limited(status, body) => {
                     c.can_edit = false;
                     self.change(Change::CanEdit(false), r);
                 }
@@ -878,6 +958,13 @@ impl Sync {
             c.poll_at = c.now + c.backoff(poll.max(1000.0), 30_000.0f64.max(poll), c.poll_fails);
             return;
         };
+        c.gone = 0;
+        // An answer that was overtaken by a newer one describes the past.
+        if c.meta.as_ref().is_some_and(|(m, _)| meta.version < m.version) || c.dead_heads.contains(&meta.head) {
+            c.poll_fails = 0;
+            c.poll_at = c.now + c.cadence().poll.min(1000.0);
+            return;
+        }
         if meta.trashed {
             c.error("poll", "trashed", "The document is in the bin");
             return self.close();
@@ -895,6 +982,7 @@ impl Sync {
         }
         (c.polled, c.catching_up, c.poll_fails, c.polled_at) = (true, false, 0, c.now);
         let can_edit = meta.can_edit;
+        c.see_head(&meta.head);
         c.meta = Some((meta, etag));
         if can_edit != c.can_edit {
             c.can_edit = can_edit;
@@ -1087,7 +1175,13 @@ impl Sync {
         self.views = c.presence.views(now);
         c.status.online = c.online;
         c.status.not_created = !c.stored.created;
-        c.status.export_pending = c.stored.export_pending || (c.can_edit && !r.version_vector().is_empty() && !c.stored.export_vv().is_some_and(|vv| vv.covers(r.version_vector())));
+        c.status.head_unknown = c.can_edit && c.head_unknown();
+        c.status.export_pending = c.stored.export_pending || (c.can_edit && !r.version_vector().is_empty() && !c.drive_vv().is_some_and(|vv| vv.covers(r.version_vector())));
+        if c.leader && std::mem::take(&mut c.saved_dirty) {
+            let sealed = c.stored.sealed.iter().map(|(&a, &s)| (a, s)).collect();
+            let frame = Frame::Saved { sealed, head: c.head.clone().unwrap_or_default(), vv: c.drive_vv().cloned() };
+            c.send(Dest::Tabs, &frame);
+        }
         c.status.peers_connected = self.views.iter().filter(|v| v.link == ihn_core::doc::PeerLink::Connected).count() as u32;
         c.status.unsealed_local = r.version_vector().iter().filter(|(a, _)| c.relays(*a)).map(|(a, seq)| seq.saturating_sub(c.stored.sealed.get(&a).copied().unwrap_or(0))).sum();
         let wake = std::mem::replace(&mut c.wake, f64::INFINITY);
@@ -1180,6 +1274,7 @@ impl SyncEngine for Sync {
                         self.core.poll_now();
                     } else {
                         self.core.poll = None;
+                        self.core.catching_up = false; // the new leader catches up for all tabs
                     }
                     self.change(Change::Leader(held), r);
                 } else if held && !self.core.lock_wanted {

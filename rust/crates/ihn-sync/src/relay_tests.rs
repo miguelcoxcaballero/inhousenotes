@@ -5,7 +5,6 @@
 use super::*;
 use crate::export::{classify, push_name, Class};
 use crate::sim::{serve, sha256, Sim, SimReplica, PROP_BYTES, PROP_KEYS, T0};
-use ihn_core::snapshot::EncodedSnapshot;
 use ihn_core::stamp::Stamp;
 use ihn_core::testutil::Rng;
 
@@ -474,7 +473,7 @@ fn a_5x_save_after_the_export_is_imported_merged_and_exported() {
     let head5 = f.head_id();
     assert!(until(&mut sim, 60_000.0, |s| has(s, a, &v5)), "5.x revision not imported");
     assert!(until(&mut sim, 90_000.0, |s| s.drive.files[&doc].head_id() != head5 && s.drive.files[&doc].bytes.starts_with(b"IHN6:")));
-    let exported = EncodedSnapshot(sim.drive.files[&doc].bytes[5..].to_vec()).decode().unwrap();
+    let exported = crate::sim::pdf_parts(&sim.drive.files[&doc].bytes).unwrap().1.decode().unwrap();
     assert!(exported.vv.covers(&sim.devs[a].replica.doc.vv));
     assert_eq!(exported.vv.get(ActorId::import("rev-5x")), 1);
     assert_eq!(exported.items.len(), 6, "nothing overwritten");
@@ -563,7 +562,7 @@ fn crash_points_lose_nothing_and_never_reuse_a_gen() {
     // The epoch left behind by crash 4 is cleaned up once the next write seals.
     go(&mut sim, 15_000.0);
     let relay_files = sim.drive.files.values().filter(|f| f.owner == ANN && f.app.get("ihn6Kind").map(String::as_str) == Some("relay")).count();
-    assert_eq!(relay_files, 1);
+    assert_eq!(relay_files, 1, "{:?}", sim.drive.log.iter().filter(|l| l.file.starts_with("gen")).collect::<Vec<_>>());
 }
 
 #[test]
@@ -706,8 +705,7 @@ fn shared_pdf_after_short_edits() {
             assert!(has(&sim, other, &first) && has(&sim, writer, &second));
             // Decode the revision that actually reached Drive independently
             // of either device's status flags or local export history.
-            let bytes = sim.drive.files[&doc].bytes.strip_prefix(b"IHN6:").unwrap();
-            let saved = EncodedSnapshot(bytes.to_vec()).decode().unwrap();
+            let saved = crate::sim::pdf_parts(&sim.drive.files[&doc].bytes).unwrap().1.decode().unwrap();
             for batch in [&first, &second] {
                 let (actor, seq, _) = batch.header().unwrap();
                 assert!(saved.vv.contains(actor, seq));

@@ -21,6 +21,20 @@ pub const LOOP_PAUSE_MS: f64 = 30_000.0;
 /// through `ExportDone` or the exporter's next relay write (§14.3).
 pub const UNKNOWN_HEAD_GRACE_MS: f64 = 6_000.0;
 
+/// A described head whose batches still have not arrived by the relay or a peer is downloaded after this.
+pub const GAP_GRACE_MS: f64 = 10_000.0;
+/// An editor whose image is not in Drive uploads the PDF itself, elected or not. Whoever lacks that image waits
+/// this long before it writes a PDF without it.
+pub const LACK_WAIT_MS: f64 = 120_000.0;
+/// The elected editor did not deliver (stuck, or its uploads fail): anyone present takes over.
+pub const TAKEOVER_MS: f64 = 90_000.0;
+/// `appProperties` key: images the exporter did not have (first 8 bytes in hex, comma separated).
+pub const LACK_KEY: &str = "ihn6_lack";
+const LACK_LISTED: usize = 6;
+/// An asset that this many complete revisions did not bring is gone.
+const ABSENT_MAX: u8 = 3;
+const UNWRITTEN_ASSET_MS: f64 = 15_000.0;
+
 /// Test command hook: `__IHN_TEST_API__.cmd('sync.<module>.<name>', args)` (JSON text in, JSON text out).
 pub fn test_cmd(name: &str, args: &str) -> Option<String> {
     match name {
@@ -102,7 +116,7 @@ enum St {
     Idle,
     Build(u32),
     Check(u32),
-    Fetch { req: u32, head: String, modified: u64 },
+    Fetch { req: u32, head: String, modified: u64, exact: bool },
     Merge { job: u32, head: String },
     Put(u32),
     /// After a 412: the head and etag again.
@@ -141,6 +155,26 @@ pub struct Export {
     seen: u64,
     /// Unknown head and the local time it was first seen.
     unknown: Option<(String, f64)>,
+    /// Described head with batches we do not have, and since when.
+    gap: Option<(String, f64)>,
+    /// Head and document state last examined for assets we lack, since when one is wanted, and the last head
+    /// downloaded.
+    looked: (String, u64),
+    wanted_at: Option<f64>,
+    searched: String,
+    /// Downloads of the current head that returned an older revision.
+    behind: u32,
+    /// Assets a download did not bring, and how often.
+    absent: Vec<(Hash, u8)>,
+    /// Since when a build waits for an image only another device has.
+    lack_since: Option<f64>,
+    /// The head and since when it is current (nobody takes over from an editor whose uploads arrive).
+    fresh: (String, f64),
+    /// Images missing in the current build.
+    lack: String,
+    /// Local additions (`Replica::assets_added`) confirmed by our uploads.
+    assets_put: u32,
+    assets_built: u32,
 }
 
 impl Default for Export {
@@ -163,20 +197,48 @@ impl Default for Export {
             last_pdf_bytes: 0,
             seen: 0,
             unknown: None,
+            gap: None,
+            looked: (String::new(), 0),
+            wanted_at: None,
+            behind: 0,
+            searched: String::new(),
+            absent: Vec::new(),
+            lack_since: None,
+            fresh: (String::new(), f64::NEG_INFINITY),
+            lack: String::new(),
+            assets_put: 0,
+            assets_built: 0,
         }
     }
 }
 
+fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).collect() }
+
 fn vv_sum(vv: &VersionVector) -> u64 { vv.iter().map(|(_, s)| s as u64).sum::<u64>() + vv.extras().count() as u64 }
 
 impl Export {
-    fn head(cx: &Core) -> Option<String> { cx.meta.as_ref().map(|m| m.0.head.clone()).filter(|h| !h.is_empty()) }
-    fn known(cx: &Core, head: &str) -> Option<VersionVector> { cx.stored.exports.iter().rev().find(|(h, _)| h == head).map(|(_, vv)| vv.clone()) }
-    /// The replica holds batches the newest known export lacks.
+    fn head(cx: &Core) -> Option<String> { cx.head.clone() }
+    fn known(cx: &Core, head: &str) -> Option<VersionVector> { cx.known(head).cloned() }
+    /// The replica holds something the PDF in Drive lacks. (While the head is unknown: the newest known export.)
     fn needed(cx: &Core, r: &dyn Replica) -> bool {
         let rv = r.version_vector();
-        !rv.is_empty() && !cx.stored.export_vv().is_some_and(|vv| vv.covers(rv))
+        !rv.is_empty() && (!cx.drive_vv().or(cx.stored.export_vv()).is_some_and(|vv| vv.covers(rv)) || Self::lacked(cx, r))
     }
+    /// The PDF in Drive was written by a device without an image we have.
+    fn lacked(cx: &Core, r: &dyn Replica) -> bool {
+        let list = Self::lack_list(cx);
+        !list.is_empty() && r.held_assets().iter().any(|h| list.split(',').any(|x| x == lack_tag(h)))
+    }
+    /// Assets worth a download of the head: missing, not listed as absent by its writer, not looked for in vain.
+    fn wanted(&self, cx: &Core, r: &dyn Replica) -> bool {
+        let lack = Self::lack_list(cx);
+        r.missing_assets().iter().any(|h| !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX) && !lack.split(',').any(|x| x == lack_tag(h)))
+    }
+    /// Of the current head only: a peer can announce a newer one than the last poll described.
+    fn lack_list(cx: &Core) -> &str { cx.meta.as_ref().filter(|(m, _)| cx.head.as_ref() == Some(&m.head)).and_then(|(m, _)| m.app.iter().find(|x| x.0 == LACK_KEY)).map_or("", |x| &x.1) }
+
+    /// This device writes the PDF: elected, or the only one that has an image of the document.
+    fn writer(&self, cx: &Core, r: &dyn Replica) -> bool { cx.is_scribe() || r.assets_added() > self.assets_put }
 
     fn idle(&mut self, cx: &mut Core) {
         self.st = St::Idle;
@@ -194,13 +256,20 @@ impl Export {
             cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(true), created: None });
             cx.status.export = ExportPhase::Failed { code: code.into(), detail: String::new() };
         }
+        if self.why == Why::Fetch {
+            // Only a download failed. The indicator tells it from the unknown head, not from a job that never ends.
+            cx.status.export = ExportPhase::Idle;
+            cx.export.merge = None;
+        }
         self.st = St::Idle;
         cx.export.build = None;
         cx.export.upload = None;
         cx.export.built = None;
     }
 
-    fn build(&mut self, cx: &mut Core) {
+    fn build(&mut self, cx: &mut Core, r: &dyn Replica) {
+        self.lack = r.missing_visible().iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",");
+        self.assets_built = r.assets_added();
         self.job += 1;
         self.base = Self::head(cx).unwrap_or_default();
         self.st = St::Build(self.job);
@@ -216,13 +285,19 @@ impl Export {
     }
 
     fn fetch(&mut self, cx: &mut Core, head: String, modified: u64) {
-        let req = cx.http(HttpReq::Pdf { file: cx.doc_id.clone() });
-        self.st = St::Fetch { req, head, modified };
+        self.fetch_as(cx, head, modified, cx.can_edit);
+    }
+
+    /// The very revision the poll named, so what is merged is what is recorded for it. Readers may not open
+    /// revisions: they, and an editor whom Drive refuses one, take the current content.
+    fn fetch_as(&mut self, cx: &mut Core, head: String, modified: u64, exact: bool) {
+        let req = cx.http(HttpReq::Pdf { file: cx.doc_id.clone(), rev: if exact { head.clone() } else { String::new() } });
+        self.st = St::Fetch { req, head, modified, exact };
         cx.status.export = ExportPhase::Merging;
     }
 
     fn put(&mut self, cx: &mut Core, etag: &str) {
-        let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv))];
+        let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv)), (LACK_KEY.into(), self.lack.clone())];
         let Some(pdf) = cx.export.upload.clone() else { return self.fail(cx, "build") };
         let req = HttpReq::Put { file: cx.doc_id.clone(), if_match: etag.into(), pdf, app };
         self.st = St::Put(cx.http(req));
@@ -232,7 +307,15 @@ impl Export {
     /// CheckHead's answer (also used after a 412 whose head changed).
     fn head_answer(&mut self, cx: &mut Core, meta: &DriveMeta, etag: &str) {
         self.checked = meta.head.clone();
-        let covered = Self::known(cx, &meta.head).is_some_and(|vv| self.vv.covers(&vv));
+        let known = Self::known(cx, &meta.head);
+        if meta.head != self.base && known.as_ref().is_some_and(|vv| vv.covers(&self.vv)) && self.lack.is_empty() && self.assets_put == self.assets_built {
+            // Another device was faster and its PDF already has all of ours.
+            cx.export.done = Some(meta.head.clone());
+            cx.export.force = false;
+            (self.fails, self.loops, self.fast) = (0, 0, 0);
+            return self.idle(cx);
+        }
+        let covered = known.is_some_and(|vv| self.vv.covers(&vv));
         if meta.head == self.base || covered {
             return self.put(cx, etag);
         }
@@ -250,6 +333,14 @@ impl Export {
         self.last_put_at = cx.now;
         self.last_pdf_bytes = cx.export.upload.as_ref().map_or(0, PdfFile::size);
         let vv = std::mem::take(&mut self.vv);
+        self.assets_put = self.assets_built;
+        if self.checked != head {
+            cx.replaced(&self.checked);
+        }
+        cx.see_head(&head);
+        if let Some((m, _)) = cx.meta.as_mut() {
+            m.app.retain(|x| x.0 != LACK_KEY);
+        }
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
         cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
@@ -262,6 +353,8 @@ impl Export {
         self.leaving = false;
         self.idle(cx);
     }
+
+    fn takeover_at(&self, cx: &Core) -> f64 { self.pending_since.unwrap_or(cx.now).max(self.fresh.1) + TAKEOVER_MS }
 
     fn auto_at(&self, cx: &Core) -> f64 {
         // A single elected editor pays the cost of the PDF in company.
@@ -288,15 +381,34 @@ impl Export {
         }
         let head = Self::head(cx);
         // Downloads: a relay gap (§8.6 step 3) or an unknown head after its grace (§14.3).
+        if head.as_ref().is_some_and(|h| *h != self.fresh.0) {
+            self.fresh = (head.clone().unwrap_or_default(), cx.now);
+        }
+        let vv = r.version_vector();
+        match head.as_ref().filter(|h| Self::known(cx, h).is_some_and(|k| !vv.covers(&k))) {
+            Some(h) if self.gap.as_ref().is_none_or(|g| g.0 != *h) => self.gap = Some((h.clone(), cx.now)),
+            None => self.gap = None,
+            _ => {}
+        }
+        let gap_due = self.gap.as_ref().map(|g| g.1 + GAP_GRACE_MS);
+        // Images travel only inside the PDF: a new revision may bring one we show a gap for.
+        if let Some(h) = head.as_ref().filter(|h| (self.looked.0 != **h || self.looked.1 != self.seen) && !cx.contact && cx.known(h).is_some()) {
+            self.looked = (h.clone(), self.seen);
+            let wanted = self.searched != *h && self.wanted(cx, r);
+            // A revision that has all our edits has the image too; an older one possibly not yet.
+            let wait = if self.behind == 0 && cx.drive_vv().is_some_and(|k| k.covers(vv)) { 0.0 } else { UNWRITTEN_ASSET_MS * (1u32 << self.behind) as f64 };
+            self.wanted_at = wanted.then(|| self.wanted_at.unwrap_or(f64::INFINITY).min(cx.now + wait));
+        }
+        let assets_due = self.wanted_at;
         let unknown_due = self.unknown.as_ref().filter(|(h, _)| Some(h) == head.as_ref() && Self::known(cx, h).is_none()).map(|(_, at)| at + UNKNOWN_HEAD_GRACE_MS);
-        if cx.need_export || unknown_due.is_some_and(|at| cx.now >= at) {
+        if cx.need_export || [unknown_due, gap_due, assets_due].into_iter().flatten().any(|at| cx.now >= at) {
             if let Some(head) = head.clone() {
                 self.why = Why::Fetch;
                 let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
                 return self.fetch(cx, head, modified);
             }
         }
-        if let Some(at) = unknown_due {
+        for at in [unknown_due, gap_due, assets_due].into_iter().flatten() {
             cx.wake(at);
         }
         if !cx.can_edit || cx.mode == Mode::Viewer || cx.contact {
@@ -311,8 +423,10 @@ impl Export {
         }
         let at = if cx.export.force || (self.leaving && needed && cx.mode == Mode::Alone) {
             cx.now
-        } else if needed && cx.is_scribe() && cx.visible {
-            self.auto_at(cx)
+        } else if needed && cx.visible {
+            // An image added here exists nowhere else yet: only this device can put it into the PDF.
+            let at = self.auto_at(cx);
+            if self.writer(cx, r) { at } else { at.max(self.takeover_at(cx)) }
         } else {
             return;
         };
@@ -324,7 +438,22 @@ impl Export {
                 let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
                 return self.fetch(cx, head, modified);
             }
-            self.build(cx);
+            // A PDF built without an image we lack would remove it from Drive.
+            let head = Self::head(cx).unwrap_or_default();
+            if !head.is_empty() && self.searched != head && self.wanted(cx, r) {
+                let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
+                return self.fetch(cx, head, modified);
+            }
+            let missing = r.missing_visible();
+            if missing.is_empty() {
+                self.lack_since = None;
+            } else if cx.mode != Mode::Alone && !cx.export.force {
+                let since = *self.lack_since.get_or_insert(cx.now);
+                if cx.now < since + LACK_WAIT_MS {
+                    return cx.wake(since + LACK_WAIT_MS);
+                }
+            }
+            self.build(cx, r);
         } else {
             cx.wake(at);
         }
@@ -339,6 +468,10 @@ impl Part for Export {
         let (head, name) = (meta.head.clone(), meta.name.clone());
         if !head.is_empty() && Self::known(cx, &head).is_none() && self.unknown.as_ref().is_none_or(|u| u.0 != head) {
             self.unknown = Some((head, cx.now));
+            if cx.leader && cx.can_edit && !cx.stored.export_pending {
+                // A session without a connection must not take the replaced revision for the current one.
+                cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(true), created: None });
+            }
         }
         // §14.7: a Drive name we did not push or observe is a rename made outside the editor.
         if !name.is_empty() && cx.stored.drive_name.as_ref().is_none_or(|(v, _)| *v != name) {
@@ -355,13 +488,17 @@ impl Part for Export {
         match self.st.clone() {
             St::Check(req) | St::Recheck(req) if req == id => {
                 let Some(meta) = (status == 200).then(|| DriveMeta::decode(body)).flatten() else {
-                    return if matches!(status, 403 | 404) { self.idle(cx) } else { self.fail(cx, &status.to_string()) };
+                    return self.fail(cx, &status.to_string());
                 };
                 cx.notice_peer(&meta);
+                if cx.meta.as_ref().is_none_or(|(m, _)| meta.version >= m.version) {
+                    cx.see_head(&meta.head);
+                }
                 // The build may have started before the two editors found
                 // each other. Recheck ownership before every automatic PUT,
                 // including retries. The elected writer will merge the edits.
-                if !cx.export.force && !cx.is_scribe() {
+                let overdue = cx.now >= self.takeover_at(cx);
+                if !cx.export.force && !self.writer(cx, r) && !overdue {
                     self.fast = 0;
                     return self.idle(cx);
                 }
@@ -376,9 +513,12 @@ impl Part for Export {
                 }
                 self.head_answer(cx, &meta, etag);
             }
-            St::Fetch { req, head, modified } if req == id => {
+            St::Fetch { req, head, modified, exact } if req == id => {
+                if exact && matches!(status, 400 | 403 | 404) && !rate_limited(status, body) {
+                    return self.fetch_as(cx, head, modified, false);
+                }
                 if status != 200 {
-                    return if status == 404 { self.idle(cx) } else { self.fail(cx, &status.to_string()) };
+                    return self.fail(cx, &status.to_string());
                 }
                 self.job += 1;
                 cx.export.merge = Some((self.job, head.clone(), modified, body.to_vec()));
@@ -395,18 +535,33 @@ impl Part for Export {
                     self.st = St::Recheck(cx.http(HttpReq::Meta { file: cx.doc_id.clone() }));
                     cx.status.export = ExportPhase::Checking;
                 }
-                403 => self.idle(cx),
                 s => self.fail(cx, &s.to_string()),
             },
             _ => {}
         }
     }
 
-    fn frame(&mut self, cx: &mut Core, _from: PeerRef, f: &Frame, _r: &mut dyn Replica) {
-        if let Frame::ExportDone { head, vv } = f {
-            if !head.is_empty() && Self::known(cx, head).is_none() {
+    fn frame(&mut self, cx: &mut Core, from: PeerRef, f: &Frame, _r: &mut dyn Replica) {
+        match f {
+            Frame::ExportDone { head, vv } if !head.is_empty() && Self::known(cx, head).is_none() => {
                 cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
+                cx.see_head(head);
             }
+            Frame::Saved { sealed, head, vv } if from == PeerRef::Tab && !cx.leader => {
+                let mut newer: Vec<(ActorId, u32)> = sealed.clone();
+                newer.retain(|(a, s)| cx.stored.sealed.get(a).is_none_or(|old| old < s));
+                if !newer.is_empty() {
+                    let (archives, assets, perm) = (cx.stored.archives.clone(), cx.stored.assets.clone(), cx.stored.perm);
+                    cx.mirror(SyncRecord::RelaySealed { sealed: newer, archives, assets, perm });
+                }
+                if !head.is_empty() {
+                    if let Some(vv) = vv.as_ref().filter(|vv| cx.known(head) != Some(*vv) || cx.stored.exports.last().is_some_and(|x| x.0 != *head)) {
+                        cx.mirror(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
+                    }
+                    cx.see_head(head);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -422,20 +577,27 @@ impl Part for Export {
                 cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(true), created: None });
             }
             Change::Visible => self.leaving = false,
+            Change::Online | Change::NetChange => (self.fails, self.retry_at) = (0, f64::NEG_INFINITY),
             Change::CanEdit(false) if self.why == Why::Export && self.st != St::Idle => self.idle(cx),
             _ => {}
         }
     }
 
     fn tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {
-        let pending = Self::needed(cx, r);
-        if pending {
+        let pending = Self::needed(cx, r) || (cx.head_unknown() && cx.can_edit);
+        if Self::needed(cx, r) {
             self.pending_since.get_or_insert(cx.now);
         } else {
             self.pending_since = None;
+            if self.st == St::Idle && matches!(cx.status.export, ExportPhase::Failed { .. }) {
+                cx.status.export = ExportPhase::Idle; // another device's PDF made up for our failure
+            }
         }
         if cx.leader && cx.polled && cx.can_edit && pending != cx.stored.export_pending {
             cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(pending), created: None });
+        }
+        if !cx.leader && cx.head.is_some() && pending != cx.stored.export_pending {
+            cx.mirror(SyncRecord::Flags { relay_pending: None, export_pending: Some(pending), created: None });
         }
         let sum = vv_sum(r.version_vector());
         if sum > self.seen {
@@ -467,12 +629,30 @@ impl Part for Export {
                     cx.export.merge = None;
                     match vv {
                         Some(vv) => {
-                            cx.persist(SyncRecord::KnownExport { head, vv });
+                            let complete = vv.covers(r.version_vector());
+                            cx.persist(SyncRecord::KnownExport { head: head.clone(), vv });
                             cx.need_export = false;
+                            self.wanted_at = None;
+                            for h in r.missing_assets().into_iter().filter(|_| complete) {
+                                match self.absent.iter_mut().find(|a| a.0 == h) {
+                                    Some(a) => a.1 = a.1.saturating_add(1),
+                                    None => self.absent.push((h, 1)),
+                                }
+                            }
+                            self.looked = Default::default();
+                            if complete || self.behind >= 5 {
+                                (self.searched, self.behind) = (head, 0);
+                            } else {
+                                self.behind += 1;
+                            }
                             self.seen = vv_sum(r.version_vector());
                             if self.why == Why::Export {
                                 // Merged: build again on the new head (counts as a loop, §14.2).
-                                self.build(cx);
+                                if cx.mode != Mode::Alone && !cx.export.force && !r.missing_visible().is_empty() {
+                                    self.idle(cx); // `decide` waits for the device that has the image
+                                } else {
+                                    self.build(cx, r);
+                                }
                             } else {
                                 self.idle(cx);
                             }

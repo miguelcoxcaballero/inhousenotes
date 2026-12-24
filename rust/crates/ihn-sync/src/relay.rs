@@ -20,11 +20,18 @@ pub const DIGEST_RETRY_MS: f64 = 300.0;
 pub const DIGEST_RETRIES: u32 = 10;
 pub const OLD_FILE_DELETE_MS: f64 = 10_000.0;
 pub const DAY_MS: f64 = 86_400_000.0;
-pub const POOL: u32 = 20;
-pub const POOL_LOW: usize = 10;
+/// File ids kept ready for the next new file (an epoch, an archive).
+pub const IDS: u32 = 3;
 pub const MAX_FILE_ID: usize = 44;
+/// Slow retries of a record whose file did not match or did not exist: the
+/// upload it announces may still be on its way, or its writer may have died.
+pub const SLOW_READ_MS: f64 = 5_000.0;
+pub const SLOW_READ_MAX_MS: f64 = 3_600_000.0;
 pub const RECORD_GC_COUNT: usize = 24;
+/// Drive refuses a 31st public property: from here on the age no longer matters.
+pub const RECORD_GC_FULL: usize = 28;
 pub const RECORD_GC_AGE_MS: f64 = 30.0 * DAY_MS;
+const EPOCH_2020_MS: u64 = 1_577_836_800_000;
 const RELAY_MAGIC: &[u8; 5] = b"IHN6R";
 const ARCHIVE_MAGIC: &[u8; 5] = b"IHN6A";
 
@@ -281,8 +288,10 @@ struct Write {
     arch_bytes: Vec<u8>,
     arch_digest: [u8; 12],
     archives: Vec<ArchiveRef>,
-    /// Archives covered by the newest export: deleted after the seal.
-    drop_archives: Vec<String>,
+    /// Own versions the relay holds after this write, without gaps.
+    through: VecMap<ActorId, u32>,
+    /// This write leaves files behind (an old epoch, archives the PDF covers): sweep after the seal.
+    leftovers: bool,
     rotate: bool,
     gen: u64,
     file_id: String,
@@ -295,6 +304,8 @@ struct Write {
     app_nulls: Vec<(String, Option<String>)>,
     file_req: Option<u32>,
     rec_req: Option<u32>,
+    /// Drive says the reserved id is taken: is the file ours (an answer was lost) or somebody else's?
+    owner_req: Option<u32>,
     file_ok: bool,
     rec_ok: bool,
 }
@@ -320,6 +331,8 @@ struct Read {
     at: f64,
     req: Option<u32>,
     tries: u32,
+    /// The fast retries are used up.
+    slow: u32,
     raw: Vec<u8>,
     file: Option<RelayFile>,
     todo: Vec<ArchiveRef>,
@@ -328,7 +341,7 @@ struct Read {
 }
 
 impl Read {
-    fn new(rec: Record, at: f64) -> Read { Read { rec, stage: RStage::Wait, at, req: None, tries: 0, raw: Vec::new(), file: None, todo: Vec::new(), got: Vec::new(), batches: Vec::new() } }
+    fn new(rec: Record, at: f64) -> Read { Read { rec, stage: RStage::Wait, at, req: None, tries: 0, slow: 0, raw: Vec::new(), file: None, todo: Vec::new(), got: Vec::new(), batches: Vec::new() } }
 }
 
 // ------------------------------------------------------------------------------------------------ part
@@ -342,10 +355,17 @@ pub struct Relay {
     retry_at: f64,
     pending_since: Option<f64>,
     last_batch_at: f64,
+    /// Reserved ids only this engine uses. A shared list would let two
+    /// writers create, and then overwrite, the same file.
+    ids: Vec<String>,
     ids_req: Option<u32>,
     folder_req: Option<u32>,
-    /// `(file id, delete at)`.
-    to_delete: Vec<(String, f64)>,
+    /// Backoff of the two requests above.
+    aux_fails: u32,
+    aux_at: f64,
+    /// When to look for own files nothing refers to any more.
+    sweep_at: Option<f64>,
+    sweep_req: Option<u32>,
     /// The own record carries `l`; no more writes until visible again.
     left: bool,
     /// A suspend/leave asked for an `l` write.
@@ -354,12 +374,12 @@ pub struct Relay {
     demoted: bool,
     /// A file answered 404 or an id was refused: the next write starts a new epoch.
     force_rotate: bool,
+    /// The outcome of a file upload is unknown (no answer): it may still
+    /// arrive, so the next write uses another file.
+    rotate_next: bool,
     legacy_done: bool,
     /// Records whose relay file names another document (a Drive copy, §8.4): nulled by the next write.
     foreign: VecSet<u64>,
-    /// Records chosen by record GC (§8.4).
-    gc: Vec<u64>,
-    gc_done: bool,
     reads: VecMap<u64, Read>,
     /// Record values given up on (digest never matched, file gone, foreign).
     stale: VecMap<u64, String>,
@@ -376,17 +396,20 @@ impl Default for Relay {
             retry_at: f64::NEG_INFINITY,
             pending_since: None,
             last_batch_at: f64::NEG_INFINITY,
+            ids: Vec::new(),
             ids_req: None,
             folder_req: None,
-            to_delete: Vec::new(),
+            aux_fails: 0,
+            aux_at: f64::NEG_INFINITY,
+            sweep_at: None,
+            sweep_req: None,
             left: false,
             want_left: false,
             demoted: false,
             force_rotate: false,
+            rotate_next: false,
             legacy_done: false,
             foreign: VecSet::new(),
-            gc: Vec::new(),
-            gc_done: false,
             reads: VecMap::new(),
             stale: VecMap::new(),
             seen: VecMap::new(),
@@ -404,8 +427,44 @@ fn archived(stored: &Stored) -> VecMap<ActorId, u32> {
     out
 }
 
+/// A relay (or archive) file this installation wrote for this document.
+fn own_file(cx: &Core, status: u16, body: &[u8], kind: &str) -> Option<bool> {
+    let meta = (status == 200).then(|| DriveMeta::decode(body)).flatten()?;
+    let app = |k: &str| meta.app.iter().find(|x| x.0 == k).map_or("", |x| &x.1);
+    Some(app("ihn6Kind") == kind && app("ihn6Doc") == cx.doc_id && app("ihn6Inst") == inst13(cx.inst))
+}
+
 fn ok(status: u16) -> bool { (200..300).contains(&status) }
-fn rate_limited(status: u16, body: &[u8]) -> bool { status == 429 || (status == 403 && String::from_utf8_lossy(body).contains("ateLimitExceeded")) }
+
+/// Records an over-full document can do without (§8.4): the installation is
+/// away, its relay file was applied here and the PDF in Drive holds every
+/// batch it wrote. Oldest first; young ones only when the space runs out.
+fn spare_records(cx: &Core, r: &dyn Replica, seen: &VecMap<u64, (u64, Vec<Range>)>) -> Vec<u64> {
+    let (Some((meta, _)), Some(pdf)) = (&cx.meta, cx.drive_vv()) else { return Vec::new() };
+    let records: Vec<(u64, &str)> = meta.props.iter().filter_map(|(k, v)| Some((mode::record_inst(k)?, v.as_str()))).collect();
+    if records.len() <= RECORD_GC_COUNT {
+        return Vec::new();
+    }
+    let wall = cx.record_time();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for &(inst, value) in &records {
+        let applied = Record::parse(value).is_some_and(|x| cx.stored.applied.get(&inst).is_some_and(|(g, d)| *g == x.gen && *d == x.d16));
+        if inst == cx.inst || !applied || cx.presence.present(inst, cx.now) {
+            continue;
+        }
+        let in_pdf = r.version_vector().iter().filter(|(a, _)| relayed_by(*a, inst, &cx.doc_id)).all(|(a, s)| pdf.get(a) >= s)
+            && seen.get(&inst).is_none_or(|(_, ranges)| ranges.iter().all(|g| pdf.get(g.actor) >= g.last));
+        // `written_at` was the time since the page loaded before 6.2.133.
+        let written = seen.get(&inst).map_or(0, |s| s.0);
+        let old = written > EPOCH_2020_MS && wall.saturating_sub(written) as f64 >= RECORD_GC_AGE_MS;
+        if in_pdf && (old || records.len() >= RECORD_GC_FULL) {
+            out.push((written, inst));
+        }
+    }
+    ihn_core::sort::ord(&mut out);
+    out.truncate(records.len() - RECORD_GC_COUNT);
+    out.into_iter().map(|x| x.1).collect()
+}
 
 impl Relay {
     /// Own (relayed) batches the replica holds above `floor` (per actor; other actors excluded).
@@ -440,7 +499,7 @@ impl Relay {
     }
 
     fn may_write(&self, cx: &Core) -> bool {
-        cx.networking() && cx.can_edit && cx.mode != Mode::Viewer && !self.demoted && cx.polled && !self.reads.contains_key(&cx.inst)
+        cx.networking() && cx.can_edit && cx.mode != Mode::Viewer && !self.demoted && cx.polled && self.reads.get(&cx.inst).is_none_or(|j| j.slow > 0)
     }
 
     fn flags(cx: &Core, left: bool) -> String {
@@ -448,33 +507,51 @@ impl Relay {
         [(live, 'c'), (left, 'l'), (cx.stored.no_link, 'x')].iter().filter(|f| f.0).map(|f| f.1).collect()
     }
 
-    /// Takes a pooled id (≤ 44 chars).
-    fn take_id(cx: &mut Core) -> Option<String> {
-        let mut pool = cx.stored.id_pool.clone();
-        pool.retain(|id| valid_file_id(id));
-        let id = (!pool.is_empty()).then(|| pool.remove(0))?;
-        cx.persist(SyncRecord::IdPool(pool));
-        Some(id)
+    /// Takes a reserved id (≤ 44 chars).
+    fn take_id(&mut self) -> Option<String> { (!self.ids.is_empty()).then(|| self.ids.remove(0)) }
+
+    fn aux_failed(&mut self, cx: &mut Core) {
+        self.aux_fails += 1;
+        self.aux_at = cx.now + cx.backoff(1_000.0, 300_000.0, self.aux_fails);
     }
 
-    /// Id pool and sync folder (§8.2), whenever online and leader.
+    /// Reserved ids and sync folder (§8.2), whenever online and leader.
     fn housekeeping(&mut self, cx: &mut Core) {
         if !cx.networking() || !cx.can_edit {
             return;
         }
-        if cx.stored.relay_folder.is_none() && self.folder_req.is_none() {
-            self.folder_req = Some(cx.http(HttpReq::SyncFolder));
-        }
-        if cx.stored.id_pool.len() < POOL_LOW && self.ids_req.is_none() {
-            self.ids_req = Some(cx.http(HttpReq::GenerateIds { count: POOL }));
-        }
         let now = cx.now;
-        for (file, _) in self.to_delete.iter().filter(|(_, at)| *at <= now) {
-            cx.http(HttpReq::Delete { file: file.clone() });
+        let folder = cx.stored.relay_folder.is_none() && self.folder_req.is_none();
+        let ids = self.ids.is_empty() && self.ids_req.is_none();
+        if (folder || ids) && now < self.aux_at {
+            cx.wake(self.aux_at);
+        } else {
+            if folder {
+                self.folder_req = Some(cx.http(HttpReq::SyncFolder));
+            }
+            if ids {
+                self.ids_req = Some(cx.http(HttpReq::GenerateIds { count: IDS }));
+            }
         }
-        self.to_delete.retain(|(_, at)| *at > now);
-        if let Some(at) = self.to_delete.iter().map(|d| d.1).reduce(f64::min) {
-            cx.wake(at);
+        if let Some(at) = self.sweep_at.filter(|_| self.sweep_req.is_none() && self.w.is_none()) {
+            if now >= at {
+                self.sweep_at = None;
+                self.sweep_req = Some(cx.http(HttpReq::OwnFiles { doc: cx.doc_id.clone(), inst: inst13(cx.inst) }));
+            } else {
+                cx.wake(at);
+            }
+        }
+    }
+
+    /// Deletes this installation's files of the document that nothing refers to any more. Only what the listing of
+    /// the account's own sync folder returned: ids in records and relay files are written by any editor of the
+    /// document, and must never name what gets deleted.
+    fn sweep(&mut self, cx: &mut Core, listed: &[u8]) {
+        let current = |id: &str| id == cx.stored.relay_file || id == cx.doc_id || cx.stored.archives.iter().any(|a| a.file_id == id)
+            || self.w.as_ref().is_some_and(|w| w.file_id == id || w.arch_id == id || w.archives.iter().any(|a| a.file_id == id));
+        let old: Vec<String> = String::from_utf8_lossy(listed).lines().filter(|id| valid_file_id(id) && !current(id)).map(String::from).collect();
+        for file in old {
+            cx.http(HttpReq::Delete { file });
         }
     }
 
@@ -518,7 +595,8 @@ impl Relay {
         // The tail starts above the archives and above what is both sealed and in the newest export (readers below
         // that take the export, §8.8), so a GC'd archive never grows back into the tail.
         let mut floor = archived(&cx.stored);
-        if let Some(vv) = cx.stored.export_vv() {
+        let pdf = cx.drive_vv().cloned();
+        if let Some(vv) = &pdf {
             for (&a, &s) in &cx.stored.sealed {
                 let e = floor.entry(a).or_insert(0);
                 *e = (*e).max(s.min(vv.get(a)));
@@ -535,18 +613,19 @@ impl Relay {
             f
         };
         let tail = Self::own_batches(cx, r, &floor)
-            .or_else(|| Self::own_batches(cx, r, &raised(cx.stored.export_vv(), false)))
+            .or_else(|| Self::own_batches(cx, r, &raised(pdf.as_ref(), false)))
             .or_else(|| Self::own_batches(cx, r, &raised(None, true)));
         let Some(tail) = tail else { return };
         // Archives an export covers are dropped from the header and deleted after the seal (§8.7).
-        let (mut archives, mut drop_archives) = (Vec::new(), Vec::new());
+        let (mut archives, mut leftovers) = (Vec::new(), false);
         for a in cx.stored.archives.clone() {
-            if cx.stored.export_vv().is_some_and(|vv| a.ranges.iter().all(|g| vv.get(g.actor) >= g.last)) {
-                drop_archives.push(a.file_id);
+            if pdf.as_ref().is_some_and(|vv| a.ranges.iter().all(|g| vv.get(g.actor) >= g.last)) {
+                leftovers = true;
             } else {
                 archives.push(a);
             }
         }
+        self.reads.remove(&cx.inst); // an own file that cannot be read is replaced
         cx.flush = Flush::None;
         cx.record_due = false;
         cx.mail_changed = false;
@@ -556,7 +635,7 @@ impl Relay {
         cx.status.relay_writing = true;
         let perm = cx.meta.as_ref().map_or(0, |m| perm_hash(&m.0.permission_ids));
         let perm = if perm == 0 { cx.stored.perm } else { perm };
-        let rotate = std::mem::take(&mut self.force_rotate);
+        let rotate = std::mem::take(&mut self.force_rotate) | std::mem::take(&mut self.rotate_next);
         self.w = Some(Write {
             stage: WStage::Deflate,
             req: None,
@@ -568,7 +647,8 @@ impl Relay {
             arch_bytes: Vec::new(),
             arch_digest: [0; 12],
             archives,
-            drop_archives,
+            through: r.version_vector().iter().filter(|(a, _)| cx.relays(*a)).collect(),
+            leftovers,
             rotate,
             gen: 0,
             file_id: String::new(),
@@ -581,6 +661,7 @@ impl Relay {
             app_nulls: Vec::new(),
             file_req: None,
             rec_req: None,
+            owner_req: None,
             file_ok: false,
             rec_ok: false,
         });
@@ -593,7 +674,7 @@ impl Relay {
             doc_id: cx.doc_id.clone(),
             inst: cx.inst,
             gen: w.gen,
-            written_at: cx.now.max(0.0) as u64,
+            written_at: cx.record_time(),
             profile: cx.profile.clone(),
             mail: cx.mail_out.clone(),
             export: cx.stored.exports.last().cloned(),
@@ -626,13 +707,13 @@ impl Relay {
             return;
         }
         // Step 1 and 4: epoch and generation, persisted before any upload.
-        let today = (cx.now / DAY_MS).floor().max(0.0) as u32;
+        let today = Self::today(cx);
         let own = Self::own_record(cx);
         let mut rotate = w.rotate || cx.stored.relay_file.is_empty() || cx.stored.relay_epoch_day != today;
         rotate |= w.perm != 0 && cx.stored.perm != 0 && w.perm != cx.stored.perm;
         let prev = cx.stored.relay_file.clone();
         if rotate {
-            let Some(id) = Self::take_id(cx) else {
+            let Some(id) = self.take_id() else {
                 // No reserved id yet: the pool refill answers and the write starts again.
                 return self.abort(cx, false);
             };
@@ -643,14 +724,9 @@ impl Relay {
         }
         // The previous epoch's file, and one a crash during a rotation left behind (still named by our record).
         let w = self.w.as_mut().expect("write");
-        for old in [Some(prev), own.as_ref().map(|o| o.file_id.clone())].into_iter().flatten() {
-            if !old.is_empty() && old != w.file_id && !self.to_delete.iter().any(|d| d.0 == old) && !w.drop_archives.contains(&old) {
-                w.drop_archives.push(old);
-            }
-        }
-        let w = self.w.as_mut().expect("write");
+        w.leftovers |= [Some(&prev), own.as_ref().map(|o| &o.file_id)].into_iter().flatten().any(|old| !old.is_empty() && *old != w.file_id);
         w.gen = cx.stored.relay_gen.max(own.map_or(0, |o| o.gen)) + 1;
-        cx.persist(SyncRecord::RelayPlan { gen: w.gen, file_id: w.file_id.clone(), epoch_day: today });
+        cx.persist(SyncRecord::RelayPlan { gen: w.gen, file_id: w.file_id.clone(), epoch_day: 0 });
         // The gen is in the payload: build again with it (sizes do not change by more than a few bytes).
         let payload = self.file_of(cx).payload();
         let w = self.w.as_mut().expect("write");
@@ -659,7 +735,9 @@ impl Relay {
             let e = sealed.entry(g.actor).or_insert(0);
             *e = (*e).max(g.last);
         }
-        w.sealed = sealed.into_iter().collect();
+        // A gap (a sibling tab's batch that has not arrived yet) ends the
+        // seal: what comes later must still be uploaded.
+        w.sealed = sealed.into_iter().map(|(a, s)| (a, s.min(w.through.get(&a).copied().unwrap_or(0)))).filter(|x| x.1 > 0).collect();
         w.bytes = wrap(false, false, &payload);
         // Compress when it pays (the sim's deflate stores; a real one shrinks).
         if out.len() + 7 < w.bytes.len() {
@@ -684,7 +762,7 @@ impl Relay {
     fn upload(&mut self, cx: &mut Core) {
         let doc = cx.doc_id.clone();
         let w = self.w.as_mut().expect("write");
-        if !w.file_ok && w.file_req.is_none() {
+        if !w.file_ok && w.file_req.is_none() && w.owner_req.is_none() {
             let (file, bytes, keepalive) = (w.file_id.clone(), w.bytes.clone(), w.keepalive);
             w.file_req = Some(cx.http(if w.create {
                 let app = vec![("ihn6Kind".into(), "relay".into()), ("ihn6Doc".into(), doc.clone()), ("ihn6Inst".into(), inst13(cx.inst))];
@@ -703,7 +781,7 @@ impl Relay {
     }
 
     /// The relay bytes and their digest are final: build the record and upload both (§8.5 step 6).
-    fn ready(&mut self, cx: &mut Core, digest: &[u8]) {
+    fn ready(&mut self, cx: &mut Core, digest: &[u8], r: &dyn Replica) {
         let flags = Self::flags(cx, self.w.as_ref().is_some_and(|w| w.left));
         let mut nulls: Vec<(String, Option<String>)> = Vec::new();
         let mut app_nulls = Vec::new();
@@ -714,7 +792,7 @@ impl Relay {
                 app_nulls.extend(a.into_iter().map(|k| (k, None)));
             }
             let present: VecSet<&str> = meta.props.iter().map(|(k, _)| k.as_str()).collect();
-            for inst in self.foreign.iter().chain(&self.gc) {
+            for inst in self.foreign.iter().chain(&spare_records(cx, r, &self.seen)) {
                 let key = record_key(*inst);
                 if present.contains(key.as_str()) && *inst != cx.inst {
                     nulls.push((key, None));
@@ -722,7 +800,7 @@ impl Relay {
             }
         }
         let w = self.w.as_mut().expect("write");
-        w.record = Record { gen: w.gen, nonce: cx.now.max(0.0) as u64, file_id: w.file_id.clone(), d16: d16(digest), flags }.value();
+        w.record = Record { gen: w.gen, nonce: cx.record_time(), file_id: w.file_id.clone(), d16: d16(digest), flags }.value();
         (w.nulls, w.app_nulls) = (nulls, app_nulls);
         w.stage = WStage::Upload;
         self.upload(cx);
@@ -731,15 +809,17 @@ impl Relay {
     /// Step 7: both PATCHes succeeded.
     fn seal(&mut self, cx: &mut Core, r: &dyn Replica) {
         let w = self.w.take().expect("write");
+        cx.persist(SyncRecord::RelayPlan { gen: w.gen, file_id: w.file_id.clone(), epoch_day: Self::today(cx) });
         cx.persist(SyncRecord::RelaySealed { sealed: w.sealed.clone(), archives: w.archives.clone(), assets: cx.stored.assets.clone(), perm: w.perm });
         cx.status.relay_writing = false;
         self.legacy_done = true;
         self.foreign.clear();
-        self.gc.clear();
         self.fails = 0;
-        let at = cx.now + OLD_FILE_DELETE_MS;
-        self.to_delete.extend(w.drop_archives.into_iter().map(|f| (f, at)));
-        cx.wake(at);
+        if w.leftovers {
+            // Readers may still be fetching the previous file.
+            let at = *self.sweep_at.get_or_insert(cx.now + OLD_FILE_DELETE_MS);
+            cx.wake(at);
+        }
         if Self::unsealed(cx, r) {
             cx.persist(SyncRecord::Flags { relay_pending: Some(true), export_pending: None, created: None });
             self.pending_since = Some(self.last_batch_at.min(cx.now));
@@ -750,16 +830,37 @@ impl Relay {
 
     fn write_answer(&mut self, cx: &mut Core, id: u32, status: u16, body: &[u8], r: &dyn Replica) -> bool {
         let Some(w) = self.w.as_mut() else { return false };
+        if w.owner_req == Some(id) {
+            w.owner_req = None;
+            let archive = w.stage == WStage::ArchUpload;
+            let ours = own_file(cx, status, body, if archive { "archive" } else { "relay" })
+                .or((matches!(status, 403 | 404) && !rate_limited(status, body)).then_some(false));
+            match (ours, archive) {
+                (Some(true), true) => self.archived(cx),
+                (Some(true), false) => {
+                    w.create = false;
+                    self.upload(cx);
+                }
+                // Somebody else's file, or one we may not see: never write to it.
+                (Some(false), _) => {
+                    if !archive {
+                        let gen = w.gen;
+                        cx.persist(SyncRecord::RelayPlan { gen, file_id: String::new(), epoch_day: 0 });
+                    }
+                    self.force_rotate = true;
+                    self.abort(cx, false);
+                }
+                (None, true) => self.abort(cx, true),
+                (None, false) => return self.failed(cx),
+            }
+            return true;
+        }
         if w.req == Some(id) && w.stage == WStage::ArchUpload {
             w.req = None;
             match status {
-                s if ok(s) || s == 409 => {
-                    let ranges = ranges_of(&w.arch);
-                    w.archives.push(ArchiveRef { file_id: std::mem::take(&mut w.arch_id), digest: w.arch_digest, ranges });
-                    w.arch.clear();
-                    self.deflate_tail(cx);
-                }
-                400 => match Self::take_id(cx) {
+                409 => w.owner_req = Some(cx.http(HttpReq::Meta { file: w.arch_id.clone() })),
+                s if ok(s) => self.archived(cx),
+                400 => match self.take_id() {
                     Some(id) => {
                         let w = self.w.as_mut().expect("write");
                         w.arch_id = id;
@@ -779,10 +880,9 @@ impl Relay {
             w.file_req = None;
             match status {
                 s if ok(s) => w.file_ok = true,
+                // Probably created by a request whose answer was lost.
                 409 if w.create => {
-                    // Created by a lost response: continue with an update of the same bytes.
-                    w.create = false;
-                    self.upload(cx);
+                    w.owner_req = Some(cx.http(HttpReq::Meta { file: w.file_id.clone() }));
                     return true;
                 }
                 // The file is gone or the id was refused: a new epoch, new gen.
@@ -791,7 +891,10 @@ impl Relay {
                     self.abort(cx, false);
                     return true;
                 }
-                _ => return self.failed(cx, status, body),
+                s => {
+                    self.rotate_next |= s == 0 || s >= 500;
+                    return self.failed(cx);
+                }
             }
         } else {
             w.rec_req = None;
@@ -810,7 +913,14 @@ impl Relay {
                     self.abort(cx, false);
                     return true;
                 }
-                _ => return self.failed(cx, status, body),
+                // Too many properties, or one Drive refuses: plan again, with
+                // what can be cleared by then.
+                400 => {
+                    cx.record_due = true;
+                    self.abort(cx, true);
+                    return true;
+                }
+                _ => return self.failed(cx),
             }
         }
         let w = self.w.as_ref().expect("write");
@@ -820,8 +930,17 @@ impl Relay {
         true
     }
 
+    /// The archive file is in Drive.
+    fn archived(&mut self, cx: &mut Core) {
+        let w = self.w.as_mut().expect("write");
+        let ranges = ranges_of(&w.arch);
+        w.archives.push(ArchiveRef { file_id: std::mem::take(&mut w.arch_id), digest: w.arch_digest, ranges });
+        w.arch.clear();
+        self.deflate_tail(cx);
+    }
+
     /// A failed upload: retry the same bytes and gen after the backoff (§8.5 "Fail").
-    fn failed(&mut self, cx: &mut Core, _status: u16, _body: &[u8]) -> bool {
+    fn failed(&mut self, cx: &mut Core) -> bool {
         self.fails += 1;
         self.retry_at = cx.now + cx.backoff(500.0, 30_000.0, self.fails);
         cx.wake(self.retry_at);
@@ -841,7 +960,7 @@ impl Relay {
     fn write_tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {
         if let Some(w) = &self.w {
             // Retry what failed, once the backoff passed and we are online.
-            if w.stage == WStage::Upload && (w.file_req.is_none() && !w.file_ok || w.rec_req.is_none() && !w.rec_ok) {
+            if w.stage == WStage::Upload && (w.file_req.is_none() && w.owner_req.is_none() && !w.file_ok || w.rec_req.is_none() && !w.rec_ok) {
                 if cx.now >= self.retry_at && cx.online {
                     self.upload(cx);
                 } else if cx.online {
@@ -898,6 +1017,8 @@ impl Relay {
         }
     }
 
+    fn today(cx: &Core) -> u32 { (cx.record_time() as f64 / DAY_MS) as u32 }
+
     fn give_up(&mut self, inst: u64) {
         if let Some(j) = self.reads.remove(&inst) {
             self.stale.insert(inst, j.rec.value());
@@ -907,9 +1028,12 @@ impl Relay {
     fn retry_read(&mut self, cx: &mut Core, inst: u64, delay: f64) {
         let j = self.reads.get_mut(&inst).expect("read");
         j.tries += 1;
-        if j.tries >= DIGEST_RETRIES {
-            return self.give_up(inst);
-        }
+        // Keep asking, ever more rarely, while the record stays the same.
+        // Giving up would hide those edits until their writer writes again.
+        let delay = if j.tries < DIGEST_RETRIES { delay } else {
+            j.slow += 1;
+            (SLOW_READ_MS * (1u32 << (j.slow - 1).min(16)) as f64).min(SLOW_READ_MAX_MS)
+        };
         (j.stage, j.at, j.req) = (RStage::Wait, cx.now + delay, None);
         cx.wake(j.at);
     }
@@ -924,7 +1048,6 @@ impl Relay {
                 j.stage = RStage::Digest;
                 j.req = Some(cx.digest(body.to_vec()));
             }
-            (RStage::Fetch, 404) => self.give_up(inst),
             (RStage::Fetch, _) => self.retry_read(cx, inst, 1000.0),
             (RStage::ArchFetch, 200) => {
                 j.raw = body.to_vec();
@@ -1110,8 +1233,13 @@ impl Relay {
             cx.mail_in.extend(file.mail.iter().filter(|m| m.to == me).map(|m| (inst, m.clone())));
         }
         if let Some((head, vv)) = &file.export {
-            if !cx.stored.exports.iter().any(|(h, v)| h == head && v == vv) && !head.is_empty() {
+            // Never over a description we have: ours may come from the PDF itself.
+            if !head.is_empty() && cx.known(head).is_none() {
                 cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
+                // It may describe an older revision: the current head stays last.
+                if let Some(now) = cx.head.clone() {
+                    cx.see_head(&now);
+                }
             }
         }
         let all: Vec<Range> = file.archives.iter().flat_map(|a| a.ranges.clone()).chain(file.ranges.clone()).collect();
@@ -1122,10 +1250,8 @@ impl Relay {
     /// A poll answer: schedule reads of changed records, own-file recovery and record GC.
     fn observe(&mut self, cx: &mut Core) {
         let Some((meta, _)) = cx.meta.clone() else { return };
-        let mut records = 0;
         for (key, value) in &meta.props {
             let Some(inst) = mode::record_inst(key) else { continue };
-            records += 1;
             let Some(rec) = Record::parse(value) else { continue };
             let own = inst == cx.inst;
             if own && (rec.gen <= cx.stored.relay_gen || !cx.can_edit) {
@@ -1141,17 +1267,11 @@ impl Relay {
                 continue;
             }
             match self.reads.get(&inst) {
-                Some(j) if j.rec == rec => {}
+                // Only the flags moved (a refresh, a goodbye): the same bytes.
+                Some(j) if (j.rec.gen, &j.rec.file_id, &j.rec.d16) == (rec.gen, &rec.file_id, &rec.d16) => {}
                 Some(j) if j.stage != RStage::Wait => {} // finishes; the new value is read on the next poll
                 _ => drop(self.reads.insert(inst, Read::new(rec, cx.now))),
             }
-        }
-        // Record GC (§8.4), at most once per session: records unchanged for 30 days (by their files' write time)
-        // whose ranges the newest export covers.
-        if records > RECORD_GC_COUNT && !self.gc_done && cx.can_edit {
-            self.gc_done = true;
-            let export = cx.stored.export_vv().cloned().unwrap_or_default();
-            self.gc = self.seen.iter().filter(|(_, (at, ranges))| cx.now - *at as f64 >= RECORD_GC_AGE_MS && ranges.iter().all(|g| export.get(g.actor) >= g.last)).map(|(&i, _)| i).collect();
         }
     }
 }
@@ -1178,6 +1298,13 @@ impl Part for Relay {
     }
 
     fn http(&mut self, cx: &mut Core, id: u32, status: u16, _etag: &str, body: &[u8], r: &mut dyn Replica) {
+        if self.sweep_req == Some(id) {
+            self.sweep_req = None;
+            if status == 200 {
+                self.sweep(cx, body);
+            }
+            return;
+        }
         if self.folder_req == Some(id) {
             self.folder_req = None;
             if status == 200 {
@@ -1186,16 +1313,22 @@ impl Part for Relay {
                 if let Some(folder) = lines.next().filter(|f| !f.is_empty()) {
                     cx.persist(SyncRecord::RelayFolder(folder.into()));
                     cx.persist(SyncRecord::NoLink(lines.next() == Some("1")));
+                    self.aux_fails = 0;
                 }
+            }
+            if cx.stored.relay_folder.is_none() {
+                self.aux_failed(cx);
             }
             return;
         }
         if self.ids_req == Some(id) {
             self.ids_req = None;
             if status == 200 {
-                let mut pool = cx.stored.id_pool.clone();
-                pool.extend(String::from_utf8_lossy(body).lines().map(str::to_string).filter(|i| valid_file_id(i)));
-                cx.persist(SyncRecord::IdPool(pool));
+                self.ids.extend(String::from_utf8_lossy(body).lines().map(str::to_string).filter(|i| valid_file_id(i)));
+                self.aux_fails = 0;
+            }
+            if self.ids.is_empty() {
+                self.aux_failed(cx);
             }
             return;
         }
@@ -1210,7 +1343,7 @@ impl Part for Relay {
             match w.stage {
                 WStage::ArchDigest => {
                     w.arch_digest.copy_from_slice(&out[..12]);
-                    match Self::take_id(cx) {
+                    match self.take_id() {
                         Some(id) => {
                             self.w.as_mut().expect("write").arch_id = id;
                             self.create_archive(cx);
@@ -1218,7 +1351,7 @@ impl Part for Relay {
                         None => self.abort(cx, false),
                     }
                 }
-                WStage::Digest => self.ready(cx, out),
+                WStage::Digest => self.ready(cx, out, r),
                 _ => {}
             }
             return;
@@ -1256,6 +1389,14 @@ impl Part for Relay {
                 }
             }
             Change::Visible => self.left = false,
+            // The connection is back: nothing waits for an old backoff.
+            Change::Online | Change::NetChange => {
+                (self.fails, self.retry_at) = (0, f64::NEG_INFINITY);
+                (self.aux_fails, self.aux_at) = (0, f64::NEG_INFINITY);
+                for j in self.reads.values_mut().filter(|j| matches!(j.stage, RStage::Wait | RStage::ArchWait)) {
+                    j.at = j.at.min(cx.now);
+                }
+            }
             Change::Leader(true) => {
                 // Resume from `ops`/`docs.relay` (§11): unsealed batches of the other tabs are written by us now.
                 self.pending_since = Some(cx.now);
