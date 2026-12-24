@@ -76,7 +76,10 @@ android {
             (findProperty("ihn.states") as String?)?.let { test.systemProperty("ihn.states", it) }
             test.systemProperty("ihn.shots", layout.buildDirectory.dir("shots").get().asFile.path)
             // `native/build-android.sh --host`, then `-Pihn.host=true --tests '*RealCoreTest'`: the real core in these tests.
-            if ((findProperty("ihn.host") as String?) == "true") test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
+            if ((findProperty("ihn.host") as String?) == "true") {
+                test.systemProperty("java.library.path", layout.buildDirectory.dir("host").get().asFile.path)
+                test.inputs.dir(layout.buildDirectory.dir("host"))
+            }
             test.jvmArgs("-XX:+EnableDynamicAgentLoading", "--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.nio=ALL-UNNAMED")
             test.testLogging {
                 events("failed")
