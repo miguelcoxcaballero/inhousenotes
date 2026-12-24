@@ -138,6 +138,50 @@ fn a_notebook_with_lines_in_the_journal_alone() { update("stroke-ops-pending") }
 #[test]
 fn a_notebook_with_packed_lines() { update("xor-packed") }
 
+/// The app that people have now is 6.x in a WebView: two lines written without a connection, then the update to the native app.
+/// Needs the web test build (`npm run build`), as crates/ihn-legacy/tests/chromium.rs does.
+#[test]
+fn a_notebook_of_6_x_changed_without_a_connection() {
+    let (net, _) = net_for("offline-dirty");
+    let made = Dir::new("web6");
+    std::fs::create_dir_all(&made.0).unwrap();
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let chromium = std::env::var("IHN_CHROMIUM").ok().or_else(|| {
+        let list = std::fs::read_dir("/opt/pw-browsers").ok()?.flatten().map(|d| d.path()).filter(|p| p.to_string_lossy().contains("chromium_headless_shell-"));
+        let inner = std::fs::read_dir(list.max()?).ok()?.flatten().map(|d| d.path()).find(|p| p.is_dir())?;
+        Some(inner.join("chrome-headless-shell").to_string_lossy().into())
+    });
+    let mut node = std::process::Command::new("node");
+    node.arg(format!("{manifest}/../ihn-legacy/tests/chromium.mjs")).arg(&made.0).arg("--leveldb");
+    if let Some(c) = chromium {
+        node.env("IHN_CHROMIUM", c);
+    }
+    assert!(node.status().unwrap().success(), "Chromium wrote no profile; is there a web test build (npm run build)?");
+    let web: Value = serde_json::from_slice(&std::fs::read(made.0.join("offline.json")).unwrap()).unwrap();
+    let a = Dir::new("up-web6");
+    copy(&made.0.join("profile"), &a.0.join("app_webview"));
+    let mut p = updated(&net, &a, "");
+    p.until("the app is ready", |p| p.e.is_ready());
+    // The old app had a token that a browser gives: the user signs in once.
+    if p.state("auth")["signedIn"] != true {
+        p.sees("#btn-drive-login");
+        p.click("#btn-drive-login");
+        p.until("signed in", |p| p.state("auth")["signedIn"] == true);
+    }
+    p.until("the card", |p| p.is(&card("#drive-recents", "scene-template")));
+    p.quiet();
+    p.click(&card("#drive-recents", "scene-template"));
+    p.opened("scene-template");
+    let s = p.state("doc.session");
+    assert_eq!((&s["live"], &s["pages"], &s["name"]), (&web["live"], &web["pages"], &web["name"]), "the document is another one");
+    // Its two lines reach Drive without another touch.
+    let b = Dir::new("fresh-web6");
+    let mut q = Phone::tablet(&net, &b);
+    q.click(&card("#drive-recents", "scene-template"));
+    q.opened("scene-template");
+    q.until("the lines of the old app", |q| q.state("doc.session")["live"] == web["live"]);
+}
+
 #[test]
 fn a_process_killed_in_the_middle_goes_on_at_the_next_start() {
     let (net, e) = net_for("offline-dirty");
