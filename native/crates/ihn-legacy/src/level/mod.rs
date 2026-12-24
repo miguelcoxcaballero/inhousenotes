@@ -247,6 +247,56 @@ mod file_tests {
     }
 
     #[test]
+    fn unrelated_default_directory_cannot_hide_a_flat_profile() {
+        test_dir("flat", |root| {
+            let storage = root.join("Local Storage/leveldb");
+            create(&storage);
+            let log = item(7, APP, "ink-color", Some("blue"));
+            fs::write(storage.join("000004.log"), &log).unwrap();
+            fs::create_dir_all(root.join("Default/Cache")).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete());
+            assert_eq!(
+                p.local_storage
+                    .get(APP)
+                    .and_then(|s| s.get("ink-color"))
+                    .map(String::as_str),
+                Some("blue")
+            );
+            assert_eq!(fs::read(storage.join("000004.log")).unwrap(), log);
+            assert!(!storage.join("LOCK").exists());
+            assert!(!root.join("Default/Local Storage").exists());
+        });
+    }
+
+    #[test]
+    fn default_profile_never_borrows_a_flat_session() {
+        test_dir("separate-layouts", |root| {
+            let old = root.join("Local Storage/leveldb");
+            let current = root.join("Default/Local Storage/leveldb");
+            create(&old);
+            create(&current);
+            fs::write(
+                old.join("000004.log"),
+                item(10, APP, "drive-hint-email", Some("old@example.test")),
+            )
+            .unwrap();
+            fs::write(
+                current.join("000004.log"),
+                item(4, APP, "ink-color", Some("blue")),
+            )
+            .unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete());
+            assert_eq!(p.local_storage[APP].len(), 1);
+            assert_eq!(p.local_storage[APP]["ink-color"], "blue");
+            assert!(!p.local_storage[APP].contains_key("drive-hint-email"));
+            assert!(!old.join("LOCK").exists());
+            assert!(!current.join("LOCK").exists());
+        });
+    }
+
+    #[test]
     fn selects_only_live_files_origins_and_latest_sequences() {
         test_dir("storage", |root| {
             let dir = root.join("Default/Local Storage/leveldb");
@@ -368,6 +418,26 @@ mod file_tests {
                 .contains(&Error::Invalid("profile file")));
             std::os::unix::fs::symlink(&dir, root.join("Default")).unwrap();
             assert!(read_profile(root).is_err());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsafe_nested_storage_never_selects_an_old_session() {
+        test_dir("nested-link", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            fs::write(
+                dir.join("000004.log"),
+                item(6, APP, "drive-hint-email", Some("old@example.test")),
+            )
+            .unwrap();
+            fs::create_dir(root.join("Default")).unwrap();
+            std::os::unix::fs::symlink(&dir, root.join("Default/IndexedDB")).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.issues.contains(&Error::Invalid("profile subdirectory")));
+            assert!(p.local_storage.is_empty());
+            assert!(!dir.join("LOCK").exists());
         });
     }
 

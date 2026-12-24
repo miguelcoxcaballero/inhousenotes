@@ -124,7 +124,15 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
         return Err(Error::Invalid("profile directory"));
     }
     let default = dir.join("Default");
-    let root = if directory(&default)? { &default } else { dir };
+    // Some profiles store both databases directly under the supplied
+    // directory. An empty Default/ or its caches alone do not supersede
+    // those stores. Resolve the profile once so a stale parent identity
+    // can never be combined with a nested account's pending edits.
+    let root = if directory(&default)? && has_storage(&default) {
+        &default
+    } else {
+        dir
+    };
     let mut profile = Profile::default();
     if let Err(e) = local::load(root, &mut profile) {
         report(&mut profile.issues, e);
@@ -134,6 +142,21 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
     }
     assets::check(&mut profile);
     Ok(profile)
+}
+
+/// An unreadable or unsafe nested store is not an absent store. Let the
+/// normal readers diagnose it instead of falling back to an older profile.
+fn has_storage(root: &Path) -> bool {
+    ["Local Storage", "IndexedDB"].iter().any(|name| {
+        let path = root.join(name);
+        match directory(&path) {
+            Ok(false) => false,
+            Ok(true) => path
+                .read_dir()
+                .map_or(true, |mut files| files.next().is_some()),
+            Err(_) => true,
+        }
+    })
 }
 
 /// Bounded, deduplicated diagnostics even for profiles with many damaged blocks.

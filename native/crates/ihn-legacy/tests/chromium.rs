@@ -201,6 +201,24 @@ fn compare(dir: &Path, profile: &Path) {
     assert!(snapshot(profile) == before, "source profile changed");
 }
 
+// Copy only the test stores, never move the original profile. An empty
+// nested profile must not cause the top-level databases to disappear.
+fn compare_flat(fixture: &Path) {
+    let source = fixture.join("profile/Default");
+    let flat = fixture.join("flat");
+    for name in ["Local Storage", "IndexedDB"] {
+        fs::create_dir_all(flat.join("Default").join(name)).unwrap();
+        for (path, (_, data)) in snapshot(&source.join(name)) {
+            let dest = flat.join(path.strip_prefix(&source).unwrap());
+            if path.is_file() {
+                fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                fs::write(dest, data).unwrap();
+            }
+        }
+    }
+    compare(fixture, &flat);
+}
+
 #[test]
 #[ignore = "requires npm ci, npm run build and a Chromium supporting IdbSqliteBackingStore"]
 fn sqlite_notes_match_web_host() {
@@ -208,6 +226,7 @@ fn sqlite_notes_match_web_host() {
     let profile = fixture.0.join("profile");
     assert!(profile.join("Default/IndexedDB/https_localhost_0").is_dir());
     compare(&fixture.0, &profile);
+    compare_flat(&fixture.0);
     compare(&fixture.0, &fixture.0.join("pending"));
     let p = read_profile(&profile).unwrap();
     assert!(!p.inline_blobs.is_empty(), "fixture needs embedded media");
@@ -233,6 +252,7 @@ fn offline_notes_match_web_host() {
         "fixture never exercised LevelDB tables"
     );
     compare(dir, &profile);
+    compare_flat(dir);
     compare(dir, &dir.join("pending"));
     compare(dir, &profile.join("Default"));
     // Damage an external file in the disposable test fixture. It must not
