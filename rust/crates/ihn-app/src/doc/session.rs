@@ -1263,13 +1263,33 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
         host.random(&mut random);
         inst = ActorId::inst_from_random(u64::from_le_bytes(random));
     }
+    let mut fill = StoreTx::new();
     // Without the store the session cannot know its id high-water mark or seq: it takes a fresh install id, so
     // nothing it issues can collide with an earlier session.
     let slot = if s.persistent { l.slot } else { Some(0) };
     if let Some(slot) = slot {
         let actor = ActorId::tab(inst, slot);
         let seq = s.record.seq.get(actor.0).copied().unwrap_or(0).max(s.doc.vv.get(actor));
+        // A batch whose append failed (storage full) and that no relay file had when the tab died is gone. Its number
+        // would stay a gap that nothing can ever be sealed across: an empty batch takes its place. Only for this
+        // tab's own slot; the lost numbers of a damaged store come back from Drive.
+        let from = s.doc.vv.get(actor).max(s.record.relay.sealed.get(actor.0).copied().unwrap_or(0));
+        if s.persistent && s.lost.is_none() {
+            for n in from + 1..seq {
+                if !s.doc.vv.contains(actor, n) {
+                    let b = Batch { actor, seq: n, clock: wall, ops: Vec::new(), stamps: None };
+                    let bytes = snapshot::encode_batch(&b).0;
+                    fill.ops_put(&s.doc_id, actor.0, n, &bytes);
+                    s.journal_put(actor.0, n, wall, bytes);
+                    s.doc.apply_owned(b);
+                }
+            }
+        }
         s.author = Some(Author::resume(IdGen::new(actor, mark), seq, &s.doc, wall));
+    }
+    if !fill.is_empty() {
+        let req = app.req(Mod::DocSession);
+        store::tx(app, host, req, fill);
     }
     let wanted: Vec<Hash> = s.referenced_assets().into_iter().collect();
     let (persistent, stored) = (s.persistent, s.record_stored);
@@ -1973,6 +1993,36 @@ mod tests {
         close(&mut app, &mut host);
         open(&mut app, &mut host, &mut db);
         assert_eq!(snap(&app), before);
+    }
+
+    /// The append of one batch failed, the next one worked, the tab died: the number in between must not block the
+    /// seal of everything after it for ever.
+    #[test]
+    fn a_batch_lost_with_a_failed_append_leaves_no_gap() {
+        let (mut app, mut host, mut db) = boot();
+        open(&mut app, &mut host, &mut db);
+        first_page(&mut app, &mut host);
+        for x in 0..3 {
+            stroke(&mut app, &mut host, x as f64);
+        }
+        db.pump(&mut app, &mut host);
+        close(&mut app, &mut host);
+        db.pump(&mut app, &mut host);
+        let ops = &mut db.dbs.get_mut(store::DB_NAME).unwrap()[2];
+        assert_eq!(ops.len(), 4);
+        ops.remove(2);
+        for _ in 0..2 {
+            open(&mut app, &mut host, &mut db);
+            let s = get(&app).unwrap();
+            let actor = s.author.as_ref().unwrap().actor;
+            assert_eq!((s.doc.vv.get(actor), s.author.as_ref().unwrap().seq, s.doc.items.len(), s.journal.e.len()), (4, 4, 2, 4));
+            let all = with_replica(&mut app, &mut host, |r| r.batches_since(&VersionVector::default(), 1 << 20)).unwrap().unwrap();
+            assert_eq!(all.len(), 4);
+            assert!(all.iter().all(|b| b.decode().is_ok()));
+            db.pump(&mut app, &mut host);
+            close(&mut app, &mut host);
+            db.pump(&mut app, &mut host);
+        }
     }
 
     /// A chunk that is damaged or gone, with a stroke that only the journal has: the rest of the document must come
