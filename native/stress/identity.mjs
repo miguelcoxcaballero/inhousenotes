@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { ANA, BEN } from '../../tests/v6/mock/fixtures.mjs';
 
-export const identityModes = ['--worker', '--worker-control'].flatMap(prefix =>
+export const identityModes = ['--worker', '--worker-control', '--home-now', '--home-late'].flatMap(prefix =>
   ['-switched', '-old-hint', '-old-profile', '-coeditor', '-coeditor-switched'].map(suffix => prefix + suffix));
 
 export function identityScenario(mock, variant, session) {
@@ -46,21 +46,60 @@ export function identityScenario(mock, variant, session) {
   return { entries, owner, record, calls, shared };
 }
 
-export async function identityCheck({ scenario, restore, signals, native, wait, original, mock, started }) {
+async function homeCheck({ scenario, native, wait, profileGate, enqueue }) {
+  // The Android debug Activity uses APP | ONLINE | E2E, never HEADLESS.
+  const start = Date.now();
+  let held, delivered, confirmed;
+  let previous, observedOtherProfile = false, ranWithOldProfile = false;
+  await wait('second account on Android Home', async () => {
+    const [auth, home, jobs, shell] = await native([
+      ['auth.state', []], ['home.state', []], ['export.headless.state', []], ['shell.state', []]
+    ]);
+    const now = Date.now();
+    const active = auth?.signedIn && auth.email === BEN && home?.account === BEN;
+    if (active) {
+      observedOtherProfile = true;
+      confirmed ??= now;
+    }
+    if (!active && jobs?.running && home?.account === ANA) ranWithOldProfile = true;
+    const state = [shell?.view, active, home?.account === ANA, jobs?.running, jobs?.runs].join('/');
+    if (process.env.IHN_STRESS_DEBUG && state !== previous) console.error('Home profile', state);
+    previous = state;
+    if (profileGate?.hit()) held ??= now;
+    if (held && !delivered && now - held >= 1600) {
+      enqueue(await profileGate.release());
+      delivered = now;
+    }
+    if (scenario.calls.some(c => c.write && (c.document || c.payload))) return true;
+    return shell?.view === 'home' && active && (!profileGate || delivered) && now - (delivered || confirmed) >= 1200;
+  }, 15_000);
+  if (profileGate) assert.ok(held, 'test did not intercept a profile confirmation');
+  return { observedOtherProfile, ranWithOldProfile,
+    heldMs: held ? (delivered || Date.now()) - held : 0,
+    delivered: !profileGate || !!delivered, elapsedMs: Date.now() - start };
+}
+
+export async function identityCheck({ scenario, restore, signals = [], native, wait, original, mock, started, activity, profileGate, enqueue }) {
   // Start with a worker signed in as the other account. There is no work
   // for it in the owner's database. Even a denied cross-account write is
   // unsafe. In this isolated mock allow metadata discovery to settle to
   // distinguish a stale lookup from an attempted content transfer.
   const complete = () => signals.some(c => c.action === 2);
-  const unsafe = c => c.write || c.document;
+  // Home is allowed to list its own files and thumbnails, including
+  // shared files. It must not probe a different user's private documents.
+  const unsafe = c => activity
+    ? c.write && (c.document || c.payload) ||
+      !scenario.shared && c.identity === 'other' && c.document && c.status === 404
+    : c.write || c.document;
   const observed = Date.now();
-  await wait('worker with another active account', async () => {
+  const home = activity ? await homeCheck({ scenario, native, wait, profileGate, enqueue }) : undefined;
+  if (!activity) await wait('worker with another active account', async () => {
     await native();
     return complete() || scenario.calls.some(c => c.write && (c.document || c.payload))
       || (scenario.calls.length > 0 && Date.now() - observed >= 12_000);
   }, 210_000);
   const attempts = scenario.calls.slice();
-  assert.ok(attempts.every(c => c.identity !== 'owner'), 'unexpected account in the first worker');
+  assert.ok(attempts.every(c => c.identity !== 'owner'), 'unexpected identity in the initial session');
   const first = signals.filter(c => c.action === 2).map(c => JSON.parse(c.payload));
   const intact = [...original].every(([id, bytes]) => bytes.equals(Buffer.from(mock.drive.content(id))));
   const writes = [];
@@ -70,12 +109,17 @@ export async function identityCheck({ scenario, restore, signals, native, wait, 
     const by = mock.drive.file(id).revisions.at(-1).by;
     writes.push({ id, bytes, writer: by === BEN ? 'other' : by === ANA ? 'owner' : 'unknown' });
   }
-  const initial = { shared: scenario.shared, ms: Date.now() - started, first, intact, calls: attempts.length,
+  const initial = { shared: scenario.shared, home, ms: Date.now() - started, first, intact, calls: attempts.length,
     documentRequests: attempts.filter(c => c.document).length,
     writes: attempts.filter(c => c.write).length,
     firstWrite: attempts.find(c => c.write && (c.payload || c.document)) || null,
     firstUnexpected: attempts.find(unsafe) || null };
   if (process.env.IHN_STRESS_DEBUG) console.error('other account', JSON.stringify(initial));
+  if (activity && profileGate && !home.delivered) {
+    // Drop the stale response on shutdown. Restoring the owner starts
+    // a separate engine whose profile response must not be intercepted.
+    await profileGate.release();
+  }
   // Discard all outstanding callbacks. Restore the owner's synthetic
   // session in the private copy and repeat a normal cold worker scan.
   scenario.calls.length = 0;

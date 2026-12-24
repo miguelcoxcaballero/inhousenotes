@@ -1,0 +1,91 @@
+{
+  "variant": "--worker-control-coeditor-switched",
+  "commit": "c489d6db58b20aafa269285be12a180592b6f904",
+  "dirty": false,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "drained": true,
+  "attempts": [
+    {
+      "label": "worker completion",
+      "afterMs": 14487,
+      "report": {
+        "busy": false,
+        "pending": 0,
+        "errors": []
+      },
+      "requests": 14,
+      "uploads": {
+        "scene-template": 1,
+        "scene-inline-images": 1
+      }
+    },
+    {
+      "label": "empty worker after complete restart",
+      "afterMs": 14510,
+      "report": {
+        "busy": false,
+        "pending": 0,
+        "errors": []
+      },
+      "requests": 14,
+      "uploads": {
+        "scene-template": 1,
+        "scene-inline-images": 1
+      }
+    }
+  ],
+  "uploaded": {
+    "scene-template": {
+      "pages": 3,
+      "bytes": 44078,
+      "darkPixels": 797,
+      "assets": 2,
+      "added": 4,
+      "live": 22
+    },
+    "scene-inline-images": {
+      "pages": 2,
+      "bytes": 17566,
+      "darkPixels": 79,
+      "assets": 4,
+      "added": 4,
+      "live": 8
+    }
+  },
+  "isolation": {
+    "shared": true,
+    "ms": 13595,
+    "first": [
+      {
+        "busy": false,
+        "pending": 0,
+        "errors": []
+      }
+    ],
+    "intact": true,
+    "calls": 0,
+    "documentRequests": 0,
+    "writes": 0,
+    "firstWrite": null,
+    "firstUnexpected": null,
+    "revisions": []
+  },
+  "config": {
+    "names": [
+      "APP",
+      "HEADLESS",
+      "ONLINE",
+      "HIDDEN"
+    ],
+    "mask": 83,
+    "control": true,
+    "flags": 19
+  },
+  "inspection": false,
+  "scope": "Rust worker without a window. Private store, mock Drive, Android background service protocol, cold web reopen on success. WorkManager scheduling and Android graphics excluded."
+}

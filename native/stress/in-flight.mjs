@@ -15,6 +15,8 @@ export function intercept(variant, fileId, http) {
   let withheldOk = false;
   const isMatch = request => {
     const url = new URL(request.url);
+    if (variant === '--late-profile') return request.method === 'GET' && url.pathname === '/drive/v3/about'
+      && url.searchParams.get('fields')?.includes('emailAddress');
     if (target === 'list') return request.method === 'GET' && url.pathname === '/drive/v3/files';
     if (target === 'pdf') return request.method === 'PATCH' && url.pathname === '/upload/drive/v3/files/' + fileId;
     if (request.method !== 'POST' || url.pathname !== '/upload/drive/v3/files') return false;

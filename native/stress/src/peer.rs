@@ -100,7 +100,13 @@ fn print_json(data: Value) {
     println!("{data}");
     std::io::stdout().flush().unwrap();
 }
-fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>, flags: Option<u32>) -> Engine {
+fn boot(
+    dir: &Path,
+    entries: Option<&Value>,
+    q: Arc<Queue>,
+    flags: Option<u32>,
+    android: bool,
+) -> Engine {
     let files = dir.join("files");
     let cache = dir.join("cache");
     if let Some(entries) = entries {
@@ -121,6 +127,10 @@ fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>, flags: Option<u32>) 
         url: "https://inhousenotes.com/?e2e=1".into(),
         ..Default::default()
     };
+    if android {
+        assert!(flags.is_none());
+        opts.flags |= mode::APP;
+    }
     if let Some(flags) = flags {
         // Only accept the supported foreground-independent APK flags.
         let required = mode::APP | mode::HEADLESS | mode::ONLINE;
@@ -170,9 +180,9 @@ struct Client {
 }
 
 impl Client {
-    fn new(dir: &Path, entries: Option<&Value>, flags: Option<u32>) -> Self {
+    fn new(dir: &Path, entries: Option<&Value>, flags: Option<u32>, android: bool) -> Self {
         let q = Arc::new(Queue::default());
-        let e = boot(dir, entries, q.clone(), flags);
+        let e = boot(dir, entries, q.clone(), flags, android);
         Self {
             e,
             q,
@@ -201,10 +211,7 @@ pub fn run() {
     if init["upgrade"] == true {
         let hint = init["entries"]["drive-hint-email"].as_str().unwrap();
         assert!(
-            hint == "ana@example.test"
-                || (init["identity"] == true
-                    && init["worker"] == true
-                    && hint == "ben@example.test")
+            hint == "ana@example.test" || (init["identity"] == true && hint == "ben@example.test")
         );
         if let Some(copy) = std::env::var_os("IHN_DEVICE_COPY") {
             crate::fixture::copy_native_store(&d.0, Path::new(&copy));
@@ -222,7 +229,8 @@ pub fn run() {
         .map(|n| u32::try_from(n).unwrap());
     let worker = flags.is_some();
     assert_eq!(worker, init["worker"] == true);
-    let mut primary = Some(Client::new(&d.0, Some(&init["entries"]), flags));
+    let android = !worker && init["identity"] == true;
+    let mut primary = Some(Client::new(&d.0, Some(&init["entries"]), flags, android));
     let mut foreground: Option<Client> = None;
     let mut original = generate::document(1, 2);
     if init["editRegion"] == true {
@@ -270,7 +278,7 @@ pub fn run() {
         }
         let owner = message.get("owner");
         if let Some(owner) = owner {
-            assert!(worker && init["identity"] == true && message["restart"] == true);
+            assert!(!editor && init["identity"] == true && message["restart"] == true);
             assert!(slot.is_none());
             assert_eq!(owner["drive-hint-email"], "ana@example.test");
         }
@@ -279,7 +287,9 @@ pub fn run() {
             q,
             pending,
             display,
-        } = slot.get_or_insert_with(|| Client::new(&d.0, owner, if worker { flags } else { None }));
+        } = slot.get_or_insert_with(|| {
+            Client::new(&d.0, owner, if worker { flags } else { None }, android)
+        });
         if let Some(online) = message["online"].as_bool() {
             e.lifecycle(
                 if online { life::ONLINE } else { life::OFFLINE },

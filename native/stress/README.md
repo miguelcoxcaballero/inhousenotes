@@ -422,3 +422,15 @@ node native/stress/cross.mjs --worker-control-coeditor
 The first and fourth controls start with a complete account switch. The second keeps the previous account hint. The third and fifth keep both that hint and the cached profile. The last two cases allow the second user to edit one synthetic PDF. Changing the active account must never cause a pending revision from a different local account to be uploaded, even when both users have write access. For the shipping worker constructor omit `-control`. A stalled worker cannot prove account isolation.
 
 The test intercepts the first document write or observes the scan. Any changed PDF is copied before restarting with the owner, then decoded and compared to the exact pending revision including image hashes. The mock records the writer. Private-file lookups under the wrong identity are also failures even when Drive rejects the request. The test stops the other session, restores the owner's session on the same local store and verifies both uploads from a fresh scan. Only artificial accounts are used. No session data is written to the evidence report.
+
+### Account confirmation racing with Home
+
+```sh
+node native/stress/cross.mjs --home-now-coeditor
+node native/stress/cross.mjs --home-late-coeditor
+node native/stress/cross.mjs --home-late-coeditor-switched
+node native/stress/cross.mjs --home-now-old-profile
+node native/stress/cross.mjs --home-late-old-profile
+```
+
+These cases use the same isolated A5 data and accounts with the Rust foreground engine. The mode flags match an Android Activity with the debug test interface enabled. No background worker is launched. The late cases hold only the authenticated profile confirmation for up to 1.6 s or until an incorrect document write reaches the mock. The now cases use the normal response order. An ordinary list or thumbnail lookup is allowed. A request to a private document from a different account or an outgoing document write fails the test. The probe checks the actual mock revision before allowing the owner's cold session to retry.

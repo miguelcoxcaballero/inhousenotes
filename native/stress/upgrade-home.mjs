@@ -153,7 +153,7 @@ async function verifyUploads({ spec, done, refused, mock, openReader, native, ur
   return output;
 }
 
-export async function upgraded({ background, mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant, gate, enqueue }) {
+export async function upgraded({ background, otherAccount, mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant, gate, enqueue }) {
   const spec = await fixture();
   const ids = spec.documents.map(d => d.docId);
   const original = new Map(ids.map(id => [id, Buffer.from(mock.drive.content(id))]));
@@ -192,6 +192,8 @@ export async function upgraded({ background, mock, url, native, init, wait, rest
     assert.ok(drained, 'headless engine did not finish its uploads. See the completion report.');
     return;
   }
+  const isolation = otherAccount ? await identityCheck({ ...otherAccount, activity: true, enqueue,
+    native, wait, original, mock, started }) : undefined;
   await wait('signed in on native Home', async () => {
     const [account, shell] = await native([['auth.state', []], ['shell.state', []]]);
     return account?.signedIn && shell?.view === 'home';
@@ -285,11 +287,16 @@ export async function upgraded({ background, mock, url, native, init, wait, rest
   }, 105_000);
   if (variant === '--home-restart-ack' || denial) assert.equal(restarted, true);
   const elapsed = Date.now() - started;
-  const output = await verifyUploads({ spec, done, refused, mock, openReader, native, url });
+  const output = await verifyUploads({ spec, done, refused, mock, openReader, native, url, isolation });
   console.log(JSON.stringify({ variant, commit, dirty, elapsed, android: spec.android || null,
     scope: 'Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.',
     ...(mediaFault ? { disposition: refused ? 'refused' : 'recovered' } : {}),
-    ...(restarted || refused ? { observations } : {}), uploaded: output }, null, 2));
+    ...(restarted || refused ? { observations } : {}), isolation: isolation?.initial, uploaded: output }, null, 2));
+  if (isolation) {
+    assert.ok(isolation.initial.intact, 'Home sent local edits using another account');
+    assert.equal(isolation.initial.firstUnexpected, null, 'Home used the previous account’s outbox before validating the current account');
+    assert.ok(otherAccount.scenario.calls.every(c => c.identity === 'owner' || !c.write));
+  }
 }
 
 // Android users can take over a document with its background PDF reply still

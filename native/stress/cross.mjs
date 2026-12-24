@@ -32,10 +32,11 @@ const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
 const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
 const identity = identityModes.includes(variant);
-const worker = identity || workerModes.includes(variant);
+const activityAccount = identity && variant.startsWith('--home-');
+const worker = (identity && !activityAccount) || workerModes.includes(variant);
 const workerOptions = worker ? await workerConfig(variant) : null;
 const signals = [];
-const fromUpgrade = worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
+const fromUpgrade = identity || worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
 assert.ok(delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
@@ -63,6 +64,7 @@ let responses = [], nativePdf, ready = false;
 const unsupported = new Set(), problems = [];
 let last;
 const copy = replacement ? interceptCopy(variant) : null;
+const profileGate = activityAccount && variant.startsWith('--home-late-') ? intercept('--late-profile', id, http) : null;
 const gate = delayedList ? intercept('--late-list', id, http)
   : race || replacement ? intercept('--block-pdf', id, http)
   : handoff || (worker && variant.includes('-resume')) ? intercept('--edit-in-flight', 'scene-inline-images', http)
@@ -132,6 +134,7 @@ async function native(commands = [], online, restart = false, owner) {
     signals.push(...reply.background);
   }
   if (link) link.dispatch(reply.http);
+  else if (profileGate) responses = await profileGate.deliver(reply.http);
   else responses = gate ? await gate.deliver(reply.http) : await Promise.all(reply.http.map(http));
   for (const op of reply.unsupported) unsupported.add(op);
   for (const pdf of reply.pdfs) nativePdf = Buffer.from(pdf, 'base64');
@@ -453,7 +456,12 @@ async function test() {
   }
   if (fromUpgrade) {
     gate?.arm();
+    profileGate?.arm();
     return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant, gate,
+      otherAccount: activityAccount ? { scenario, profileGate, restore: async owner => {
+        responses = [];
+        await native([], true, true, owner);
+      } } : null,
       background: worker ? { signals, config: workerOptions, foreground, stop, scenario, restart: async owner => {
         responses = [];
         await native([], undefined, true, owner);
