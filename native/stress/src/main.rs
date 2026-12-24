@@ -11,6 +11,8 @@ mod raster;
 #[cfg(test)]
 mod recovery;
 mod samples;
+#[cfg(test)]
+mod upgrade;
 mod writing;
 
 // Use the actual host's ABI encoder. Do not fork the transaction format here.

@@ -42,24 +42,27 @@ impl Driver {
         Self::record(f, None)
     }
     pub fn record(f: &Fixture, recording: Option<crate::raster::Recording>) -> Self {
+        Self::start(&f.root, Default::default(), recording)
+    }
+    pub fn start(
+        dir: &std::path::Path,
+        legacy: std::path::PathBuf,
+        recording: Option<crate::raster::Recording>,
+    ) -> Self {
         let system = Arc::new(Offline::default());
         let opts = Options {
             language: "en".into(),
             platform: "Android".into(),
             region: "US".into(),
             flags: mode::E2E,
+            legacy,
             touch_points: 10,
             time_zone: "UTC".into(),
             url: "https://inhousenotes.com/".into(),
             ..Default::default()
         };
-        let e = Engine::create(
-            opts,
-            &f.root.join("files"),
-            &f.root.join("cache"),
-            system.clone(),
-        )
-        .unwrap();
+        let e =
+            Engine::create(opts, &dir.join("files"), &dir.join("cache"), system.clone()).unwrap();
         let mut d = Self {
             e,
             system,
@@ -110,11 +113,14 @@ impl Driver {
         serde_json::from_str(&value).unwrap_or_else(|_| panic!("missing {module}.state: {value}"))
     }
     pub fn open(&mut self) -> f64 {
+        self.open_file(DOC, TITLE)
+    }
+    pub fn open_file(&mut self, id: &str, title: &str) -> f64 {
         let old = self.state("doc.open")["log"].as_array().unwrap().len();
         let start = Instant::now();
         assert_eq!(
             self.e
-                .test("doc.open.open", &json!({"id":DOC,"name":TITLE}).to_string()),
+                .test("doc.open.open", &json!({"id":id,"name":title}).to_string()),
             "true"
         );
         self.until("open", |d| {
@@ -125,7 +131,7 @@ impl Driver {
             }
             assert_eq!(
                 log.last(),
-                Some(&json!([DOC, true])),
+                Some(&json!([id, true])),
                 "fixture did not open: {open}"
             );
             true

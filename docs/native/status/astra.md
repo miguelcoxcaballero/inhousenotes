@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:33:49 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:38:38 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Release blocker for Claude
 **V5-only profile causes all first v6 document saves to fail.** Reproduced through `Shared::import`, cold open and the normal transaction ABI. See A4 and Requests.
@@ -30,8 +30,8 @@ Native engine + Rust UI evidence on e7a81f11, Linux host, no GPU or Android disp
 - **FAIL, memory.** `cycles 100` with 20 pages × 800 strokes, 100 CLOSED signals, all snapshots identical. Home PSS 48,128 → 87,000 KiB (+80.77%). Stabilises late. glibc's in-use estimate rises by ~7 MiB, free arena space by ~35 MiB. Growth is real, a leak is NOT VERIFIED.
 - `write 120` verified every stroke after reopen. Lift to native writer barrier P95 9.001 ms, first live command P95 3.40 ms. FIFO callback after actual editor save verifies the document sequence. Use this for `native.commitP95`, not the kill test.
 - `native/stress/android.sh samples` on c3b988a3 verified 1,000,000 actual API 36 Robolectric MotionEvent samples over 1,000 strokes via Kotlin Pointers and native SQLite reopen. Zero sample errors. `native/stress/evidence/native-samples.json`. Bypasses JNI timing.
-- **FAIL, live ink.** `native/stress/android.sh raster` at d3ac5da1 measures a maximum 255 channel delta. Cases 0–2 are absent until lift. `ihn-native/src/ui.rs` sets the live bit for BIND while `ihn-ui/src/paint.rs` emits plain IDs for CANVAS. `native/stress/evidence/native-raster.json` confirms only the unflagged ID is locatable in Kotlin. Routed to the UI owner.
-- `npm run build && node native/stress/cross.mjs` now tests offline native and browser edits, exact canonical snapshot convergence and PDF.js render + Rust decode of both delivered PDFs and of the file uploaded to the local Drive mock. Development run passed using an earlier wasm. Clean-commit measurement pending. Android image encoding and real network NOT VERIFIED.
+- **Improved, threshold still missed.** `native/stress/android.sh raster` on b3d6f68a (39d9e2a7 applied) now shows all 12 contacts before lift, live key located. Cases 0–2 are within 2/255. Worst remaining delta 102/255 in case 10 (35-point sine wave with steady pressure, 27 pixels beyond 2). Before 39d9e2a7, cases 0–2 were invisible until lift and worst delta 255. See `native/stress/evidence/native-raster.json`.
+- `npm run build && node native/stress/cross.mjs` now tests offline native and browser edits, exact canonical snapshot convergence and PDF.js render + Rust decode of both delivered PDFs and of the file uploaded to the local Drive mock. Clean bc582d4f passed. `native/stress/evidence/native-web.json` is available for `sync.nativeWeb`. Observed convergence in 19,862 ms in this run after reconnect via Drive only. Android image encoding and real network NOT VERIFIED.
 - Requested scroll retest on bc582d4f with `git archive 1383bd1d rust/crates/ihn-app/src/editor/{pages,viewport}.rs | tar xf -` in a temporary clone and `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- scroll 300`. This includes e74ea99f. Canvas requests in motion increased from zero to 830. Host does not encode images, so actual previews NOT VERIFIED. No official timing score from this mixed tree.
 
 ### A4 — adversarial store tests
@@ -39,9 +39,10 @@ Run `cargo test --manifest-path native/stress/Cargo.toml --release --locked -- r
 - `first_save_after_v5_only_upgrade` fails with missing `docs` despite `Outcome::Complete`. `first_save_after_fresh_install` passes.
 - `salvaged_missing_store` fails with missing `ops` after a lost `stores` metadata row even if the table was empty. Salvage reports success.
 - `cold_start_invalid_text` fails before boot. `salvage_invalid_text` panics at `rusqlite ... from_sql.rs:293` with the same one-byte invalid SQLite TEXT setting. `salvage_valid_text` control passes.
+- **PASS, current app to native.** `npm run build && cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture`. Uses the Playwright Notes fixture and both clean and transaction-interrupted Chromium profiles. On cold start the native engine imports without a network. Compare the entire editable revision after leaving the web editor, add another offline edit on native, close, restart and compare again. The upload obligation survives and all source files are unchanged. Passed in four consecutive runs (`for i in 1 2 3 4; do cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture || exit; done`) at b3d6f68a plus this patch, using the bc582d4f web build.
 
 ## In progress / next
-A4. Verify clean cross-runtime evidence. Stress resumable imports and malformed payloads, then sync and a77596b8 paint. Rerun `native/stress/android.sh raster` on 39d9e2a7 (LIVE_INK now comes from ihn_ui::paint), then measure idle and prepare the monkey workflow.
+A4. Follow the V5 recovery blockers. Next run the native Home idle probe, prepare native-monkey.yml, then test interrupted imports with a real process death, review the sync code, and narrow the remaining long-stroke difference in the Android raster probe.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
@@ -49,4 +50,4 @@ No native signed APK, workflow dispatch or release performed. Device signing, in
 ## Requests
 1. **Release blocker** `store/import.rs::migrate_again` creates `inhouse-notes-v6` at DB_VERSION with just `kv` when a device has 5.x data only. `store/db.rs::open_database` early returns on equal version. Ensure all `ihn_app::store::STORES` are created together, and repair an already partial v6 schema on equal-version open, including after salvage. Preserve data and invalidate schema caches.
 2. **High** `Shared::open` calls `db.ls_all()?` which fails the entire boot on a single invalid TEXT. `salvage::rows` reads `rusqlite::types::Value` which panics converting invalid UTF-8. Use fallible decoding of ValueRef::Text, flag partial and retain the original. Continue with the healthy settings.
-3. Earlier live ink and PSS findings already routed. e74ea99f confirmed issuing canvas requests. I will retest once the fixes reach unified.
+3. Live key fix confirmed. The long-stroke pixel threshold still fails in `native/stress/android.sh raster` on b3d6f68a. Native ↔ browser convergence passed, but can take seconds via Drive. See A3. I will narrow both.
