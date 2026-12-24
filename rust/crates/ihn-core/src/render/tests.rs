@@ -829,3 +829,80 @@ fn compare_live_curve(scale: f64) {
         assert!(live.curve.is_some());
     }
 }
+
+/// Whatever the rhythm of the frames and whichever surface shows the tip, the page gets exactly the windows that a
+/// repaint of the finished stroke draws, in the same order: lifting the pen and repainting later change no pixel.
+#[test]
+fn ink_written_in_any_rhythm_equals_its_repaint() {
+    let target = PageTarget { surf: Surf(1), sx: 2.0, sy: 2.0 };
+    let mut seed = 7u32;
+    let mut next = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % n
+    };
+    for round in 0..60 {
+        let (n, step, varies) = (2 + next(150) as usize, 0.3 + next(120) as f64 / 10.0, next(4) != 0);
+        let (mut xy, mut p) = (Vec::new(), Vec::new());
+        let (mut x, mut y) = (300.0, 300.0);
+        for i in 0..n {
+            let a = i as f64 * 0.21 + round as f64;
+            (x, y) = (x + crate::jsmath::cos(a) * step, y + crate::jsmath::sin(a * 1.3) * step);
+            xy.extend([x, y]);
+            p.push(if varies { 0.1 + 0.8 * (i as f32 / n as f32) + next(100) as f32 / 1000.0 } else { 0.5 });
+        }
+        fn of<'a>(xy: &'a [f64], p: &'a [f32], n: usize) -> StrokeRef<'a> {
+            let mut s = StrokeRef::new(Tool::Pen, &Color::Hex(0x235678), 2.6, &xy[..2 * n]);
+            s.p = Some(&p[..n]);
+            s
+        }
+        // The windows of the finished stroke, each as the commands that draw it.
+        let whole = of(&xy, &p, n);
+        let radii = super::pen::fills(&whole).then(|| super::ink::radii(whole.width, n, whole.p));
+        let (mut from, mut windows) = (0, Vec::new());
+        while from < n - 1 {
+            let to = super::ink::window_end(&xy, Some(&p), from).unwrap_or(n - 1);
+            let mut c = Cmds::new();
+            c.begin_path();
+            super::pen::window(&mut c, &xy, radii.as_deref(), from, to);
+            if radii.is_some() { c.fill() } else { c.stroke() }
+            windows.push(c.take());
+            from = to;
+        }
+        // The same stroke written frame by frame, on the tile where it fits and on the page-sized cursor elsewhere.
+        let (mut live, mut at, mut page) = (Live::default(), None, Vec::new());
+        let mut cursor = Cursor { surf: Surf(3), scale: 2.0, px: (1588, 2246), bounds: None };
+        let tiles = next(3) != 0;
+        let mut i = 1;
+        while i < n {
+            i = (i + 1 + next(9) as usize).min(n);
+            let s = of(&xy, &p, i);
+            let mut c = Cmds::new();
+            if tiles { at = live::update_tile(&mut c, &mut live, target, Surf(2), at, &s); }
+            let done = c.take();
+            // What a frame puts on the page precedes the first clear of a provisional surface.
+            let mut clear = Cmds::new();
+            live::clear_tile(&mut clear, Surf(2), live::tile_px(2.0) as f64);
+            let clear = clear.take();
+            let cut = done.windows(clear.len()).position(|w| w == clear).unwrap_or(done.len());
+            page.extend_from_slice(&done[..cut]);
+            if at.is_none() {
+                live::update(&mut c, &mut live, target, &mut cursor, &s);
+                let done = c.take();
+                let mut select = Cmds::new();
+                select.ctx(Surf(3), false);
+                let select = select.take();
+                let cut = done.windows(select.len()).position(|w| w == select).unwrap_or(done.len());
+                page.extend_from_slice(&done[..cut]);
+            }
+        }
+        let mut c = Cmds::new();
+        live::commit(&mut c, &mut PathCache::default(), &mut live, target, &whole);
+        page.extend(c.take());
+        let mut rest = &page[..];
+        for (k, w) in windows.iter().enumerate() {
+            let i = rest.windows(w.len()).position(|x| x == &w[..]).unwrap_or_else(|| panic!("round {round}: window {k} of {} differs", windows.len()));
+            rest = &rest[i + w.len()..];
+        }
+        assert!(rest.is_empty(), "round {round}: the page got more than the repaint draws");
+    }
+}

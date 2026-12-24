@@ -97,17 +97,13 @@ pub fn draw(c: &mut Cmds, paths: &mut PathCache, s: &StrokeRef) {
         return;
     }
     setup(c, s);
-    let (p, temporary) = paths.path(c, s);
-    if fills(s) {
+    let filled = fills(s);
+    if filled {
         with_css(s.color, |css| c.fill_style(css));
-        c.fill_path(p);
     } else {
         c.line_width(s.width);
-        c.stroke_path(p);
     }
-    if temporary {
-        c.path_drop(p);
-    }
+    paths.each(c, s, |c, p| if filled { c.fill_path(p) } else { c.stroke_path(p) });
 }
 
 /// v5: `drawSinglePointStroke(ctx, stroke)` (app-v5.js:4545).
@@ -137,27 +133,43 @@ pub(super) fn tail(c: &mut Cmds, s: &StrokeRef, done: &mut Option<usize>, last_t
         return;
     }
     let last = s.len() - 1;
-    let (from, to) = (done.unwrap_or(0), if last_too { last } else { last - 1 });
-    if from >= to {
-        return;
+    let mut from = done.unwrap_or(0);
+    let mut begun = false;
+    loop {
+        // Whole windows (`ink::window_end`), each drawn as a repaint draws it, then the open one if it is wanted.
+        let to = match ink::window_end(s.xy, s.p, from) {
+            Some(end) if end < last => end,
+            _ if last_too => last,
+            _ if !ink::enabled() => last - 1, // 5.18.0
+            _ => return,
+        };
+        if from >= to {
+            return;
+        }
+        if !std::mem::replace(&mut begun, true) {
+            setup(c, s);
+            match radii {
+                Some(_) => with_css(s.color, |css| c.fill_style(css)),
+                None => c.line_width(s.width),
+            }
+        }
+        c.begin_path();
+        window(c, s.xy, radii, from, to);
+        if radii.is_some() { c.fill() } else { c.stroke() }
+        *done = Some(to);
+        from = to;
     }
-    setup(c, s);
+}
+
+/// One window of a stroke in the current path: the pressure outline, or the centreline that is stroked.
+pub(super) fn window(c: &mut Cmds, xy: &[f64], radii: Option<&[f64]>, from: usize, to: usize) {
     if let Some(r) = radii {
-        c.begin_path();
-        // The new part as its own outline (round caps overlap the part drawn before, so no seam shows); the radii
-        // come from the whole stroke so far, so they equal those of the committed stroke.
-        ink::segment_outline(c, s.xy, r, from, to);
-        with_css(s.color, |css| c.fill_style(css));
-        c.fill();
+        // Round caps overlap the window before.
+        ink::segment_outline(c, xy, r, from, to);
     } else {
-        c.line_width(s.width);
-        c.begin_path();
-        let (x, y) = s.pt(from);
-        c.move_to(x, y);
-        segments(c, s.xy, from, to);
-        c.stroke();
+        c.move_to(xy[2 * from], xy[2 * from + 1]);
+        segments(c, xy, from, to);
     }
-    *done = Some(to);
 }
 
 /// v5: `drawLegacyCoverStrokes(ctx, page)` (app-v5.js:12874): each cover again, opaque white and 1.35× wider.

@@ -3,6 +3,11 @@ name: Web scores
 # Evidence for the web scorers (tests/scorers): one dedicated runner per profile, nothing else running on it.
 on:
   workflow_dispatch:
+    inputs:
+      base:
+        description: Compare with this commit on the same runner, alternating (instead of the scores)
+        required: false
+        default: ''
   push:
     branches: [work/release]
 
@@ -10,7 +15,45 @@ permissions:
   contents: read
 
 jobs:
+  compare:
+    if: inputs.base != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [desktop, mobile]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: base, ref: '${{ inputs.base }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: for t in base new; do (cd $t && npm ci && npm run build); done
+      - run: cp new/tests/scorers/web.mjs base/tests/scorers/web.mjs
+      - run: npx playwright install --with-deps chromium
+        working-directory: new
+      - name: Alternate the two builds
+        run: |
+          mkdir -p results
+          for i in 1 2 3 4; do
+            [ $((i % 2)) = 1 ] && order="base new" || order="new base"
+            for t in $order; do (cd $t && node tests/scorers/web.mjs --profile ${{ matrix.profile }} --runs 2 --out ../results/$t-$i.json); done
+          done
+      - name: Result
+        run: |
+          node -e '
+          const fs=require("fs"),v={};
+          for (const f of fs.readdirSync("results").sort()) { const t=f.split("-")[0], d=JSON.parse(fs.readFileSync("results/"+f)); for (const [k,e] of Object.entries(d.evidence)) ((v[k]??={})[t]??=[]).push(e.value); }
+          for (const [k,x] of Object.entries(v)) console.log(k.padEnd(20), "base", x.base.join(" "), "| new", x.new.join(" "));' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'compare-${{ matrix.profile }}', path: results }
+
   web:
+    if: ${{ !inputs.base }}
     strategy:
       fail-fast: false
       matrix:

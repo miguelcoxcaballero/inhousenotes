@@ -812,8 +812,14 @@ mod tests {
     #[test]
     fn wide_pen_movements_release_the_full_cursor_before_lift() {
         let mut t = boot();
-        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(110.0, 60.0, 1.0)], 1);
-        let mut expected = vec![10.0, 10.0];
+        t.send(L_DOWN, ptr::DOWN, ptr::PEN, &[(102.0, 60.0, 1.0)], 1);
+        let mut expected = vec![2.0, 10.0];
+        // The first samples show that this pen reports no pressure (`ink::DECIDE`).
+        for i in 1..=8 {
+            t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(102.0 + i as f64, 60.0, 1.0 + i as f64 / 10.0)], 1);
+            expected.extend([2.0 + i as f64, 10.0]);
+        }
+        t.frame();
         for (i, (x, wide)) in [(510.0, true), (513.0, false), (115.0, true), (510.0, true), (516.0, false)].into_iter().enumerate() {
             t.send(L_MOVE, ptr::MOVE, ptr::PEN, &[(x, 60.0, 2.0 + i as f64)], 1);
             t.frame();

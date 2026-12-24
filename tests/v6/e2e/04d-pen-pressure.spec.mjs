@@ -730,3 +730,66 @@ test('replaying the same pen path with different pressure, tilt, target or summa
   await checkArcs();
   expect(problems).toEqual([]);
 });
+
+test('ink looks the same when the pen lifts and after the page is painted again', async ({ page, context, mock, problems }) => {
+  test.setTimeout(90_000);
+  await seedSession(context, mock);
+  await seedContainer(page, mock);
+  await open(page, '/?drive=v6-doc&e2e=1');
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await page.click('#mode-toggle-btn');
+  const canvas = page.locator('canvas.page-canvas[data-page="0"]');
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const base = (await session(page)).live;
+  const count = 12;
+  await canvas.evaluate(async (node, count) => {
+    const rect = node.getBoundingClientRect();
+    const send = (type, x, y, pressure) => node.dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, pointerType: 'pen', isPrimary: true, bubbles: true, buttons: type === 'pointerup' ? 0 : 1,
+      pressure: type === 'pointerup' ? 0 : pressure, clientX: rect.x + x * rect.width / 794, clientY: rect.y + y * rect.height / 1123,
+    }));
+    for (let k = 0; k < count; k++) {
+      // Loops, waves and long fast lines; the last two have no pressure of their own.
+      const n = 20 + k * 9, step = [1.2, 3, 7][k % 3], at = i => [90 + (k % 3) * 210 + i * step * 0.6 + 14 * Math.sin(i * 0.5), 420 + Math.floor(k / 3) * 70 + 16 * Math.cos(i * 0.37)];
+      const force = i => k >= count - 2 ? 0.5 : Math.min(0.9, 0.05 + i * 0.04) - 0.1 * Math.sin(i / 5);
+      send('pointerdown', ...at(0), force(0));
+      for (let i = 1; i < n; i++) {
+        send('pointermove', ...at(i), force(i));
+        if (i % (2 + k % 5) === 0) await new Promise(requestAnimationFrame);
+      }
+      send('pointerup', ...at(n - 1), 0);
+      await new Promise(requestAnimationFrame);
+    }
+  }, count);
+  await expect.poll(async () => (await session(page)).live).toBe(base + count);
+  const pixels = () => canvas.evaluate(node => {
+    const c = Object.assign(document.createElement('canvas'), { width: node.width, height: node.height });
+    const ctx = c.getContext('2d');
+    ctx.drawImage(node, 0, 0);
+    return { w: node.width, h: node.height, data: Array.from(new Uint32Array(ctx.getImageData(0, Math.floor(node.height * 0.33), node.width, Math.floor(node.height * 0.4)).data.buffer)) };
+  });
+  const lifted = await pixels();
+  await page.reload();
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await opened(page, 'v6-doc');
+  await settled(page);
+  await expect.poll(async () => (await session(page)).live).toBe(base + count);
+  await expect(canvas).toHaveAttribute('data-has-page-draw', '1');
+  const worst = async () => {
+    const again = await pixels();
+    expect([again.w, again.h]).toEqual([lifted.w, lifted.h]);
+    let max = 0, changed = 0;
+    again.data.forEach((v, i) => {
+      if (v === lifted.data[i]) return;
+      changed++;
+      for (const shift of [0, 8, 16, 24]) max = Math.max(max, Math.abs((v >>> shift & 255) - (lifted.data[i] >>> shift & 255)));
+    });
+    return { max, changed };
+  };
+  const inked = lifted.data.filter(v => v !== lifted.data[0]).length;
+  expect(inked).toBeGreaterThan(2000);
+  let last;
+  await expect.poll(async () => (last = await worst()).max <= 2 || JSON.stringify(last), { timeout: 10_000, message: 'largest channel difference at most 2' }).toBe(true);
+  expect(problems).toEqual([]);
+});
