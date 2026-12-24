@@ -1,0 +1,59 @@
+name: Native accounts and worker
+
+# Repeats the cases of docs/native/status/astra.md that blocked a native release: unsent edits stay with the person who
+# made them, on Home, in the editor, in the background worker and in the imported session. Synthetic accounts and files.
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/native-660, work/unified]
+    paths: ['.github/workflows/native-accounts.yml']
+
+permissions:
+  contents: read
+
+env:
+  IHN_DEVICE_FIXTURE: ${{ github.workspace }}/../fixture/profile
+
+jobs:
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: open, cross: '--home-open-reader-switched --home-open-coeditor-switched' }
+          - { name: home, cross: '--home-now-coeditor --home-now-coeditor-switched --home-late-coeditor --home-late-coeditor-switched --home-late-old-profile' }
+          - { name: worker, cross: '--worker --worker-stop-ack --worker-denied --worker-offline --worker-resume-neighbor' }
+          - { name: worker-accounts, cross: '--worker-coeditor --worker-coeditor-switched --worker-old-hint --worker-old-profile --worker-switched' }
+          - { name: files, cross: '--lost-folder --denied-pdf --corrupt-image --download-current --download-stale --download-short --download-empty --open-damage --race-damage' }
+          - { name: web, web: 'control reader writer' }
+          - { name: import, cargo: 'accounts::' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: Toolchains
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.90.0
+          npm ci --no-audit --no-fund
+          bash .github/scripts/browser.sh > /dev/null
+      - run: IHN_SIZE_REPORT_ONLY=1 npm run build 2>&1 | tail -5
+        shell: bash -eo pipefail {0}
+      - name: Documents written by the real editor without a connection
+        if: matrix.cross
+        run: |
+          mkdir -p "$(dirname "$IHN_DEVICE_FIXTURE")"
+          node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 12000
+          cargo build --manifest-path native/stress/Cargo.toml --release --locked
+      - name: Cases
+        shell: bash {0}
+        run: |
+          failed=0
+          check() { echo "::group::$*"; timeout 300 "$@"; local code=$?; echo "::endgroup::"; echo "RESULT $code $*" | tee -a results.txt; [ $code = 0 ] || failed=1; }
+          for mode in ${{ matrix.cross }}; do check node native/stress/cross.mjs $mode; done
+          for role in ${{ matrix.web }}; do check node native/stress/web-account.mjs $role; check node native/stress/web-account.mjs $role --mobile; done
+          if [ -n "${{ matrix.cargo }}" ]; then IHN_ACCOUNT_BROWSER=1 check cargo test --manifest-path native/stress/Cargo.toml --release --locked -- "${{ matrix.cargo }}" --include-ignored --test-threads=1 --nocapture; fi
+          sed 's/^/- /' results.txt >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
