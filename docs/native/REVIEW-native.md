@@ -1,14 +1,14 @@
 # Adversarial review of the native app: host, UI runtime, Kotlin shell
 
-Reviewed 2026-12-24, 00:00 to 00:35 UTC, on `work/unified` (`548d0e0` / `3d65611`) plus the authors' uncommitted working
+Reviewed 2026-12-24, 00:00 to 00:42 UTC, on `work/unified` (`548d0e0` to `662cbba3`) plus the authors' uncommitted working
 tree. The authors were writing during the review and fixed most findings within minutes, so each finding has a state:
 
-- **OPEN**: still in the working tree at 00:28 UTC.
+- **OPEN**: still in the working tree at 00:40 UTC.
 - **FIXED, checked**: fixed in the working tree, and my reproduction now passes.
 - **FIXED, read**: fixed in the working tree; I read the change but did not run it.
 
-These fixes were **not committed** when this was written. Line numbers are of `548d0e0` for fixed findings and of the
-working tree for open ones.
+Many fixes are in `bafc0cf0`, `efc9974b` and `a7339f4b`; the rest was **not committed** when this was written. Line
+numbers are of `548d0e0` for fixed findings and of the working tree for open ones.
 
 **How things were checked.** "Measured" and "Reproduced" mean a scratch crate outside the repository, linked against
 these crates (`cargo build -j1`, dev profile, x86-64 Linux). Everything else is by reading. Nothing ran on a phone, an
@@ -19,27 +19,30 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 | Severity | Found | Open |
 |---|---|---|
 | CRITICAL | 4 | 1 |
-| HIGH | 6 | 2 |
-| MEDIUM | 12 | 6 |
-| LOW | 10 | 8 |
+| HIGH | 6 | 1 |
+| MEDIUM | 13 | 2 |
+| LOW | 10 | 4 |
 
 ## CRITICAL
 
-### C1. A partly salvaged document looks complete and can replace the good copy in Drive — OPEN
-`ihn-native/src/store/salvage.rs:225,291` (the report is only logged, `engine.rs`), `rust/crates/ihn-app/src/doc/session.rs:1120 loaded()`
+### C1. A partly salvaged document looks complete and can replace the good copy in Drive — OPEN (partly fixed)
+`ihn-native/src/store/salvage.rs` `reset`, `rust/crates/ihn-app/src/doc/{session.rs loaded(), open.rs advance()}`
 
 - **Scenario.** A bad page in `store.db` costs one row of `chunks`. Salvage copies the rest. The user opens the document,
   one page has lost its strokes, they write a line, and the export uploads the PDF.
-- **Evidence.** The header chunk (id 0) holds the version vector of the whole document, and each page's items are a row
-  of their own. `Loader` only sees the rows that exist. Reproduced with `ihn_core`: 3 pages with one stroke each, loaded
-  without chunk 2: no error, 2 pages with items, `vv` equal to the complete document's. So `ok` stays true.
-  By reading, not run end to end: the upload sends `If-Match` with the head last seen (`drive/relay.rs:169`), which still
-  matches, and since `vv` claims every op, no peer or relay sends the lost ones again.
-- **Fix.** Apply the rule `store/import.rs` already states: a document that lacks part of its content must never be
-  exported over the one in Drive. When `docs`, `chunks` or `ops` were copied only in part, keep the rows under
-  `salvage:…`, drop `docs` and `chunks` of the documents that may be affected, keep `ops`, and let the app fetch the
-  document from Drive and merge. Check first that a session with `ops` but no chunks downloads before it exports.
-  Storing the number of chunks in the header would make detection exact, but it changes the shared format.
+- **Evidence, first state.** The header chunk (id 0) holds the version vector of the whole document, and each page's items
+  are a row of their own. Reproduced with `ihn_core`: 3 pages with one stroke each, loaded without chunk 2: no error,
+  2 pages with items, `vv` equal to the complete document's.
+- **What was fixed (`bafc0cf0`).** Salvage finds the lost rows through the key index and removes the chunks of such a
+  document, so that the app takes it from Drive. That works when the document has no journal rows.
+- **What is still open.** The `docs` record keeps `exports` and `last_export`. With one journal row `loaded()` answers
+  LOADED_LOCAL, `advance()` finds Drive's head in `exports` and does not download, and `ihn-sync/export.rs` builds without
+  merging and uploads because the head is the one it knows. Reproduced for the first step in a private copy of `ihn-app`:
+  6 items, export `h1` known, one stroke not uploaded, chunks removed: after the reload 1 item, 0 pages, `exports=["h1"]`,
+  export needed. The rest is by reading. Journal rows stay until the relay has sealed them, so they are common.
+- **Fix.** `reset` also clears `exports` and `last_export` of these records. The head is then unknown: the app downloads it
+  and merges it before any export. The same hole exists in the web app when a chunk cannot be decoded (`ok = false` with
+  journal rows); `loaded()` should treat that head as unknown too.
 
 ### C2. Opening a damaged store deleted every blob file — FIXED, checked
 `store/mod.rs:218` (`blobs.collect`), `store/salvage.rs`
@@ -70,7 +73,7 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 
 ## HIGH
 
-### H1. Temporary file names repeat after the engine is recreated — OPEN
+### H1. Temporary file names repeat after the engine is recreated — FIXED, read
 `ihn-native/src/blob.rs:225-234`, `services/Http.kt` (`file?.delete()` after a cancel)
 
 - **Scenario.** The last engine goes away (recreate, `EXIT`) and a new one opens. `Temp::open` empties `<cache>/ihn` and
@@ -78,7 +81,7 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
   they finish writing into, or delete, the new engine's file 5.
 - **Evidence.** Reproduced: two consecutive stores hand out the same first path. The collision itself is by reasoning.
   Consequence: a download or an export blob that is missing or has foreign content.
-- **Fix.** A directory per opening (`<cache>/ihn/<random>/`); remove the other ones at start.
+- **Fix made.** A directory with a random name per opening.
 
 ### H2. A canvas that ran out of memory was exported as if complete — FIXED, read
 `render/CanvasEngine.kt:280,284`
@@ -129,12 +132,13 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 | # | State | Where | Problem | Fix |
 |---|---|---|---|---|
 | M1 | FIXED, read | `store/db.rs:409` | The first fix of H5 answered a lost row with a 1-byte view of the file, which *succeeds* when the file still exists. | done: a path that does not exist |
-| M2 | OPEN | `MainActivity.kt:124`, `store/mod.rs Shared::open` | When the store cannot be opened (full disk during a salvage, the 5 s process lock), `create` returns 0 and Kotlin only logs it: empty screen, no reason, no retry. | A native message with the cause and a retry button. |
-| M3 | OPEN | `ihn-jni create` → `Shared::open`; `Engine::drop`, `FLUSH` | Salvage copy, blob directory scan, checkpoint and up to 5 s of lock wait run on the UI thread; drop and flush wait up to 2 s each. ANR risk on large stores. NOT VERIFIED on a device. | Open the store on a thread and create the engine when it is ready. |
-| M4 | OPEN | `store/db.rs:260` (`tables` cache of the reader) | `delete_database` clears the writer's cache only. Reproduced: delete `a`, create `b`, create `a`; reading `a`.`kv` returns the record of `b`. The app only deletes 5.x databases today. | A schema generation shared by both connections, or `AUTOINCREMENT` ids plus a clear. |
-| M5 | OPEN | `engine.rs import` | An incomplete import is repeated in full before the app at every start: slow start each time while the profile stays unreadable. | Remember size and mtime of the profile; retry only when it changed or on a newer app version. |
-| M6 | OPEN | `store/db.rs:308` | Only a failed *write* asks for a salvage. A store with a damaged page that is only read keeps failing for ever. | Same request on corrupt reads. |
+| M2 | FIXED, read | `MainActivity.kt:124`, `store/mod.rs Shared::open` | When the store cannot be opened (full disk during a salvage, the 5 s process lock), `create` returns 0 and Kotlin only logs it: empty screen, no reason, no retry. | done: a dialog with the cause and Try again |
+| M3 | FIXED, read | `ihn-jni create` → `Shared::open`; `Engine::drop`, `FLUSH` | Salvage copy, blob directory scan, checkpoint and up to 5 s of lock wait run on the UI thread; drop and flush wait up to 2 s each. ANR risk on large stores. NOT VERIFIED on a device. | done: the store opens on a thread. `FLUSH` and drop still wait up to 2 s each on the UI thread. |
+| M4 | FIXED, read | `store/db.rs:260` (`tables` cache of the reader) | `delete_database` clears the writer's cache only. Reproduced: delete `a`, create `b`, create `a`; reading `a`.`kv` returns the record of `b`. The app only deletes 5.x databases today. | done: a schema counter for both connections |
+| M5 | FIXED, read | `engine.rs import` | An incomplete import is repeated in full before the app at every start: slow start each time while the profile stays unreadable. | done: three attempts per profile state and version (but see M13) |
+| M6 | FIXED, read | `store/db.rs:308` | Only a failed *write* asks for a salvage. A store with a damaged page that is only read keeps failing for ever. | done |
 | M12 | OPEN | `store/import.rs` (`why`), `ihn-legacy/src/bytes.rs utf16`, `idb/v8.rs MAX_NODES`, `idb/external.rs MAX_WRAPPED` | One unreadable value anywhere, also in a database or setting that the app does not use, blocks every document for ever. Reproduced: a localStorage value with half an emoji (`Invalid("invalid UTF-16")`). By reading: a record of more than 1 000 000 nodes (about 250 000 pen points in a whole-document row of 5.x before 5.16.45, which packed ink) or a wrapped value above 64 MiB. | Decode strings with replacement characters, as `TextEncoder` does in `host/idb.js`. Decide per document: import the ones that are whole, keep the others aside. Bound nodes by the input's size. |
+| M13 | OPEN | `store/import.rs import_try` (uncommitted) | The attempt is counted before the profile is read. Three kills during a long import (swiped away, out of memory) end it silently until the next version, with a healthy profile. By reading. | Count only attempts that answered `Incomplete` or an error; keep the notice after giving up. |
 | M7 | FIXED, read | `EditOverlay.kt:70` | When the app replaced the text of the focused field, the caret went to 0. | done |
 | M8 | FIXED, read | `Services.kt:159` | `CANVAS_ENCODE` took the 16-byte answer of `IMAGE_URL` for the image when the last command failed. | done |
 | M9 | FIXED, read | `Http.kt:83` | `OutOfMemoryError` while reading a body: no answer, uncaught on the OkHttp thread. | done |
@@ -145,11 +149,11 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 
 | # | State | Where | Problem |
 |---|---|---|---|
-| L1 | OPEN | `native/Cargo.toml:17` | `panic = "abort"` in the release profile. Both Android builds override it (`build-android.sh:22`; the Gradle task only in the working tree), but any other release build loses every `catch_unwind`. Set `unwind` here. |
+| L1 | FIXED, read | `native/Cargo.toml:17` | `panic = "abort"` in the release profile. Both Android builds override it (`build-android.sh:22`; the Gradle task only in the working tree), but any other release build loses every `catch_unwind`. Set `unwind` here. |
 | L2 | OPEN | `Secrets.kt:27` | Any exception deletes the stored secret, also a passing Keystore failure. Not used for the Google session today. |
-| L3 | OPEN | `host.rs:190` | `tell()` leaves an entry in `asked` for requests that are never answered (16, 18, 19): slow leak. |
-| L4 | OPEN | `net.rs:168` | A redirect from https to http is followed. The platform blocks cleartext at this `targetSdk`, so it fails late instead of being refused. |
-| L5 | OPEN | `canvas.rs:127` | The template of an image id survives a reload of the same id with another URL. |
+| L3 | FIXED, read | `host.rs:190` | `tell()` leaves an entry in `asked` for requests that are never answered (16, 18, 19): slow leak. |
+| L4 | FIXED, read | `net.rs:168` | A redirect from https to http is followed. The platform blocks cleartext at this `targetSdk`, so it fails late instead of being refused. |
+| L5 | FIXED, read | `canvas.rs:127` | The template of an image id survives a reload of the same id with another URL. |
 | L6 | OPEN | `Http.kt:105` | `detach()` cancels keepalive requests too; the Rust side means them to go on. |
 | L7 | OPEN | `InhouseSyncWorker.kt` | If the 8 min limit hits while `start` is between its check and its `handler.post`, the engine is created after `stop` and keeps its Web Locks until the process ends. Check `done` again inside the post. |
 | L8 | OPEN | `MainActivity.kt:48` | The result of a file picker is lost when Android recreates the activity while the picker is open. |
@@ -170,13 +174,13 @@ svg,text,hit,html}.rs`, `ihn-native/src/svg.rs`, `ihn-pdf` internals.
 |---|---|---|---|---|---|
 | DOM (1) | 30 | 30 | 0 | 0 | `ihn-ui/src/ui.rs:131 apply`, `dom.rs` |
 | Canvas (2) | 57 | 57 | 0 | 0 | `ihn-native/src/canvas.rs`, `CanvasEngine.kt:150-168,314-366`, `Context2D.kt` |
-| Effects (3) | 69 | 63 | 1 | 5 | below |
+| Effects (3) | 69 | 64 | 0 | 5 | below |
 | Synchronous calls | 18 | 18 | 0 | 0 | `host.rs`, `ihn-ui/src/ui.rs:334-380`, `Intl.kt` |
 | Render stream (5) | 9 | 5 | 0 | 4 | `ihn-ui/src/render.rs`, `ui.rs paint`, `Presenter.kt:69` |
 | `Platform.request` | 20 | 20 | 0 | 0 | `platform.rs`, `Services.kt dispatch` |
-| **Total** | **203** | **193** | **1** | **9** | |
+| **Total** | **203** | **194** | **0** | **9** | |
 
-Canvas 45, 46 and 57 (encodes), effect `0x22` and request 17 were wrong at `548d0e0` (H2, H5, M1, M8) and count as right
+Canvas 45, 46 and 57 (encodes), effects `0x22` and `0x23` and request 17 were wrong at `548d0e0` (H2, H5, M1, M4, M8) and count as right
 with the working tree.
 
 | Effect | Browser | Native | State |
@@ -185,7 +189,7 @@ with the working tree.
 | `0x10-15` timers, frame, idle | `entry.js:212` | `fx.rs:37`, `timers.rs` | right (C4 was in the engine loop) |
 | `0x20` open, `0x21` close | `idb.js:348` | `fx.rs:90,119` | right |
 | `0x22` transaction, `0x26` part | `idb.js:377,384` | `fx.rs:120,135`, `store/db.rs` | right with the working tree (H5, M1); order, atomicity and durability right |
-| `0x23` delete database | `idb.js:385` | `fx.rs:142` | **wrong** (M4) |
+| `0x23` delete database | `idb.js:385` | `fx.rs:142` | right with the working tree (M4) |
 | `0x24-25` 5.x reader | `idb.js:401` | `fx.rs:150` | right |
 | `0x30-31` fetch, abort | `fetch.js:99` | `net.rs`, `Http.kt` | right (L4) |
 | `0x38-3e` blobs | `fetch.js:102` | `fx.rs:203-250`, `blob.rs` | right (H1 is about lifetimes) |
