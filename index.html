@@ -6100,6 +6100,80 @@
             }
         }
 
+        /* Touch: controls keep their size; an invisible ::after widens what a tap reaches to 40 px where neighbours
+           leave room (tests/scorers/a11y.mjs measures it). */
+        @media (pointer: coarse) {
+            #btn-drive-fullscreen,
+            #btn-download-app,
+            #btn-drive-new-folder,
+            #btn-drive-share,
+            #btn-fullscreen,
+            #btn-edit-pages,
+            #panel-close,
+            #drive-profile-menu .btn,
+            #drive-profile-menu .theme-toggle,
+            .drive-section-link,
+            .drive-profile-btn {
+                position: relative;
+            }
+
+            #btn-drive-fullscreen::after,
+            #btn-download-app::after,
+            #btn-drive-new-folder::after,
+            #btn-drive-share::after,
+            #btn-fullscreen::after,
+            #btn-edit-pages::after,
+            #panel-close::after,
+            #drive-profile-menu .btn::after,
+            #drive-profile-menu .theme-toggle::after,
+            .drive-section-link::after,
+            .drive-profile-btn::after,
+            .mode-toggle-status::before,
+            #toolbar .tool-btn::after {
+                content: '';
+                position: absolute;
+                inset: var(--touch-reach, -1px);
+            }
+
+            #btn-drive-fullscreen,
+            #btn-drive-new-folder {
+                --touch-reach: -3px;
+            }
+
+            #drive-profile-menu .theme-toggle,
+            .drive-section-link {
+                --touch-reach: -10px 0;
+            }
+
+            .mode-toggle-status {
+                --touch-reach: -1px -7px -1px -23px;
+            }
+
+            #toolbar .tool-btn {
+                --touch-reach: -2px -6px;
+            }
+
+            #panel-close {
+                --touch-reach: -4px;
+            }
+
+            .drive-profile-btn {
+                --touch-reach: -5px;
+                overflow: visible;
+            }
+
+            .drive-profile-btn > .drive-profile-avatar {
+                border-radius: 50%;
+            }
+
+            #editor-view .doc-title:not(.editing):not(:focus) {
+                padding-top: 12px;
+                padding-bottom: 12px;
+                margin-top: -9px;
+                margin-bottom: -9px;
+            }
+        }
+
         @media (prefers-reduced-motion: reduce) {
             .home-pull-refresh-surface,
             .home-pull-refresh-spinner,
@@ -7286,6 +7360,7 @@
                inside a word and the date keeps its day. */
             #drive-home .drive-card-preview:not(.is-landscape) .drive-card-text {
                 margin-right: -12px;
+                pointer-events: none;
             }
 
             #drive-home .drive-card-preview .drive-card-title {
