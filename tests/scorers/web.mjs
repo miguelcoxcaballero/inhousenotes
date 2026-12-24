@@ -45,8 +45,21 @@ async function when(page, fn, timeout = 90_000) {
 const homeReady = () => { const c = document.querySelector('#drive-recents .drive-card'); return c && c.offsetParent ? performance.now() : 0; };
 const canvasReady = () => { const c = document.querySelector('canvas.page-canvas'); return c && c.offsetParent && c.width > 0 ? performance.now() : 0; };
 
+/** Self time per event name on the main thread, in ms per frame (what to optimise next). */
+function breakdown(events, key, frames) {
+  const self = {}, stack = [];
+  for (const e of events.filter(e => e.ph === 'X' && `${e.pid}:${e.tid}` === key).sort((a, b) => a.ts - b.ts || b.dur - a.dur)) {
+    while (stack.length && stack.at(-1).end <= e.ts) stack.pop();
+    const name = e.name === 'FunctionCall' || e.name === 'EventDispatch' ? `${e.name} ${e.args?.data?.functionName || e.args?.data?.type || ''}`.trim() : e.name;
+    self[name] = (self[name] || 0) + e.dur;
+    if (stack.length) self[stack.at(-1).name] -= e.dur;
+    stack.push({ name, end: e.ts + e.dur });
+  }
+  return Object.fromEntries(Object.entries(self).sort((a, b) => b[1] - a[1]).slice(0, 18).map(([k, v]) => [k, Math.round(v / frames) / 1000]));
+}
+
 /** Main-thread work (ms) of every frame while `drive` runs. */
-async function frameWork(s, drive) {
+async function frameWork(s, drive, phase) {
   const events = [], on = e => events.push(...e.value);
   s.cdp.on('Tracing.dataCollected', on);
   await s.cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame'] } });
@@ -60,6 +73,7 @@ async function frameWork(s, drive) {
   if (!main || main[1].length < 10) throw new Error('no frames in the trace');
   const [key, starts] = main;
   const tasks = events.filter(e => e.ph === 'X' && `${e.pid}:${e.tid}` === key && /RunTask$/.test(e.name)).sort((a, b) => a.ts - b.ts);
+  (out.breakdown ||= {})[phase] ||= breakdown(events, key, starts.length);
   const work = new Array(starts.length).fill(0);
   let f = 0, end = 0;
   for (const t of tasks) {
@@ -106,11 +120,11 @@ try {
         for (let k = 1, t = performance.now(); k <= 48; k++) { sent.push(pen('mouseMoved', x + k * box.w * 0.003, y + Math.sin(k / 3) * 14, 1, 0.4 + 0.3 * Math.sin(k / 9))); t += 8.33; await sleep(Math.max(0, t - performance.now())); }
         sent.push(pen('mouseReleased', x + box.w * 0.15, y, 0, 0)); await Promise.all(sent); await sleep(80);
       }
-    }));
+    }, 'pen'));
     const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
     const wheel = async (n, dy, modifiers = 0) => { for (let k = 0; k < n; k++) { await s.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: cx, y: cy, deltaX: 0, deltaY: k < n / 2 ? dy : -dy, modifiers }); await sleep(16); } };
-    list('scroll', await frameWork(s, () => wheel(70, 90)));
-    list('zoom', await frameWork(s, () => wheel(40, -60, 2)));
+    list('scroll', await frameWork(s, () => wheel(70, 90), 'scroll'));
+    list('zoom', await frameWork(s, () => wheel(40, -60, 2), 'zoom'));
     if (s.errors.length) throw new Error(`page errors: ${s.errors.join('; ')}`);
     await s.context.close();
   }
@@ -125,4 +139,4 @@ for (const k of ['pen', 'scroll', 'zoom']) { const xs = all(k); out.detail[k] = 
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 out.evidence = Object.fromEntries(Object.entries(values).map(([k, value]) => [k, { value, command: `node tests/scorers/web.mjs --profile ${profile} --runs ${runs}`, commit, date: new Date().toISOString().slice(0, 10), scope: `${process.env.GITHUB_ACTIONS ? 'GitHub ubuntu runner' : 'local container'}, headless Chromium, Drive mock${mobile ? ', 4x CPU slowdown' : ''}` }]));
 if (opt('out')) { fs.mkdirSync(path.dirname(path.resolve(opt('out'))), { recursive: true }); fs.writeFileSync(opt('out'), JSON.stringify(out, null, 1)); }
-console.log(JSON.stringify({ values, detail: out.detail }, null, 1));
+console.log(JSON.stringify({ values, detail: out.detail, breakdown: out.breakdown }, null, 1));
