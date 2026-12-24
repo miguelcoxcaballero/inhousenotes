@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { pairModes, verifyPair } from './pair.mjs';
 import { returnModes, exportOnReturn } from './return.mjs';
+import { deliveryModes, delivery } from './delivery.mjs';
 import { identityModes, identityScenario } from './identity.mjs';
 import { offlineRace, offlineModes } from './late-list.mjs';
 import { workerConfig, workerModes } from './worker.mjs';
@@ -30,6 +31,7 @@ const relay = ['--relay-latency', '--relay-burst', '--relay-active', '--first-in
 const race = races.includes(variant);
 const pair = pairModes.includes(variant);
 const returning = returnModes.includes(variant);
+const checkingDelivery = deliveryModes.includes(variant);
 const delayedList = offlineModes.includes(variant);
 const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
@@ -41,7 +43,7 @@ const worker = (identity && !activityAccount) || workerModes.includes(variant);
 const workerOptions = worker ? await workerConfig(variant) : null;
 const signals = [];
 const fromUpgrade = identity || worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
-assert.ok(returning || pair || delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
+assert.ok(checkingDelivery || returning || pair || delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = pair || ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -427,6 +429,17 @@ async function nativeOnly(original) {
   browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
   const reader = await pdfReader();
   const uploaded = await verify(reader, remote, expected, false);
+  if (checkingDelivery) {
+    const report = await delivery({ variant, mock, url:web.url, browser, native, delivered:() => nativePdf,
+      settle, wait, id, remote, original, expected, readPdf, reader });
+    console.log(JSON.stringify({variant, commit, dirty, date, uploaded, ...report},null,2));
+    assert.deepEqual(report.final.strokes,[2,1,0]);
+    for (const [platform,c] of [['Android',report.android],['web',report.web]]) {
+      assert.equal(c.triggered, 1, 'Expected one ' + platform + ' media request');
+      assert.ok(c.correct || c.protected, platform + ' delivered an older or truncated PDF as a successful export');
+    }
+    return;
+  }
   console.log(JSON.stringify({ variant, commit, dirty, elapsed, uploaded,
     revisions: mock.drive.file(id).revisions.length }, null, 2));
 }
@@ -562,7 +575,7 @@ async function test() {
       elapsed: run.elapsed, hits: run.hits, checks: run.checks }, null, 2));
     return;
   }
-  if (variant.startsWith('--native')) return nativeOnly(original);
+  if (checkingDelivery || variant.startsWith('--native')) return nativeOnly(original);
   if (variant === '--first-native') {
     await startNative();
     await wait('native first editable revision', async () => {
