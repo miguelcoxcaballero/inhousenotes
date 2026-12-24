@@ -530,7 +530,7 @@ impl Ifc {
     /// Right and bottom edges of the lines, from the border box.
     pub fn extent(&self) -> (f32, f32) {
         let r = self.frags.iter().map(|f| f.x + f.w).fold(self.rows.iter().map(|r| self.origin.0 + r.w).fold(0.0, f32::max), f32::max);
-        (r, self.rows.last().map_or(0.0, |r| self.origin.1 + r.y + r.h))
+        (r, self.frags.iter().filter(|f| !f.hidden).map(|f| f.y + f.h).fold(self.rows.last().map_or(0.0, |r| self.origin.1 + r.y + r.h), f32::max))
     }
     /// Lines as (top, height, baseline) from the border box; for list markers and tests.
     pub fn line(&self, i: usize) -> Option<(f32, f32, f32)> { self.rows.get(i).map(|r| (self.origin.1 + r.y, r.h, self.origin.1 + r.base)) }
@@ -573,7 +573,7 @@ fn level(node: Id, parent: u32, c: &Computed, root: bool) -> Level {
     let (ml, mr) = (px(c.margin.left), px(c.margin.right));
     let zero = LineMetrics::default();
     Level {
-        node, parent, font: FontKey::of(c), line_height: c.line_height, valign: if root { VAlign::Baseline } else { c.vertical_align }, raise: if root { 0.0 } else { c.raise },
+        node, parent, font: FontKey::of(c), line_height: c.line_height.map(super::flow::unit), valign: if root { VAlign::Baseline } else { c.vertical_align }, raise: if root { 0.0 } else { c.raise },
         left: if root { 0.0 } else { ml + c.border.left + px(c.padding.left) }, right: if root { 0.0 } else { mr + c.border.right + px(c.padding.right) }, ml, mr,
         top: if root { 0.0 } else { c.border.top + px(c.padding.top) }, bottom: if root { 0.0 } else { c.border.bottom + px(c.padding.bottom) },
         rel: if root { (0.0, 0.0) } else { super::flow::relative_offset(c, Size { width: None, height: None }) },
