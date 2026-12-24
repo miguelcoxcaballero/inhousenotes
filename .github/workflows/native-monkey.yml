@@ -85,7 +85,8 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: false
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          # The old library (swiftshader_indirect) crashes in Files: run 51597734837.
+          emulator-options: -no-snapshot -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
           script: node native/stress/monkey.mjs
       - name: Keep the outcome, never the APK or credentials
         if: always()
