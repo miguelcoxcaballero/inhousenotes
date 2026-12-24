@@ -2,6 +2,7 @@
 """Verify an install-over with synthetic Chromium data on a fresh, disposable Android emulator."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "com.local.inhousenotes"
@@ -266,9 +269,12 @@ def quiet():
 def visible_documents(image):
     # The only eligible input is our disposable emulator with synthetic notes.
     # Do not keep the OCR text. A loaded toolbar or a skeleton is insufficient.
+    # The titles are black on the colour of their card, which the reader takes for a picture: only the darkest ink stays.
+    ink = io.BytesIO()
+    Image.open(io.BytesIO(image)).convert("L").point(lambda v: 0 if v < 70 else 255).save(ink, "PNG")
     words = subprocess.check_output(
         ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11"],
-        input=image, timeout=30, stderr=subprocess.DEVNULL,
+        input=ink.getvalue(), timeout=30, stderr=subprocess.DEVNULL,
         env=dict(os.environ, OMP_THREAD_LIMIT="1"),
     ).decode(errors="replace").lower()
     return all(name in words for name in ("inline", "template"))

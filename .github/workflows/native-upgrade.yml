@@ -49,7 +49,7 @@ jobs:
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
           rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.90.0
-          sudo apt-get install -y -q tesseract-ocr > /dev/null
+          sudo apt-get install -y -q tesseract-ocr python3-pil > /dev/null
           npm ci --no-audit --no-fund
           bash .github/scripts/browser.sh > /dev/null
       - run: IHN_SIZE_REPORT_ONLY=1 npm run build 2>&1 | tail -5
