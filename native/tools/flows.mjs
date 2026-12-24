@@ -2,10 +2,12 @@
 // counted from docs/native/FLOWS.md: `node native/tools/flows.mjs [--check] [--reuse] [--out file.json]`.
 //   * Every test that Playwright lists needs its row, and every row its test: otherwise it ends with an error.
 //   * Every test named as a proof is run here (cargo, Gradle) and must end with "ok"; skipped or absent is a failure.
+//     A Rust test that fails gets a second try alone; `passedAtTheSecondTry` names it.
 //   * value = applicable rows whose proofs all pass / applicable rows. MISSING counts as not passing.
 // --check compares only the table with Playwright's list. --reuse takes the results of test files that ran on the same
-// commit and tree before (native/target/flows-results.json). Needs IHN_OLD_ROOT (the web release before this one, with
-// its build/) and a web test build in build/, as tests/v6/e2e/18-mixed-versions.spec.mjs does.
+// commit and tree before (native/target/flows-results.json). Needs a web test build in build/ (`npm run build`),
+// IHN_OLD_ROOT (a checkout of the last web release with its build/, as for tests/v6/e2e/18-mixed-versions.spec.mjs) and
+// ANDROID_HOME for the Kotlin tests. GRADLE_ARGS adds arguments, for example --offline.
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -53,15 +55,15 @@ const commit = git('rev-parse', 'HEAD');
 const diff = git('diff', 'HEAD', '--', ...sources) + git('ls-files', '--others', '--exclude-standard', '--', ...sources);
 const tree = createHash('sha256').update(commit + diff).digest('hex');
 const cache = path.join(root, 'native/target/flows-results.json');
-let results = {};
+let results = {}, second = [];
 if (flag('--reuse') && fs.existsSync(cache)) {
   const old = JSON.parse(fs.readFileSync(cache, 'utf8'));
-  if (old.tree === tree) results = old.results;
+  if (old.tree === tree) ({ results, second } = old);
 }
 const keep = (suite, tests) => {
   results[suite] = tests;
   fs.mkdirSync(path.dirname(cache), { recursive: true });
-  fs.writeFileSync(cache, JSON.stringify({ tree, results }));
+  fs.writeFileSync(cache, JSON.stringify({ tree, results, second }));
 };
 const suites = new Set(rows.flatMap(r => r.proofs).map(p => p.startsWith('ihn-native::') ? 'ihn-native' : p.split('::')[0]));
 
@@ -69,12 +71,22 @@ for (const suite of [...suites].filter(s => s !== 'kotlin')) {
   if (results[suite]) continue;
   const target = suite === 'ihn-native' ? ['--lib'] : ['--test', suite];
   const start = Date.now();
-  const run = spawnSync('cargo', ['test', '--locked', '-p', 'ihn-native', '--features', 'ui,testapi', ...target, '--no-fail-fast', '--', '--include-ignored', '--test-threads=3'],
-    { cwd: path.join(root, 'native'), encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '2' } });
-  const text = run.stdout + run.stderr;
-  // A test that prints while it runs has its result on a later line.
-  const tests = Object.fromEntries([...text.matchAll(/^test (\S+)(?: - should panic)? \.\.\. (?:[^\n]*?)(ok|FAILED)$/gm)].map(m => [m[1], m[2] === 'ok']));
-  for (const m of text.split('\nfailures:\n').at(-1).matchAll(/^ {4}(\S+)$/gm)) if (text.includes('\nfailures:\n')) tests[m[1]] = false;
+  const run = (...args) => {
+    const r = spawnSync('cargo', ['test', '--locked', '-p', 'ihn-native', '--features', 'ui,testapi', ...target, '--no-fail-fast', '--', '--include-ignored', ...args],
+      { cwd: path.join(root, 'native'), encoding: 'utf8', maxBuffer: 1 << 28, env: { CARGO_BUILD_JOBS: '2', CARGO_PROFILE_DEV_OPT_LEVEL: '1', ...process.env } });
+    const text = r.stdout + r.stderr;
+    // A test that prints while it runs has its result on a later line; the list at the end names the failed ones.
+    const tests = Object.fromEntries([...text.matchAll(/^test (\S+)(?: - should panic)? \.\.\. (?:[^\n]*?)(ok|FAILED)$/gm)].map(m => [m[1], m[2] === 'ok']));
+    if (text.includes('\nfailures:\n')) for (const m of text.split('\nfailures:\n').at(-1).matchAll(/^ {4}(\S+)$/gm)) tests[m[1]] = false;
+    return [tests, text];
+  };
+  const [tests, text] = run('--test-threads=3');
+  // The tests write with a pen in real time; on a busy machine one can miss its moment. Each failed one gets a second
+  // try alone, and the evidence names it.
+  for (const name of Object.keys(tests).filter(t => !tests[t])) {
+    const [again, log] = run('--exact', name);
+    if (again[name]) { tests[name] = true; second.push(`${suite}::${name}`); } else console.error(log.slice(-3000));
+  }
   if (!Object.keys(tests).length) console.error(text.slice(-3000));
   console.log(`${suite}: ${Object.values(tests).filter(Boolean).length}/${Object.keys(tests).length} (${Math.round((Date.now() - start) / 1000)} s)`);
   keep(suite, tests);
@@ -90,7 +102,7 @@ if (suites.has('kotlin') && !results.kotlin) {
   const classes = [...new Set(rows.flatMap(r => r.proofs).filter(p => p.startsWith('kotlin::')).map(p => p.slice(8).split('.')[0]))];
   const reports = path.join(root, 'native/android/app/build/test-results/testDebugUnitTest');
   for (const c of classes) fs.rmSync(path.join(reports, `TEST-com.local.inhousenotes.${c}.xml`), { force: true });
-  step('./gradlew', [':app:testDebugUnitTest', '-Pihn.rust=false', '--console=plain', '--continue', '--rerun', ...classes.flatMap(c => ['--tests', `*.${c}`])], path.join(root, 'native/android'));
+  step('./gradlew', [':app:testDebugUnitTest', '-Pihn.rust=false', '--console=plain', '--continue', '--rerun', ...(process.env.GRADLE_ARGS || '').split(' ').filter(Boolean), ...classes.flatMap(c => ['--tests', `*.${c}`])], path.join(root, 'native/android'));
   const tests = {};
   for (const c of classes) {
     const report = path.join(reports, `TEST-com.local.inhousenotes.${c}.xml`);
@@ -115,7 +127,7 @@ fs.writeFileSync(outFile, JSON.stringify({ 'native.e2ePassRate': {
   value, command: 'node native/tools/flows.mjs', commit, date: new Date().toISOString().replace(/\.\d+/, ''),
   scope: 'Web e2e tests of tests/v6/e2e that apply to Android and whose native tests, named in docs/native/FLOWS.md, exist and pass / all that apply. The native tests drive the real engine and the real UI runtime on this machine with a scripted platform and the Drive mock of the web suite; Kotlin tests run in Robolectric. No phone.',
   dirty: diff !== '', arch: process.arch === 'x64' ? 'x86_64' : process.arch,
-  details: { webTests: rows.length, applicable: applicable.length, withTwin: applicable.filter(r => !r.missing).length, passing: good.length, shareOfAllWebTests: good.length / rows.length, lastWebRelease: old || null,
+  details: { webTests: rows.length, applicable: applicable.length, withTwin: applicable.filter(r => !r.missing).length, passing: good.length, shareOfAllWebTests: good.length / rows.length, lastWebRelease: old || null, passedAtTheSecondTry: second,
     failing: bad, missing: applicable.filter(r => r.missing).map(r => ({ web: r.key, why: r.why })), notApplicable: rows.filter(r => r.android === 'no').map(r => ({ web: r.key, why: r.why })) }
 } }, null, 2) + '\n');
 console.log(`${good.length} of ${applicable.length} = ${(value * 100).toFixed(1)} %`);

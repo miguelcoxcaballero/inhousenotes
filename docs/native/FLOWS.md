@@ -308,8 +308,8 @@ its row here, or the command fails.
 | a second device sees the same entries | yes | `flows_versions::another_device_has_the_same_versions` |  |
 | history waits through short handwriting pauses while each stroke commits locally | yes | `flows_versions::a_version_waits_for_a_pause_and_long_histories_are_read_once` |  |
 | a burst of ink on a long timeline scans history only once after the last lift | yes | `flows_versions::a_version_waits_for_a_pause_and_long_histories_are_read_once` |  |
-| dense history ignores a late digest after a new edit | yes | `flows_versions::a_version_interrupted_at_any_moment_has_each_line_once` |  |
-| dense history ignores a late digest after pagehide | yes | `flows_versions::a_version_interrupted_at_any_moment_has_each_line_once` |  |
+| dense history ignores a late digest after a new edit | yes | `flows_versions::a_version_interrupted_at_any_moment_has_each_line_once` | the test cannot hold the digest back as the web test does: it interrupts at eleven moments around it |
+| dense history ignores a late digest after pagehide | yes | `flows_versions::a_version_interrupted_at_any_moment_has_each_line_once` | the test cannot hold the digest back as the web test does: it interrupts at eleven moments around it |
 | a manual milestone clears the older autosave throttle for the next stroke | yes | `flows_versions::a_dense_document_keeps_its_history_and_a_milestone_starts_a_new_one` |  |
 | dense history planning survives a delayed worker reply and edit | yes | `flows_versions::a_new_line_while_the_thread_of_the_versions_answers_late` |  |
 | dense history planning survives a delayed worker reply and pagehide | yes | `flows_versions::the_app_goes_away_while_the_thread_of_the_versions_hangs` |  |
