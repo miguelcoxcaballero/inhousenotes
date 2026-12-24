@@ -1,0 +1,271 @@
+// Real application on both ends. Only transport, system services and Google are test doubles.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { once } from 'node:events';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+import { chromium } from 'playwright';
+import { startMock } from '../../tests/v6/mock/http.mjs';
+import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
+import { startServer } from '../../tests/v6/server.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const overlay = process.env.IHN_TEST_BUILD || path.join(root, 'build');
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+const commit = git('rev-parse', 'HEAD');
+const dirty = path.resolve(overlay) !== path.join(root, 'build') || !!git('status', '--porcelain', '--', 'native', 'rust', 'host', 'tests/v6', 'index.html');
+const id = 'stress-native-web', name = 'Synthetic notes.pdf';
+const date = new Date().toISOString();
+await fs.access(path.join(overlay, 'wasm/ihn-test.wasm'));
+const web = await startServer({ root, overlay });
+const drive = await startMock({ port: 0, host: '127.0.0.1', scenes: [] });
+const mock = drive.mock;
+const child = spawn('cargo', ['run', '--quiet', '--release', '--locked', '--manifest-path', 'native/stress/Cargo.toml', '--', '__peer'],
+  { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
+const ended = once(child, 'exit');
+const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+let browser, page;
+let responses = [], nativePdf, ready = false;
+const unsupported = new Set(), problems = [];
+let last;
+const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
+
+async function send(data) {
+  child.stdin.write(JSON.stringify(data) + '\n');
+  const reply = await lines.next();
+  assert.ok(!reply.done, 'native test process closed its pipe');
+  return JSON.parse(reply.value);
+}
+
+// Only the origin is replaced. Do not follow redirects to the internet.
+async function http(request) {
+  const url = new URL(request.url);
+  const headers = { 'x-mock-host': url.host };
+  for (const line of request.headers.split('\n')) {
+    const colon = line.indexOf(':');
+    if (colon < 1) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    if (!['host', 'content-length', 'x-mock-host'].includes(key)) headers[key] = line.slice(colon + 1).trim();
+  }
+  if (request.noCache) headers['cache-control'] = 'no-cache';
+  const options = { method: request.method, headers, redirect: 'manual', signal: AbortSignal.timeout(10_000) };
+  if (!['GET', 'HEAD'].includes(request.method)) options.body = Buffer.from(request.body, 'base64');
+  let res;
+  try {
+    res = await fetch('http://127.0.0.1:' + drive.port + url.pathname + url.search, options);
+  } catch (e) {
+    if (!mock.offline) throw e;
+    return { id: request.id, status: -2 };
+  }
+  return { id: request.id, status: res.status, headers: Array.from(res.headers, ([k,v]) => k + ': ' + v).join('\n'),
+    body: Buffer.from(await res.arrayBuffer()).toString('base64') };
+}
+
+async function native(commands = [], online) {
+  const reply = await send({ responses, commands, online });
+  ready = reply.ready;
+  responses = await Promise.all(reply.http.map(http));
+  for (const op of reply.unsupported) unsupported.add(op);
+  for (const pdf of reply.pdfs) nativePdf = Buffer.from(pdf, 'base64');
+  return reply.results;
+}
+const cmd = (name, args = []) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
+async function wait(name, probe, ms = 30_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await probe()) { debug('done: ' + name); return; }
+    await delay(12);
+  }
+  throw new Error('timeout during ' + name);
+}
+
+async function state() {
+  const [a] = await native([['doc.session.state', []]]);
+  const b = await cmd('doc.session.state');
+  last = [a, b];
+  return last;
+}
+async function seed() {
+  const entries = mock.session(ANA);
+  const token = JSON.parse(entries['drive-token-v1']);
+  entries['inhouse-notes-oauth-v1'] = JSON.stringify({
+    access_token: token.token, scope: token.grantedScopes, expiresAt: token.expiry, email: ANA
+  });
+  const { seed } = await send({ entries });
+  const realm = vm.createContext({});
+  vm.runInContext(await fs.readFile(path.join(root, 'vendor/pdf-lib/pdf-lib.min.js'), 'utf8'), realm);
+  const pdf = await realm.PDFLib.PDFDocument.create();
+  pdf.addPage();
+  pdf.setTitle(name);
+  const keywords = vm.runInContext('[]',realm);
+  keywords.push('STROKES_Z:!;IHN6:' + zlib.deflateSync(Buffer.from(seed, 'base64')).toString('base64'));
+  pdf.setKeywords(keywords);
+  const data = Buffer.from(await pdf.save({ useObjectStreams: false }));
+  mock.drive.addFile({ id, name, owner: ANA, data, modifiedTime: '2026-10-29T09:00:00.000Z' });
+  return data;
+}
+
+async function boot() {
+  browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+  const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
+  await mock.install(ctx);
+  await seedSession(ctx, mock);
+  await ctx.addInitScript(() => {
+    const RTC = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends RTC { constructor(c) { super({ ...c, iceTransportPolicy: 'relay' }); } };
+  });
+  page = await ctx.newPage();
+  page.on('pageerror', e => problems.push(e.message));
+  await page.goto(web.url + '/?drive=' + id + '&e2e=1');
+  await page.waitForFunction(() => window.__IHN_TEST_API__?.ready());
+  await wait('native ready', async () => { await native(); return ready; });
+  await wait('signed in', async () => (await native([['auth.state', []]]))[0]?.signedIn);
+  assert.equal((await native([['doc.open.open', { id, name }]]))[0], true);
+  await wait('both copies open', async () => (await state()).every(s => s?.docId === id && s.live === 2 && s.writable));
+  assert.equal(last[0].snapshot, last[1].snapshot);
+  await wait('collaboration active', async () => {
+    const [active] = await native([['collab.state', []]]);
+    return active?.active && (await cmd('collab.state')).active;
+  });
+  if ((await cmd('editor.view.state')).readOnly) await page.click('#mode-toggle-btn');
+  await page.waitForFunction(() => !document.querySelector('#editor-view').classList.contains('read-only'));
+  return ctx;
+}
+
+async function editSeparately(ctx) {
+  mock.offline = true;
+  await ctx.setOffline(true);
+  await native([], false);
+  await native([['editor.view.edit', []]]);
+  assert.equal((await cmd('editor.view.state')).readOnly,false);
+  assert.equal((await native([['doc.session.stroke', []]]))[0], true);
+  const el = page.locator('canvas.page-canvas[data-page="0"]');
+  await el.scrollIntoViewIfNeeded();
+  const box = await el.boundingBox();
+  assert.ok(box?.width > 0);
+  assert.ok(await page.evaluate(b => !!document.elementFromPoint(b.x + b.width / 4, b.y + b.height / 4)?.closest('.page-canvas'), box),
+    'a dialog or overlay is covering the pen target');
+  const cdp = await ctx.newCDPSession(page);
+  for (let i = 0; i < 10; i++) {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: i === 0 ? 'mousePressed' : i === 9 ? 'mouseReleased' : 'mouseMoved',
+      x: box.x + box.width * (0.25 + 0.02 * i), y: box.y + box.height * (0.25 + 0.01 * (i % 3)),
+      button: 'left', buttons: i === 9 ? 0 : 1, clickCount: 1, pointerType: 'pen', force: 0.52
+    });
+  }
+  await cdp.detach();
+  await wait('offline commits', async () => (await state()).every(s => s.live === 3 && !s.uncommitted && !s.failed), 6000);
+  assert.notEqual(last[0].snapshot, last[1].snapshot);
+  mock.offline = false;
+  await ctx.setOffline(false);
+  await native([], true);
+  const reconnect = Date.now();
+  await wait('union after reconnect', async () => {
+    const [a,b] = await state();
+    return a.live === 4 && b.live === 4 && a.snapshot === b.snapshot && a.vv === b.vv && !a.uncommitted && !b.uncommitted;
+  }, 65_000);
+  return Date.now() - reconnect;
+}
+
+async function exportBoth() {
+  const download = page.waitForEvent('download', { timeout: 62_000 });
+  let webPdf, err;
+  download.then(async file => { webPdf = await fs.readFile(await file.path()); }).catch(e => { err = e; });
+  // The export modal renames the live document if the supplied name differs.
+  // Keep the merged revision immutable so we can compare the entire snapshot.
+  const title = last[0].name;
+  assert.equal(title, last[1].name);
+  await cmd('export.user.export', { name: title });
+  await native([['export.user.export', { name: title }]]);
+  await wait('native and browser PDF export', async () => {
+    await native();
+    if (err) throw err;
+    return webPdf && nativePdf;
+  }, 60_000);
+  return [nativePdf, webPdf];
+}
+
+async function verify(reader, data, expected) {
+  const result = await reader.evaluate(async b64 => {
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const pdf = await window.pdfjsLib.getDocument({ data: bytes, isEvalSupported: false }).promise;
+    try {
+      const first = await pdf.getPage(1);
+      const viewport = first.getViewport({ scale: 0.75 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const context = canvas.getContext('2d');
+      await first.render({ canvasContext: context, viewport }).promise;
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let dark = 0;
+      for (let i=0; i<pixels.length; i+=4) if (Math.max(pixels[i],pixels[i+1],pixels[i+2]) < 160) dark++;
+      return { pages: pdf.numPages, dark, keywords: (await pdf.getMetadata()).info.Keywords };
+    } finally { await pdf.destroy(); }
+  }, data.toString('base64'));
+  assert.equal(result.pages,1);
+  assert.ok(result.dark > 5, 'blank rendered PDF');
+  const encoded = result.keywords.split(';IHN6:')[1]?.split(';')[0];
+  assert.ok(encoded, 'missing editable snapshot');
+  const raw = zlib.inflateSync(Buffer.from(encoded,'base64'));
+  const [reopened] = await native([['read.snapshot', raw.toString('base64')]]);
+  assert.deepEqual(reopened, { fingerprint:expected, items:4, pages:1 });
+  return { bytes: data.length, darkPixels: result.dark, pages: result.pages, liveItems: reopened.items };
+}
+
+async function test() {
+  const original = await seed();
+  const ctx = await boot();
+  const latency = await editSeparately(ctx);
+  const expected = last[0].snapshot;
+  const [fromNative, fromBrowser] = await exportBoth();
+  const reader = await browser.newPage();
+  await reader.route(web.url + '/reader', r => r.fulfill({ contentType:'text/html', body:'<!doctype html>' }));
+  await reader.goto(web.url + '/reader');
+  await reader.addScriptTag({ url: web.url + '/vendor/pdfjs/pdf.min.js' });
+  await reader.evaluate(() => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js'; });
+  debug({ expected, title: last[0].name });
+  const android = await verify(reader,fromNative,expected);
+  debug({android});
+  const webCopy = await verify(reader,fromBrowser,expected);
+  debug({webCopy});
+  await wait('Drive PDF updated', async () => {
+    await native();
+    return !Buffer.from(mock.drive.content(id)).equals(original);
+  }, 60_000);
+  const uploaded = await verify(reader,Buffer.from(mock.drive.content(id)),expected);
+  assert.deepEqual(problems, []);
+  // The host does not emulate Android settings or raster image encoding.
+  assert.deepEqual([...unsupported].filter(op => op !== 11 && op !== 17), [], 'unhandled native service');
+  assert.equal((await state()).every(s => s.snapshot === expected && !s.failed), true);
+  const key = dirty ? 'stress.nativeWeb' : 'sync.nativeWeb';
+  console.log(JSON.stringify({ [key]: {
+    value:true, command:'npm run build && node native/stress/cross.mjs', date, commit, dirty,
+    scope:'Production Rust native editor and Chromium wasm editor on separate stores. Local Google Drive mock. No Android bitmap encoder, real account or TURN. Each edits offline, reconnects and exports. PDF.js renders and Rust decodes both copies plus the uploaded PDF.',
+    details:{ initialItems:2, mergedItems:4, convergenceMs:latency, android, web:webCopy, uploaded }
+  } }, null, 2));
+}
+try {
+  await test();
+} catch (e) {
+  console.error(String(e).slice(0,280));
+  if (process.env.IHN_STRESS_DEBUG) {
+    console.error(e.stack?.split('\n').slice(0,6).map(s=>s.slice(0,120)), 'unsupported', [...unsupported], 'browser errors', problems);
+    if (child.exitCode === null) {
+      const names = ['auth.state','doc.open.state','doc.session.state','collab.state','export.user.state','export.upload.state'];
+      console.error('native', JSON.stringify(await native(names.map(n=>[n,[]]))).slice(0,1700));
+      if (page) console.error('web', JSON.stringify(await Promise.all(names.map(n=>cmd(n)))).slice(0,1700));
+    }
+  }
+  process.exitCode = 1;
+} finally {
+  if (child.exitCode === null && !child.stdin.destroyed) child.stdin.end('{"stop":true}\n');
+  await Promise.allSettled([browser?.close(),drive.close(),web.close()]);
+  const [code] = await ended;
+  if (code !== 0) process.exitCode = 1;
+}
