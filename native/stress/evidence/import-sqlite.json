@@ -2,8 +2,8 @@
   "stress.sqliteImportExact": {
     "value": true,
     "command": "npm run build && node native/stress/import-exact.mjs --sqlite",
-    "date": "2026-12-24T05:18:31.878Z",
-    "commit": "42ce358d1496593f6a52dbf54caae4e38be3f855",
+    "date": "2026-12-24T05:41:31.378Z",
+    "commit": "9c8190bdf7fbf97d38faeb2851f5d3bcbd7e16a2",
     "dirty": false,
     "scope": "Synthetic persistent Chromium profiles on both app origins. Web-host serialization vs Rust, including offline edits, flat and nested layouts, store schema, opt-in SQLite, WAL recovery and embedded blobs. Decoder only. Checks source bytes and metadata. No real account or physical tablet.",
     "details": {

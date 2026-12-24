@@ -6,6 +6,17 @@ import zlib from 'node:zlib';
 
 export const pairModes = ['--pair-direct', '--pair-late', '--pair-quick', '--pair-idle', '--pair-raw'];
 
+// Decode the bytes captured at a specific acknowledgement, even if an
+// independent writer has since published a different revision.
+export async function revision({ reader, readPdf, native, durable }, data) {
+  const pdf = await readPdf(reader, data);
+  const encoded = pdf.keywords.split(';IHN6:')[1]?.split(';')[0];
+  assert.ok(encoded);
+  const raw = zlib.inflateSync(Buffer.from(encoded, 'base64'), { maxOutputLength: 16 << 20 });
+  const [doc] = await native([['read.snapshot', raw.toString('base64'), durable]]);
+  return { dark: pdf.dark, pages: pdf.pages, live: doc.live, coverage: doc.coverage, strokes: doc.strokes, fingerprint: doc.fingerprint };
+}
+
 export async function verifyPair({ mock, id, ctx, variant, native, cmd, readPdf, pdfReader, held, durable }) {
   const started = Date.now();
   const timeline = [];
@@ -53,31 +64,24 @@ export async function verifyPair({ mock, id, ctx, variant, native, cmd, readPdf,
   await ctx.setOffline(false);
   await native([], true);
   let stableSince, finished = false;
-  let revision = file().revisions.length;
+  let revisionCount = file().revisions.length;
   while (Date.now() - reconnect < 100_000) {
     const current = await sample('online', reconnect);
     const n = file().revisions.length;
-    if (revision !== n || current.some(c => c.offline || c.pending || c.running || c.errors.length)) {
+    if (revisionCount !== n || current.some(c => c.offline || c.pending || c.running || c.errors.length)) {
       stableSince = undefined;
     } else {
       stableSince ??= Date.now();
       if (Date.now() - stableSince >= 1000) { finished = true; break; }
     }
-    revision = n;
+    revisionCount = n;
     await delay(32);
   }
   // Snapshot before opening any reader. This also runs when a queue stalls.
   const finalBytes = bytes();
   const elapsed = Date.now() - reconnect;
   const reader = await pdfReader();
-  async function decode(data) {
-    const pdf = await readPdf(reader, data);
-    const encoded = pdf.keywords.split(';IHN6:')[1]?.split(';')[0];
-    assert.ok(encoded);
-    const raw = zlib.inflateSync(Buffer.from(encoded, 'base64'), { maxOutputLength: 16 << 20 });
-    const [doc] = await native([['read.snapshot', raw.toString('base64'), durable]]);
-    return { dark: pdf.dark, pages: pdf.pages, live: doc.live, coverage: doc.coverage, strokes: doc.strokes };
-  }
+  const decode = data => revision({ reader, readPdf, native, durable }, data);
   const final = await decode(finalBytes);
   const atClear = [];
   for (const data of ack) atClear.push(data ? await decode(data) : null);

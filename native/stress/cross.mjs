@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { pairModes, verifyPair } from './pair.mjs';
+import { returnModes, exportOnReturn } from './return.mjs';
 import { identityModes, identityScenario } from './identity.mjs';
 import { offlineRace, offlineModes } from './late-list.mjs';
 import { workerConfig, workerModes } from './worker.mjs';
@@ -28,6 +29,7 @@ const variant = process.argv[2] || '--export';
 const relay = ['--relay-latency', '--relay-burst', '--relay-active', '--first-ink', '--first-native'].includes(variant);
 const race = races.includes(variant);
 const pair = pairModes.includes(variant);
+const returning = returnModes.includes(variant);
 const delayedList = offlineModes.includes(variant);
 const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
@@ -39,7 +41,7 @@ const worker = (identity && !activityAccount) || workerModes.includes(variant);
 const workerOptions = worker ? await workerConfig(variant) : null;
 const signals = [];
 const fromUpgrade = identity || worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
-assert.ok(pair || delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
+assert.ok(returning || pair || delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = pair || ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -244,7 +246,7 @@ async function boot(webMock = mock) {
 }
 
 async function editSeparately(ctx) {
-  if (pair && variant !== '--pair-raw') {
+  if (returning || pair && variant !== '--pair-raw') {
     if (pairGate) assert.ok(pairGate.hit(), 'no listing to delay across disconnect');
     await settle();
   }
@@ -275,6 +277,10 @@ async function editSeparately(ctx) {
   assert.equal(await page.evaluate(() => navigator.onLine), false);
   assert.notEqual((await cmd('doc.save_state.state')).phase, 'saved');
   assert.notEqual((await native([['doc.save_state.state', []]]))[0].phase, 'saved');
+  if (returning) return exportOnReturn({
+    variant, mock, id, page, ctx, cmd, native, pdfReader, readPdf,
+    delivered: () => nativePdf, edits: last
+  });
   if (variant === '--offline-export') return;
   if (home) {
     await page.click('#btn-drive-home svg');
@@ -577,6 +583,21 @@ async function test() {
     return;
   }
   const latency = await editSeparately(ctx);
+  if (returning) {
+    console.log(JSON.stringify({ variant, commit, dirty, date, ...latency }, null, 2));
+    assert.deepEqual(problems, []);
+    if (variant.endsWith('-conflict')) assert.equal(latency.forcedConflicts, 1);
+    assert.ok(latency.finished, 'Export or autosave stalled after reconnect');
+    for (const [i,pdf] of latency.deliveries.entries()) {
+      assert.ok(pdf?.coverage[i] && pdf.strokes[i+1] === 1, 'user export lacks its own committed edits');
+      assert.ok(pdf.dark > 5 && pdf.pages === 1 && pdf.strokes[0] === 2);
+    }
+    assert.deepEqual(latency.final.coverage,[true,true]);
+    assert.deepEqual(latency.final.strokes,[2,1,1]);
+    assert.equal(latency.final.live,4);
+    assert.deepEqual(latency.confirmed,[true,true]);
+    return;
+  }
   if (pair) {
     console.log(JSON.stringify({ variant, commit, dirty, date, ...latency }, null, 2));
     assert.deepEqual(problems, []);
