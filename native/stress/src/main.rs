@@ -4,6 +4,7 @@ mod driver;
 mod editor;
 mod evidence;
 mod generate;
+mod idle;
 mod journal;
 mod kill;
 mod peer;
@@ -30,6 +31,11 @@ fn main() {
         Some("__seed") if args.len() == 3 => {
             generate::child(args[1].parse().unwrap(), args[2].parse().unwrap())
         }
+        Some("idle") if args.len() <= 2 => {
+            let seconds = args.get(1).map_or(60, |s| s.parse().unwrap());
+            assert!((1..=600).contains(&seconds));
+            idle::run(seconds, evidence::Meta::new(&format!("idle {seconds}")));
+        }
         Some("write") if args.len() <= 2 => {
             let count = args.get(1).map_or(120, |s| s.parse().unwrap());
             assert!(count > 0);
@@ -54,7 +60,7 @@ fn main() {
         Some("__writer") if args.len() == 2 => kill::writer(args[1].parse().unwrap()),
         _ => {
             eprintln!(
-                "Usage: ihn-stress kill [count=1000] | cycles [count=100] | scroll [pages=300] | write [count=120]"
+                "Usage: ihn-stress kill [count=1000] | cycles [count=100] | scroll [pages=300] | write [count=120] | idle [seconds=60]"
             );
             std::process::exit(2)
         }

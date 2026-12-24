@@ -95,3 +95,11 @@ cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrad
 ```
 
 This test drives Chromium with synthetic Notes data and both Android origins. It passes both the clean and interrupted profiles to the native engine via its startup options. It opens the document offline, checks the exact editable snapshot and version vector, writes another stroke, leaves the editor, and repeats the cold start. It checks the stored upload obligation and compares the source bytes, modification times and link counts after each run. The web and native reference revisions are taken after closing the editor so that they include the last history entry.
+
+## Idle on Home
+
+```sh
+cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60
+```
+
+This probe boots the native Rust editor with a cached account and synthetic local document, with the network offline. It verifies that the startup produced frames and that the correct account is on Home before and after the observation. It uses the engine's alarm and platform callbacks and schedules a frame only on request. After a fixed five-second startup, it counts platform wake calls plus vsync frames, with a breakdown by caller and the first events. No state probes or periodic timers are added during measurement. Timers coalesced inside one engine pump cannot be distinguished. Kotlin services and hardware power consumption are outside this Linux-host measurement. Short runs emit a diagnostic key only.
