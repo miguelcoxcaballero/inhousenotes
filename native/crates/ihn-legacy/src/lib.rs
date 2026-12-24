@@ -7,6 +7,7 @@
 
 mod bytes;
 mod level;
+mod local;
 
 pub use ihn_app::store::sv::Value;
 use std::collections::BTreeMap;
@@ -100,6 +101,41 @@ pub fn read_profile(dir: &Path) -> std::result::Result<Profile, Error> {
     if !dir.symlink_metadata()?.is_dir() {
         return Err(Error::Invalid("profile directory"));
     }
-    // TODO(astra): never signal success before the upper layers are wired.
-    Err(Error::Unsupported("profile decoding in progress"))
+    let default = dir.join("Default");
+    let root = if directory(&default)? { &default } else { dir };
+    let mut profile = Profile::default();
+    if let Err(e) = local::load(root, &mut profile) {
+        report(&mut profile.issues, e);
+    }
+    // TODO(astra): never mark a profile complete before IndexedDB is wired.
+    report(
+        &mut profile.issues,
+        Error::Unsupported("IndexedDB decoding in progress"),
+    );
+    Ok(profile)
+}
+
+/// Bounded, deduplicated diagnostics even for profiles with many damaged blocks.
+fn report(issues: &mut Vec<Error>, error: Error) {
+    if issues.len() < 128 && !issues.contains(&error) {
+        issues.push(error);
+    }
+}
+
+/// Only regular files in known directories are data. In particular do not
+/// follow symlinks, open FIFOs or use an engine that writes recovery logs.
+fn regular(path: &Path) -> Result<std::fs::File> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(Error::Invalid("profile file"));
+    }
+    Ok(std::fs::File::open(path)?)
+}
+
+fn directory(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(Error::Invalid("profile subdirectory")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }

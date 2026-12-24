@@ -228,6 +228,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ihn-legacy"
+version = "0.1.0"
+dependencies = [
+ "ihn-app",
+ "snap",
+]
+
+[[package]]
 name = "ihn-native"
 version = "0.1.0"
 dependencies = [
