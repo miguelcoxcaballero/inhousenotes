@@ -82,6 +82,11 @@ const W_IGNORE: u32 = id(12);
 
 /// The access token in memory (it may be about to expire; requests go through [`ensure_token`]).
 pub fn token(app: &App) -> Option<&str> { app.st.auth.token.as_deref() }
+#[cfg(test)]
+pub fn set_token_for_test(app: &mut App, token: &str) {
+    app.st.auth.token = Some(token.into());
+    app.st.auth.signed_out = false;
+}
 pub fn signed_out(app: &App) -> bool { app.st.auth.signed_out }
 /// Drive needs a new sign-in and the user has not signed out (5.18.0 `driveAuthNeedsReconnect && !driveSignedOut`).
 pub fn reconnecting(app: &App) -> bool { app.st.auth.needs_reconnect && !app.st.auth.signed_out }
@@ -508,7 +513,7 @@ fn update_profile_ui(app: &mut App, host: &mut dyn Host) {
 }
 
 // v5: app-v5.js:loadDriveProfile
-fn load_profile(app: &mut App, host: &mut dyn Host) {
+pub fn load_profile(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.auth;
     let Some(token) = st.token.as_deref() else { return };
     if shell::offline(app) || st.profile_req != 0 {
