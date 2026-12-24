@@ -11,7 +11,7 @@ use crate::store::{self, schema::kv, sv::Value};
 use crate::testapi::json_str;
 use crate::{collab, App, Event, Host, Mod};
 use ihn_core::catalog::parse_time;
-use ihn_sync::{DriveMeta, HttpReq, SyncIo};
+use ihn_sync::{DriveMeta, HttpReq, SyncIo, SyncRecord};
 
 const API: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
@@ -24,6 +24,8 @@ pub const SYNC_FOLDER_NAME: &str = "Inhouse Notes sync";
 #[derive(Clone, PartialEq, Debug)]
 enum Step {
     Plain,
+    /// A new file in this folder.
+    Create(String),
     Pdf,
     Meta,
     PeerHint,
@@ -50,6 +52,8 @@ pub struct State {
     pending: Vec<Pending>,
     /// The account's sync folder, once a lookup answered.
     folder: String,
+    /// A folder Drive no longer has: whoever still names it gets the one a new lookup finds.
+    gone: String,
     /// A folder lookup is in flight: creates wait for it (a relay file must land in the link-shared folder).
     lookup: bool,
     waiting: Vec<(u32, u32, HttpReq)>,
@@ -94,7 +98,7 @@ fn multipart(meta: &str, mime: &str, bytes: &[u8]) -> (String, Vec<u8>) {
 /// Starts `req` for session `gen` (its id `id`); `folder` = the account's sync folder (parents of `Create`).
 pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq, folder: &str) {
     let st = &mut app.st.drive_relay;
-    let folder = if folder.is_empty() { st.folder.clone() } else { folder.to_string() };
+    let folder = if folder.is_empty() || folder == st.gone { st.folder.clone() } else { folder.to_string() };
     if let HttpReq::Create { .. } = req {
         if folder.is_empty() || st.lookup {
             st.waiting.push((gen, id, req));
@@ -125,6 +129,7 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
             Req { url: format!("{API}/{}?alt=media", fx::url_encode(&file)), accept: ACCEPT, timeout_ms: 30000.0, body_idle_ms: 30000.0, blob: pdf, ..Req::default() }
         }
         HttpReq::Create { file, name, app: props, bytes, keepalive } => {
+            step = Step::Create(folder.to_string());
             let parents = if folder.is_empty() { String::new() } else { format!(",\"parents\":[{}]", json_str(folder)) };
             let meta = format!("{{\"id\":{},\"name\":{},\"mimeType\":\"application/octet-stream\"{parents},\"appProperties\":{}}}", json_str(&file), json_str(&name), json_map(&json_pairs(&props)));
             let (headers, body) = multipart(&meta, "application/octet-stream", &bytes);
@@ -244,6 +249,14 @@ fn folder_known(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, folder: S
         st.folder = folder.lines().next().unwrap_or("").to_string();
     }
     let waiting = std::mem::take(&mut st.waiting);
+    let (found, gone) = (st.folder.clone(), st.gone.clone());
+    if !found.is_empty() && !gone.is_empty() {
+        collab::with_sync(app, |s| {
+            if s.core.stored.relay_folder.as_ref() == Some(&gone) {
+                s.core.persist(SyncRecord::RelayFolder(found));
+            }
+        });
+    }
     if id != INTERNAL {
         collab::http_answer(app, host, gen, ev);
     }
@@ -284,6 +297,15 @@ fn done(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
         (0, String::new(), Vec::new())
     };
     let ok = (200..300).contains(&status);
+    // The parent is what a create can miss. The engine tries again with a new file, which waits for a new lookup.
+    if let Step::Create(folder) = &p.step {
+        if status == 404 && !folder.is_empty() {
+            if st.folder == *folder {
+                st.folder.clear();
+            }
+            st.gone.clone_from(folder);
+        }
+    }
     let json = || Json::parse(std::str::from_utf8(&body).unwrap_or(""));
     let body = match (&p.step, ok) {
         // The extra fields are optional. Missing JSON must never turn a
