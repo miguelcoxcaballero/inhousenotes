@@ -1,6 +1,6 @@
 name: Native upgrade
 
-# The published app (1.0.29) with documents that Drive does not have yet, then the signed native candidate installed over
+# The published app (1.0.30) with documents that Drive does not have yet, then the signed native candidate installed over
 # it on an emulator: every stroke, image and setting must arrive, and the old profile must stay untouched.
 # `kill` stops the app in the middle of the import. Nothing is signed or published here (native/stress/README.md).
 on:
@@ -43,7 +43,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/new" "$RUNNER_TEMP/old"
           gh run download "$REHEARSAL" --dir "$RUNNER_TEMP/new" --pattern 'native-android-v*'
           mv "$RUNNER_TEMP"/new/*/*.apk "$RUNNER_TEMP/new/" && ls -l "$RUNNER_TEMP/new"
-          gh release download android-v1.0.29 --pattern 'inhouse-notes-release-v1.0.29.apk' --dir "$RUNNER_TEMP/old"
+          gh release download android-v1.0.30 --pattern 'inhouse-notes-release-v1.0.30.apk' --dir "$RUNNER_TEMP/old"
       - name: Toolchains
         run: |
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
@@ -74,7 +74,7 @@ jobs:
           ram-size: 4096M
           # The old library (swiftshader_indirect) crashes in Files: run 51597734837.
           emulator-options: -no-snapshot -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
-          script: python3 -B native/stress/upgrade.py --fixture "$IHN_DEVICE_FIXTURE" --old "$RUNNER_TEMP/old/inhouse-notes-release-v1.0.29.apk" --new "$(ls "$RUNNER_TEMP"/new/*.apk)" --output "$RUNNER_TEMP/proof" ${{ matrix.trial == 'kill' && '--kill' || '--check-home' }}
+          script: python3 -B native/stress/upgrade.py --fixture "$IHN_DEVICE_FIXTURE" --old "$RUNNER_TEMP/old/inhouse-notes-release-v1.0.30.apk" --new "$(ls "$RUNNER_TEMP"/new/*.apk)" --output "$RUNNER_TEMP/proof" ${{ matrix.trial == 'kill' && '--kill' || '--check-home' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

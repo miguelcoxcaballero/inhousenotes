@@ -21,7 +21,7 @@ DATA = "/data/user/0/" + PACKAGE
 SOURCE = DATA + "/app_webview"
 STORE = DATA + "/files/ihn"
 DATABASE = STORE + "/store.db"
-PRIOR = "11263a277e03941cb884cea8a1e079b42a4d94a3fc98cbe11de3c25bad30efcc"
+PRIOR = "1bd3e0eb0d75f8bcd363c0455e684fbe00775a31fe4adfb2c135706144d4c3d0"
 
 
 def require(ok, reason):
@@ -51,7 +51,7 @@ def event(message):
 
 
 def validate(spec):
-    require(digest(spec.old) == PRIOR, "expected the published v1.0.29 APK")
+    require(digest(spec.old) == PRIOR, "expected the published v1.0.30 APK")
     command(sys.executable, "-B", ".github/scripts/verify_native_apk.py",
             "--previous", spec.old, "--apk", spec.new, "--version-name", spec.version,
             "--version-code", spec.code, "--changelog", "Check existing signed artifact")
@@ -130,7 +130,7 @@ def install(spec):
             "missing fixture origin")
     network(False)
     quiet()
-    event("Installing the published Android v1.0.29 on an empty emulator")
+    event("Installing the published Android v1.0.30 on an empty emulator")
     require("Success" in adb("install", spec.old), "old APK installation failed")
     owner = shell("stat -c %u " + DATA)
     require(owner.isdigit() and int(owner) >= 10000, "invalid package owner")
@@ -158,8 +158,8 @@ def options():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("fixture", "output", "old", "new"):
         p.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
-    p.add_argument("--version", default="1.1.0")
-    p.add_argument("--code", default="31")
+    p.add_argument("--version", default="2.0.0")
+    p.add_argument("--code", default="32")
     p.add_argument("--kill", action="store_true")
     p.add_argument("--check-home", action="store_true",
                    help="require both fixture titles on Home using local Tesseract OCR")
@@ -324,14 +324,14 @@ def verify(spec, proof):
         event("Verified Android " + mode + " store against the original editable revisions")
     record = json.loads((spec.fixture / "expected.json").read_text())
     summary = dict(
-        command="python3 native/stress/upgrade.py --fixture <fixture> --old <v1.0.29> --new <signed> --output <new>" +
+        command="python3 native/stress/upgrade.py --fixture <fixture> --old <v1.0.30> --new <signed> --output <new>" +
                 (" --kill" if spec.kill else "") + (" --check-home" if spec.check_home else ""),
         sourceRun=os.environ.get("IHN_SOURCE_RUN"), candidateCommit=os.environ.get("IHN_APK_COMMIT"),
         verifierCommit=command("git", "rev-parse", "HEAD"),
         verifierDirty=bool(command("git", "status", "--porcelain", "--", "native", "rust", "host", "tests/v6")),
         candidateSha256=proof["apk"], priorSha256=PRIOR, referenceSha256=proof["expected"],
         chromium=proof["chromium"], androidApi=shell("getprop ro.build.version.sdk"),
-        scope="Real install -r over v1.0.29. Prepared synthetic Chromium data. Reopen offline and online. No real account or Drive upload.",
+        scope="Real install -r over v1.0.30. Prepared synthetic Chromium data. Reopen offline and online. No real account or Drive upload.",
         homeTitlesVerified=spec.check_home, firstDrawVerified=True, uidPreserved=True, sourceUnchanged=True, sourceFiles=len(initial[0]), checkedAfter=["offline", "online"],
         interrupted=spec.kill, unitsCommittedBeforeKill=pieces,
         documents=len(record["documents"]), addedStrokes=sum(d["added"] for d in record["documents"]),
