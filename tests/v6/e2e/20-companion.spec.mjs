@@ -527,14 +527,17 @@ test('a file of Drive opens beside the notebook, and the notes over its pages ar
   expect(await beside(page)).toMatchObject({ file: "Newton's laws", page: 3, pages: 20, notes: [3] });
   await expect(page.locator('#beside-name')).toHaveText("Newton's laws");
   const pane = await page.locator('#beside').boundingBox(), view = await page.locator('#canvas-viewport').boundingBox();
-  expect([pane.x, Math.round(pane.width)]).toEqual([0, 640]);
-  expect([Math.round(view.x), Math.round(view.width), view.y, pane.y]).toEqual([640, 640, whole.y, whole.y]);
+  expect([Math.round(pane.x), Math.round(pane.width)]).toEqual([640, 640]);
+  expect([Math.round(view.x), Math.round(view.width), view.y, pane.y]).toEqual([0, 640, whole.y, whole.y]);
   // The page and the toolbar are in the notebook's half, whole.
   const box = s => page.locator(s).first().boundingBox();
   const sheet = await box('canvas.page-canvas'), bar = await box('#toolbar');
-  expect(sheet.x).toBeGreaterThanOrEqual(640);
-  expect(sheet.x + sheet.width).toBeLessThanOrEqual(1280);
-  expect(bar.x).toBeGreaterThan(640);
+  expect(sheet.x).toBeGreaterThanOrEqual(0);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(640);
+  expect(bar.x + bar.width).toBeLessThanOrEqual(640);
+  const panel = await box('#agent-panel'), thumb = await box('#document-fast-scroll');
+  expect(panel.x + panel.width).toBeLessThanOrEqual(thumb.x);
+  expect(Math.round(thumb.x + thumb.width)).toBe(640);
   await shot(page, 'beside');
   // The ink is over its page and lighter than the pen; the file was fetched once and only read.
   expect(await page.evaluate(() => {
@@ -579,6 +582,86 @@ test('a file of Drive opens beside the notebook, and the notes over its pages ar
   expect((await box('canvas.page-canvas')).width).toBeCloseTo(wasSheet.width, 0);
 });
 
+test('the bar shares the room between the file and the notebook, a button changes sides, and both are remembered', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : '{"show":{"id":"exam","page":5},"items":[{"text":"Aquí","x":100,"y":100,"on":5}]}';
+  const box = s => page.locator(s).first().boundingBox();
+  const edges = async () => { const p = await box('#beside'), v = await box('#canvas-viewport'); return [p.x, p.x + p.width, v.x, v.x + v.width].map(Math.round); };
+  const show = async () => { await page.click('#btn-agent'); await say(page, 'abre el examen'); await noted(page); await page.click('#agent-hide'); };
+  const inside = async () => {
+    const v = await box('#canvas-viewport'), t = await box('#toolbar'), s = await box('canvas.page-canvas'), h = await box('#document-fast-scroll');
+    expect(t.x).toBeGreaterThanOrEqual(v.x);
+    expect(t.x + t.width).toBeLessThanOrEqual(v.x + v.width);
+    // Below the smallest zoom the sheet no longer fits: then its middle is in the middle.
+    if (v.width > 420) expect(s.x).toBeGreaterThanOrEqual(v.x);
+    expect(Math.abs(s.x + s.width / 2 - v.x - v.width / 2)).toBeLessThan(1.5);
+    expect(Math.abs(h.x + h.width - v.x - v.width)).toBeLessThan(1.5);
+  };
+  const bar = await box('#toolbar'), sheet = await box('canvas.page-canvas');
+  await show();
+  expect(await edges()).toEqual([640, 1280, 0, 640]);
+  const drag = async (from, to, y = 500) => {
+    await page.mouse.move(from, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 8; i++) await page.mouse.move(from + (to - from) * i / 8, y);
+    await page.mouse.up();
+  };
+  const top = () => page.evaluate(() => { const r = document.querySelector('#beside-pages').getBoundingClientRect(); const p = [...document.querySelectorAll('.beside-page')].map(it => it.getBoundingClientRect()); const i = p.findLastIndex(it => it.y <= r.y + 1); return i + (r.y - p[i].y) / p[i].height; });
+  const at = await top();
+  // Taken a little off its middle, it does not jump.
+  await drag(643, 899);
+  expect(await edges()).toEqual([896, 1280, 0, 896]);
+  expect(Math.abs(await top() - at)).toBeLessThan(0.02);
+  await inside();
+  await drag(896, 30);
+  expect(await edges()).toEqual([320, 1280, 0, 320]);
+  expect(Math.abs(await top() - at)).toBeLessThan(0.02);
+  await inside();
+  await expect.poll(() => page.evaluate(() => { const i = [...document.querySelectorAll('.beside-page img')].find(it => { const r = it.getBoundingClientRect(); return r.bottom > 300 && r.top < 500; }); return !!i && i.naturalWidth >= i.getBoundingClientRect().width * devicePixelRatio * 0.86; })).toBe(true);
+  await drag(320, 768);
+  await page.click('#beside-side');
+  expect(await edges()).toEqual([0, 512, 512, 1280]);
+  await inside();
+  await shot(page, 'beside-left');
+  await page.focus('#beside-size');
+  await page.keyboard.press('ArrowRight');
+  expect(await edges()).toEqual([0, 576, 576, 1280]);
+  await expect(page.locator('#beside-size')).toHaveAttribute('aria-valuenow', '45');
+  await page.click('#beside-close');
+  await expect.poll(async () => Math.round((await box('canvas.page-canvas')).width)).toBe(Math.round(sheet.width));
+  expect(Math.abs((await box('#toolbar')).x - bar.x)).toBeLessThan(1.5);
+  const edge = await box('#document-fast-scroll');
+  expect(Math.round(edge.x + edge.width)).toBe(1280);
+  await show();
+  expect(await edges()).toEqual([0, 576, 576, 1280]);
+});
+
+test('the conversation belongs to the notebook: closed and opened again, it goes on', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  mock.ai.answer = () => '{"items":[{"text":"Un átomo tiene núcleo","x":200,"y":300}]}';
+  await page.click('#btn-agent');
+  await say(page, 'qué es un átomo');
+  await written(page);
+  expect(question(mock)).not.toContain('Earlier on this notebook');
+  await page.reload();
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+  await page.click('#mode-toggle-btn');
+  await page.click('#btn-agent');
+  await say(page, '¿y el núcleo?');
+  await expect.poll(() => question(mock)).toContain('Page 1. They wrote: (said) qué es un átomo You answered: Un átomo tiene núcleo');
+  expect(question(mock)).toContain('as you sent it');
+  // Another notebook knows nothing of it. Disconnecting the model forgets it all.
+  const past = () => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_past') || '[]').map(it => it.t.length));
+  await expect.poll(past).toEqual([2]);
+  await idle(page);
+  await page.click('#agent-more');
+  await page.click('#agent-model');
+  await page.click('#btn-agent-disconnect');
+  expect(await past()).toEqual([]);
+});
+
 test('on a phone the file goes below the notebook; one that cannot be read says so', async ({ page, context, mock }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
@@ -597,6 +680,15 @@ test('on a phone the file goes below the notebook; one that cannot be read says 
   const bar = await page.locator('#toolbar').boundingBox();
   expect(bar.y + bar.height).toBeLessThanOrEqual(pane.y);
   await shot(page, 'beside-phone');
+  // Its bar is on top.
+  await page.mouse.move(195, pane.y);
+  await page.mouse.down();
+  await page.mouse.move(195, pane.y - 100, { steps: 4 });
+  await page.mouse.up();
+  const taller = await page.locator('#beside').boundingBox(), less = await page.locator('#canvas-viewport').boundingBox();
+  expect(Math.abs(taller.height - pane.height - 100)).toBeLessThan(1.5);
+  expect(Math.round(less.y + less.height)).toBe(Math.round(taller.y));
+  await expect(page.locator('#beside-side')).toBeHidden();
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   await shot(page, 'beside-phone-dark');
   await page.click('#btn-agent');

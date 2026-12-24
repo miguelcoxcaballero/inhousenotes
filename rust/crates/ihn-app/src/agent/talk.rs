@@ -248,8 +248,10 @@ pub struct Ask {
     pub beside: Option<(String, String, u32, u32)>,
     /// What they said or typed.
     pub said: Option<String>,
-    /// What was read and answered before, oldest first.
-    pub memory: Vec<(String, String)>,
+    /// What was read and answered before, oldest first: the number of the page (0: it is gone), what they wrote or said, the answer.
+    pub memory: Vec<(usize, String, String)>,
+    /// The last answer on this page, as it was sent.
+    pub last: String,
 }
 
 impl Ask {
@@ -267,11 +269,15 @@ impl Ask {
             t += &if *pages > 1 { format!(" at page {page} of {pages}.") } else { ".".into() };
         }
         if !self.memory.is_empty() {
-            t += " Earlier on this notebook:";
-            for (read, said) in &self.memory {
-                t += &format!("\n- They wrote: {read} You answered: {}", if said.is_empty() { "(nothing)" } else { said });
+            t += " You go on with the same conversation. Earlier on this notebook, oldest first:";
+            for (page, read, said) in &self.memory {
+                t += &if *page > 0 { format!("\n- Page {page}. ") } else { "\n- A page that is gone. ".into() };
+                t += &format!("They wrote: {read} You answered: {}", if said.is_empty() { "(nothing)" } else { said });
             }
             t.push('\n');
+        }
+        if !self.last.is_empty() {
+            t += &format!(" Your last answer on this page, as you sent it (the picture may have been cut differently then, and it may be rubbed out by now): {}\n", self.last);
         }
         if let Some(said) = &self.said {
             return t + &format!(" They have just said to you: \"{said}\"");
@@ -600,7 +606,7 @@ mod tests {
 
     #[test]
     fn requests_are_json_with_the_picture() {
-        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), page: 1, pages: 2, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![("2+2".into(), "4".into())] };
+        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), page: 1, pages: 2, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into() };
         let or = Json::parse(&body(Provider::OpenRouter, "a/b", true, &ask, "data:image/jpeg;base64,QUJD", &[Turn { asked: "{\"find\":\"\"}".into(), text: "a | b".into(), pictures: vec!["data:image/png;base64,QQ==".into()] }])).unwrap();
         let turns = or.get("messages").unwrap().items();
         assert_eq!((turns.len(), turns[2].text("role"), turns[2].text("content")), (4, "assistant", "{\"find\":\"\"}"));
@@ -608,7 +614,8 @@ mod tests {
         assert!(turns[0].text("content").contains("Google Drive"));
         let user = or.get("messages").unwrap().items()[1].get("content").unwrap();
         assert_eq!(user.items()[1].get("image_url").unwrap().text("url"), "data:image/jpeg;base64,QUJD");
-        assert!(user.items()[0].text("text").contains("Mates \"3\"") && user.items()[0].text("text").contains("They wrote: 2+2"));
+        assert!(user.items()[0].text("text").contains("Mates \"3\"") && user.items()[0].text("text").contains("Page 3. They wrote: 2+2 You answered: 4"));
+        assert!(user.items()[0].text("text").contains("as you sent it") && user.items()[0].text("text").contains("{\"items\":[]}"));
         assert!(user.items()[0].text("text").ends_with("They have just said to you: \"¿y \"esto\"?\""));
         assert_eq!(or.get("reasoning").unwrap().text("effort"), "low");
         let c = Json::parse(&body(Provider::Claude, "m", false, &ask, "data:image/jpeg;base64,QUJD", &[])).unwrap();

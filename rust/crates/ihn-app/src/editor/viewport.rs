@@ -346,24 +346,23 @@ pub fn center_on_top(app: &mut App, host: &mut dyn Host) {
 
 /// The room for the pages changed (a file opened or closed beside them): the widest page is centred, at `zoom` or
 /// small enough to fit, and what was at the top stays there. Returns the zoom it had.
-pub fn refit(app: &mut App, host: &mut dyn Host, zoom: Option<f64>) -> f64 {
+pub fn refit(app: &mut App, host: &mut dyn Host, zoom: f64, fit: bool) {
     app.st.editor_viewport.geometry = None;
     let w = layout::max_width(layout::pages(app));
     let r = rect(app, host);
     let st = &mut app.st.editor_viewport;
     let was = st.zoom;
     if r.w == 0.0 || w <= 0.0 {
-        return was;
+        return;
     }
     st.raf_resize = None;
-    st.zoom = zoom.unwrap_or(was.min((r.w - 24.0) / w)).max(MIN_ZOOM).min(MAX_ZOOM);
+    st.zoom = if fit { zoom.min((r.w - 24.0) / w) } else { zoom }.max(MIN_ZOOM).min(MAX_ZOOM);
     if st.pan_y < 0.0 {
         st.pan_y *= st.zoom / was;
     }
     st.pan_x = (r.w - w * st.zoom) / 2.0 - layout::PAGE_PADDING * st.zoom;
     update_indicator(app, host);
     update_transform(app, host);
-    was
 }
 
 /// v5: `goToPage(i)`: page `i` centred at the current zoom.

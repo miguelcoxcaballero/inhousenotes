@@ -1259,24 +1259,62 @@
             background: #121212;
         }
 
-        /* A file of Drive beside the notebook (agent/beside.rs): on the left, or below on a narrow screen. */
+        /* A file of Drive beside the notebook (agent/beside.rs): on the right, on the left if they like, or below
+           on a narrow screen. The bar between both is dragged to share the room. */
         #beside {
             display: none;
         }
         #editor-view.beside #canvas-viewport {
-            margin-left: 50%;
+            margin-right: var(--beside-w, 50%);
+        }
+        #editor-view.beside.beside-left #canvas-viewport {
+            margin-right: 0;
+            margin-left: var(--beside-w, 50%);
         }
         #editor-view.beside #beside {
             position: absolute;
             top: var(--beside-top, 0);
-            left: 0;
+            right: 0;
             bottom: 0;
             z-index: 1;
             display: flex;
             flex-direction: column;
-            width: 50%;
+            width: var(--beside-w, 50%);
             background: #2c2c2c;
-            border-right: 1px solid var(--border-color);
+        }
+        #editor-view.beside.beside-left #beside {
+            right: auto;
+            left: 0;
+        }
+        #beside-size {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: -8px;
+            z-index: 1;
+            width: 16px;
+            cursor: col-resize;
+            touch-action: none;
+        }
+        #editor-view.beside-left #beside-size {
+            right: -8px;
+            left: auto;
+        }
+        #beside-size::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 5px;
+            width: 6px;
+            height: 48px;
+            margin-top: -24px;
+            border-radius: 3px;
+            background: #fff;
+            box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 1px 4px rgba(0, 0, 0, 0.3);
+        }
+        /* The companion's panel stays over the notebook. */
+        #editor-view.beside:not(.beside-left) #agent-panel {
+            margin-right: var(--beside-w, 50%);
         }
         [data-theme="dark"] #editor-view.beside #beside {
             background: #121212;
@@ -1296,7 +1334,8 @@
             white-space: nowrap;
             text-overflow: ellipsis;
         }
-        #beside-close {
+        #beside-close,
+        #beside-side {
             display: grid;
             place-items: center;
             width: 40px;
@@ -1307,7 +1346,8 @@
             background: none;
             cursor: pointer;
         }
-        #beside-close svg {
+        #beside-close svg,
+        #beside-side svg {
             width: 18px;
             height: 18px;
         }
@@ -1352,14 +1392,37 @@
             overflow-wrap: anywhere;
         }
         @media (max-width: 700px), (orientation: portrait) {
-            #editor-view.beside #canvas-viewport {
-                margin: 0 0 45svh;
+            #editor-view.beside #canvas-viewport,
+            #editor-view.beside.beside-left #canvas-viewport {
+                margin: 0 0 var(--beside-h, 45svh);
             }
             #editor-view.beside #beside {
                 top: auto;
                 width: 100%;
-                height: 45svh;
-                border-right: 0;
+                height: var(--beside-h, 45svh);
+            }
+            #beside-size,
+            #editor-view.beside-left #beside-size {
+                top: -8px;
+                right: 0;
+                bottom: auto;
+                left: 0;
+                width: auto;
+                height: 16px;
+                cursor: row-resize;
+            }
+            #beside-size::after {
+                top: 5px;
+                left: 50%;
+                width: 48px;
+                height: 6px;
+                margin: 0 0 0 -24px;
+            }
+            #beside-side {
+                display: none;
+            }
+            #editor-view.beside:not(.beside-left) #agent-panel {
+                margin-right: 0;
             }
             #beside-pages {
                 /* The last lines can go above the Read/Edit switch. */
@@ -8801,8 +8864,12 @@
             </div>
 
             <aside id="beside" aria-label="File">
+                <div id="beside-size" role="separator" tabindex="0" aria-label="Size of the file" aria-valuemin="25" aria-valuemax="75"></div>
                 <div class="beside-head">
                     <span id="beside-name"></span>
+                    <button type="button" id="beside-side" aria-label="Move to the other side" title="Move to the other side">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4" /></svg>
+                    </button>
                     <button type="button" id="beside-close" aria-label="Close file">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
                     </button>

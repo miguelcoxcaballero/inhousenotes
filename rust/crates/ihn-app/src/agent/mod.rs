@@ -17,6 +17,7 @@
 mod beside;
 mod files;
 mod ink;
+mod past;
 mod live;
 mod talk;
 
@@ -145,7 +146,6 @@ pub struct State {
     /// The provider refused the key, the credit or the model: no more automatic questions until something changes.
     halted: bool,
     told: String,
-    memory: Vec<(String, String)>,
     // ---- its writing
     page: Id,
     origin: (f64, f64),
@@ -411,6 +411,11 @@ fn look(app: &mut App, host: &mut dyn Host) {
     let beside = app.st.agent.beside.as_ref().filter(|_| drive);
     let files = files::Files::with(beside.map(|b| (&b.file, b.pdf())));
     let open = beside.map(|b| (b.file.name.clone(), b.file.id.clone(), seen_page, b.pdf().map_or(1, |p| p.1)));
+    let past = past::of(host, session::doc_id(app));
+    let number = |id: &str| app.st.editor_pages.rows.iter().position(|r| r.id.hex() == id).map_or(0, |i| i + 1);
+    let here = page.hex();
+    let memory = past.relevant(&here).map(|t| (number(&t.page), t.read.clone(), t.said.clone())).collect();
+    let last = if past.last.0 == here { past.last.1.clone() } else { String::new() };
     let s = session::get(app);
     let size = s.map_or(9.0, |s| ink::letter(&s.doc, page));
     let ask = Ask {
@@ -427,7 +432,8 @@ fn look(app: &mut App, host: &mut dyn Host) {
         said: app.st.agent.said.clone(),
         drive,
         beside: open,
-        memory: app.st.agent.memory.clone(),
+        memory,
+        last,
     };
     app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), files });
     show_state(app, host);
@@ -527,12 +533,9 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         answer += " (notes on the file)";
     }
     let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(300).collect::<String>()));
-    let st = &mut app.st.agent;
     if !read.is_empty() || !answer.is_empty() {
-        st.memory.push((read, answer));
-        if st.memory.len() > 4 {
-            st.memory.remove(0);
-        }
+        let doc = session::doc_id(app).to_string();
+        past::add(host, &doc, past::Turn { page: a.page.hex(), read, said: answer }, &text);
     }
     let there = show.is_some() || app.st.agent.beside.is_some() && !reply.notes.is_empty();
     if there {
@@ -896,7 +899,6 @@ fn reset(app: &mut App, host: &mut dyn Host) {
     st.fresh = None;
     st.tapped = false;
     st.said = None;
-    st.memory.clear();
     st.pen = None;
     if std::mem::take(&mut st.armed) {
         app.sched.clear(host.out(), T_PAUSE);
@@ -1281,6 +1283,7 @@ fn disconnect(app: &mut App, host: &mut dyn Host) {
     stop_asking(app, host);
     clear(app, host);
     beside::close(app, host);
+    past::forget(host);
     app.st.agent.link = None;
     app.st.agent.fresh = None;
     save(app, host);
@@ -1319,6 +1322,12 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         (Ui::AGENT_MODELS, "click", L_LIST),
         (Ui::BTN_AGENT_DISCONNECT, "click", L_DISCONNECT),
         (Ui::BESIDE_CLOSE, "click", beside::L_CLOSE),
+        (Ui::BESIDE_SIDE, "click", beside::L_SIDE),
+        (Ui::BESIDE_SIZE, "keydown", beside::L_SIZE_KEY),
+        (Ui::BESIDE_SIZE, "pointerdown", beside::L_SIZE),
+        (Ui::BESIDE_SIZE, "pointermove", beside::L_SIZE),
+        (Ui::BESIDE_SIZE, "pointerup", beside::L_SIZE),
+        (Ui::BESIDE_SIZE, "pointercancel", beside::L_SIZE),
     ] {
         out.listen(node, event, l, 0);
     }
@@ -1400,6 +1409,8 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
         }
         beside::L_CLOSE => beside::close(app, host),
         beside::L_SCROLL => beside::show(app, host),
+        beside::L_SIDE => beside::side(app, host),
+        beside::L_SIZE_KEY => beside::size_key(app, host, d.key),
         beside::L_LOADED => beside::loaded(app, host),
         L_LIST => {
             if let Some(i) = app.st.agent.rows.iter().find(|r| d.path.contains(r.0)).map(|r| r.1) {
@@ -1422,6 +1433,9 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Dom(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
         _ => false,
     };
+    if let Event::Pointer(p) = event {
+        return beside::size(app, host, p);
+    }
     if ours {
         act(app, host, event);
     }

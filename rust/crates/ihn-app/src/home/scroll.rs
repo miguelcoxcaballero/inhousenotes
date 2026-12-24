@@ -16,6 +16,8 @@ pub(super) struct Metrics {
     top: f64,
     travel: f64,
     offset: f64,
+    /// Its distance from the right edge: a file can be there, beside the notebook.
+    right: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +33,7 @@ struct Drag {
 pub struct State {
     thumb: Node,
     hidden: bool,
+    right: f64,
     scheduled: bool,
     drag: Option<Drag>,
     main_named: bool,
@@ -74,7 +77,7 @@ fn measure(app: &mut App, host: &mut dyn Host) -> Option<Metrics> {
         // v5: the editor's target is `#canvas-viewport`, scrolled by the viewport transform (`editor::viewport`).
         let (max, offset, rect) = crate::editor::viewport::scroll_metrics(app, host);
         let inner_height = host.metric(Node::WINDOW, Metric::InnerHeight);
-        return Some(Metrics { target: Ui::CANVAS_VIEWPORT, max, top: rect.y.max(0.0) + 12.0, travel: (inner_height.min(rect.bottom()) - rect.y.max(0.0) - 72.0).max(1.0), offset });
+        return Some(Metrics { target: Ui::CANVAS_VIEWPORT, max, top: rect.y.max(0.0) + 12.0, travel: (inner_height.min(rect.bottom()) - rect.y.max(0.0) - 72.0).max(1.0), offset, right: if app.st.agent.beside_open() { (host.metric(Node::WINDOW, Metric::InnerWidth) - rect.right()).max(0.0) } else { 0.0 } });
     }
     if shell::view(app) != shell::View::Home {
         return None;
@@ -88,7 +91,14 @@ fn measure(app: &mut App, host: &mut dyn Host) -> Option<Metrics> {
         top: rect.y.max(0.0) + 12.0,
         travel: (inner_height.min(rect.bottom()) - rect.y.max(0.0) - 72.0).max(1.0),
         offset: host.metric(target, Metric::ScrollTop),
+        right: 0.0,
     })
+}
+
+#[inline(never)]
+fn shift(app: &mut App, host: &mut dyn Host, right: f64) {
+    app.st.home.scroll.right = right;
+    host.out().style(app.st.home.scroll.thumb, "right", Some(&if right > 0.0 { format!("{}px", num(right)) } else { String::new() }));
 }
 
 pub(super) fn render(app: &mut App, host: &mut dyn Host) -> Option<Metrics> {
@@ -101,6 +111,9 @@ pub(super) fn render(app: &mut App, host: &mut dyn Host) -> Option<Metrics> {
         host.out().prop(thumb, "hidden", Prop::Bool(hidden));
     }
     let m = metrics.filter(|_| !hidden)?;
+    if app.st.home.scroll.right != m.right {
+        shift(app, host, m.right);
+    }
     let ratio = (m.offset / m.max).clamp(0.0, 1.0);
     let out = host.out();
     out.style(thumb, "transform", Some(&format!("translateY({}px)", num(m.top + ratio * m.travel))));

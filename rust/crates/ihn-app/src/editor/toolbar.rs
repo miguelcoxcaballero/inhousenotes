@@ -96,19 +96,26 @@ fn bottom_inset(app: &App, host: &mut dyn Host) -> f64 {
 
 fn window(host: &mut dyn Host) -> (f64, f64) { (host.metric(Node::WINDOW, Metric::InnerWidth), host.metric(Node::WINDOW, Metric::InnerHeight)) }
 
-/// Where a file open beside the notebook leaves room: (left edge, bottom edge, the file is below).
-fn room(app: &App, host: &mut dyn Host) -> (f64, f64, bool) {
+/// Where a file open beside the notebook leaves room: (left edge, right edge, bottom edge, the file is below).
+fn room(app: &App, host: &mut dyn Host) -> (f64, f64, f64, bool) {
     let (vw, vh) = window(host);
     if !app.st.agent.beside_open() {
-        return (0.0, vh, false);
+        return (0.0, vw, vh, false);
     }
+    room_beside(host, vw, vh)
+}
+
+#[inline(never)]
+fn room_beside(host: &mut dyn Host, vw: f64, vh: f64) -> (f64, f64, f64, bool) {
     let r = host.rect(Ui::BESIDE);
     if r.w == 0.0 {
-        (0.0, vh, false)
+        (0.0, vw, vh, false)
     } else if r.w >= vw - 1.0 {
-        (0.0, r.y, true)
+        (0.0, vw, r.y, true)
+    } else if r.x < 1.0 {
+        (r.right(), vw, vh, false)
     } else {
-        (r.right(), vh, false)
+        (0.0, r.x, vh, false)
     }
 }
 
@@ -124,23 +131,32 @@ pub fn make_room(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// The file beside the notebook takes another place: as far as it can, where it was before the file opened.
+pub fn keep_clear(app: &mut App, host: &mut dyn Host) {
+    let before = app.st.editor_toolbar.before;
+    if let Some((x, y)) = before {
+        place(host, Some(x), y, None);
+    }
+    let x = before.map_or_else(|| host.rect(Ui::TOOLBAR).x, |b| b.0);
+    clamp(app, host, if x < 20.5 { 20.0 } else { 10.0 }, true);
+}
+
 /// v5: `getToolbarLimits(getToolbarSize(), margin)`.
 fn limits(app: &App, host: &mut dyn Host, margin: f64) -> Limits {
     let r = host.rect(Ui::TOOLBAR);
     let min_top = top_offset(app, host) + margin;
-    let (left, bottom, below) = room(app, host);
+    let (left, right, bottom, below) = room(app, host);
     let inset = if below { 0.0 } else { bottom_inset(app, host) };
-    let (vw, _) = window(host);
     let min_left = left + margin;
-    Limits { min_top, max_top: min_top.max(bottom - r.h - margin - inset), min_left, max_left: min_left.max(vw - r.w - margin) }
+    Limits { min_top, max_top: min_top.max(bottom - r.h - margin - inset), min_left, max_left: min_left.max(right - r.w - margin) }
 }
 
 /// v5: `updateToolbarScale(margin)`.
 fn update_scale(app: &App, host: &mut dyn Host, margin: f64) {
-    let (left, bottom, below) = room(app, host);
+    let (left, right, bottom, below) = room(app, host);
     let inset = if below { margin } else { bottom_inset(app, host) };
     let available_h = bottom - top_offset(app, host) - margin - inset;
-    let available_w = host.metric(Node::WINDOW, Metric::InnerWidth) - left - margin * 2.0;
+    let available_w = right - left - margin * 2.0;
     let (bw, bh) = (host.metric(Ui::TOOLBAR, Metric::OffsetWidth), host.metric(Ui::TOOLBAR, Metric::OffsetHeight));
     if bw == 0.0 || bh == 0.0 {
         return;
@@ -176,8 +192,8 @@ fn snap(app: &mut App, host: &mut dyn Host) {
     let (vw, _) = window(host);
     let r = host.rect(Ui::TOOLBAR);
     let was = app.st.editor_toolbar.horizontal;
-    let (left, bottom, _) = room(app, host);
-    let (dl, dr, db) = (r.x - left, vw - r.right(), bottom - r.bottom());
+    let (left, right, bottom, _) = room(app, host);
+    let (dl, dr, db) = (r.x - left, right - r.right(), bottom - r.bottom());
     let min = dl.min(dr).min(db);
     let out = host.out();
     out.class(Ui::TOOLBAR, "snapping", true);
@@ -189,11 +205,11 @@ fn snap(app: &mut App, host: &mut dyn Host) {
     let l = limits(app, host, MARGIN);
     if horizontal {
         let s = host.rect(Ui::TOOLBAR);
-        place(host, Some(l.left((left + vw - s.w) / 2.0)), l.top(bottom - s.h - MARGIN), None);
+        place(host, Some(l.left((left + right - s.w) / 2.0)), l.top(bottom - s.h - MARGIN), None);
     } else if min == dl && dl < SNAP_THRESHOLD {
         place(host, Some(l.min_left), l.top(r.y), None);
     } else if min == dr && dr < SNAP_THRESHOLD {
-        place(host, None, l.top(r.y), Some(MARGIN));
+        place(host, None, l.top(r.y), Some(MARGIN + vw - right));
     } else {
         place(host, Some(l.left(r.x)), l.top(r.y), None);
     }
