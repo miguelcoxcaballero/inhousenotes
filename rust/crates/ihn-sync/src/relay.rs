@@ -828,6 +828,11 @@ impl Relay {
 
     /// Step 7: both PATCHes succeeded.
     fn seal(&mut self, cx: &mut Core, r: &dyn Replica) {
+        if !cx.leader {
+            // Another tab has taken over meanwhile, and what it stored and told us is newer. For it this write is one
+            // that a closed tab left behind.
+            return self.abort(cx, false);
+        }
         let w = self.w.take().expect("write");
         cx.persist(SyncRecord::RelayPlan { gen: w.gen, file_id: w.file_id.clone(), epoch_day: Self::today(cx) });
         cx.persist(SyncRecord::RelaySealed { sealed: w.sealed.clone(), archives: w.archives.clone(), assets: cx.stored.assets.clone(), perm: w.perm });

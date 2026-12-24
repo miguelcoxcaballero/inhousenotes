@@ -755,3 +755,29 @@ fn b35_leaving_beside_a_connected_device_leaves_the_pdf_to_it() {
     assert!(until(&mut sim, 60_000.0, |s| holds(s).covers(s.devs[1].replica.version_vector())));
     assert_eq!(sim.drive.count(1, "put", at, f64::MAX), 0);
 }
+
+/// B36: a tab hands the connection over while its relay write is on the way. The late answer must not undo what the tab
+/// that took over has told it since (chaos seed 1516873: that tab stayed unsaved for ever).
+#[test]
+fn b36_a_late_relay_answer_does_not_unsave_a_follower() {
+    for seed in 0..12 {
+        let (mut sim, doc) = world(400 + seed, false);
+        let tab = sim.add_sibling(0);
+        sim.open(0, &doc);
+        go(&mut sim, 1_000.0);
+        sim.open(tab, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, tab)));
+        sim.edit(0);
+        sim.drive.faults.slow = 1.0;
+        go(&mut sim, 2_500.0);
+        sim.drive.faults.slow = 0.0;
+        sim.io(0, SyncIo::Locks(LockEvent::Net { held: false }));
+        sim.io(tab, SyncIo::Locks(LockEvent::Net { held: true }));
+        sim.edit(0);
+        sim.edit(tab);
+        go(&mut sim, 60_000.0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, tab)));
+        assert!(green(&sim, 0), "seed {seed}: the tab that handed over looks unsaved");
+    }
+}
