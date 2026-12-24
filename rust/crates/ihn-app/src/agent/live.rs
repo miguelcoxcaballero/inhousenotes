@@ -254,8 +254,10 @@ pub enum Part { Text(String), Value(Expr) }
 pub fn parts(text: &str, vars: &[&str]) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
     // Between `$` the braces are LaTeX's.
+    let text = ihn_core::hand::settle(text);
+    let last = text.matches('$').count();
     for (i, piece) in text.split('$').enumerate() {
-        if i % 2 == 1 {
+        if i % 2 == 1 && i < last {
             out.push(Part::Text(format!("${piece}$")));
             continue;
         }
@@ -696,5 +698,6 @@ mod tests {
         assert_eq!((l.xs, l.ys), ([-5.0, 5.0], [-10.0 / 3.0, 10.0 / 3.0]));
         assert_eq!([0.7, 3.0, 26.0, 0.03].map(round_step), [0.5, 2.0, 20.0, 0.02]);
         assert_eq!(parts("a {1+1} $\\frac{1}{2}$", &[]).len(), 5);
+        assert_eq!(parts("v = $ {1+1}", &[]).len(), 3);
     }
 }

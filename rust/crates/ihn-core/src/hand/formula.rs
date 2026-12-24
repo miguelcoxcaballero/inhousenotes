@@ -825,10 +825,65 @@ fn formula_at(t: &str) -> Option<(&str, bool, usize)> {
     }
     let rest = t.strip_prefix('$')?;
     // As in most Markdown: `$5 y $6` are prices.
-    let n = rest.char_indices().find(|&(i, c)| c == '$' && !rest[..i].ends_with('\\'))?.0;
-    let inner = &rest[..n];
-    let price = inner.is_empty() || inner.starts_with(' ') || inner.ends_with(' ') || rest[n + 1..].starts_with(|c: char| c.is_ascii_digit());
-    (!price || inner.contains('\\')).then_some((inner, false, n + 2))
+    let inner = &rest[..closing(rest)?];
+    (!inner.trim().is_empty() && !price(inner)).then_some((inner, false, inner.len() + 2))
+}
+
+/// Where the next `$` that is not escaped is.
+fn closing(rest: &str) -> Option<usize> { rest.char_indices().find(|&(i, c)| c == '$' && !rest[..i].ends_with('\\')).map(|(i, _)| i) }
+
+fn price(inner: &str) -> bool { inner.starts_with(|c: char| c.is_ascii_digit()) && inner.ends_with(char::is_whitespace) }
+
+/// Text as models send it, with its formulas in one piece: one that goes over several lines comes on a single one, an
+/// environment without marks gets them, and a mark without its other half goes. What is left of `$` is money.
+pub fn settle(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['$', '\\']) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut at = 0;
+    let add = |open: &str, inner: &str, close: &str, out: &mut String| {
+        let inner = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !inner.is_empty() {
+            out.extend([open, &inner, close]);
+        }
+    };
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        if let Some((open, close)) = [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)")].into_iter().find(|m| rest.starts_with(m.0)) {
+            let inner = &rest[2..];
+            at += 2;
+            if let Some(n) = inner.find(close) {
+                add(open, &inner[..n], close, &mut out);
+                at += n + 2;
+            }
+        } else if rest.starts_with("\\]") || rest.starts_with("\\)") {
+            at += 2;
+        } else if rest.starts_with("\\$") {
+            out.push('$');
+            at += 2;
+        } else if let Some(env) = rest.strip_prefix("\\begin{").and_then(|r| r.split_once('}')).map(|r| r.0) {
+            let end = format!("\\end{{{env}}}");
+            let n = rest.find(&end).map_or(rest.len(), |n| n + end.len());
+            add("$$", &rest[..n], "$$", &mut out);
+            at += n;
+        } else if c == '$' {
+            let inner = &rest[1..];
+            at += 1;
+            match closing(inner) {
+                Some(n) if !price(&inner[..n]) => {
+                    add("$", &inner[..n], "$", &mut out);
+                    at += n + 1;
+                }
+                _ if inner.starts_with(|c: char| c.is_ascii_digit()) => out.push('$'),
+                _ => {}
+            }
+        } else {
+            out.push(c);
+            at += c.len_utf8();
+        }
+    }
+    out.into()
 }
 
 /// Whether `text` holds a formula.
@@ -983,6 +1038,25 @@ pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_mark_is_left_in_the_writing() {
+        for (from, to) in [
+            ("Queda:\n$$\nx = \\frac{1}{2}\n$$\nya", "Queda:\n$$x = \\frac{1}{2}$$\nya"),
+            ("sale $ x = 3 $ y $y$2", "sale $x = 3$ y $y$2"),
+            ("\\[\na+b\n\\] y \\( c \\)", "\\[a+b\\] y \\(c\\)"),
+            ("falta $x^2 = 4", "falta x^2 = 4"),
+            ("falta $$x = 4", "falta x = 4"),
+            ("$$ $$ nada $$", " nada "),
+            ("vale $5 o $6, y $x$ es \\$7", "vale $5 o $6, y $x$ es $7"),
+            ("\\begin{cases}\na \\\\\nb\n\\end{cases}", "$$\\begin{cases} a \\\\ b \\end{cases}$$"),
+            ("de $2x$ a $3x$", "de $2x$ a $3x$"),
+        ] {
+            assert_eq!(settle(from), to, "{from}");
+            let marks: String = to.split('\n').flat_map(pieces).map(|p| match p { Piece::Word(w, _) => w, _ => "" }).collect();
+            assert_eq!(marks.matches('$').count(), if to.contains("$5") { 3 } else { 0 }, "{to}: {marks}");
+        }
+    }
 
     fn width(latex: &str) -> Ink { Hand { r: Rng(3), size: 10.0 }.formula(latex, 10.0, 1e4) }
 

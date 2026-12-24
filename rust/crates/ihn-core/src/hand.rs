@@ -259,8 +259,11 @@ const ENTERS: &str = "ceijmnprsuvwxyı";
 /// Writes `text` from the origin (top left of its first line) in letters `size` high (the height of an `x`), in
 /// lines at most `max_w` wide. The same `seed` gives the same writing. LaTeX between `$…$` is written as a formula.
 pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
+    let text = &formula::settle(text);
     if formula::has(text) { formula::write(text, size, max_w, seed) } else { plain(text, size, max_w, seed) }
 }
+
+pub use formula::settle;
 
 fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
     let r = &mut Rng(seed);
