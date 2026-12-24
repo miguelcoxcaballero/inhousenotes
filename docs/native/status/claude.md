@@ -1,6 +1,6 @@
 # Status: Claude (lead, integration, releases)
 
-Updated 2026-12-24 10:25 UTC.
+Updated 2026-12-24 11:15 UTC.
 
 ## Live
 - Web **6.3.0** (`main` 0284e2f9, live files compared 10:22 UTC). Android A: 1.0.29 (WebView). Nothing native is published yet.
@@ -9,9 +9,11 @@ Updated 2026-12-24 10:25 UTC.
 - **6.3.0 was published with one check not green**: Sync chaos 51561002333, seed 1945388 of 96,000. A reader takes the
   content of the previous revision for the current one when both have the same strokes, and then lacks an image that is in
   Drive until the next revision. 6.2.137 has no protection there at all, so it is not a regression.
-- **6.3.1** = `work/r63`: b4f4bb95 (images stored without their bytes) plus a new boot profile. Nothing else.
-- **6.3.2** (S1, `work/s1`): first of all, a writer must never drop a version snapshot that Drive has (6.3.0 can); that seed,
-  snapshots of the device that does not write the PDF, the second copy of unsent edits.
+- **6.3.1** = `work/r63`, only safe fixes: images stored without their bytes (previews gone after a restart offline); an image
+  that is damaged here is read out of a 5.x PDF before that PDF is replaced; no green mark while an image is missing; a new
+  name given elsewhere shows in the open editor; new boot profile.
+- **6.3.2** (S1, `work/s1`): that seed; versions of the device that does not write the PDF reach Drive before it is green;
+  the second copy of unsent edits; image bytes read from Drive are checked (6ea332ad, 3d789058).
 - **`work/ink`**: live ink and its repaint are the same pixels. Not released before its pen time is compared with 6.3.0 in
   repeated runs: one run gave a mobile p95 of 14.7 ms against 11.3.
 - Fixed since the last note: an export right after a stroke lacked that stroke, short or old downloads, export without a
