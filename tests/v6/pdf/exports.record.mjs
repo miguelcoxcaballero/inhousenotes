@@ -47,7 +47,10 @@ async function writeOn(browser, mock, id, y) {
   await expect.poll(async () => (await cmd(page, 'collab.state')).unsealed, { timeout: 20_000 }).toBe(0);
   await page.click('#btn-drive-home svg');
   await expect.poll(() => mock.drive.file(id).revisions.length, { timeout: 90_000 }).toBeGreaterThan(before);
-  if (newer) expect(served).toBeGreaterThanOrEqual(1);
+  if (newer) {
+    console.log('files of the other build served:', served);
+    expect(served).toBeGreaterThanOrEqual(1);
+  }
   await context.close();
   return Buffer.from(mock.drive.content(id));
 }

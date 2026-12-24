@@ -432,6 +432,10 @@ test('a new pen contact stops an automatic PDF blocked inside synchronous worker
           if (e.data.probe === 'finished') window.obsoleteFinished = true;
         });
       }
+      postMessage(data, ...rest) {
+        const build = data?.bytes?.[0] === 1 && data.bytes[1] === 2;
+        super.postMessage(build && !window.held ? { ...data, hold: window.held = true } : data, ...rest);
+      }
       terminate() {
         if (window.busyPdf === this) window.interruptedPdf = true;
         super.terminate();
@@ -444,14 +448,13 @@ test('a new pen contact stops an automatic PDF blocked inside synchronous worker
     const response = await route.fetch();
     await route.fulfill({ response, body: `
       self.addEventListener('message', event => {
-        const b = event.data?.bytes;
-        if (b?.[0] !== 1 || b[1] !== 2) return;
+        if (!event.data?.hold) return;
         postMessage({ probe: 'started' });
         Atomics.wait(new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer), 0, 0, 3000);
         postMessage({ probe: 'finished' });
       });
 ` + await response.text() });
-  }, { times: 1 });
+  });
   const page = A.page;
   await openDoc(page, id);
   const initial = (await session(page)).live;
