@@ -1,4 +1,4 @@
-// node tests/scorers/ci.mjs --chaos <run id> [--green <commit> <workflow name>…] [--out <file>]
+// node tests/scorers/ci.mjs [--chaos <run id>] [--green <commit> <workflow name>…] [--browser <run id>] [--parity <run id>] [--out <file>]
 // Evidence from finished GitHub runs, read through `gh api`. Nothing is assumed: a shard or workflow that is missing,
 // still running or red makes the value false (or counts as failures), never a gap.
 import fs from 'node:fs';
@@ -37,6 +37,43 @@ if (green) {
   const runs = gh(`runs?head_sha=${commit}&per_page=100`).workflow_runs;
   const state = names.map(n => { const r = runs.filter(x => x.name === n).sort((a, b) => b.run_number - a.run_number)[0]; return [n, r ? r.conclusion || r.status : 'missing', r?.id]; });
   evidence['ci.green'] = { value: state.every(s => s[1] === 'success'), command, commit, date, scope: state.map(s => `${s[0]} ${s[2] || ''}: ${s[1]}`).join('; ') };
+}
+const finished = (id, prefix) => {
+  const run = gh(`runs/${id}`), jobs = gh(`runs/${id}/jobs?per_page=100`).jobs.filter(j => j.name.startsWith(prefix) && j.conclusion !== 'skipped');
+  if (run.status !== 'completed' || !jobs.length || jobs.some(j => j.conclusion === 'cancelled')) throw new Error(`${id} has no complete "${prefix}" jobs`);
+  return { commit: run.head_sha, jobs };
+};
+
+// The browser suite of a "Production checks" run. A test that only passed when repeated counts as failed.
+const browser = after('--browser')?.[0];
+if (browser) {
+  const { commit, jobs } = finished(browser, 'browser ('), seen = new Set(), bad = new Set();
+  for (const job of jobs) {
+    const lines = gh(`jobs/${job.id}/logs`, true).split('\n').map(l => l.replace(/^\S+ /, '').replace(/\x1b\[[\d;]*m/g, ''));
+    if (!lines.some(l => /^ +\d+ passed/.test(l))) throw new Error(`${job.name} has no summary`);
+    for (const l of lines) {
+      const run = /^\[\d+\/\d+\] (?:\(retries\) )?\[chromium\] › (tests\/\S+?:\d+):\d+ › /.exec(l), title = l.replace(/^.*? › tests\/\S+ › |^.*?:\d+:\d+ › /, '').trim();
+      if (run) seen.add(`${run[1]} ${title}`);
+      const fail = /^ +(?:\d+\) )?\[chromium\] › (tests\/\S+?:\d+):\d+ › /.exec(l);
+      if (fail) bad.add(`${fail[1]} ${title}`);
+    }
+  }
+  const share = (files, scope) => {
+    const all = [...seen].filter(t => files.some(f => t.includes(`/${f}`))), failed = [...bad].filter(t => files.some(f => t.includes(`/${f}`)));
+    if (!all.length) throw new Error(`no tests of ${files}`);
+    return { value: Math.max(0, all.length - failed.length) / all.length, command, commit, date, scope: `web, ${all.length} tests of ${files.join(', ')}: ${scope}${failed.length ? `; not at the first attempt: ${failed.join(' | ')}` : ''}` };
+  };
+  if (![...seen].some(s => /09b.*previews/.test(s))) throw new Error('this commit has no test of the previews after a restart offline');
+  evidence['offline.flows'] = share(['09-offline', '09b-offline-organise'], 'create, write, name, folders, move, star, colour, bin, restore, upload, previews, restarts, conflicts, two tabs, then Drive');
+  evidence['compat.fixtures'] = share(['12-open-v5', '13-migrate'], 'every 5.x fixture opens as 5.18.0 imported it; stored 5.x data is migrated');
+}
+
+const parity = after('--parity')?.[0];
+if (parity) {
+  const { commit, jobs } = finished(parity, 'parity (');
+  if (jobs.length < 20) throw new Error(`only ${jobs.length} groups of states`);
+  const red = jobs.filter(j => j.conclusion !== 'success').map(j => j.name);
+  evidence['web.parityFailures'] = { value: red.length, command, commit, date, scope: `${jobs.length} groups of states against 5.19.0, all sizes and themes${red.length ? `; red: ${red.join(', ')}` : ''}` };
 }
 for (const [k, e] of Object.entries(evidence)) console.log(k, e.value, '·', e.scope);
 const out = args.indexOf('--out');
