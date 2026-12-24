@@ -8,6 +8,7 @@
 //! Boxes keep their measurements between updates; a change clears only the boxes between it and the root (or the
 //! nearest out-of-flow box), so the cost of an update follows the size of the change.
 mod flow;
+pub(crate) use flow::unit;
 pub(crate) mod inline;
 mod positioned;
 
@@ -159,7 +160,7 @@ impl Layout {
         for (id, bits) in t.take_dirty() {
             if !t[id].connected { continue }
             let mut p = 0;
-            if bits & (dirty::PAINT | dirty::TEXT_PAINT) != 0 { p |= moved::PAINT }
+            if bits & (dirty::PAINT | dirty::TEXT_PAINT | dirty::CHILDREN) != 0 { p |= moved::PAINT }
             if bits & dirty::PROPS != 0 { p |= moved::PROPS }
             if bits & dirty::STACK != 0 { p |= moved::STACK }
             if bits & dirty::SCROLL != 0 { p |= moved::SCROLL }
@@ -225,6 +226,30 @@ impl Layout {
         let row = if area { ((y - g.border.top - g.padding.top + t[id].scroll.1) / line).max(0.0) as usize } else { 0 };
         ifc.nearest(row, x - g.border.left - g.padding.left + t[id].scroll.0).min(text.len())
     }
+
+    // ---- what paint asks -------------------------------------------------------------------------------------------
+    /// Nodes of the out-of-flow boxes.
+    pub(crate) fn out_nodes(&self) -> impl Iterator<Item = Id> + '_ { self.outs.iter().map(|b| self.bx[*b as usize].node) }
+    /// `None`: no box of its own (text, inline boxes); `true`: on a line; `false`: a block, flex or grid box.
+    pub(crate) fn box_kind(&self, id: Id) -> Option<bool> {
+        let b = *self.of.get(id.0 as usize)? as usize;
+        let x = &self.bx[b];
+        if b == 0 || x.node != id || x.anon { return None }
+        let p = &self.bx[x.parent as usize];
+        Some(x.parent != 0 && p.what == What::Lines && x.out == 0)
+    }
+    /// The box whose lines hold `id`, and its origin from the border box of `geom(id).container`.
+    pub(crate) fn line_box(&self, id: Id) -> Option<(B, f32, f32)> {
+        let b = *self.of.get(id.0 as usize)?;
+        let x = &self.bx[b as usize];
+        x.ifc.as_ref()?;
+        Some(if x.anon { (b, x.x, x.y) } else { (b, 0.0, 0.0) })
+    }
+    pub(crate) fn take_lines(&mut self, b: B) -> Option<Box<Ifc>> { self.bx[b as usize].ifc.take() }
+    pub(crate) fn put_lines(&mut self, b: B, i: Box<Ifc>) { self.bx[b as usize].ifc = Some(i) }
+    pub(crate) fn first_baseline(&self, id: Id) -> Option<f32> { self.bx[*self.of.get(id.0 as usize)? as usize].base.0 }
+    /// Width of an ellipsis.
+    pub(crate) fn dots(&mut self, c: &Computed) -> f32 { let mut v = vec![]; self.fonts.advance(&FontKey::of(c), inline::ELLIPSIS, c.letter_spacing != 0.0, &mut v); v.iter().sum() }
 
     // ---- box tree --------------------------------------------------------------------------------------------------
     pub(crate) fn touch(&mut self, id: Id, bits: u8) {
@@ -627,7 +652,8 @@ pub(crate) fn replaced(t: &Tree, id: Id) -> Option<Rep> {
         "textarea" => Rep::Area,
         "select" => Rep::Select,
         "input" => match e.form.as_ref().map_or(InputType::Text, |f| f.ty) {
-            InputType::Checkbox | InputType::Radio => Rep::Check,
+            // Without the native look it is an ordinary box, with its `::before` and `::after`.
+            InputType::Checkbox | InputType::Radio => if t.style(id).appearance_none { return None } else { Rep::Check },
             InputType::Range => Rep::Range,
             _ => Rep::Field,
         },

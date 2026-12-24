@@ -535,6 +535,11 @@ impl Ifc {
     /// Lines as (top, height, baseline) from the border box; for list markers and tests.
     pub fn line(&self, i: usize) -> Option<(f32, f32, f32)> { self.rows.get(i).map(|r| (self.origin.1 + r.y, r.h, self.origin.1 + r.base)) }
     pub fn line_count(&self) -> usize { self.rows.len() }
+    /// Bytes and width of every row (after `break_lines`).
+    pub fn rows_text(&self) -> Vec<(usize, usize, f32)> {
+        let at = |i: u32| self.ch.get(i as usize).map_or(self.text.len(), |c| c.at as usize);
+        self.rows.iter().map(|r| (at(r.start), at(r.seen), self.ch[r.start as usize..r.seen as usize].iter().map(|c| c.adv).sum())).collect()
+    }
     /// Byte index nearest to `x` on a row (after `break_lines`).
     pub fn nearest(&self, row: usize, x: f32) -> usize {
         let Some(r) = self.rows.get(row.min(self.rows.len().saturating_sub(1))) else { return 0 };
