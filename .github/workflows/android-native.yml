@@ -109,7 +109,8 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: false
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          # The old GL library of the emulator (swiftshader_indirect) crashes in Files, with 12 documents too (run 51568938362).
+          emulator-options: -no-snapshot -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back none
           script: bash native/android/ci/device.sh "$GITHUB_WORKSPACE/native/android/build/device"
       - name: Summary
         if: always()

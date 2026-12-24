@@ -55,6 +55,7 @@ class RealCoreTest {
         val before = v.engine.frames; val at = android.os.SystemClock.uptimeMillis()
         spin(1500)
         println("idle: ${v.engine.frames - before} frames in ${android.os.SystemClock.uptimeMillis() - at} ms")
+        val layers = v.presenter.tree.layers.size
         val x = v.width / 2f; val y = v.height * .925f
         touch(MotionEvent.ACTION_DOWN, x, y); spin(80); touch(MotionEvent.ACTION_UP, x, y)
         spin(1500)
@@ -62,6 +63,7 @@ class RealCoreTest {
         println("after the tap: ${v.engine.frames} frames, " + v.engine.core?.test("app.state", "{}"))
         assertNotNull("the engine starts", v.engine.core)
         assertTrue("the first screen is drawn", drew)
+        assertTrue("the tap on Continue with Google draws its sheet", v.presenter.tree.layers.size > layers)
     }
 
     /** Signed in at the mock on this machine: `node tests/v6/mock/http.mjs --scene library --scene dense-20`. */

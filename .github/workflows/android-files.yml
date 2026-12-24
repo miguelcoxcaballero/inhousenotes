@@ -52,14 +52,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Run 51565851100: with 60 documents the emulator stood still 7 s after the tap (no CPU time any more, 14 GB free,
-          # 47 MB of graphics memory in Notes) and ended itself. Hence other emulators and another software GPU.
-          - { documents: 12, off: '-', gpu: swiftshader_indirect }
-          - { documents: 120, off: '-', gpu: swiftshader_indirect }
+          # Run 51568938362: swiftshader_indirect, the emulator's old GL library, ends with SIGSEGV after the tap on Files:
+          # 12 and 120 documents, three emulator versions, without our filters too. swangle_indirect shows 120.
+          - { documents: 12, off: '-', gpu: swangle_indirect }
           - { documents: 120, off: '-', gpu: swangle_indirect }
-          - { documents: 120, off: '-', gpu: swiftshader_indirect, emulator: '12414864' }
-          - { documents: 120, off: '-', gpu: swiftshader_indirect, emulator: '10696886' }
-          - { documents: 120, off: 'blur,glass', gpu: swiftshader_indirect }
+          # Where that library crashes.
+          - { documents: 12, off: 'blur,glass', gpu: swiftshader_indirect, trace: 1 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -81,7 +79,7 @@ jobs:
           disable-animations: false
           emulator-build: ${{ matrix.emulator }}
           emulator-options: -no-snapshot -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
-          script: bash native/android/ci/files.sh "$GITHUB_WORKSPACE/out" "$(ls apk/*.apk | head -1)" "${{ matrix.documents }}" "${{ matrix.off }}"
+          script: bash native/android/ci/files.sh "$GITHUB_WORKSPACE/out" "$(ls apk/*.apk | head -1)" "${{ matrix.documents }}" "${{ matrix.off }}" "${{ matrix.trace }}"
       - if: always()
         run: |
           { echo "### ${{ matrix.documents }} documents, off: ${{ matrix.off }}, ${{ matrix.gpu }}, emulator ${{ matrix.emulator || 'newest' }}"; echo '```'; cat out/kept.txt; tail -5 out/host.txt; grep -iE 'oom|killed|segfault|qemu' out/kernel.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true

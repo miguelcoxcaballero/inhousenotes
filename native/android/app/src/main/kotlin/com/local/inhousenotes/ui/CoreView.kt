@@ -110,7 +110,13 @@ class CoreView(context: Context) : FrameLayout(context), Presenter.Host {
         if (Pointers.type(e, 0) == Pointers.PEN) Lab.pen()
         return pointers.event(e)
     }
-    private val frontInk: FrontInk? = if (Build.VERSION.SDK_INT >= 33 && FrontInk.supported()) FrontInk(this, presenter).also { presenter.ink = it } else null
+    private var frontInk: FrontInk? = null
+    init {
+        // The question goes to the graphics service, which is slow while the app starts (35 to 70 ms on the emulator).
+        if (Build.VERSION.SDK_INT >= 33) com.local.inhousenotes.services.Services.io.execute {
+            if (FrontInk.supported()) main.post { frontInk = FrontInk(this, presenter).also { presenter.ink = it } }
+        }
+    }
     private fun pen(e: MotionEvent) { if (Build.VERSION.SDK_INT >= 33 && Pointers.type(e, 0) == Pointers.PEN) frontInk?.warm() }
     /** The window is hidden: nothing of it may stay on top of other apps. */
     fun hidden() { if (Build.VERSION.SDK_INT >= 33) frontInk?.close() }
