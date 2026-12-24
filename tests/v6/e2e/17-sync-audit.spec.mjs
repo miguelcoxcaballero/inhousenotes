@@ -285,3 +285,26 @@ for (const sealed of [false, true]) test(`the card of a document that was left w
   await expect(page.locator('#drive-home .document-sync-status')).toHaveCount(0, { timeout: 40_000 });
   await a.close();
 });
+
+test('the version history of both devices is in the PDF once they are green', async ({ browser, mock }) => {
+  addScene(mock, 'template');
+  const id = sceneId('template');
+  const a = await device(browser, mock), b = await device(browser, mock);
+  const pages = [await open(a, id), await open(b, id)];
+  for (const page of pages) await stroke(page);
+  for (const page of pages) await green(page, 150_000);
+  // One of the two writes the PDF for both; each keeps a version whose snapshot only it has.
+  const kept = [];
+  for (const [i, page] of pages.entries()) {
+    await stroke(page);
+    kept.push((await cmd(page, 'doc.versions.capture', { ts: Date.now() + i * 1000, milestone: true, kind: 'manual', summary: `kept ${i}` })).id);
+  }
+  expect(kept.every(Boolean)).toBe(true);
+  for (const page of pages) await expect.poll(async () => { const all = (await cmd(page, 'doc.versions.state')).entries.map(e => e.id); return kept.every(k => all.includes(k)); }, { timeout: 60_000 }).toBe(true);
+  for (const page of pages) await green(page, 150_000);
+  const copy = `${id}-history`;
+  mock.drive.addFile({ id: copy, name: 'copy.pdf', owner: ANA, data: mock.drive.content(id) });
+  const c = await device(browser, mock), fresh = await open(c, copy, { edit: false });
+  await expect.poll(async () => (await cmd(fresh, 'doc.versions.state')).entries.filter(e => kept.includes(e.id) && e.stored).length, { timeout: 20_000 }).toBe(2);
+  for (const context of [a, b, c]) await context.close();
+});
