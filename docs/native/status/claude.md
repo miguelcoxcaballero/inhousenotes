@@ -9,15 +9,18 @@ Updated 2026-12-24 10:25 UTC.
 - **6.3.0 was published with one check not green**: Sync chaos 51561002333, seed 1945388 of 96,000. A reader takes the
   content of the previous revision for the current one when both have the same strokes, and then lacks an image that is in
   Drive until the next revision. 6.2.137 has no protection there at all, so it is not a regression.
-- **6.3.1** (S1, `work/s1`): that seed, snapshots of versions that never reach Drive from the device that does not write the
-  PDF, the second copy of unsent edits. Needs a new boot profile.
+- **6.3.1** = `work/r63`: b4f4bb95 (images stored without their bytes) plus a new boot profile. Nothing else.
+- **6.3.2** (S1, `work/s1`): first of all, a writer must never drop a version snapshot that Drive has (6.3.0 can); that seed,
+  snapshots of the device that does not write the PDF, the second copy of unsent edits.
 - **`work/ink`**: live ink and its repaint are the same pixels. Not released before its pen time is compared with 6.3.0 in
   repeated runs: one run gave a mobile p95 of 14.7 ms against 11.3.
 - Fixed since the last note: an export right after a stroke lacked that stroke, short or old downloads, export without a
   connection, a deleted sync folder, answers from before a disconnect, a file that Drive refuses no longer blocks the queue
   (`--denied-pdf`), images with a wrong hash (`--corrupt-image`, `--open-damage`), the style cache that grew with every open.
 - Known and left open: a lost answer to the copy of a foreign PDF makes a second copy (`--foreign-ack`): nothing is lost.
-- **Native blocker**: the emulator ends in Files with 120 documents, three runs of three (N5). No APK before that is explained.
+- **Native blockers**: the emulator deadlocks in Files with 60 or more documents (no CPU, no memory pressure; run 51565851100,
+  N5 compares other emulators and takes stacks); the Welcome button opens no sheet in the release build. No APK before both
+  are explained.
 - **Native app** = `work/unified`: emulator green on 188a390e (sign-in, Home, open, write, reopen, PDF in Drive).
   Import blockers fixed in 949c7d23. Open: damaged local image (N4), an intermittent empty page after the background and the
   release variant on the emulator (N5), then Astra's list below.
