@@ -104,6 +104,23 @@ impl Page {
         }
         again
     }
+    /// The first paint, with the pictures that need no network; ends with a stream that shows everything.
+    pub fn first_paint(&mut self) -> Vec<u8> {
+        let mut out = vec![];
+        self.layout.show_edited(true);
+        self.layout.snap_grid(1.0);
+        self.layout.paint(&mut self.doc.tree, &self.vp, &mut out);
+        for i in 1..5000 {
+            let Some(m) = self.doc.tree.images.get(i) else { continue };
+            let Some(b) = m.url.strip_prefix("data:image/png;base64,") else { continue };
+            let b = raster::base64(&b[..64]);
+            let n = |k: usize| u32::from_be_bytes(b[k..k + 4].try_into().unwrap());
+            if m.size.is_none() { self.doc.image_loaded(i, Some((n(16), n(20)))); }
+        }
+        self.settle();
+        self.layout.paint(&mut self.doc.tree, &self.vp, &mut out);
+        out
+    }
     pub fn space(&self) -> Space<'_> { Space::new(&self.doc.tree, &self.layout, self.vp) }
     pub fn find(&self, id: &str) -> Id { self.doc.by_id(id) }
     /// `div#drive-home > div.bar > …` of the last few ancestors.

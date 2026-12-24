@@ -9,16 +9,13 @@ pub use ihn_ui::{Media, Request, Sink, Ui, Viewport};
 #[cfg(not(feature = "ui"))]
 pub use stub::{Media, Request, Sink, Ui, Viewport};
 
-/// Set in the keys of canvases with `data-live-ink`: the platform keeps those on their own surface.
-pub const LIVE_INK: u32 = 1 << 31;
-
 /// The key of a canvas element for the platform, its `width` and its `height`.
 pub fn canvas(ui: &mut Ui, n: Node) -> (u32, u32, u32) {
     #[cfg(feature = "ui")]
     {
         let id = ui.doc.node(n.0);
         if let Some(e) = ui.doc.tree.element(id) {
-            return (id.0 | if e.attr("data-live-ink").is_some() { LIVE_INK } else { 0 }, e.canvas.0, e.canvas.1);
+            return (ihn_ui::paint::canvas_key(&ui.doc.tree, id), e.canvas.0, e.canvas.1);
         }
     }
     let _ = (ui, n);
@@ -29,7 +26,7 @@ pub fn canvas(ui: &mut Ui, n: Node) -> (u32, u32, u32) {
 pub fn canvas_size(ui: &mut Ui, key: u32, name: &str, v: u32) {
     #[cfg(feature = "ui")]
     {
-        let id = ihn_ui::tree::Id(key & !LIVE_INK);
+        let id = ihn_ui::paint::canvas_node(key);
         let old = ui.doc.tree.element(id).filter(|e| e.tag == "canvas").map(|e| if name == "width" { e.canvas.0 } else { e.canvas.1 });
         if old.is_some_and(|o| o != v) {
             ui.doc.attr(id, name, Some(&v.to_string()));

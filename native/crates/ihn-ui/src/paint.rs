@@ -27,6 +27,13 @@ const PLANE: u32 = 2;
 const SHADE: u32 = 3;
 fn key(id: Id, part: u32) -> u32 { id.0 * 4 + part }
 
+/// Set in the keys of canvases with `data-live-ink`: the platform keeps those on a surface of their own.
+pub const LIVE_INK: u32 = 1 << 31;
+/// The key of a canvas element for the platform, in `BIND` commands and `CANVAS` items alike.
+pub fn canvas_key(t: &Tree, id: Id) -> u32 { id.0 | if t.attr(id, "data-live-ink").is_some() { LIVE_INK } else { 0 } }
+/// The element of a canvas key.
+pub fn canvas_node(key: u32) -> Id { Id(key & !LIVE_INK) }
+
 #[derive(Default)]
 pub struct State {
     // Scratch memory of `layout`.
@@ -45,6 +52,8 @@ pub struct State {
     vp: Option<Viewport>,
     /// The text of the focused field is painted too (no: the platform shows its own editor there).
     pub show_edited: bool,
+    /// Device px per CSS px that boxes snap to (0: the viewport's).
+    grid: f32,
     pub stats: Stats,
 }
 /// What the last `paint` did.
@@ -190,6 +199,8 @@ struct Rec<'a> {
 impl Layout {
     /// Paints the text of the focused field too; the platform's editor normally does.
     pub fn show_edited(&mut self, on: bool) { self.paint.show_edited = on }
+    /// Snaps boxes to another grid than the screen's: Chromium emulating a density keeps them on whole CSS px.
+    pub fn snap_grid(&mut self, dpr: f32) { self.paint.grid = dpr }
     pub fn paint_stats(&self) -> Stats { self.paint.stats }
 
     /// Appends the layers and properties that changed since the last call.
@@ -441,7 +452,9 @@ impl Rec<'_> {
         }
         (x, y)
     }
-    fn round(&self, v: f32) -> f32 { (v * self.vp.dpr).round() / self.vp.dpr }
+    /// The nearest position of the device's pixel grid.
+    fn round(&self, v: f32) -> f32 { let g = if self.s.grid > 0.0 { self.s.grid } else { self.vp.dpr }; (v * g).round() / g }
+    fn baseline(&self, v: f32) -> f32 { (v * self.vp.dpr).round() / self.vp.dpr }
     fn snap(&self, x: f32, y: f32, w: f32, h: f32) -> R { let (a, b) = (self.round(x), self.round(y)); R { x: a, y: b, w: self.round(x + w) - a, h: self.round(y + h) - b } }
     fn rect(&mut self, id: Id) -> R { let (x, y) = self.at(id); let g = self.geo(id); self.snap(x, y, g.w, g.h) }
 
@@ -863,7 +876,7 @@ impl Rec<'_> {
         let deco = c.underline as u8 | (c.line_through as u8) << 1;
         self.with_lines(id, |s, ifc, x, y| {
             for f in ifc.frags.iter().filter(|f| f.node == id && f.kind == FragKind::Text && !f.hidden) {
-                let (x, base) = (x + f.x + d.0, s.round(y + f.base + d.1));
+                let (x, base) = (x + f.x + d.0, s.baseline(y + f.base + d.1));
                 let (end, dots) = match f.cut { Some((e, at)) => (e, Some(at)), None => (f.end, None) };
                 let text = ifc.text.get(f.start as usize..end as usize).unwrap_or("");
                 let w = if let Some(at) = dots { at - f.x } else { f.w };
@@ -901,7 +914,7 @@ impl Rec<'_> {
         let k = inner(&radii(c, g.w, g.h), &s);
         match kind {
             Rep::Svg => if r.w > 0.0 && r.h > 0.0 { svg::inline(t, id, r.x, r.y, r.w, r.h, &mut self.list) },
-            Rep::Canvas => if r.w > 0.0 && r.h > 0.0 && e.canvas.0 > 0 && e.canvas.1 > 0 { self.list.canvas(id.0, r, &k) },
+            Rep::Canvas => if r.w > 0.0 && r.h > 0.0 && e.canvas.0 > 0 && e.canvas.1 > 0 { self.list.canvas(canvas_key(t, id), r, &k) },
             Rep::Image => {
                 if e.image == 0 || r.w <= 0.0 || r.h <= 0.0 { return }
                 let doc = self.images.get(e.image).map(|i| i.url.clone()).and_then(|u| self.l.docs.get(&u));
@@ -951,7 +964,7 @@ impl Rec<'_> {
         for (i, (a, b, w)) in rows.into_iter().enumerate() {
             let free = r.w - w;
             let x = r.x + pad - scroll.0 + match own.text_align { TextAlign::Center if free > 0.0 => free / 2.0, TextAlign::Right | TextAlign::End if free > 0.0 => free, _ => 0.0 };
-            let y = self.round(top + base + i as f32 * line - scroll.1);
+            let y = self.baseline(top + base + i as f32 * line - scroll.1);
             let s = text[a..b].trim_end_matches('\n');
             if !s.is_empty() { self.list.text(x, y, own.family as u8, weight, own.italic, own.font_size, own.letter_spacing, faded(c.color, c.opacity), 0, w, s) }
         }
