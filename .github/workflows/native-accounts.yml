@@ -26,7 +26,8 @@ jobs:
           - { name: home, cross: '--home-now-coeditor --home-now-coeditor-switched --home-late-coeditor --home-late-coeditor-switched --home-late-old-profile' }
           - { name: worker, cross: '--worker --worker-stop-ack --worker-denied --worker-offline --worker-resume-neighbor' }
           - { name: worker-accounts, cross: '--worker-coeditor --worker-coeditor-switched --worker-old-hint --worker-old-profile --worker-switched' }
-          - { name: files, cross: '--lost-folder --denied-pdf --corrupt-image --download-current --download-stale --download-short --download-empty --open-damage --race-damage' }
+          - { name: files, cross: '--lost-folder --denied-pdf --download-current --download-stale --download-short --download-empty' }
+          - { name: images, cross: '--corrupt-image --missing-image --open-picture --open-damage --race-damage --race-both' }
           - { name: web, web: 'control reader writer' }
           - { name: import, cargo: 'accounts::' }
     steps:

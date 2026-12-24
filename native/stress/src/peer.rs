@@ -147,8 +147,9 @@ fn boot(
     Engine::create(opts, &files, &cache, q).unwrap()
 }
 
-// Inspect only live inline PNGs in the test store. Do not rely on the
-// in-memory attachment map or on MIME metadata from an untrusted PDF.
+// Inspect only live inline PNGs of the documents (the `assets` store, as the
+// browser's probe does): Home keeps its page pictures in the same table. Do not
+// rely on the in-memory attachment map or on MIME metadata from an untrusted PDF.
 fn png_hashes(dir: &Path) -> Vec<String> {
     use ihn_core::v5::sha256::sha256;
     use rusqlite::{Connection, OpenFlags};
@@ -158,13 +159,15 @@ fn png_hashes(dir: &Path) -> Vec<String> {
     )
     .unwrap();
     let mut stmt = db.prepare(
-        "SELECT data FROM blobs WHERE refs > 0 AND length(data) = size AND size <= 1048576 AND substr(data,1,8) = X'89504E470D0A1A0A'",
+        "SELECT data FROM blobs WHERE id = ?1 AND refs > 0 AND length(data) = size AND size <= 1048576 AND substr(data,1,8) = X'89504E470D0A1A0A'",
     ).unwrap();
-    let mut rows = stmt.query([]).unwrap();
     let mut hashes = Vec::new();
-    while let Some(row) = rows.next().unwrap() {
-        let hash = sha256(row.get_ref(0).unwrap().as_blob().unwrap());
-        hashes.push(ihn_app::store::sv::hex(&hash));
+    for id in crate::fixture::asset_blobs(&db) {
+        let mut rows = stmt.query([id]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let hash = sha256(row.get_ref(0).unwrap().as_blob().unwrap());
+            hashes.push(ihn_app::store::sv::hex(&hash));
+        }
     }
     hashes.sort();
     hashes

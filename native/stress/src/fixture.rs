@@ -74,6 +74,29 @@ pub fn sync_folder(dir: &Path) -> String {
     folder
 }
 
+/// The blobs that records of the `assets` store hold: the pictures of documents, without Home's page pictures.
+pub fn asset_blobs(db: &rusqlite::Connection) -> Vec<i64> {
+    let table: i64 = db
+        .query_row(
+            "SELECT s.id FROM stores s JOIN dbs d ON d.id = s.db WHERE d.name = ?1 AND s.name = 'assets'",
+            [ihn_app::store::DB_NAME],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut stmt = db
+        .prepare(&format!("SELECT v FROM s{table} WHERE b = 1"))
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        let value = row.get_ref(0).unwrap().as_blob().unwrap();
+        ihn_native::store::value::walk_blobs(value, &mut |o| {
+            ids.push(u32::from_le_bytes(value[o..o + 4].try_into().unwrap()).into())
+        });
+    }
+    ids
+}
+
 /// Inject a same-size mismatch or loss of one asset or blob record in the new
 /// per-run sandbox only. No mode takes a path to the upgrade source.
 pub fn damage_image(private: &crate::evidence::Sandbox, mode: &str) {
@@ -86,13 +109,17 @@ pub fn damage_image(private: &crate::evidence::Sandbox, mode: &str) {
         .unwrap()
         .starts_with(private.0.canonicalize().unwrap()));
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
-    let mut images: Vec<(i64, Vec<u8>)> = db
-        .prepare("SELECT id, data FROM blobs WHERE mime = 'image/png' AND refs > 0 AND length(data) = size ORDER BY size")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let mut images: Vec<(i64, Vec<u8>)> = Vec::new();
+    for id in asset_blobs(&db) {
+        images.extend(
+            db.prepare("SELECT id, data FROM blobs WHERE id = ?1 AND mime = 'image/png' AND refs > 0 AND length(data) = size")
+                .unwrap()
+                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap),
+        );
+    }
+    images.sort_by_key(|(_, data)| data.len());
     assert_eq!(images.len(), 2);
     let (id, original) = images.pop().unwrap();
     let (_, mut other) = images.pop().unwrap();
