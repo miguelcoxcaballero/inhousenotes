@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { workerProbe } from './worker.mjs';
 import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 
 export const scenes = ['inline-images', 'template'];
@@ -106,7 +107,37 @@ export async function freshWeb(browser, mock, url, doc) {
   } finally { await ctx.close(); }
 }
 
-export async function upgraded({ mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant, gate, enqueue }) {
+async function verifyUploads({ spec, done, refused, mock, openReader, native, url }) {
+  const published = new Map();
+  const completed = spec.documents.filter(doc => done.has(doc.docId));
+  for (const id of done) {
+    assert.ok(mock.calls.some(c => c.method === 'PATCH' && c.path === '/upload/drive/v3/files/' + id && c.status === 200));
+    assert.equal(mock.drive.file(id).appProperties.ihn6, '1');
+    published.set(id, Buffer.from(mock.drive.content(id)));
+  }
+  const { browser, reader } = await openReader();
+  const output = {};
+  const images = [];
+  for (const doc of completed) {
+    const pdf = await inspect(reader, published.get(doc.docId), doc, native);
+    for (const image of pdf.assets) {
+      assert.equal(image.name, 'IHN6-' + image.hash,
+        'Drive upload marked complete with mismatched attachment in ' + doc.docId +
+        ' (' + image.name + ' contains SHA-256 ' + image.hash + ')');
+      // Version history entries are also content-addressed attachments.
+      if (image.isPng) images.push({ size: image.size, hash: image.hash });
+    }
+    output[doc.docId] = { pages: pdf.pages, bytes: pdf.bytes, darkPixels: pdf.darkPixels,
+      assets: pdf.assets.length, added: doc.added, live: doc.live };
+  }
+  const ordered = (a, b) => a.hash.localeCompare(b.hash);
+  const expected = refused ? [] : spec.assets.map(a => ({ hash: a.sha256, size: a.size }));
+  assert.deepEqual(images.sort(ordered), expected.sort(ordered));
+  for (const doc of completed) await freshWeb(browser, mock, url, doc);
+  return output;
+}
+
+export async function upgraded({ background, mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant, gate, enqueue }) {
   const spec = await fixture();
   const ids = spec.documents.map(d => d.docId);
   const original = new Map(ids.map(id => [id, Buffer.from(mock.drive.content(id))]));
@@ -125,6 +156,15 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
         mimeType: 'application/vnd.google-apps.folder', appProperties: { ihn6Kind: 'sync-folder' } });
     }
   } else assert.notEqual(variant, '--lost-folder', 'fixture has no cached sync folder');
+  if (background) {
+    const { attempts, drained } = await workerProbe({ ...background, mock, variant, wait, native, original, ids, blockedId, started });
+    const output = drained ? await verifyUploads({ spec, done: new Set(ids), refused: false, mock, openReader, native, url }) : null;
+    console.log(JSON.stringify({ variant, commit, dirty, android: spec.android || null, drained, attempts, uploaded: output,
+      config: background.config, inspection: !!process.env.IHN_WORKER_INSPECT,
+      scope: 'Rust worker without a window. Private store, mock Drive, Android background service protocol, cold web reopen on success. WorkManager scheduling and Android graphics excluded.' }, null, 2));
+    assert.ok(drained, 'headless engine did not finish its uploads. See the completion report.');
+    return;
+  }
   await wait('signed in on native Home', async () => {
     const [account, shell] = await native([['auth.state', []], ['shell.state', []]]);
     return account?.signedIn && shell?.view === 'home';
@@ -218,32 +258,7 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
   }, 105_000);
   if (variant === '--home-restart-ack' || denial) assert.equal(restarted, true);
   const elapsed = Date.now() - started;
-  const published = new Map();
-  const completed = spec.documents.filter(doc => done.has(doc.docId));
-  for (const id of done) {
-    assert.ok(mock.calls.some(c => c.method === 'PATCH' && c.path === '/upload/drive/v3/files/' + id && c.status === 200));
-    assert.equal(mock.drive.file(id).appProperties.ihn6, '1');
-    published.set(id, Buffer.from(mock.drive.content(id)));
-  }
-  const { browser, reader } = await openReader();
-  const output = {};
-  const images = [];
-  for (const doc of completed) {
-    const pdf = await inspect(reader, published.get(doc.docId), doc, native);
-    for (const image of pdf.assets) {
-      assert.equal(image.name, 'IHN6-' + image.hash,
-        'Drive upload marked complete with mismatched attachment in ' + doc.docId +
-        ' (' + image.name + ' contains SHA-256 ' + image.hash + ')');
-      // Version history entries are also content-addressed attachments.
-      if (image.isPng) images.push({ size: image.size, hash: image.hash });
-    }
-    output[doc.docId] = { pages: pdf.pages, bytes: pdf.bytes, darkPixels: pdf.darkPixels,
-      assets: pdf.assets.length, added: doc.added, live: doc.live };
-  }
-  const ordered = (a, b) => a.hash.localeCompare(b.hash);
-  const expected = refused ? [] : spec.assets.map(a => ({ hash: a.sha256, size: a.size }));
-  assert.deepEqual(images.sort(ordered), expected.sort(ordered));
-  for (const doc of completed) await freshWeb(browser, mock, url, doc);
+  const output = await verifyUploads({ spec, done, refused, mock, openReader, native, url });
   console.log(JSON.stringify({ variant, commit, dirty, elapsed, android: spec.android || null,
     scope: 'Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.',
     ...(mediaFault ? { disposition: refused ? 'refused' : 'recovered' } : {}),

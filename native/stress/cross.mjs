@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { workerConfig, workerModes } from './worker.mjs';
 import { measureDrive, transport } from './relay.mjs';
 import { historical } from './historical.mjs';
 import { freshAttachments, driveRace, races, foreignModes, foreign, interceptCopy } from './race.mjs';
@@ -27,7 +28,10 @@ const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
 const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
-const fromUpgrade = handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
+const worker = workerModes.includes(variant);
+const workerOptions = worker ? await workerConfig(variant) : null;
+const signals = [];
+const fromUpgrade = worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
 assert.ok(relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
@@ -92,12 +96,32 @@ async function http(request) {
   }
   const reply = { id: request.id, status: res.status, headers: Array.from(res.headers, ([k,v]) => k + ': ' + v).join('\n'),
     body: Buffer.from(await res.arrayBuffer()).toString('base64') };
+  if (worker) debug('worker HTTP ' + request.method + ' ' + url.pathname + ' ' + res.status);
   return copy ? copy.observe(request, reply) : reply;
 }
 
 async function native(commands = [], online, restart = false) {
+  const inspect = worker && process.env.IHN_WORKER_INSPECT && commands.length === 0;
+  if (inspect) commands = ['auth.state', 'shell.state', 'doc.session.state', 'collab.state', 'export.headless.state', 'doc.save_state.state']
+    .map(name => [name, []]);
   const reply = await send({ responses: link ? link.drain() : responses, commands, online, restart });
+  if (inspect) {
+    const [a, sh, s, c, jobs, save] = reply.results;
+    const line = JSON.stringify({ ready: reply.ready, signed: a?.signedIn, offline: sh?.offline, session: s?.docId, access: s?.writable,
+      leader: c?.leader, active: c?.active, phase: c?.phase, save: save?.phase, jobs });
+    if (native.trace !== line) debug('inspection ' + line);
+    native.trace = line;
+  }
   ready = reply.ready;
+  if (worker) {
+    if (ready && !native.reported) {
+      debug('worker host ready');
+      native.reported = true;
+    }
+    for (const event of reply.background) debug('background action ' + event.action);
+    for (const op of reply.unsupported) if (!unsupported.has(op)) debug('unhandled service ' + op);
+    signals.push(...reply.background);
+  }
   if (link) link.dispatch(reply.http);
   else responses = gate ? await gate.deliver(reply.http) : await Promise.all(reply.http.map(http));
   for (const op of reply.unsupported) unsupported.add(op);
@@ -394,6 +418,10 @@ async function test() {
   if (fromUpgrade) {
     gate?.arm();
     return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant, gate,
+      background: worker ? { signals, config: workerOptions, restart: async () => {
+        responses = [];
+        await native([], undefined, true);
+      } } : null,
       enqueue: replies => responses.push(...replies),
       restartOffline: async () => {
         // Drop replies still in transit before the engine sees them. Its
@@ -402,7 +430,7 @@ async function test() {
         await native([], false, true);
       },
       init: async () => {
-        const { folder } = await send({ entries: session(), upgrade: true, damage });
+        const { folder } = await send({ entries: session(), upgrade: true, damage, worker, workerFlags: workerOptions?.flags });
         return folder;
       },
       openReader: async () => {

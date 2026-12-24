@@ -358,3 +358,24 @@ node native/stress/cross.mjs --relay-active
 ```
 
 The first probe writes continuously from cold open. The second waits for the first stroke to appear on the receiver, then writes the rest continuously. Input can continue while HTTP requests and browser observations are outstanding. Each contact follows the same page-space path in both trials. The observer accepts multiple commits in one frame, verifies each stroke's distinct new pixels and checks final matching geometry. After the last lift capture the PDF present on Drive when the native editor first reports saved, then check its embedded revision, stroke count and version vector. Record the time at which both editors agree and display the result separately. These are diagnostic keys, separate from the serial latency scorer.
+
+## Android background worker
+
+```sh
+npm run build
+export IHN_DEVICE_FIXTURE="$(mktemp -d)/fixture"
+node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 12000
+node native/stress/cross.mjs --worker
+node native/stress/cross.mjs --worker-control
+node native/stress/cross.mjs --worker-control-stop-ack
+node native/stress/cross.mjs --worker-control-denied
+node native/stress/cross.mjs --worker-control-offline
+```
+
+With a matching install-over report it is also possible to set `IHN_DEVICE_COPY=/tmp/proof/online`. The test always works on a new private copy. It never uses the original store to run a worker.
+
+The standard probe reads the flags from Android's `Headless.kt` and `Config.kt`, starts the actual Rust engine without a UI or E2E mode, and consumes the background service completion callback. The host steps the pump while waiting. It does not invoke app commands or open a document to help the job. A successful report requires an empty queue, matching Drive revisions and attached bytes, an empty repeat run after restarting the engine and a fresh web reader. This checks engine and service behavior. It excludes WorkManager scheduling, Android graphics and a real Google account.
+
+The `--worker-control` variants keep the headless engine and remove only the HIDDEN bit. They test an isolated change without modifying the shipped host. The suffixes `-stop-ack`, `-denied` and `-offline` also work without `-control`. They respectively stop after a successful PATCH but before delivery, refuse permission on one document and simulate a network failure. An interrupted or unsuccessful scan must leave uploads pending. Clear the fault and start a fresh worker to verify eventual recovery.
+
+For diagnosis only, `IHN_STRESS_DEBUG=1 IHN_WORKER_INSPECT=1 node native/stress/cross.mjs --worker` adds E2E introspection and shortens the wait. This is separate from the unmodified flag test. An unsuccessful completion exits nonzero and includes the worker's actual report on stdout. Timeouts without a completion fail with a diagnostic on stderr.

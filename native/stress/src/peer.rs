@@ -23,7 +23,7 @@ struct Queue(Mutex<Vec<Ask>>);
 impl Platform for Queue {
     fn wake(&self) {}
     fn request(&self, req: u32, op: u8, args: &[u8]) {
-        if req != 0 {
+        if req != 0 || op == op::BACKGROUND_SYNC {
             self.0.lock().unwrap().push(Ask(req, op, args.to_vec()));
         }
     }
@@ -100,7 +100,7 @@ fn print_json(data: Value) {
     println!("{data}");
     std::io::stdout().flush().unwrap();
 }
-fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>) -> Engine {
+fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>, flags: Option<u32>) -> Engine {
     let files = dir.join("files");
     let cache = dir.join("cache");
     if let Some(entries) = entries {
@@ -111,7 +111,7 @@ fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>) -> Engine {
         s.ls_changed();
         assert!(s.flush(Duration::from_secs(10)));
     }
-    let opts = Options {
+    let mut opts = Options {
         language: "en".into(),
         platform: "Android".into(),
         region: "US".into(),
@@ -121,6 +121,19 @@ fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>) -> Engine {
         url: "https://inhousenotes.com/?e2e=1".into(),
         ..Default::default()
     };
+    if let Some(flags) = flags {
+        // Only accept the supported foreground-independent APK flags.
+        let required = mode::APP | mode::HEADLESS | mode::ONLINE;
+        assert_eq!(flags & !mode::HIDDEN, required);
+        opts.flags = flags;
+        if std::env::var_os("IHN_WORKER_INSPECT").is_some() {
+            opts.flags |= mode::E2E;
+        }
+        opts.touch_points = 0;
+        opts.viewport.w = 412.;
+        opts.viewport.h = 915.;
+        opts.url.clear();
+    }
     Engine::create(opts, &files, &cache, q).unwrap()
 }
 
@@ -168,7 +181,12 @@ pub fn run() {
         }
     }
     let folder = (init["upgrade"] == true).then(|| crate::fixture::sync_folder(&d.0));
-    let mut e = boot(&d.0, Some(&init["entries"]), q.clone());
+    let flags = init["workerFlags"]
+        .as_u64()
+        .map(|n| u32::try_from(n).unwrap());
+    let worker = flags.is_some();
+    assert_eq!(worker, init["worker"] == true);
+    let mut e = boot(&d.0, Some(&init["entries"]), q.clone(), flags);
     let mut original = generate::document(1, 2);
     if init["editRegion"] == true {
         // Put both originals well inside the editor's visible area so a
@@ -195,13 +213,18 @@ pub fn run() {
             respond(&e, r, &mut pending);
         }
         if message["restart"] == true {
-            // Close all connections and caches, then boot offline from this store alone.
+            // Close all connections and caches. A worker restart creates
+            // another online worker. The editor restart always starts offline.
+            if worker {
+                e.lifecycle(life::PAGEHIDE, 0., 0., 0., "");
+                e.lifecycle(ihn_native::platform::life::FLUSH, 0., 0., 0., "");
+            }
             assert!(e.flush(Duration::from_secs(10)));
             drop(e);
             pending.clear();
             q = Arc::new(Queue::default());
             display = Display::default();
-            e = boot(&d.0, None, q.clone());
+            e = boot(&d.0, None, q.clone(), flags);
         }
         if let Some(online) = message["online"].as_bool() {
             e.lifecycle(
@@ -283,7 +306,12 @@ pub fn run() {
                 results.push(serde_json::from_str(&result).unwrap_or(Value::Null));
             }
         }
-        e.frame(monotonic_ms());
+        if worker {
+            // The Kotlin worker steps with Core.PUMP and has no window.
+            e.pump();
+        } else {
+            e.frame(monotonic_ms());
+        }
         let remote = e.remote();
         display
             .consume(e.stream(), |id| remote.complete(id, 1, vec![]))
@@ -291,6 +319,7 @@ pub fn run() {
         let mut outgoing = Vec::new();
         let mut pdfs = Vec::new();
         let mut unsupported = Vec::new();
+        let mut background = Vec::new();
         let tasks = std::mem::take(&mut *q.0.lock().unwrap());
         for Ask(id, kind, args) in tasks {
             match kind {
@@ -302,6 +331,16 @@ pub fn run() {
                     pdfs.push(b64_encode(&bytes, false));
                     remote.complete(id, 0, vec![]);
                 }
+                op::BACKGROUND_SYNC => {
+                    let mut r = Reader::new(&args);
+                    let action = r.u8().unwrap();
+                    let payload = r.str().unwrap();
+                    assert!(action <= 2);
+                    background.push(json!({"action":action,"payload":payload}));
+                    if id != 0 {
+                        remote.complete(id, 0, vec![]);
+                    }
+                }
                 op::CANCEL => {}
                 _ => {
                     unsupported.push(kind);
@@ -311,7 +350,7 @@ pub fn run() {
         }
         print_json(
             json!({"ready":e.is_ready(),"results":results,"http":outgoing,"pdfs":pdfs,
-            "unsupported":unsupported,"imageRequests":display.requests}),
+            "unsupported":unsupported,"imageRequests":display.requests,"background":background}),
         );
     }
     assert!(e.flush(Duration::from_secs(15)));
