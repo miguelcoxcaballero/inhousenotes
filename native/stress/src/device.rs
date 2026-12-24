@@ -1,0 +1,169 @@
+//! Verify an APK migration on a private copy of the native data. The on-device
+//! and Chromium sources are never opened by the native database in this test.
+use crate::{driver::Driver, evidence::Sandbox, journal};
+use ihn_app::abi::Io;
+use ihn_app::store::{sv, Reply, Tx};
+use ihn_core::v5::sha256::sha256;
+use ihn_native::store::import::Outcome;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn check(dir: &Path, spec: &Value) {
+    // Check the Android transaction marker before a host engine can touch this
+    // database. It may still be in the WAL if the app was force-stopped.
+    let db = Connection::open_with_flags(
+        dir.join("files/ihn/store.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let marker: String = db
+        .query_row("SELECT v FROM meta WHERE k='legacy_import'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(marker, "done", "no successful migration");
+    let integrity: String = db
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    drop(db);
+    let s = journal::open(dir);
+    assert!(!s.import_pending() && s.salvaged.is_none());
+    for (key, value) in spec["settings"].as_object().unwrap() {
+        assert_eq!(
+            s.ls.get(key).as_deref(),
+            value.as_str(),
+            "missing local setting"
+        );
+    }
+    let documents = spec["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 2);
+    let account = documents[0]["account"].as_str().unwrap();
+    let images = spec["assets"].as_array().unwrap();
+    assert!(images.len() >= 2);
+    let mut t = Tx::new();
+    t.kv_scan(account);
+    for document in documents {
+        assert_eq!(document["added"], 4);
+        t.doc_get(document["docId"].as_str().unwrap());
+    }
+    for image in images {
+        let hash = sv::unhex(image["key"].as_str().unwrap()).unwrap();
+        t.asset_get(&hash.try_into().unwrap());
+    }
+    let data = journal::submit(&s, journal::job(t, vec![]));
+    let io = Io {
+        req: 0,
+        status: 0,
+        obj: 0,
+        data: &data.data,
+    };
+    let mut r = Reply::new(&io);
+    let mut prefs = false;
+    let n = spec["padding"].as_u64().unwrap() as usize;
+    let mut seen = vec![false; n];
+    for (key, value) in r.rows() {
+        let name = key.items()[1].as_str().unwrap();
+        if let Some(idx) = name.strip_prefix("ihn-upgrade-") {
+            let i = idx.parse::<usize>().unwrap();
+            assert!(!std::mem::replace(&mut seen[i], true));
+            assert_eq!(value.as_str(), Some(format!("fixture-{i}").as_str()));
+        } else if name == "preferences" {
+            assert_eq!(value.get("retentionDays").as_f64(), Some(37.));
+            prefs = true;
+        }
+    }
+    assert!(
+        prefs && seen.iter().all(|v| *v),
+        "a preference or migration batch was lost"
+    );
+    for d in documents {
+        let record = r.doc().expect("document missing");
+        assert_eq!(record.account, d["account"]);
+        assert!(
+            record.upload_pending(),
+            "offline changes lost their upload obligation"
+        );
+    }
+    assert_eq!(data.blobs.len(), images.len());
+    // Reply::blobs is ordered by the offsets of the handles in the ABI reply.
+    for (image, (_, blob)) in images.iter().zip(&data.blobs) {
+        let record = r.value();
+        let sv::Value::Blob { size, mime, .. } = record.get("blob") else {
+            panic!("missing image")
+        };
+        let bytes = blob.read().unwrap();
+        assert_eq!(*size, bytes.len() as f64);
+        assert_eq!(image["size"], bytes.len() as u64);
+        assert_eq!(image["mime"], mime.as_str());
+        assert_eq!(sv::hex(&sha256(&bytes)), image["sha256"]);
+    }
+    assert!(r.reader().is_empty());
+    drop(s);
+
+    // Reopen the pulled store with no legacy directory at all. Verify the
+    // canonical document including geometry, images, history and version vector.
+    let mut d = Driver::start(dir, PathBuf::new(), None);
+    for doc in documents {
+        d.open_file(
+            doc["docId"].as_str().unwrap(),
+            doc["name"].as_str().unwrap(),
+        );
+        let state = d.state("doc.session");
+        for key in [
+            "docId", "account", "name", "live", "snapshot", "vv", "missing", "pages",
+        ] {
+            assert_eq!(state[key], doc[key], "cold reopen mismatch in {key}");
+        }
+        assert_eq!(state["persistent"], true);
+        assert_eq!(state["failed"], false);
+        d.close();
+    }
+    eprintln!("Verified {} exact offline revisions, {} distinct image byte streams, local settings, retention, {n} batch keys and both pending uploads",documents.len(),images.len());
+}
+
+fn fixture() -> (PathBuf, Value) {
+    let dir =
+        PathBuf::from(std::env::var_os("IHN_DEVICE_FIXTURE").expect("set IHN_DEVICE_FIXTURE"));
+    let expected = serde_json::from_slice(&fs::read(dir.join("expected.json")).unwrap()).unwrap();
+    (dir, expected)
+}
+
+#[test]
+#[ignore = "generate an isolated Chromium profile with upgrade-profile.mjs first"]
+fn fixture_import() {
+    let (dir, expected) = fixture();
+    let p = ihn_legacy::read_profile(&dir.join("app_webview")).unwrap();
+    assert!(p.is_complete());
+    let root = Sandbox::new();
+    let store =
+        ihn_native::store::Shared::open(&root.0.join("files"), &root.0.join("cache")).unwrap();
+    assert!(matches!(store.import(p).unwrap(), Outcome::Complete(_)));
+    drop(store);
+    check(&root.0, &expected);
+}
+
+#[test]
+#[ignore = "only with a database pulled from the disposable upgrade emulator"]
+fn installed_apk() {
+    let (_, expected) = fixture();
+    let source = PathBuf::from(std::env::var_os("IHN_DEVICE_COPY").expect("set IHN_DEVICE_COPY"));
+    let root = Sandbox::new();
+    let dst = root.0.join("files/ihn");
+    fs::create_dir_all(dst.join("blobs")).unwrap();
+    for name in ["store.db", "store.db-wal"] {
+        let src = source.join(name);
+        if src.exists() {
+            assert!(src.symlink_metadata().unwrap().is_file());
+            fs::copy(src, dst.join(name)).unwrap();
+        }
+    }
+    for e in fs::read_dir(source.join("blobs")).unwrap() {
+        let e = e.unwrap();
+        assert!(e.file_type().unwrap().is_file());
+        fs::copy(e.path(), dst.join("blobs").join(e.file_name())).unwrap();
+    }
+    check(&root.0, &expected);
+}

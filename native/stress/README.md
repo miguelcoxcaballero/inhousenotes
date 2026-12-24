@@ -134,3 +134,25 @@ cargo test --manifest-path native/stress/Cargo.toml --release --locked -- restar
 ```
 
 The restart test uses a new private store and a child of the test process. After observing the first committed import markers and a subsequent SQLite writer lock, it kills only that child and checks that progress is strictly partial. Between starts it replaces a setting, deletes another and saves a concurrent document edit via the native transaction ABI. After resuming it compares all settings and the expected merge with both source-origin histories. The recovery tests above also compare imports of same-size and different-size original blobs on both origins, changing the last byte.
+
+## Install-over on Android
+
+The signed upgrade test accepts only the pinned published v1.0.29 and an existing release-signed native artifact. It never signs or publishes an APK. Run only on a fresh, disposable, adb-rootable Android emulator (API 34, default or google_apis image), with no Notes installation. The script changes emulator connectivity and leaves the synthetic installation in place. Use a fresh emulator for each trial.
+
+```sh
+npm ci --no-fund --no-audit
+npm run build
+npx playwright install chromium
+export IHN_DEVICE_FIXTURE="$(mktemp -d)/fixture"
+node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" 30000
+cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exact device::fixture_import --ignored --nocapture
+python3 -B native/stress/upgrade.py --fixture "$IHN_DEVICE_FIXTURE" --old /tmp/inhouse-notes-release-v1.0.29.apk --new /tmp/inhouse-notes-release-v1.1.0.apk --output /tmp/upgrade-proof --kill
+```
+
+Omit `--kill` for the uninterrupted trial. `IHN_CHROMIUM` may select an installed Chromium. The verifier needs JDK, Android build-tools 36.0.0, adb and Rust as for the native checks.
+
+The script writes offline through the real web editor using tests/v6 synthetic documents and pen events. The test API only runs on localhost. A second, empty persistent Chromium profile receives the synthetic stores through the existing test codec at the actual installed origin, https://inhousenotes.com. It has no OAuth grant. This is a prepared profile, not a Google sign-in or a capture of a person's WebView.
+
+After installing the old APK, the script provisions that profile once and replaces the APK with `adb install -r`. From this point the profile is only read. SHA-256, file attributes and package UID are checked before and after the installation and after each start. The interrupted trial sends SIGKILL to the package's own UID after progress was committed. A copy of the WAL must prove that import started but did not complete.
+
+The verifier checks the APK's own SQLite completion marker and integrity before opening a private copy without a legacy profile. It checks all batch settings, retention, local preferences, image bytes, both pending uploads and both complete editable revisions (including pen geometry and history) after offline and online starts. The online phase checks persistence across network changes. Actual Drive transfer with this synthetic account is tested separately by `cross.mjs` using the Google mock. Keep `upgrade.json` and the two synthetic screenshots only. Raw databases and profiles remain local.

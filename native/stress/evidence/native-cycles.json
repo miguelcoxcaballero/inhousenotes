@@ -1,9 +1,9 @@
 {
   "native.leakPct": {
-    "value": 64.70696872691455,
+    "value": 72.93483201785197,
     "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100",
-    "commit": "e47150aa1f70b178d4264dfcbeb284e3082ad5d5",
-    "date": "2026-12-24T02:00:42Z",
+    "commit": "775bab1724a02dffc13e82f468e65727c64a130f",
+    "date": "2026-12-24T02:19:17Z",
     "scope": "Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded.",
     "dirty": false,
     "arch": "x86_64",
@@ -12,53 +12,56 @@
       "closedSessions": 100,
       "pages": 20,
       "strokes": 16000,
-      "firstOpenPssKiB": 48728,
+      "firstOpenPssKiB": 48394,
       "initialAllocator": {
-        "inUseBytes": 30274832,
-        "arenaBytes": 46981120,
-        "mmappedBytes": 2973696,
-        "freeInArenaBytes": 19679984
+        "inUseBytes": 30036672,
+        "arenaBytes": 47050752,
+        "mmappedBytes": 2674688,
+        "freeInArenaBytes": 19688768
       },
       "finalAllocator": {
-        "inUseBytes": 40736128,
-        "arenaBytes": 83853312,
-        "mmappedBytes": 2973696,
-        "freeInArenaBytes": 46090880
+        "inUseBytes": 40398480,
+        "arenaBytes": 93290496,
+        "mmappedBytes": 2674688,
+        "freeInArenaBytes": 55566704
       },
-      "baselineHomePssKiB": 48732,
-      "finalHomePssKiB": 80265,
+      "settleSeconds": 0,
+      "firstBackPssKiB": 48398,
+      "lastBackPssKiB": 83697,
+      "baselineHomePssKiB": 48398,
+      "finalHomePssKiB": 83697,
       "homePssKiB": {
         "samples": 100,
-        "p50": 76952.0,
-        "p95": 84488.0,
-        "p99": 84680.0,
-        "max": 84680.0
+        "p50": 80825.0,
+        "p95": 87981.0,
+        "p99": 87981.0,
+        "max": 87981.0
       },
       "pssAfterEveryTenCyclesKiB": [
-        72636.0,
-        76860.0,
-        80248.0,
-        79860.0,
-        77252.0,
-        75409.0,
-        78480.0,
-        84488.0,
-        71948.0,
-        80265.0
+        72295.0,
+        76417.0,
+        83857.0,
+        87037.0,
+        77481.0,
+        80385.0,
+        83497.0,
+        87981.0,
+        80109.0,
+        83697.0
       ],
       "openMs": {
         "samples": 100,
-        "p50": 40.102472,
-        "p95": 53.120450999999996,
-        "p99": 164.718891,
-        "max": 244.130614
+        "p50": 42.508919999999996,
+        "p95": 71.339908,
+        "p99": 135.01699,
+        "max": 143.610458
       },
       "backMs": {
         "samples": 100,
-        "p50": 3.900812,
-        "p95": 6.749746,
-        "p99": 13.963678,
-        "max": 18.393224
+        "p50": 3.782504,
+        "p95": 6.0654,
+        "p99": 17.284694,
+        "max": 23.94223
       }
     }
   }

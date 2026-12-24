@@ -346,7 +346,6 @@ fn merge_truncated_page() {
     merge_partial(PageState::Truncated);
 }
 #[test]
-#[ignore = "A4: do not merge the version vector from an incomplete snapshot"]
 fn merge_missing_page_with_known_count() {
     merge_partial(PageState::Missing);
 }
