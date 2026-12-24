@@ -133,6 +133,8 @@ The driver requires a fresh emulator with no prior Notes install, waits for a su
 
 For a local software AVD, `IHN_SOFTWARE_AVD=1` extends the installation, mock startup and injection deadlines. Event count, throttle, distribution and success requirements stay the same. `IHN_APK_COMMIT` may select the full source SHA of an existing APK when only the stress driver has changed. The driver checks the engine and platform source trees and records both commits. Use a fresh `RUNNER_TEMP` and an emulator with a working route to the host mock. CI defaults are unchanged.
 
+For a separate touch stress run on a disposable software emulator, add `IHN_MONKEY_GESTURES=1`. The selection weights are 15% taps, 80% drags and 5% pinch gestures, with no global keys, activity switches or rotation. The count, throttle, crash guard, ANR checks and logcat requirements stay the same. This produces a separate `gesture-monkey.json` diagnostic. It cannot supply a score for the default mixed-input run.
+
 `IHN_MONKEY_PROFILE=1` is an optional additional setting for a disposable software-only userdebug emulator. It seeds a returning session for the local mock before first launch, using Chromium to create synthetic local storage and `adb root` to provision the newly installed package. The driver requires empty app data, switches back to the shell user before launch, and still requires a successful Drive list on the mock. The resulting evidence covers returning users and excludes cold shared-provider discovery.
 
 ```sh
@@ -332,3 +334,5 @@ IHN_STRESS_DEBUG=1 IHN_PEN_LAYOUT=1 node native/stress/cross.mjs --first-ink
 ```
 
 Enter edit mode with the same environment as the Drive timing probe. Once both editors report an active and drawn first page, inject one stroke and check native event delivery, the exact new bounding box count and local durability. The second command pumps extra frames before contact. The third explicitly queries geometry before pen down, which can force layout. A missed stroke fails even if the document was still opening. This probe records the host editor state and does not measure a hardware digitizer.
+
+For repeated paired trials use `node native/stress/first-ink.mjs 12`. Each pair launches the app twice on fresh data, once without delay and once with a 450 ms delay. The order alternates. The first pointer event is dispatched before reading any layout information. A missing stroke is counted only if the expected error was observed and it was still absent after 1.5 s of additional frames. Unrelated failures abort the measurement. The process exits unsuccessfully if any stroke was dropped. These results are kept separate from Drive timing.

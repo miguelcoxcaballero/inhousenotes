@@ -130,18 +130,23 @@ export async function measureDrive({ variant, page, cmd, native, wait, link, moc
   const fromDown = [], fromLift = [], paint = [], areas = [];
   for (let i = 0; i < count; ++i) {
     const start = performance.now();
-    let lifted;
+    let lifted, downSurface;
     const consumed = [];
     for (let step = 0; step < 14; step++) {
       if (step === 13) lifted = performance.now();
-      const [{ up, consumed: used }] = await native([['android.pen', [i, step]]]);
+      const commands = [['android.pen', [i, step]]];
+      // Inspect AFTER dispatching DOWN, before the next frame, to avoid
+      // forcing a layout before the event being tested.
+      if (local && step === 0) commands.push(['android.surface', []]);
+      const [{ up, consumed: used }, surface] = await native(commands);
+      if (surface) downSurface = surface;
       consumed.push(Number(used));
       assert.equal(up, step === 13);
       if (!up) await delay(Math.max(0, (step + 1) * 1000 / 120 - (performance.now() - start)));
     }
     const [s, ink] = await native([['doc.session.state', []], ['editor.pages.ink', []]]);
     if (s.live !== i + 3) {
-      debug('after pen ' + JSON.stringify({ consumed, ...await inspect() }));
+      debug('after pen ' + JSON.stringify({ consumed, downSurface, ...await inspect() }));
       const until = performance.now() + 1500;
       while (performance.now() < until) { await native(); await delay(8); }
       debug('later ' + JSON.stringify({ live: (await native([['doc.session.state', []]]))[0].live, ...await inspect() }));
@@ -156,7 +161,7 @@ export async function measureDrive({ variant, page, cmd, native, wait, link, moc
     if (i === 0) debug('first stroke box ' + fresh[0]);
     if (local) {
       const elapsedMs = Math.round(performance.now() - start);
-      debug('accepted ' + JSON.stringify({ consumed, ...await inspect() }));
+      debug('accepted ' + JSON.stringify({ consumed, downSurface, ...await inspect() }));
       await wait('first native stroke durable', async () => {
         const [after] = await native([['doc.session.state', []]]);
         return after.live === 3 && !after.failed && !after.uncommitted;
