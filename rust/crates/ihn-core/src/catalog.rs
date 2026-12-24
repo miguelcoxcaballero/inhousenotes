@@ -380,12 +380,12 @@ impl Catalog {
         list.extend(self.binned().0);
         list
     }
-    /// `(folder, its parent)` of every known folder; empty until the stored library is read.
+    /// `(item, its parent)` of every known folder and unsent document; empty until the stored library is read.
     pub fn tree(&self) -> Vec<(String, String)> {
         if !self.loaded {
             return Vec::new();
         }
-        self.stored.iter().filter(|e| e.is_folder()).map(|e| (e.id.clone(), e.parents.as_ref().and_then(|p| p.first().cloned()).unwrap_or_default())).collect()
+        self.stored.iter().filter(|e| e.is_folder() || e.pending).map(|e| (e.id.clone(), e.parents.as_ref().and_then(|p| p.first().cloned()).unwrap_or_default())).collect()
     }
     /// `folder` is `id` or lies inside it.
     pub fn inside(&self, folder: &str, id: &str) -> bool {

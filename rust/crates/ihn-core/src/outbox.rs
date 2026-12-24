@@ -154,7 +154,7 @@ pub struct Known {
     pub refused: Vec<String>,
     /// Creations Drive refuses for now (it is full): skipped, with what depends on them, so that the rest goes on.
     pub put_off: Vec<String>,
-    /// `(folder, its parent)` of the library's folders (empty while it is not known completely); needed only while
+    /// `(item, its parent)` of the library's folders and of the documents in `waiting` (empty while it is not known completely); needed only while
     /// something goes to the bin or comes back.
     pub tree: Vec<(String, String)>,
 }
@@ -231,6 +231,23 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
         None
     };
     let is_folder = |id: &str| known.tree.is_empty() || creating(id) || known.tree.iter().any(|t| t.0 == id);
+    // May this moved item still be in the folder in Drive? A creation can only be where its own rows say (`expects`),
+    // a document that waits for its upload where its entry says. Anything else: only its move tells.
+    let may_hold = |folder: &str, item: &str| {
+        if creating(item) {
+            return false;
+        }
+        let up = |id: &str| known.tree.iter().find(|t| t.0 == id).map(|t| t.1.as_str());
+        if !has(&known.waiting, item) || up(item).is_none() {
+            return true;
+        }
+        let (mut at, mut hops) = (up(item), 0);
+        while let Some(id) = at.filter(|id| *id != folder && hops < 64) {
+            at = up(id);
+            hops += 1;
+        }
+        at == Some(folder)
+    };
     // An empty folder made and binned before it was ever sent. A device file is uploaded first: it stays in the bin.
     let cancelled = |id: &str| !id.starts_with(LOCAL) && !expects(id) && list.iter().any(|r| r.id == id && matches!(&r.op, Op::Create { mime, .. } if mime == FOLDER));
     for (i, r) in list.iter().enumerate() {
@@ -337,7 +354,7 @@ pub fn next(rows: &[Row], known: &Known) -> Option<Step> {
             Op::Bin => {
                 // What still goes into it belongs into the bin with it. What was moved out may still be in it, at any
                 // depth: where a moved item is now is only certain once Drive has the move, so all of them come first.
-                if is_folder(&r.id) && (expects(&r.id) || list.iter().any(|l| l.id != r.id && matches!(l.op, Op::Parent(_)))) {
+                if is_folder(&r.id) && (expects(&r.id) || list.iter().any(|l| l.id != r.id && matches!(l.op, Op::Parent(_)) && may_hold(&r.id, &l.id))) {
                     continue;
                 }
                 step.edit.trashed = Some(true);

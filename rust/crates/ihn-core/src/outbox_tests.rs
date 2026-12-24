@@ -197,9 +197,12 @@ struct Device {
     want: BTreeMap<String, File>,
     /// Documents created here that their own upload has not brought to Drive yet.
     docs: Vec<String>,
+    /// Those created with a connection, directly in a folder.
+    made_in: BTreeMap<String, String>,
     notes: u32,
     trace: bool,
     seed: u64,
+    lost_uploads: bool,
     /// The folder the last request put in the bin.
     last_bin: Option<String>,
 }
@@ -236,7 +239,7 @@ impl Device {
         false
     }
     /// The Bin offers what Drive has and what is still queued, not a folder that was never sent.
-    fn user(&mut self, rng: &mut Rng, drive: &Drive) {
+    fn user(&mut self, rng: &mut Rng, drive: &mut Drive) {
         let folders: Vec<String> = self.want.iter().filter(|(id, f)| f.folder && !self.binned(id)).map(|f| f.0.clone()).chain(["root".to_string()]).collect();
         let shown: Vec<String> = self.want.keys().filter(|id| !self.binned(id)).cloned().collect();
         let name = format!("n{}", self.n);
@@ -246,11 +249,20 @@ impl Device {
             let id = if rng.chance(0.2) { format!("{LOCAL}{}", self.n) } else { format!("id-{}", self.n) };
             if what == 2 {
                 // A document: its own upload creates it in My Drive, the queue moves it.
+                self.n += 1; // (it may have no row)
                 let id = format!("doc-{}", self.n);
                 self.docs.push(id.clone());
                 self.want.insert(id.clone(), File { name, parent: parent.clone(), made: 1, ..File::default() });
                 if parent != "root" {
-                    self.push(rng, &id, Op::Parent(parent));
+                    if drive.files.contains_key(&parent) && rng.chance(0.5) {
+                        // Its upload may have gone through already without this device knowing.
+                        if rng.chance(0.5) && self.lost_uploads {
+                            drive.files.insert(id.clone(), File { name: self.want[&id].name.clone(), parent: parent.clone(), made: 1, ..File::default() });
+                        }
+                        self.made_in.insert(id, parent);
+                    } else {
+                        self.push(rng, &id, Op::Parent(parent));
+                    }
                 }
                 return;
             }
@@ -294,6 +306,7 @@ impl Device {
     fn step(&mut self, rng: &mut Rng, drive: &mut Drive, trouble: bool) -> bool {
         self.known.waiting = self.docs.clone();
         self.known.tree = drive.files.iter().filter(|f| f.1.folder).map(|(id, f)| (id.clone(), f.parent.clone())).collect();
+        self.known.tree.extend(self.docs.iter().map(|id| (id.clone(), self.made_in.get(id).cloned().unwrap_or("root".into()))));
         let Some(step) = next(&self.rows, &self.known) else {
             // The time of what was refused has come.
             return !std::mem::take(&mut self.known.put_off).is_empty();
@@ -386,7 +399,9 @@ impl Device {
         if !self.docs.is_empty() {
             let id = self.docs.remove(rng.below(self.docs.len() as u64) as usize);
             let name = self.want[&id].name.clone();
-            drive.files.insert(id, File { name, parent: "root".into(), made: 1, ..File::default() });
+            // (Its folder may be gone: then the upload makes it in My Drive.)
+            let parent = self.made_in.get(&id).filter(|p| drive.files.contains_key(*p)).cloned().unwrap_or("root".into());
+            drive.files.entry(id).or_insert(File { name, parent, made: 1, ..File::default() });
         }
     }
     fn drain(&mut self, rng: &mut Rng, drive: &mut Drive) {
@@ -411,7 +426,7 @@ fn every_change_reaches_drive_once_whatever_is_interrupted() {
             match rng.below(4) {
                 0 => { dev.step(&mut rng, &mut drive, true); }
                 1 if rng.chance(0.3) => dev.upload(&mut rng, &mut drive),
-                _ => dev.user(&mut rng, &drive),
+                _ => dev.user(&mut rng, &mut drive),
             }
         }
         // What the library shows while things are queued is what the user made.
@@ -477,7 +492,7 @@ fn nothing_is_lost_while_others_change_the_same_items() {
                 0 => { dev.step(&mut rng, &mut drive, true); }
                 1 if !drive.files.is_empty() => remote(&mut rng, &mut drive),
                 2 if rng.chance(0.3) => dev.upload(&mut rng, &mut drive),
-                _ => dev.user(&mut rng, &drive),
+                _ => dev.user(&mut rng, &mut drive),
             }
         }
         dev.drain(&mut rng, &mut drive);
@@ -495,10 +510,21 @@ fn nothing_is_lost_while_others_change_the_same_items() {
 }
 
 #[test]
+fn a_bin_does_not_wait_for_what_cannot_be_in_the_folder() {
+    let rows = [row(1, "x", folder("X", "root")), row(2, "x", Op::Parent("g".into())), row(3, "doc", Op::Parent("g".into())), row(4, "f", Op::Bin)];
+    let at = |parent: &str| Known {
+        put_off: vec!["x".into()], waiting: vec!["doc".into()], good: vec!["g".into()],
+        tree: [("f", "root"), ("g", "root"), ("s", "f"), ("doc", parent)].map(|t| (t.0.to_string(), t.1.to_string())).to_vec(), ..Known::default()
+    };
+    assert_eq!(next(&rows, &at("root")).unwrap().act, Act::Bin { id: "f".into() });
+    assert_eq!(next(&rows, &at("s")), None, "its upload may have gone through in there");
+}
+
+#[test]
 fn what_the_user_moved_out_of_a_binned_folder_never_goes_with_it() {
     for seed in 0..std::env::var("OUTBOX_BIN_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8_000u64) {
         let mut rng = Rng::new(seed ^ 0x51ab);
-        let (mut drive, mut dev) = (Drive::default(), Device { seed, trace: std::env::var("OUTBOX_BIN_SEED").is_ok_and(|s| s == seed.to_string()), ..Device::default() });
+        let (mut drive, mut dev) = (Drive::default(), Device { seed, lost_uploads: true, trace: std::env::var("OUTBOX_BIN_SEED").is_ok_and(|s| s == seed.to_string()), ..Device::default() });
         // Six folders, nested at random, with six documents in them.
         for n in 0..12 {
             let parent = if n == 0 || rng.chance(0.2) { "root".to_string() } else { format!("s{}", rng.below(n.min(6))) };
@@ -528,7 +554,7 @@ fn what_the_user_moved_out_of_a_binned_folder_never_goes_with_it() {
                         dev.push(&mut rng, &id, Op::Bin);
                     }
                 }
-                6 if rng.chance(0.6) => dev.user(&mut rng, &drive),
+                6 if rng.chance(0.6) => dev.user(&mut rng, &mut drive),
                 7 => {
                     // Another device deletes, bins or locks something.
                     let ids: Vec<String> = drive.files.keys().cloned().collect();
@@ -570,7 +596,7 @@ fn two_tabs_running_the_same_queue_do_not_create_twice() {
         let mut rng = Rng::new(seed + 77);
         let (mut drive, mut dev) = (Drive::default(), Device::default());
         for _ in 0..8 {
-            dev.user(&mut rng, &drive);
+            dev.user(&mut rng, &mut drive);
         }
         // Without locks both tabs send the first request; the rows are deleted twice, which changes nothing.
         dev.known.waiting = dev.docs.clone();
