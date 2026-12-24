@@ -28,6 +28,8 @@ const WHO_LIMIT_MS: f64 = 30_000.0;
 const WATCHDOG_MS: f64 = 5_000.0;
 /// One document may take this long before the runner gives up on it.
 const DOC_LIMIT_MS: f64 = 90_000.0;
+/// A document whose upload Drive refuses lets the others go first after this long.
+const YIELD_MS: f64 = 8_000.0;
 /// Coalesce the reconnect and auth notifications without delaying the
 /// first upload for three seconds. Navigation cancels this timer.
 const FOREGROUND_DELAY_MS: f64 = 200.0;
@@ -53,6 +55,8 @@ pub struct State {
     /// Replies may still own JS blob handles when navigation wins a race.
     discarded_scans: Vec<u32>,
     queue: Vec<String>,
+    /// Documents that let the others go first already.
+    late: Vec<String>,
     cur: Option<Current>,
     /// Since when the run waits to know whose token it has.
     who_since: Option<f64>,
@@ -88,6 +92,7 @@ fn start(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.export_headless;
     (st.running, st.account, st.errors, st.pending, st.who_since) = (true, account, Vec::new(), 0, None);
     st.runs += 1;
+    st.late.clear();
     let mut t = StoreTx::new();
     t.docs_status_scan();
     let req = app.req(Mod::ExportHeadless);
@@ -234,9 +239,14 @@ fn poll(app: &mut App, host: &mut dyn Host) {
     let created = session::get(app).is_some_and(|s| s.record.flags.created);
     let state = collab::with_sync(app, |s| {
         let st = s.status();
-        (s.core.export.force, settled(&st), s.core.polled)
+        (s.core.export.force, settled(&st), s.core.polled, matches!(st.export, ExportPhase::Failed { .. }))
     });
-    if let (Some((force, settled, polled)), true) = (state, created) {
+    let refused = state.is_some_and(|s| s.3);
+    if refused && DOC_LIMIT_MS - remaining >= YIELD_MS && yield_to_others(&mut app.st.export_headless, &doc) {
+        session::close(app, host);
+        return next(app, host);
+    }
+    if let (Some((force, settled, polled, _)), true) = (state, created) {
         if remaining > 0.0 && !forced && polled && session::get(app).is_some_and(|s| s.writable()) {
             collab::with_sync(app, |s| s.core.export.force = true);
             if let Some(c) = app.st.export_headless.cur.as_mut() {
@@ -260,6 +270,16 @@ fn poll(app: &mut App, host: &mut dyn Host) {
         return next(app, host);
     }
     app.sched.timer(host.out(), T_POLL, remaining.min(WATCHDOG_MS));
+}
+
+/// Puts `doc` behind the documents that had no turn yet. False when there are none.
+fn yield_to_others(st: &mut State, doc: &str) -> bool {
+    if st.late.iter().any(|d| d == doc) || st.queue.iter().all(|d| st.late.contains(d)) {
+        return false;
+    }
+    st.late.push(doc.into());
+    st.queue.insert(0, doc.into());
+    true
 }
 
 /// The editor owns the session from the moment navigation starts. Comparing
@@ -427,6 +447,20 @@ mod tests {
         ] {
             assert!(!settled(&SyncStatus { export, ..done.clone() }));
         }
+    }
+
+    #[test]
+    fn a_refused_document_goes_behind_the_others_once() {
+        let mut st = State { queue: vec!["c".into(), "b".into()], ..State::default() };
+        assert!(yield_to_others(&mut st, "a"));
+        assert_eq!(st.queue, ["a", "c", "b"]);
+        assert_eq!(st.queue.pop().as_deref(), Some("b"));
+        assert!(yield_to_others(&mut st, "b"));
+        assert_eq!(st.queue.pop().as_deref(), Some("c"));
+        // Only those that had their turn are left: this one keeps its full time, and so does each of them.
+        assert!(!yield_to_others(&mut st, "c"));
+        assert_eq!(st.queue.pop().as_deref(), Some("a"));
+        assert!(!yield_to_others(&mut st, "a"));
     }
 
     #[test]
