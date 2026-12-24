@@ -31,6 +31,12 @@ pub const TAKEOVER_MS: f64 = 90_000.0;
 /// `appProperties` key: images the exporter did not have (first 8 bytes in hex, comma separated).
 pub const LACK_KEY: &str = "ihn6_lack";
 const LACK_LISTED: usize = 5;
+/// `appProperties` key: snapshots of the version history the exporter did not have (first 3 bytes in hex each).
+/// `ihn6_lack` keeps its meaning and its room for images. Writers up to 6.3.0 do not set it.
+pub const HIST_KEY: &str = "ihn6_hist";
+const HIST_LISTED: usize = 17;
+/// Whoever writes the PDF gives the device that has a new snapshot this long to write it itself.
+const HIST_WAIT_MS: f64 = 20_000.0;
 /// Reads of a revision Drive says it does not have, before its current content is taken instead.
 const UNLISTED_MAX: u32 = 4;
 /// An asset that this many complete revisions did not bring is gone.
@@ -166,6 +172,8 @@ pub struct Export {
     looked: (String, u64, bool),
     wanted_at: Option<f64>,
     searched: String,
+    /// The last head merged, whatever it brought.
+    read: String,
     /// The last `Replica::assets_lost`.
     lost: u32,
     /// Downloads of the current head that returned an older revision.
@@ -179,6 +187,12 @@ pub struct Export {
     /// Images missing in the current build, and what was held when it was asked for.
     lack: String,
     held: Vec<Hash>,
+    /// Snapshots missing in the current build.
+    hist: Vec<Hash>,
+    /// The PDF this session wrote last, and what it holds.
+    own: (String, Vec<Hash>),
+    /// It lacks something that is held now (all items are looked at: not on every tick), and when that was looked at.
+    own_lacks: (bool, f64),
     /// How often Drive did not know the revision its own metadata named.
     unlisted: u32,
     /// Local additions (`Replica::assets_added`) confirmed by our uploads.
@@ -212,12 +226,16 @@ impl Default for Export {
             wanted_at: None,
             behind: 0,
             searched: String::new(),
+            read: String::new(),
             lost: 0,
             absent: Vec::new(),
             lack_since: None,
             fresh: (String::new(), f64::NEG_INFINITY),
             lack: String::new(),
             held: Vec::new(),
+            hist: Vec::new(),
+            own: Default::default(),
+            own_lacks: (false, f64::NEG_INFINITY),
             unlisted: 0,
             assets_put: 0,
             assets_built: 0,
@@ -229,34 +247,71 @@ fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).coll
 
 fn lack_text(missing: &[Hash]) -> String { missing.iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",") }
 
+fn hist_tag(h: &Hash) -> String { h[..3].iter().map(|b| format!("{b:02x}")).collect() }
+
+/// The snapshots of the version history that are not here.
+fn missing_hist(r: &dyn Replica) -> Vec<Hash> {
+    let visible = r.missing_visible();
+    r.missing_attached().into_iter().filter(|h| !visible.contains(h)).collect()
+}
+
 fn vv_sum(vv: &VersionVector) -> u64 { vv.iter().map(|(_, s)| s as u64).sum::<u64>() + vv.extras().count() as u64 }
 
 impl Export {
     fn head(cx: &Core) -> Option<String> { cx.head.clone() }
     fn known(cx: &Core, head: &str) -> Option<VersionVector> { cx.known(head).cloned() }
     /// The replica holds something the PDF in Drive lacks. (While the head is unknown: the newest known export.)
-    fn needed(cx: &Core, r: &dyn Replica) -> bool {
+    fn needed(&self, cx: &Core, r: &dyn Replica) -> bool {
         let rv = r.version_vector();
-        !rv.is_empty() && (!cx.drive_vv().or(cx.stored.export_vv()).is_some_and(|vv| vv.covers(rv)) || Self::lacked(cx, r))
+        !rv.is_empty() && (!cx.drive_vv().or(cx.stored.export_vv()).is_some_and(|vv| vv.covers(rv)) || self.lacked(cx, r))
     }
-    /// The PDF in Drive was written by a device without an image we have.
-    fn lacked(cx: &Core, r: &dyn Replica) -> bool {
+    /// The PDF in Drive was written by a device without an image or a snapshot we have.
+    fn lacked(&self, cx: &Core, r: &dyn Replica) -> bool {
+        if cx.head.as_ref() == Some(&self.own.0) {
+            return self.own_lacks.0;
+        }
         let list = Self::lack_list(cx);
-        !list.is_empty() && r.held_assets().iter().any(|h| list.split(',').any(|x| x == lack_tag(h)))
+        if !list.is_empty() && r.held_assets().iter().any(|h| list.split(',').any(|x| x == lack_tag(h))) {
+            return true;
+        }
+        match Self::hist_said(cx) {
+            Some("") => false,
+            Some(list) => {
+                let shown = r.held_assets();
+                r.held_attached().iter().filter(|h| !shown.contains(h)).any(|h| Self::hist_names(list, h))
+            }
+            // An older writer does not tell. What was added here is not in Drive before this device wrote it.
+            None => Self::described(cx) && r.assets_added() > self.assets_put,
+        }
     }
+    fn look_at_own(&mut self, cx: &Core, r: &dyn Replica) { self.own_lacks = (r.held_attached().iter().any(|h| !self.own.1.contains(h)), cx.now) }
+    fn hist_names(list: &str, h: &Hash) -> bool { list.as_bytes().chunks(6).any(|x| x == hist_tag(h).as_bytes()) }
+    /// The last poll described the current head.
+    fn described(cx: &Core) -> bool { cx.meta.as_ref().is_some_and(|(m, _)| cx.head.as_ref() == Some(&m.head)) }
     /// Assets worth a download of the head: missing, not listed as absent by its writer, not looked for in vain.
     fn wanted(&self, cx: &Core, missing: Vec<Hash>) -> bool {
         let said = Self::lack_said(cx);
         let lack: Vec<&str> = said.unwrap_or("").split(',').collect();
         let all = said.is_some() && lack.len() < LACK_LISTED;
-        missing.iter().any(|h| (all || !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX)) && !lack.contains(&lack_tag(h).as_str()))
+        let hist = Self::hist_said(cx).unwrap_or("");
+        missing.iter().any(|h| (all || !self.absent.iter().any(|(a, n)| a == h && *n >= ABSENT_MAX)) && !lack.contains(&lack_tag(h).as_str()) && !Self::hist_names(hist, h))
+    }
+    /// The same before this device replaces the head: only what its writer listed is known not to be in it, however
+    /// often earlier revisions came without it.
+    fn unread(&self, cx: &Core, r: &dyn Replica) -> bool {
+        let (lack, hist) = (Self::lack_list(cx), Self::hist_said(cx).unwrap_or(""));
+        cx.head.as_ref().is_some_and(|h| !h.is_empty() && *h != self.read && *h != self.own.0)
+            && r.missing_attached().iter().any(|h| !lack.split(',').any(|x| x == lack_tag(h)) && !Self::hist_names(hist, h))
     }
     /// Of the current head only: a peer can announce a newer one than the last poll described.
     /// `None`: the writer did not say (6.2.132 and older).
-    fn lack_said(cx: &Core) -> Option<&str> {
+    fn lack_said(cx: &Core) -> Option<&str> { Self::said(cx, LACK_KEY) }
+    /// `None`: 6.3.0 and older.
+    fn hist_said(cx: &Core) -> Option<&str> { Self::said(cx, HIST_KEY) }
+    fn said<'a>(cx: &'a Core, key: &str) -> Option<&'a str> {
         let (m, _) = cx.meta.as_ref().filter(|(m, _)| cx.head.as_ref() == Some(&m.head))?;
         let of = |key: &str| m.app.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
-        of(LACK_KEY)?.strip_prefix(&of("ihn6_vv")?.get(..8)?)?.strip_prefix(':')
+        of(key)?.strip_prefix(&of("ihn6_vv")?.get(..8)?)?.strip_prefix(':')
     }
     fn lack_list(cx: &Core) -> &str { Self::lack_said(cx).unwrap_or("") }
 
@@ -292,7 +347,8 @@ impl Export {
 
     fn build(&mut self, cx: &mut Core, r: &dyn Replica) {
         self.lack = lack_text(&r.missing_visible());
-        self.held = r.held_assets();
+        self.held = r.held_attached();
+        self.hist = missing_hist(r);
         self.assets_built = r.assets_added();
         self.job += 1;
         self.base = Self::head(cx).unwrap_or_default();
@@ -336,8 +392,21 @@ impl Export {
         tag.is_some_and(|t| t.1 != vv_tag(vv))
     }
 
+    /// The device misses an image or a snapshot that the writer of `head` does not list: a replica of Drive that lags
+    /// behind answered with an older revision of the same document state.
+    fn another_same(cx: &Core, head: &str, vv: &VersionVector, r: &dyn Replica) -> bool {
+        if cx.head.as_deref() != Some(head) || !vv.covers(r.version_vector()) {
+            return false;
+        }
+        let whole = |list: &str| list.split(',').count() < LACK_LISTED;
+        Self::lack_said(cx).is_some_and(|list| whole(list) && r.missing_visible().iter().any(|h| !list.split(',').any(|x| x == lack_tag(h))))
+            || Self::hist_said(cx).is_some_and(|list| list.len() < HIST_LISTED * 6 && missing_hist(r).iter().any(|h| !Self::hist_names(list, h)))
+    }
+
     fn put(&mut self, cx: &mut Core, etag: &str) {
-        let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv)), (LACK_KEY.into(), format!("{}:{}", &vv_tag(&self.vv)[..8], self.lack))];
+        let tag = vv_tag(&self.vv);
+        let hist: String = self.hist.iter().take(HIST_LISTED).map(hist_tag).collect();
+        let app = vec![("ihn6".into(), "1".into()), (LACK_KEY.into(), format!("{}:{}", &tag[..8], self.lack)), (HIST_KEY.into(), format!("{}:{hist}", &tag[..8])), ("ihn6_vv".into(), tag)];
         let Some(pdf) = cx.export.upload.clone() else { return self.fail(cx, "build") };
         let req = HttpReq::Put { file: cx.doc_id.clone(), if_match: etag.into(), pdf, app };
         self.st = St::Put(cx.http(req));
@@ -355,9 +424,9 @@ impl Export {
             (self.fails, self.loops, self.fast) = (0, 0, 0);
             return self.idle(cx);
         }
-        // Built without an image: a head that came meanwhile may have it, which its version vector does not say. It is
+        // Built without an image or a snapshot: a head that came meanwhile may have it, which its version vector does not say. It is
         // read first; the next build stands on it.
-        let blind = meta.head != self.base && !self.lack.is_empty();
+        let blind = meta.head != self.base && !(self.lack.is_empty() && self.hist.is_empty());
         let covered = !blind && known.is_some_and(|vv| self.vv.covers(&vv));
         // Also for the head we built on: the relay can describe a revision before its strokes reach us.
         if meta.head.is_empty() || covered {
@@ -382,9 +451,10 @@ impl Export {
             cx.replaced(&self.checked);
         }
         cx.see_head(&head);
-        if let Some((m, _)) = cx.meta.as_mut() {
-            m.app.retain(|x| x.0 != LACK_KEY);
-        }
+        let (lack, hist) = (&self.lack, &self.hist);
+        self.held.retain(|h| !hist.contains(h) && !lack.split(',').any(|x| x == lack_tag(h)));
+        self.own = (head.clone(), std::mem::take(&mut self.held));
+        self.look_at_own(cx, r);
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
         cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
@@ -436,6 +506,7 @@ impl Export {
             // The current revision may have a whole copy of what this device had until now.
             self.lost = r.assets_lost();
             self.searched.clear();
+            self.read.clear();
             self.absent.clear();
             self.looked = Default::default();
         }
@@ -470,7 +541,7 @@ impl Export {
         if !cx.can_edit || cx.mode == Mode::Viewer || cx.contact {
             return;
         }
-        let needed = Self::needed(cx, r);
+        let needed = self.needed(cx, r);
         if cx.export.force && !needed && head.as_ref().is_some_and(|h| Self::known(cx, h).is_some()) {
             // Nothing to add: the head already is a complete export.
             cx.export.done = head;
@@ -504,17 +575,16 @@ impl Export {
             }
             // A PDF built without an image we lack would remove it from Drive.
             let head = Self::head(cx).unwrap_or_default();
-            if !head.is_empty() && self.searched != head && self.wanted(cx, r.missing_attached()) {
+            if self.unread(cx, r) {
                 let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);
                 return self.fetch(cx, head, modified);
             }
-            let missing = r.missing_visible();
-            if missing.is_empty() {
+            if r.missing_attached().is_empty() {
                 self.lack_since = None;
             } else if cx.mode != Mode::Alone && !cx.export.force && !self.leaving {
-                let since = *self.lack_since.get_or_insert(cx.now);
-                if cx.now < since + LACK_WAIT_MS {
-                    return cx.wake(since + LACK_WAIT_MS);
+                let until = *self.lack_since.get_or_insert(cx.now) + if r.missing_visible().is_empty() { HIST_WAIT_MS } else { LACK_WAIT_MS };
+                if cx.now < until {
+                    return cx.wake(until);
                 }
             }
             self.build(cx, r);
@@ -623,7 +693,9 @@ impl Part for Export {
                 cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
                 cx.see_head(head);
             }
-            Frame::Saved { sealed, head, vv } if from == PeerRef::Tab && !cx.leader => {
+            Frame::Saved { sealed, head, vv, waits } if from == PeerRef::Tab && !cx.leader => {
+                cx.tabs_wait = *waits;
+                cx.tabs_head = head.clone();
                 let mut newer: Vec<(ActorId, u32)> = sealed.clone();
                 newer.retain(|(a, s)| cx.stored.sealed.get(a).is_none_or(|old| old < s));
                 if !newer.is_empty() {
@@ -649,7 +721,7 @@ impl Part for Export {
                 self.leaving = true;
                 self.last = cx.mode == Mode::Alone || !cx.presence.remotes.values().any(|r| r.link == crate::mode::Link::Open && !r.value.is_empty() && !r.left);
             }
-            Change::PageHide if cx.mode == Mode::Alone && cx.can_edit && Self::needed(cx, r) => {
+            Change::PageHide if cx.mode == Mode::Alone && cx.can_edit && self.needed(cx, r) => {
                 // `pagehide` never exports: the headless page or the next session does it (§14.5).
                 cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(true), created: None });
             }
@@ -661,8 +733,20 @@ impl Part for Export {
     }
 
     fn tick(&mut self, cx: &mut Core, r: &mut dyn Replica) {
-        let pending = Self::needed(cx, r) || (cx.head_unknown() && cx.can_edit);
-        if Self::needed(cx, r) {
+        if cx.head.as_ref() == Some(&self.own.0) && cx.now >= self.own_lacks.1 + 10_000.0 {
+            self.look_at_own(cx, r);
+        }
+        // The version vector says nothing about images. Until a poll brings the list of the head's writer, nobody knows
+        // (in another tab: until the leader has said it).
+        let asked = if cx.leader { cx.polled } else { cx.head.as_ref() != Some(&cx.tabs_head) };
+        let unsure = asked && cx.can_edit && cx.head.as_ref().is_some_and(|h| !h.is_empty() && *h != self.own.0) && !Self::described(cx) && !r.held_attached().is_empty();
+        if unsure && !cx.export_unsure && cx.leader {
+            cx.poll_now();
+            cx.wake(cx.now);
+        }
+        cx.export_unsure = unsure;
+        let pending = self.needed(cx, r) || (cx.head_unknown() && cx.can_edit);
+        if self.needed(cx, r) {
             self.pending_since.get_or_insert(cx.now);
         } else {
             self.pending_since = None;
@@ -695,8 +779,13 @@ impl Part for Export {
                             // The PDF shows the document of a later moment: images placed or received since then may
                             // or may not be in it. Listed ones only cost one more export.
                             let mut lack: Vec<String> = self.lack.split(',').filter(|x| !x.is_empty()).map(String::from).collect();
-                            let held = r.held_assets();
-                            for tag in r.missing_visible().iter().chain(held.iter().filter(|h| !self.held.contains(h))).map(lack_tag) {
+                            let (shown, held) = (r.held_assets(), r.held_attached());
+                            for h in missing_hist(r).into_iter().chain(held.iter().copied().filter(|h| !shown.contains(h) && !self.held.contains(h))) {
+                                if !self.hist.contains(&h) {
+                                    self.hist.push(h);
+                                }
+                            }
+                            for tag in r.missing_visible().iter().chain(shown.iter().filter(|h| !self.held.contains(h))).map(lack_tag) {
                                 if lack.len() < LACK_LISTED && !lack.contains(&tag) {
                                     lack.push(tag);
                                 }
@@ -715,7 +804,7 @@ impl Part for Export {
                     }
                     cx.export.merge = None;
                     match vv {
-                        Some(vv) if !exact && self.unlisted <= UNLISTED_MAX * (2 - vv.is_empty() as u32) && Self::another(cx, &head, &vv) => {
+                        Some(vv) if !exact && self.unlisted <= UNLISTED_MAX * (2 - vv.is_empty() as u32) && (Self::another(cx, &head, &vv) || Self::another_same(cx, &head, &vv, r)) => {
                             self.read_again(cx); // merged, but it is not what this revision holds
                         }
                         Some(vv) => {
@@ -731,6 +820,7 @@ impl Part for Export {
                                 }
                             }
                             self.looked = Default::default();
+                            self.read = head.clone();
                             if complete || self.behind >= 5 {
                                 (self.searched, self.behind) = (head, 0);
                             } else {
@@ -741,6 +831,8 @@ impl Part for Export {
                                 // Merged: build again on the new head (counts as a loop, §14.2).
                                 if cx.mode != Mode::Alone && !cx.export.force && !self.leaving && !r.missing_visible().is_empty() {
                                     self.idle(cx); // `decide` waits for the device that has the image
+                                } else if self.unread(cx, r) {
+                                    self.idle(cx); // the head changed during the download: `decide` reads it too
                                 } else {
                                     self.build(cx, r);
                                 }

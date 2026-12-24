@@ -188,7 +188,7 @@ pub struct Session {
     lost: Option<VersionVector>,
     assets: Vec<(Hash, BlobHandle)>,
     new_assets: Vec<(Hash, BlobHandle, String, f64)>,
-    /// Images placed by this session's own edits (`Replica::assets_added`).
+    /// Images placed and versions kept by this session's own edits (`Replica::assets_added`).
     images_added: u32,
     /// Assets whose stored bytes are damaged: the next ones replace them.
     damaged: Vec<Hash>,
@@ -759,6 +759,11 @@ impl Replica for Rep<'_> {
         out
     }
     fn held_assets(&self) -> Vec<Hash> { self.s.attached_images().into_iter().filter(|h| self.s.asset_blob(h).is_some()).collect() }
+    fn held_attached(&self) -> Vec<Hash> {
+        let mut out = self.held_assets();
+        out.extend(ihn_core::history::needed_assets(&self.s.doc).into_iter().take(crate::export::pdf::VERSION_ASSETS).filter(|h| self.s.asset_blob(h).is_some()));
+        out
+    }
     fn assets_added(&self) -> u32 { self.s.images_added }
     fn assets_lost(&self) -> u32 { self.s.assets_lost }
 
@@ -943,7 +948,7 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
     }
     let batch = tx.commit();
     let again = s.unsaved && host.now() - s.again_at >= AGAIN_MS;
-    s.images_added += batch.ops.iter().any(|op| matches!(op, Op::ItemPut { body: Body::Image { .. }, .. } | Op::PageNew { background: Background::Custom { .. }, .. } | Op::PageSet { prop: ihn_core::op::PageProp::Background(Background::Custom { .. }), .. })) as u32;
+    s.images_added += batch.ops.iter().any(|op| matches!(op, Op::VersionAdd { .. } | Op::ItemPut { body: Body::Image { .. }, .. } | Op::PageNew { background: Background::Custom { .. }, .. } | Op::PageSet { prop: ihn_core::op::PageProp::Background(Background::Custom { .. }), .. })) as u32;
     let inverse = s.doc.inverse(&batch);
     // Encode the intact operations once. The journal and the upload
     // use these bytes, so the document can take the stroke buffers.

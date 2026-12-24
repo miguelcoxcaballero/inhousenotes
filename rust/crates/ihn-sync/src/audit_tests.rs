@@ -782,10 +782,18 @@ fn b36_a_late_relay_answer_does_not_unsave_a_follower() {
     }
 }
 
-/// Device 1 builds a PDF while it still lacks device 0's new image; device 0's PDF with the image lands
+/// B38: device 1 builds a PDF while it still lacks device 0's new image; device 0's PDF with the image lands
 /// before device 1 looks at the head. Device 1 must not replace it by its own one without the image.
 #[test]
-fn a_pdf_without_an_image_does_not_replace_one_that_has_it() {
+fn b38_a_pdf_without_an_image_does_not_replace_one_that_has_it() {
+    a_newer_pdf_with(SimReplica::image);
+}
+/// B39: the same with the snapshot of a version.
+#[test]
+fn b39_a_pdf_without_a_snapshot_does_not_replace_one_that_has_it() {
+    a_newer_pdf_with(SimReplica::version);
+}
+fn a_newer_pdf_with(what: fn(&mut SimReplica, u64, &mut Rng) -> EncodedBatch) {
     for leaves in [false, true] {
         let (mut sim, doc) = world(63, true);
         if !leaves {
@@ -800,12 +808,12 @@ fn a_pdf_without_an_image_does_not_replace_one_that_has_it() {
         let b = {
             let wall = sim.now as u64;
             let mut rng = Rng::new(9);
-            let b = sim.devs[0].replica.image(wall, &mut rng);
+            let b = what(&mut sim.devs[0].replica, wall, &mut rng);
             sim.devs[0].sync.as_mut().unwrap().local_batch(&b);
             sim.tick(0);
             b
         };
-        let image = *sim.devs[0].replica.images().first().unwrap();
+        let image = attached(&sim.devs[0].replica.doc)[0];
         let (mut one, mut zero, mut left) = (None, None, false);
         let mut released = false;
         let mut end = sim.now + 400_000.0;
@@ -840,7 +848,7 @@ fn a_pdf_without_an_image_does_not_replace_one_that_has_it() {
                 let head = sim.drive.files[&doc].head_id();
                 if sim.devs[1].sync.as_ref().unwrap().core.known(&head).is_some() {
                     let (job, pdf, vv) = one.take().unwrap();
-                    assert!(sim.devs[1].replica.missing_visible().contains(&image));
+                    assert!(sim.devs[1].replica.missing_attached().contains(&image));
                     sim.io(0, SyncIo::Lifecycle(Lifecycle::Leave));
                     sim.devs[1].sync.as_mut().unwrap().core.export.built = Some((job, Some((crate::PdfFile::Bytes(pdf), vv))));
                     sim.tick(1);
@@ -854,4 +862,113 @@ fn a_pdf_without_an_image_does_not_replace_one_that_has_it() {
         go(&mut sim, 120_000.0);
         assert!(!lost, "leaves {leaves}: the image is not in Drive any more");
     }
+}
+
+fn pdf_has(sim: &Sim, doc: &str, h: &Hash) -> bool { pdf_parts(&sim.drive.files[doc].bytes).is_some_and(|p| p.0.contains(h)) }
+fn puts(sim: &Sim) -> usize { sim.drive.log.iter().filter(|l| l.kind == "put" && l.status == 200).count() }
+
+/// B40: the snapshot of a version travels only in the PDF, and the device that has it need not be the one that writes
+/// the PDF. It brings it there, and is not green before; the other device's PDF without it is not the last word.
+#[test]
+fn b40_the_snapshot_of_a_version_reaches_the_pdf() {
+    for (keeper, silent, reopened) in [(0, false, false), (1, false, false), (0, true, false), (1, true, false), (0, false, true), (1, false, true)] {
+        let (mut sim, doc) = world(41, true);
+        sim.drive.silent = silent.then_some(1 - keeper);
+        sim.open(0, &doc);
+        sim.open(1, &doc);
+        sim.edit(0);
+        sim.edit(1);
+        assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+        let before = puts(&sim);
+        sim.edit_with(keeper, SimReplica::version);
+        let snapshot = attached(&sim.devs[keeper].replica.doc)[0];
+        if reopened {
+            // The other device writes a PDF without it meanwhile.
+            assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1])));
+            sim.crash(keeper);
+            sim.edit(1 - keeper);
+            assert!(until(&mut sim, 200_000.0, |s| green(s, 1 - keeper)));
+            assert!(!pdf_has(&sim, &doc, &snapshot));
+            sim.open(keeper, &doc);
+            go(&mut sim, 1_500.0);
+        }
+        assert!(until(&mut sim, 200_000.0, |s| {
+            assert!(!green(s, keeper) || pdf_has(s, &doc, &snapshot), "keeper {keeper}, silent {silent}: green without the snapshot in Drive");
+            green(s, 0) && green(s, 1) && pdf_has(s, &doc, &snapshot)
+        }), "keeper {keeper}, silent {silent}: the snapshot is not in Drive");
+        // Both go on writing: it stays.
+        for d in [0, 1, 0, 1] {
+            sim.edit(d);
+            go(&mut sim, 40_000.0);
+            assert!(pdf_has(&sim, &doc, &snapshot));
+        }
+        assert!(puts(&sim) - before <= 10, "{} uploads", puts(&sim) - before);
+    }
+}
+
+/// B41: an older writer does not say what its PDFs lack. Three came without the image, the fourth has it. It is read
+/// before it is replaced, however often the image was looked for in vain.
+#[test]
+fn b41_a_pdf_of_an_older_writer_is_read_before_it_is_replaced() {
+    let (mut sim, doc) = world(43, true);
+    sim.drive.silent = Some(1);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    sim.edit_with(1, SimReplica::image);
+    let image = attached(&sim.devs[1].replica.doc)[0];
+    sim.devs[1].replica.assets.clear(); // it cannot be read right now
+    sim.crash(0);
+    for _ in 0..7 {
+        // Device 0 looks at a new PDF of device 1 each time.
+        sim.edit(1);
+        go(&mut sim, 150_000.0);
+        if sim.devs[0].sync.is_none() {
+            sim.open(0, &doc);
+        }
+        go(&mut sim, 60_000.0);
+    }
+    assert!(!pdf_has(&sim, &doc, &image) && !sim.devs[0].replica.missing_visible().is_empty());
+    sim.set_online(0, false);
+    sim.devs[1].replica.assets.insert(image, 1);
+    sim.edit(1);
+    assert!(until(&mut sim, 400_000.0, |s| pdf_has(s, &doc, &image)));
+    go(&mut sim, 5_000.0);
+    sim.set_online(0, true);
+    let head = sim.drive.files[&doc].head_id();
+    assert!(until(&mut sim, 5_000.0, |s| s.core(0).known(&head).is_some()), "described by its writer, not read");
+    sim.crash(1);
+    sim.edit(0);
+    go(&mut sim, 400_000.0);
+    assert!(green(&sim, 0) && pdf_has(&sim, &doc, &image), "the only copy of the image was replaced");
+}
+
+/// B42 (seed 1945388): two revisions of the same document state, only the newer one has the image. A reader asks for
+/// it and a lagging replica answers with the older one: the version vector does not tell them apart.
+#[test]
+fn b42_a_reader_gets_the_image_of_the_newer_of_two_equal_revisions() {
+    let (mut sim, doc) = world(44, true);
+    sim.drive.share(&doc, "eve@x", false);
+    let eve = sim.add_dev("eve@x", 0x9000, 0.0, crate::parts);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    let b = sim.edit_with(0, SimReplica::image);
+    let image = sim.devs[0].replica.images()[0];
+    assert!(until(&mut sim, 60_000.0, |s| has(s, 1, &b)));
+    sim.crash(0);
+    let vv = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(!pdf_has(&sim, &doc, &image));
+    assert!(until(&mut sim, 300_000.0, |s| vv(s).covers(&s.devs[1].replica.doc.vv)));
+    let old: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
+    sim.open(0, &doc);
+    assert!(until(&mut sim, 200_000.0, |s| pdf_has(s, &doc, &image)));
+    go(&mut sim, 5_000.0);
+    sim.drive.lagging = Some(old);
+    sim.open(eve, &doc);
+    go(&mut sim, 12_000.0);
+    sim.drive.lagging = None;
+    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, eve]) && s.devs[eve].replica.missing_visible().is_empty()), "the reader never sees the image");
 }
