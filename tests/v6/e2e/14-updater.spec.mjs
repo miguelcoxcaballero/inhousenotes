@@ -55,7 +55,7 @@ test('app mode: offer 1.0.28 → 1.0.29, Update stays in the native bridge, prog
 test('app mode: both profile menus get the updater settings entry', async ({ page }) => {
   await openApp(page, { catalog: { schemaVersion: 1, channel: 'B', latest: null, releases: [] } });
   const entries = page.locator('[data-inhouse-update-settings]');
-  expect(await entries.evaluateAll(buttons => buttons.map(button => [button.hidden, button.textContent]))).toEqual([[false, 'Actualizaciones · A/B'], [false, 'Actualizaciones · A/B']]);
+  expect(await entries.evaluateAll(buttons => buttons.map(button => [button.hidden, button.textContent]))).toEqual([[false, 'Updates · A/B'], [false, 'Updates · A/B']]);
   await page.click('#btn-drive-profile');
   await page.locator('#drive-profile-menu [data-inhouse-update-settings]').click();
   await expect(page.getByRole('heading', { name: 'Updates', exact: true })).toBeVisible();
@@ -95,12 +95,12 @@ test('release watcher: a newer published version reloads exactly once', async ({
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('ihn-release-reload'))).toBe('999.0.0');
   await page.waitForTimeout(2500);
   expect(navigations).toBe(2);
-  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.132');
+  await expect(page.locator('[data-app-version]').first()).toHaveText('v6.2.134');
 });
 
 test('release watcher: the running version and an open editor never reload', async ({ page }) => {
   await page.route('https://accounts.google.com/**', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
-  await publish(page, '6.2.132');
+  await publish(page, '6.2.134');
   let navigations = 0;
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations += 1; });
   await page.goto('/?e2e=1');

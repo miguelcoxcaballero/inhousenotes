@@ -1,21 +1,25 @@
 name: Production checks
 
 # Inhouse Notes 6 (docs/v6/ARCHITECTURE.md §14.2):
-#   checks  — every pull request and every push to v6 or main: cargo tests, a reproducible build from two paths,
-#             browser smoke tests and the quick pixel-parity run.
-#   full    — nightly on v6 and on the release pull request to main: the full parity matrix against 5.19.0 and
+#   build, browser, parity-quick — every pull request and every push to main: cargo tests, a reproducible build from
+#             two paths, the browser tests in four shards and the quick pixel-parity run in eight groups.
+#   full    — nightly on main and on the release pull request to main: the full parity matrix against 5.19.0 and
 #             the performance report.
 #   release — the release pull request to main only: the committed generated files equal a clean rebuild.
 on:
   pull_request:
   push:
-    branches: [main, v6]
+    branches: [main]
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       full_matrix:
-        description: Include pixel parity and performance alongside browser checks
+        description: Every parity cell and the performance report (takes every runner for an hour)
+        type: boolean
+        default: false
+      quick_parity:
+        description: Quick pixel parity in eight groups
         type: boolean
         default: true
 
@@ -31,17 +35,13 @@ env:
   V5_COMMIT: 35d0f22d22084289292a8753c40d7380a38aa4c9 # 5.19.0, the parity reference
 
 jobs:
-  checks:
+  build:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Fetch the pinned 5.19.0 reference outside the current branch history
-        run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -85,28 +85,96 @@ jobs:
           diff "$RUNNER_TEMP/first.sha256" "$RUNNER_TEMP/second.sha256"
           git worktree remove --force "$RUNNER_TEMP/ihn-second-path/checkout"
 
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checks-build
+          path: build/
+          retention-days: 1
 
-      - name: Run browser smoke tests
-        run: npm run test:e2e
-
-      - name: Run quick pixel parity against 5.19.0
-        if: github.event_name != 'workflow_dispatch' || inputs.full_matrix
-        run: |
-          # A = the 5.19.0 tree served next to this one (B = this checkout with build/ over it).
-          git worktree add --detach "$RUNNER_TEMP/ihn-5.19.0" "$V5_COMMIT"
-          npm run test:parity -- --quick --a-root "$RUNNER_TEMP/ihn-5.19.0"
-
+  # One suite in four independent browsers: the serial run outgrew the job's time limit and was cancelled.
+  browser:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch the pinned 5.19.0 reference outside the current branch history
+        run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: checks-build
+          path: build
+      - run: npx playwright install --with-deps chromium
+      - name: Run browser tests
+        run: npm run test:e2e -- --shard=${{ matrix.shard }}/4 --trace off
       - name: Upload reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: reports
+          name: browser-${{ matrix.shard }}
           path: |
             playwright-report
             test-results
-            test-results/parity-report
+          if-no-files-found: ignore
+
+  parity-quick:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.quick_parity)
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        states:
+          - canvas,images
+          - editor-tools,erasers
+          - editor-view,pages
+          - selection,toolbar,pdf-backgrounds
+          - export,timeline,presence
+          - share,open,updater,sweep
+          - home,home-shell
+          - home-dialogs,profile-menu,welcome,auth
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NODE_OPTIONS: --max-old-space-size=6000
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch the pinned 5.19.0 reference outside the current branch history
+        run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: checks-build
+          path: build
+      - run: npx playwright install --with-deps chromium
+      - name: Run quick pixel parity against 5.19.0
+        env:
+          STATES: ${{ matrix.states }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/ihn-5.19.0" "$V5_COMMIT"
+          npm run test:parity -- --quick --states "$STATES" --a-root "$RUNNER_TEMP/ihn-5.19.0"
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-${{ strategy.job-index }}
+          path: test-results/parity-report
           if-no-files-found: ignore
 
   full:
@@ -121,7 +189,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'v6' || github.ref }}
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.ref }}
           fetch-depth: 0
       - name: Fetch the pinned 5.19.0 reference outside the current branch history
         run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
@@ -187,7 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'schedule' && 'v6' || github.ref }}
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.ref }}
           fetch-depth: 0
       - name: Fetch the pinned 5.19.0 reference outside the current branch history
         run: git fetch --no-tags --depth=1 origin "$V5_COMMIT"
