@@ -120,7 +120,23 @@ macro_rules! export {
     )*};
 }
 
+/// Stores opened by `prepare` until their engine exists.
+static PREPARED: std::sync::Mutex<Option<Arc<ihn_native::store::Shared>>> = std::sync::Mutex::new(None);
+
 export! {
+    fn Java_com_local_inhousenotes_core_NativeCore_prepare(env, files: JString<'l>, cache: JString<'l>) -> jstring {
+        let (files, cache) = (text(&mut env, &files), text(&mut env, &cache));
+        let result = catch_unwind(|| ihn_native::store::Shared::open(Path::new(&files), Path::new(&cache)));
+        let error = match result {
+            Ok(Ok(shared)) => {
+                *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared);
+                return std::ptr::null_mut();
+            }
+            Ok(Err(e)) => e.1,
+            Err(_) => "The store failed to open".into(),
+        };
+        env.new_string(error).map_or(std::ptr::null_mut(), |s| s.into_raw())
+    }
     fn Java_com_local_inhousenotes_core_NativeCore_create(env, config: JByteArray<'l>, files: JString<'l>, cache: JString<'l>, platform: JObject<'l>) -> jlong {
         let java = match Java::new(&mut env, &platform) {
             Ok(j) => Arc::new(j),
@@ -133,6 +149,7 @@ export! {
             Engine::create(options, Path::new(&files), Path::new(&cache), java.clone())
         }))
         .unwrap_or_else(|_| Err("The engine failed to start".into()));
+        drop(PREPARED.lock().unwrap_or_else(|e| e.into_inner()).take());
         match result {
             Ok(e) => {
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);

@@ -21,6 +21,7 @@ use ihn_app::store::sv::{Value, R, W};
 use rusqlite::{ffi, params, Connection, ErrorCode, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// Blobs up to this size live in the database, larger ones in a file of their own.
@@ -44,8 +45,14 @@ impl Fail {
     pub fn closed() -> Fail { Fail::new(status::CLOSED, "The database connection is closed") }
 }
 
+// An operation of this thread met a damaged page.
+thread_local!(static DAMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 impl From<rusqlite::Error> for Fail {
     fn from(e: rusqlite::Error) -> Fail {
+        if matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)) {
+            DAMAGE.set(true);
+        }
         let code = match e.sqlite_error_code() {
             Some(ErrorCode::DiskFull) => status::QUOTA,
             _ => status::ERROR,
@@ -82,6 +89,8 @@ pub struct Db {
     wal: std::path::PathBuf,
     /// `(database, store)` → its table; dropped whenever the schema changes.
     tables: HashMap<(String, String), Table>,
+    /// `Blobs::schema` when `tables` was filled.
+    seen: u64,
     full_sync: Option<bool>,
 }
 
@@ -196,7 +205,7 @@ impl Db {
         // Reads the schema of every table, so that a damaged file fails here and not under the first transaction.
         conn.query_row("SELECT count(*) FROM stores JOIN dbs ON dbs.id = stores.db", [], |r| r.get::<_, i64>(0))?;
         let wal = path.with_file_name(format!("{}-wal", path.file_name().unwrap_or_default().to_string_lossy()));
-        Ok(Db { conn, blobs, wal, tables: HashMap::new(), full_sync: None })
+        Ok(Db { conn, blobs, wal, tables: HashMap::new(), seen: 0, full_sync: None })
     }
 
     // ---- databases ----
@@ -222,6 +231,7 @@ impl Db {
             self.create_store(name, store)?;
         }
         tx.commit()?;
+        self.new_schema();
         Ok(true)
     }
 
@@ -252,11 +262,23 @@ impl Db {
         self.conn.execute("DELETE FROM stores WHERE db IN (SELECT id FROM dbs WHERE name = ?1)", [name])?;
         self.conn.execute("DELETE FROM dbs WHERE name = ?1", [name])?;
         tx.commit()?;
+        self.new_schema();
         self.blobs.dropped(&work.dropped);
         Ok(())
     }
 
+    /// The other connection must look up its tables again.
+    fn new_schema(&mut self) {
+        self.tables.clear();
+        self.seen = self.blobs.schema.fetch_add(1, Ordering::AcqRel) + 1;
+    }
+
     fn table(&mut self, database: &str, store: &str) -> Res<Table> {
+        let schema = self.blobs.schema.load(Ordering::Acquire);
+        if schema != self.seen {
+            self.tables.clear();
+            self.seen = schema;
+        }
         let k = (database.to_string(), store.to_string());
         if let Some(t) = self.tables.get(&k) {
             return Ok(*t);
@@ -305,10 +327,6 @@ impl Db {
             }
             Err(e) => {
                 self.rollback(&work.created);
-                if e.1.contains("disk image is malformed") {
-                    // The next start copies what is readable into a new file (`salvage.rs`).
-                    super::salvage::request(&self.wal.with_extension("db"));
-                }
                 Err(e)
             }
         }
@@ -751,7 +769,10 @@ impl Db {
             Ok(r)
         });
         match &result {
-            Ok(_) => self.blobs.dropped(&work.dropped),
+            Ok(_) => {
+                self.new_schema();
+                self.blobs.dropped(&work.dropped);
+            }
             Err(_) => self.rollback(&work.created),
         }
         result
@@ -763,6 +784,13 @@ impl Db {
     }
     /// 1 when the key was new.
     pub(super) fn import_local(&self, k: &str, v: &str) -> Res<usize> { Ok(self.conn.prepare_cached("INSERT OR IGNORE INTO ls(k, v) VALUES (?1, ?2)")?.execute([k, v])?) }
+
+    /// After a job: when it met damage, the next start copies what is readable into a new file (`salvage.rs`).
+    pub(super) fn report_damage(&self) {
+        if DAMAGE.take() {
+            super::salvage::request(&self.wal.with_extension("db"));
+        }
+    }
 
     pub fn meta(&self, k: &str) -> rusqlite::Result<Option<String>> {
         self.conn.query_row("SELECT v FROM meta WHERE k = ?1", [k], |r| r.get(0)).optional()

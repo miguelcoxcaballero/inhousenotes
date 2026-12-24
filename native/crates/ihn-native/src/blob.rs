@@ -214,7 +214,8 @@ impl BlobReader {
 /// The type of a `new Blob(parts, {type})`: lower case, empty when it has characters outside U+0020..U+007E.
 fn norm(mime: &str) -> String { if mime.bytes().all(|b| (0x20..0x7f).contains(&b)) { mime.to_ascii_lowercase() } else { String::new() } }
 
-/// A directory of temporary files with unique names. It is emptied when it is opened.
+/// A directory of temporary files with unique names. Each opening has its own, below a common one: threads of an
+/// engine that is gone may still write or delete files they were given.
 #[derive(Debug)]
 pub struct Temp {
     pub dir: PathBuf,
@@ -222,15 +223,17 @@ pub struct Temp {
 }
 
 impl Temp {
-    pub fn open(dir: PathBuf) -> io::Result<Temp> {
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+    /// Removes what earlier openings left in `parent`.
+    pub fn open(parent: PathBuf) -> io::Result<Temp> {
+        let _ = std::fs::remove_dir_all(&parent);
+        let mut random = [0u8; 8];
+        File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let dir = parent.join(format!("{:016x}", u64::from_ne_bytes(random)));
         std::fs::create_dir_all(&dir)?;
         Ok(Temp { dir, next: AtomicU64::new(1) })
     }
-    /// A new path; nothing is created.
     pub fn dir(&self) -> &Path { &self.dir }
+    /// A new path; nothing is created.
     pub fn path(&self) -> PathBuf { self.dir.join(format!("{:x}", self.next.fetch_add(1, Ordering::Relaxed))) }
 }
 
@@ -305,7 +308,11 @@ mod tests {
         assert!(path.exists(), "a slice still uses it");
         drop(joined);
         assert!(!path.exists());
-        std::fs::remove_dir_all(&temp.dir).unwrap();
+        // What belongs to an earlier opening never meets the files of a later one.
+        let parent = temp.dir.parent().unwrap().to_path_buf();
+        let again = Temp::open(parent.clone()).unwrap();
+        assert!(again.path() != path && !temp.dir.exists());
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

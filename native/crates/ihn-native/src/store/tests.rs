@@ -353,3 +353,58 @@ fn a_document_that_lost_a_page_does_not_claim_to_be_whole() {
     assert_eq!((left[0], left[1]), (40, 40), "{reset:?}");
     assert!((38..40).contains(&left[2]), "{left:?}");
 }
+
+#[test]
+fn a_database_made_anew_shows_nothing_of_the_one_that_took_its_tables() {
+    let d = Dir::new("again");
+    let s = d.open();
+    let put = |engine, v: f64| {
+        let mut t = Tx::new();
+        t.put(Store::Kv, Put::Replace, Key::Str("k"), &v.into());
+        run(&s, engine, 1, t, &[]).unwrap();
+    };
+    open(&s, 1, 1, "a", 1).unwrap();
+    put(1, 1.0);
+    assert_eq!(get(&s, Store::Kv, "k"), Value::Num(1.0));
+    let (tx, rx) = mpsc::channel();
+    s.delete_db("a", Box::new(move |r| tx.send(r).unwrap()));
+    rx.recv().unwrap().unwrap();
+    open(&s, 2, 1, "b", 1).unwrap();
+    put(2, 2.0);
+    open(&s, 1, 1, "a", 1).unwrap();
+    assert_eq!(get(&s, Store::Kv, "k"), Value::Undef);
+}
+
+#[test]
+fn damage_met_by_a_read_is_salvaged_at_the_next_start() {
+    let d = Dir::new("read");
+    with_files(&d);
+    {
+        let s = d.open();
+        open(&s, 1, 1, "a", 1).unwrap();
+        for i in 0..200u32 {
+            let mut t = Tx::new();
+            t.put(Store::Docs, Put::Replace, Key::Str(&format!("d{i:04}")), &Value::Bytes(vec![i as u8; 3000]));
+            run(&s, 1, 1, t, &[]).unwrap();
+        }
+        s.call(|db| db.checkpoint_now());
+    }
+    let file = d.0.join("files/ihn/store.db");
+    let mut bytes = std::fs::read(&file).unwrap();
+    let at = bytes.windows(3000).position(|w| w == [77; 3000]).unwrap() / 4096 * 4096;
+    bytes[at..at + 100].fill(0x5a);
+    std::fs::write(&file, bytes).unwrap();
+    {
+        let s = d.open();
+        open(&s, 1, 1, "a", 1).unwrap();
+        let mut t = Tx::new();
+        t.scan(Store::Docs, Range::All, 0, false);
+        assert!(run(&s, 1, 1, t, &[]).is_err());
+    }
+    let s = d.open();
+    assert!(s.salvaged.is_some());
+    open(&s, 1, 1, "a", 1).unwrap();
+    let mut t = Tx::new();
+    t.scan(Store::Docs, Range::All, 0, false);
+    assert!(run(&s, 1, 1, t, &[]).unwrap().0[0].items().len() >= 2 * 198);
+}
