@@ -56,7 +56,15 @@ fn lines_written_offline_over_a_newer_pdf_are_not_called_saved() {
     // As a user does who sees that it failed.
     p.click(".mode-toggle-status");
     p.has(".save-debug-backdrop.visible");
-    p.click(".save-debug-action");
+    // "Save now" is there while nothing goes up by itself.
+    let at = std::time::Instant::now();
+    while !green(&mut p) && at.elapsed().as_secs() < 100 {
+        if p.visible(".save-debug-action") {
+            let [x, y, w, h] = p.e.rect(".save-debug-action").unwrap();
+            p.tap_at((x + w / 2.0, y + h / 2.0));
+        }
+        p.run(500);
+    }
     p.click(".save-debug-close");
     p.until("green", green);
     assert_eq!(in_drive(&net, DOC)[0], mine + 1);

@@ -353,3 +353,21 @@ fn the_library_stays_when_the_name_of_the_account_comes_late() {
         assert_eq!(p.items("#drive-recents"), before, "Home lost its documents");
     }
 }
+
+/// Drive takes its time: what this device knows is on the screen meanwhile.
+#[test]
+fn the_cards_of_this_device_come_before_drive_answers() {
+    let (net, a) = (Net::library(), Dir::new("early"));
+    let mut p = Phone::tablet(&net, &a);
+    let want = p.items("#drive-recents");
+    p.quiet();
+    drop(p);
+    net.eval("mock.slow = mock.inject({ host: 'www.googleapis.com', hold: true, times: Infinity, at: Date.now() })");
+    let mut p = Phone::start_with(&net, &a, landscape(), "");
+    p.until("the documents", |p| p.e.is_ready() && p.items("#drive-recents") == want);
+    assert_eq!(p.count("#drive-recents .drive-card-skeleton"), 0);
+    assert_eq!(net.eval("return mock.calls.filter(c => c.status === 200 && c.at > mock.slow.at).length"), 0);
+    net.eval("mock.clearInjections(); mock.release()");
+    p.quiet();
+    assert_eq!(p.items("#drive-recents"), want);
+}

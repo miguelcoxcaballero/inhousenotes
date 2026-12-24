@@ -123,7 +123,7 @@ impl Device {
         }
         let mut r = Reader::new(args);
         let (method, url, headers) = (r.str()?, r.str()?, r.str()?);
-        r.u32()?;
+        let head_only = r.u32()? & 2 != 0;
         r.f64()?;
         let mut body = Vec::new();
         for _ in 0..r.u32()? {
@@ -137,7 +137,10 @@ impl Device {
         let out = r.str()?;
         let map: HashMap<String, &str> = headers.lines().filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim())).collect();
         let head = format!("x-method: {method}\r\nx-url: {url}\r\nx-head: {}\r\n", serde_json::to_string(&map).unwrap());
-        let Ok((head, body)) = post(self.port, "/", &head, &body) else { return Some((-1, b"offline".to_vec())) };
+        let Ok((head, mut body)) = post(self.port, "/", &head, &body) else { return Some((-1, b"offline".to_vec())) };
+        if head_only {
+            body.clear();
+        }
         self.remote.lock().unwrap().as_ref()?.message(chan::HEADERS, req.to_le_bytes().to_vec());
         let names: serde_json::Map<String, Value> = serde_json::from_str(&head["x-head"]).ok()?;
         let mut w = Writer::default();

@@ -398,3 +398,35 @@ fn the_badge_of_a_card_says_what_happens_to_it() {
     assert_eq!(p.attr(&card("#drive-recents", "lib-doc-journal"), "data-offline-available"), "true");
     assert_eq!(p.attr(&card("#drive-recents", "lib-doc-syllabus"), "aria-disabled"), "true");
 }
+
+/// The app and a second engine of the same phone (the upload in the background) find the same queue.
+#[test]
+fn two_engines_of_one_phone_send_everything_once() {
+    let (net, a) = (Net::library(), Dir::new("twice"));
+    let mut p = ready(&net, &a);
+    let mut q = Phone::start_with(&net, &a, landscape(), "");
+    q.until("it starts", |q| q.e.is_ready() && q.state("home")["library"] == true);
+    q.run(500);
+    net.eval("mock.offline = true");
+    for e in [&mut p, &mut q] {
+        offline(e, &net);
+    }
+    menu(&mut p, "#drive-recents", "lib-doc-ideas", "star");
+    tab(&mut p, "files");
+    let folder = new_folder(&mut p, "#btn-drive-new-folder", "Once");
+    p.run(500);
+    let from = net.eval("return mock.calls.length").as_u64().unwrap();
+    net.eval("mock.offline = false");
+    p.e.lifecycle(4, 0.0, 0.0, 0.0, "");
+    q.e.lifecycle(4, 0.0, 0.0, 0.0, "");
+    p.with(&mut q, "both know that nothing waits", |p, q| [p, q].into_iter().all(|e| { let s = e.state("drive.queue"); s["rows"] == json!([]) && s["running"] == false }) && net.file(&folder, "name") == "Once");
+    p.run(1500);
+    q.run(1500);
+    // Now and then the second engine sends the folder too, with the same id: Drive refuses it and nothing is made twice.
+    let made = net.eval(&format!("return mock.calls.slice({from}).filter(c => c.method === 'POST' && /drive.v3.files($|[?])/.test(c.url)).map(c => c.status)"));
+    assert_eq!(made.as_array().unwrap().iter().filter(|s| **s == 200).count(), 1, "{made}");
+    assert!(made.as_array().unwrap().iter().all(|s| *s == 200 || *s == 409), "{made}");
+    let stars = net.eval(&format!("return mock.calls.slice({from}).filter(c => c.method === 'PATCH' && /lib-doc-ideas/.test(c.url)).length"));
+    assert_eq!(stars, 1);
+    assert_eq!(net.eval("return [...mock.drive.files.values()].filter(f => f.name === 'Once').length"), 1);
+}

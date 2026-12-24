@@ -165,17 +165,22 @@ fn a_version_interrupted_at_any_moment_has_each_line_once() {
     p.until("drawn", |p| p.state("editor.pages")["rows"][0]["drawn"] == true);
     let base = strokes(&mut p);
     let mut lines = 0;
-    for (i, wait) in [1400, 1500, 1540, 1560, 1580, 1600, 1640, 1700, 1800].into_iter().enumerate() {
+    for (i, wait) in [1400, 1480, 1500, 1510, 1520, 1530, 1540, 1550, 1560, 1600, 1700].into_iter().enumerate() {
         let hide = i % 3 == 2;
         let before = p.state("doc.versions")["captures"].as_u64().unwrap();
         // Each round begins an entry of its own.
-        p.ink(150.0 + 20.0 * i as f64);
+        p.ink(150.0 + 16.0 * i as f64);
         p.run(wait);
         if hide {
             p.e.lifecycle(2, 0.0, 0.0, 0.0, "");
             assert!(p.state("doc.versions")["captures"].as_u64() > Some(before), "it goes away without a version");
         } else {
-            p.ink(155.0 + 20.0 * i as f64);
+            let made = p.state("doc.versions")["captures"].as_u64() > Some(before);
+            p.ink(158.0 + 16.0 * i as f64);
+            // It was ready before this line: the next one waits for a minute, or until the app goes away.
+            if made {
+                p.e.lifecycle(2, 0.0, 0.0, 0.0, "");
+            }
         }
         lines += if hide { 1 } else { 2 };
         p.until("a version of all", |p| {
@@ -208,3 +213,62 @@ fn a_long_session_stores_differences() {
     let last = all.last().unwrap();
     assert_eq!((all.len(), &last["stored"], &last["cached"], &last["delta"], &last["summary"]), (old + 1, &json!(true), &json!(true), &json!(true), &json!("+1 stroke")));
 }
+
+/// The thread that compares a long document with its last version does not answer. The version is made once all the same
+/// and has every line.
+fn hanging(name: &str, lines: u32, meanwhile: impl FnOnce(&mut Phone, &dyn Fn(&Phone), u64)) {
+    let (net, a) = (Net::with(""), Dir::new(name));
+    let mut p = Phone::scene(&net, &a, "dense-page");
+    p.until("drawn", |p| p.state("editor.pages")["rows"][0]["drawn"] == true);
+    // A version as always, which starts the thread, and an entry of its own for the next one.
+    p.ink(160.0);
+    p.until("a version", |p| p.state("doc.versions")["captures"] == 1);
+    capture(&mut p, json!({ "kind": "manual", "milestone": true, "summary": "Before" }));
+    p.run(300);
+    p.ink(200.0);
+    // The thread takes the page as it was written to the disk: that is done after 1.2 s, or later in a debug build.
+    p.cmd("doc.session.compact", Value::Null);
+    p.run(100);
+    // A page of paper for the PDF, which waits for the device, and the thread with it.
+    *p.device.paper.lock().unwrap() = Some(vec![]);
+    p.cmd("shell.fx", json!({ "op": 0x71, "fields": [["u", 0], ["x", "\u{1}\u{9}\u{7f}\u{7f}\u{7f}\u{7f}\u{1}\0\0\0a\0\0\0d\0\0\0"]] }));
+    p.until("the thread hangs", |p| p.device.paper.lock().unwrap().as_ref().is_some_and(|l| !l.is_empty()));
+    p.run(2000);
+    let v = p.state("doc.versions");
+    assert_eq!((&v["dirty"], &v["captures"]), (&json!(true), &json!(2)), "a version without the thread");
+    let free = |p: &Phone| {
+        for req in p.device.paper.lock().unwrap().take().unwrap_or_default() {
+            p.device.answer(req, 0, include_bytes!("white.jpg").to_vec());
+        }
+    };
+    meanwhile(&mut p, &free, 3);
+    p.until("its version", |p| p.state("doc.versions")["captures"] == 3);
+    free(&p);
+    p.run(500);
+    let v = p.state("doc.versions");
+    let last = entries(&mut p).last().unwrap().clone();
+    assert_eq!((&v["dirty"], &v["captures"]), (&json!(false), &json!(3)));
+    assert_eq!([&last["stored"], &last["cached"], &last["summary"]], [&json!(true), &json!(true), &json!(if lines == 1 { "+1 stroke".into() } else { format!("+{lines} strokes") })]);
+}
+
+#[test]
+fn a_new_line_while_the_thread_of_the_versions_answers_late() {
+    hanging("late", 2, |p, free, _| {
+        p.ink(240.0);
+        free(p);
+    });
+}
+
+#[test]
+fn the_app_goes_away_while_the_thread_of_the_versions_hangs() {
+    hanging("away", 1, |p, _, n| {
+        p.e.lifecycle(2, 0.0, 0.0, 0.0, "");
+        assert_eq!(p.state("doc.versions")["captures"], n);
+    });
+}
+
+#[test]
+fn the_thread_of_the_versions_never_answers() { hanging("never", 1, |_, _, _| {}) }
+
+#[test]
+fn a_new_line_while_the_thread_of_the_versions_hangs_for_good() { hanging("good", 2, |p, _, _| p.ink(240.0)) }
