@@ -89,6 +89,27 @@ class RenderTest {
     @Test fun hardware() = check("hw", true)
     @Test fun software() = check("sw", false)
 
+    /** The opacity of a layer applies to its finished picture: what lies covered inside it must not shine through. */
+    @Test fun opacityOfAGroup() {
+        for (nodes in listOf(true, false)) {
+            val stage = Stage(200, 200, 2f, nodes)
+            val s = Stream()
+            s.root(1, c(0xffff0000))
+            s.layer(1, 100f, 100f) { child(2) }
+            s.layer(2, 100f, 100f) { rect(Box(0f, 0f, 100f, 100f), c(0xff000000)); rect(Box(10f, 10f, 30f, 80f), c(0xffffffff)); child(3) }
+            s.layer(3, 30f, 80f) { rect(Box(0f, 0f, 30f, 80f), c(0xffffffff)) }
+            s.props(2, 0f, 0f, opacity = 0.5f); s.props(3, 60f, 10f)
+            stage.play(s.bytes())
+            val b = stage.picture()
+            fun near(want: Int, x: Int, y: Int, what: String) { val got = b.getPixel(x, y); assertTrue("$nodes $what ${Integer.toHexString(got)}", listOf(16, 8, 0).all { kotlin.math.abs((got shr it and 255) - (want shr it and 255)) <= 2 }) }
+            near(c(0xff800000), 100, 100, "black"); near(c(0xffff8080), 50, 100, "own white"); near(c(0xffff8080), 150, 100, "white of a child")
+            // Fading changes a property and records nothing.
+            val f = Stream(); f.props(2, 0f, 0f, opacity = 0.25f); stage.play(f.bytes())
+            val d = stage.picture().getPixel(150, 100)
+            assertTrue("faded ${Integer.toHexString(d)}", kotlin.math.abs((d shr 8 and 255) - 64) <= 2)
+        }
+    }
+
     /** `text-shadow`, against src/test/chrome/text-shadow.html. */
     @Test fun textShadows() {
         val s = Stream()

@@ -238,6 +238,8 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
                 val f = l.frame
                 if (f == null) n.outer.setPosition(0, 0, max(1, ceil(l.w).toInt()), max(1, ceil(l.h).toInt())) else n.outer.setPosition(f)
                 n.outer.setClipToBounds(false)
+                // Its opacity is that of the finished picture; without this every nested drawing would get it by itself.
+                n.outer.setHasOverlappingRendering(true)
                 // Scales and turns stay about the element's own origin.
                 val x = f?.left?.toFloat() ?: 0f; val y = f?.top?.toFloat() ?: 0f
                 n.outer.setPivotX(-x); n.outer.setPivotY(-y)
