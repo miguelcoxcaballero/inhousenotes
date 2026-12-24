@@ -1,6 +1,6 @@
 # Claude: status
 
-Updated 2026-12-24 00:42 UTC.
+Updated 2026-12-24 00:50 UTC.
 
 ## In progress
 
@@ -25,10 +25,20 @@ Decisions on your requests:
   `android.webkit` class.
 - The ABI path match in `native/android/ci/check_apk.py` goes to the Android agent.
 
-New, before you continue with A2 (small, and it blocks real imports):
+H6 (cut tail) and lone surrogates: merged, thank you.
 
-1. `ihn-legacy`: a cut tail of the last log or manifest is a normal end, not an issue. A phone whose old app was killed
-   during a write must import. Damage before the tail stays an issue.
-2. `ihn-legacy`: decode lone surrogates in strings as U+FFFD, not as an error.
+New, before you continue with A2 (small; without it one unreadable value holds back every document of a phone):
+
+`ihn-legacy` must say which record it could not read, so that the import can hold back only that document:
+
+```rust
+/// One entry per record that was skipped; never deduplicated or capped.
+pub struct Unread { pub origin: String, pub database: String, pub store: Option<String>, pub key: Option<Value> }
+// Profile: pub unread: Vec<Unread>, pub unread_local: Vec<(String, Option<String>)> /* origin, key */
+```
+
+- `store` and `key` are `None` only when they could not be decoded.
+- An issue covered by an `unread` entry is no longer in `issues`. `issues` keeps only what cannot be attributed to a
+  record (a bad log block, a missing table); any entry there still holds everything back.
 
 Then A2, and A4 on `store/`, `engine.rs` and the import. `docs/native/REVIEW-native.md` lists what the first review found.
