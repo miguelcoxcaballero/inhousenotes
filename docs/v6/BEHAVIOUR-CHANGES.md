@@ -153,3 +153,12 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | W7-2 | — | While the S Pen side button is held (or with a stylus eraser end), the pen erases with the eraser mode chosen in the eraser menu; releasing it writes again. The toolbar keeps its tool. The context menu the button can open on the page is cancelled. | Requested by the owner. | flow |
 | W7-3 | The live ink ends at the last pen sample. | Withdrawn in 6.2.1 at the owner's request (the predicted tip distracted). Same as 6.0.0. | — | no |
 | W8-1 | On phones a document card reserves the full 40 px menu target, so "Shared plan" breaks inside a word ("Share / d plan") and dates lose their day. | The label uses 12 px of the empty side of the target and words never break inside when they fit a line. The menu target keeps its size. | Polish; same look. |  |
+
+## 8. Saving (`docs/native/SYNC-AUDIT.md`)
+
+| Id | 6.3.1 | Now | Why | Visible |
+|---|---|---|---|---|
+| S-1 | The dot turns green when Drive's PDF has all strokes and visible images. | It also waits until the PDF has the version snapshots that this device holds. | They exist nowhere else. | dot, a few seconds |
+| S-2 | A document with images or versions, reopened without a connection, can be green although nobody has checked them. | "Offline" until Drive has been asked. | Green must be confirmed. | dot |
+| S-3 | Unsent edits are only in IndexedDB. | A second copy in `localStorage` until they are sent. | A browser can drop its database. | no |
+| S-4 | A new version entry causes no upload of its own beside another device. | It can cause one more PDF upload. | S-1 | no |

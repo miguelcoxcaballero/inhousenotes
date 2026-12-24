@@ -242,6 +242,11 @@ Invariants:
    5.18.0's local-save error state until every batch is sealed; `pagehide` issues the keepalive relay flush (§8.5).
    Leaving the editor in degraded mode waits for the seal (5.18.0's "keep this document open" rule).
 
+5. While own batches are unsent, a second copy of them goes to `localStorage` (`doc/unsent.rs`: in slices, between strokes, up to
+   2 million characters), for a browser that drops its database. It is removed once they are sent.
+6. The checkpoint after a pause (§7.3) is a `strict` transaction: it reaches the disk, with the appends before it. A single
+   append is not, so that a stroke does not wait for the disk.
+
 ### 7.3 Received batches and journal retention
 
 `Replica::receive` applies and appends to `ops` in one transaction. Compaction (pen idle) folds journal entries into
@@ -768,6 +773,13 @@ Upload:    PUT with If-Match: <etag just read>, immediately after CheckHead
 
 Record writes are capped (§8.5), so the window between the etag read and the PUT (one round trip) rarely contains a
 record write; churn costs one extra GET+PUT, never a rebuild.
+
+**Images and version snapshots** travel only in the PDF, and `ihn6_vv` says nothing about them. The writer therefore lists what
+its PDF lacks: `ihn6_lack` (images) and `ihn6_hist` (snapshots of the version history), both `<first 8 of ihn6_vv>:<tags>`; the
+prefix makes a list of an earlier PDF worthless. A head is read before it is replaced if something is missing here that its
+writer did not list. A device that holds something the PDF lacks writes the PDF itself, elected or not, and is not saved
+(green) before; one that has not read the lists of the head yet is not saved either, also offline. `Frame::Saved` tells the
+other tabs (`waits`). Reasons, defects and limits: `docs/native/SYNC-AUDIT.md`.
 
 ### 14.3 Seeing someone else's export (avoids downloads)
 
