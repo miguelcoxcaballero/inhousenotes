@@ -132,13 +132,9 @@ class Speech(private val context: Context) {
                 own?.let { own = null; it.destroy() }
                 return next(30)
             }
-            // Allowed a moment ago, and the system does not know it everywhere yet.
-            if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && tries in 1..5
-                && context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                own?.let { own = null; it.destroy() }
-                return next(250)
-            }
-            when (val why = reason(code)) {
+            // Ours is granted: then it is the recogniser that was refused, for a moment or for good.
+            val granted = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            when (val why = if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && granted) "no-speech" else reason(code)) {
                 // A silence, or a recogniser that was not ready yet.
                 "no-speech" -> {
                     if (tries >= 8) return end("no-speech")
