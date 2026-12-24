@@ -104,6 +104,8 @@ pub struct Device {
     pub pick: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The line the user picks in the next list of a `<select>`.
     pub option: Mutex<i32>,
+    /// While this is a list, the pictures of paper for the PDF wait in it.
+    pub paper: Mutex<Option<Vec<u32>>>,
 }
 
 pub struct Shim(pub Arc<Device>);
@@ -199,6 +201,7 @@ impl Platform for Shim {
                 d.oauth(&args).unwrap();
             }
             // The paper of a page.
+            op::CANVAS_ENCODE if d.paper.lock().unwrap().as_mut().map(|l| l.push(req)).is_some() => {}
             op::CANVAS_ENCODE => d.answer(req, 0, include_bytes!("../white.jpg").to_vec()),
             op::SECRET => d.answer(req, 0, d.secret(&args).unwrap()),
             op::CANCEL | op::PDF_CLOSE => {}

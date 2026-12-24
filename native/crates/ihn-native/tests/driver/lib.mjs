@@ -85,3 +85,24 @@ export function png(w, h, rgb) {
   const row = Buffer.concat([Buffer.from([0]), Buffer.concat(Array(w).fill(Buffer.from(rgb)))]);
   return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(Buffer.concat(Array(h).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
 }
+
+/** The same PDF, as long as before, whose snapshot of the document lacks its end. */
+export function cutSnapshot(pdf) {
+  for (let at = pdf.indexOf('stream\n'); at >= 0; at = pdf.indexOf('stream\n', at + 7)) {
+    const from = at + 7, end = pdf.indexOf('endstream', from);
+    let text;
+    try { text = zlib.inflateSync(pdf.subarray(from, end)).toString('latin1'); } catch { continue; }
+    const found = /IHN6:([A-Za-z0-9+/]+=*)/.exec(text);
+    if (!found) continue;
+    const whole = zlib.inflateSync(Buffer.from(found[1], 'base64'));
+    for (let cut = 1; cut < whole.length; cut++) {
+      const packed = zlib.deflateSync(Buffer.from(text.replace(found[1], zlib.deflateSync(whole.subarray(0, -cut)).toString('base64')), 'latin1'));
+      if (packed.length > end - from) continue;
+      const out = Buffer.from(pdf);
+      out.fill(0, from, end);
+      packed.copy(out, from);
+      return out;
+    }
+  }
+  throw Error('there is no snapshot in this PDF');
+}

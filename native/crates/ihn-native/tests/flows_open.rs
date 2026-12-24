@@ -115,6 +115,9 @@ fn a_plain_pdf_shows_its_pages_and_takes_ink() {
     drop(p);
     let mut q = Phone::link(&net, &b, ANA, "scene-plain");
     q.until("the same", |q| q.state("doc.session")["snapshot"] == mine);
+    q.until("the paper is drawn out of the PDF", |q| q.files > 0 && q.state("doc.session")["missing"] == 0);
+    let foreign = net.eval("return (mock.drive.content('scene-plain').toString('latin1').match(/\\/UF? \\(([^)]*)/g) || []).filter(n => !n.includes('IHN6-'))");
+    assert_eq!(foreign, json!([]), "the source is in the PDF as a file");
     let doc = q.cmd("doc.v5open.doc", json!([]));
     assert_eq!((&doc["pages"][0]["bg"], &doc["pages"][1]["bg"]), (&json!("pdf:1"), &json!("pdf:2")));
 }
