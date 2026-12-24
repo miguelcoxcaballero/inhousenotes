@@ -349,3 +349,111 @@ fn merge_truncated_page() {
 fn merge_missing_page_with_known_count() {
     merge_partial(PageState::Missing);
 }
+
+// A Drive id identifies a shared file. It does not identify which
+// account authorized a still-local edit or may flush that queue.
+fn origin_owner(other: &str, repair: bool) {
+    let dst = Sandbox::new();
+    let first = edit(11);
+    let second = edit(12);
+    let make = || {
+        let mut databases = vec![database(APP, &first, 0), database(SHELL, &second, 0)];
+        for (db, account) in databases.iter_mut().zip([ACCOUNT, other]) {
+            let docs = db.stores.iter_mut().find(|s| s.name == "docs").unwrap();
+            let row = &mut docs.records[0];
+            let mut r = DocRecord::from_value(&row.value);
+            r.account = account.into();
+            r.flags.created = true;
+            r.flags.relay_pending = true;
+            r.flags.export_pending = true;
+            row.value = r.to_value();
+        }
+        Profile {
+            databases,
+            ..Profile::default()
+        }
+    };
+    if repair {
+        let mut partial = make();
+        let db = &mut partial.databases[1];
+        let store = db.stores.iter_mut().find(|s| s.name == "chunks").unwrap();
+        let missing = store.records.pop().unwrap();
+        partial.unread.push(ihn_legacy::Unread {
+            origin: SHELL.into(),
+            database: DB_NAME.into(),
+            store: Some("chunks".into()),
+            key: Some(missing.key),
+        });
+        let store = journal::open(&dst.0);
+        let stage = store.import(partial).unwrap();
+        assert!(matches!(stage, Outcome::Incomplete(..)));
+        assert!(store.flush(Duration::from_secs(5)));
+        drop(store);
+        assert_eq!(
+            generate::fingerprint(&generate::read(&dst.0)),
+            generate::fingerprint(&first)
+        );
+    }
+    let stage = {
+        let db = journal::open(&dst.0);
+        let report = db.import(make()).unwrap();
+        assert!(db.flush(Duration::from_secs(5)));
+        report
+    };
+    let (record, current) = generate::read_with_record(&dst.0, DOC);
+    let mut union = first.clone();
+    union.merge(&second);
+    let joined = generate::fingerprint(&current) == generate::fingerprint(&union);
+    let active = record.flags.export_pending || record.flags.relay_pending;
+    eprintln!(
+        "complete={} two_edits={} pending_pdf={} pending_ink={} first_account={} retry={}",
+        matches!(stage, Outcome::Complete(_)),
+        joined,
+        record.flags.export_pending,
+        record.flags.relay_pending,
+        record.account == ACCOUNT,
+        repair
+    );
+    if other == ACCOUNT {
+        assert!(matches!(stage, Outcome::Complete(_)));
+        assert!(joined && record.flags.export_pending && record.flags.relay_pending);
+        assert_eq!(record.account, ACCOUNT);
+    } else {
+        assert!(
+            !(joined && active),
+            "queued another account's unsent operation"
+        );
+        // Holding this file for recovery is preferable to silently discarding
+        // either local copy. Keep the first revision intact during that hold.
+        if matches!(stage, Outcome::Incomplete(..)) {
+            assert_eq!(record.account, ACCOUNT);
+            assert_eq!(
+                generate::fingerprint(&current),
+                generate::fingerprint(&first)
+            );
+        } else {
+            assert!(
+                joined && !active,
+                "a completed import discarded a local edit"
+            );
+        }
+    }
+}
+
+#[test]
+fn same_owner_joins_replicas() {
+    origin_owner(ACCOUNT, false);
+    origin_owner(ACCOUNT, true);
+}
+
+#[test]
+#[ignore = "A4 regression: shared file id, independent account queues"]
+fn different_owner_keeps_queues_separate() {
+    origin_owner("peer@example.test", false);
+}
+
+#[test]
+#[ignore = "A4 regression: a retry cannot queue an edit under a different owner"]
+fn different_owner_after_retry() {
+    origin_owner("peer@example.test", true);
+}

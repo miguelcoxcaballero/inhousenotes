@@ -147,7 +147,8 @@ async function verifyUploads({ spec, done, refused, mock, openReader, native, ur
       assets: pdf.assets.length, added: doc.added, live: doc.live };
   }
   const ordered = (a, b) => a.hash.localeCompare(b.hash);
-  const expected = refused ? [] : spec.assets.map(a => ({ hash: a.sha256, size: a.size }));
+  const onlyNeighbor = isolation?.initial.editor && !done.has('scene-inline-images');
+  const expected = refused || onlyNeighbor ? [] : spec.assets.map(a => ({ hash: a.sha256, size: a.size }));
   assert.deepEqual(images.sort(ordered), expected.sort(ordered));
   for (const doc of completed) await freshWeb(browser, mock, url, doc);
   return output;
@@ -192,7 +193,7 @@ export async function upgraded({ background, otherAccount, mock, url, native, in
     assert.ok(drained, 'headless engine did not finish its uploads. See the completion report.');
     return;
   }
-  const isolation = otherAccount ? await identityCheck({ ...otherAccount, activity: true, enqueue,
+  const isolation = otherAccount ? await identityCheck({ ...otherAccount, activity: true, enqueue, spec,
     native, wait, original, mock, started }) : undefined;
   await wait('signed in on native Home', async () => {
     const [account, shell] = await native([['auth.state', []], ['shell.state', []]]);
@@ -283,6 +284,16 @@ export async function upgraded({ background, otherAccount, mock, url, native, in
       assert.ok(!Buffer.from(mock.drive.content(id)).equals(original.get(id)), 'false saved state on ' + id);
       done.add(id);
     }
+    if (isolation?.initial.editor && !jobs.running && done.has(healthyId)) {
+      // If opening the shared file changed the local record's account,
+      // the original owner's queue can now appear empty. Preserve that
+      // evidence before enforcing all the ownership assertions below.
+      const [restored] = await native([['store.upgraded', []]]);
+      isolation.initial.editor.restored = restored;
+      isolation.initial.editor.ownerCompleted = done.has(blockedId);
+      isolation.initial.editor.cloudUnchanged = original.get(blockedId).equals(Buffer.from(mock.drive.content(blockedId)));
+      if (done.has(blockedId) || !restored.firstAccount || !restored.pending) return true;
+    }
     return !jobs.running && (refused ? done.has(healthyId) : done.size === ids.length);
   }, 105_000);
   if (variant === '--home-restart-ack' || denial) assert.equal(restarted, true);
@@ -293,6 +304,12 @@ export async function upgraded({ background, otherAccount, mock, url, native, in
     ...(mediaFault ? { disposition: refused ? 'refused' : 'recovered' } : {}),
     ...(restarted || refused ? { observations } : {}), isolation: isolation?.initial, uploaded: output }, null, 2));
   if (isolation) {
+    if (isolation.initial.editor) {
+      assert.ok(isolation.initial.editor.otherAccount, 'editor did not switch accounts');
+      assert.ok(isolation.initial.editor.after.firstAccount, 'opening a shared file changed the local queue owner');
+      assert.ok(isolation.initial.editor.ownerCompleted, 'owner’s queue did not upload the offline revision');
+      assert.equal(isolation.initial.editor.firstLocal, undefined, 'new account opened another account’s local-only changes');
+    }
     assert.ok(isolation.initial.intact, 'Home sent local edits using another account');
     assert.equal(isolation.initial.firstUnexpected, null, 'Home used the previous account’s outbox before validating the current account');
     assert.ok(otherAccount.scenario.calls.every(c => c.identity === 'owner' || !c.write));

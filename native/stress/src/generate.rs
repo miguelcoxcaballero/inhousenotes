@@ -93,11 +93,17 @@ pub fn seed(dir: &Path, doc: &Doc) {
 }
 
 pub fn read(dir: &Path) -> Doc {
+    let (meta, doc) = read_with_record(dir, DOC);
+    assert_eq!(meta.account, ACCOUNT);
+    doc
+}
+
+pub fn read_with_record(dir: &Path, id: &str) -> (DocRecord, Doc) {
     let s = open(dir);
     let mut t = Tx::new();
-    t.doc_get(DOC);
-    t.chunk_scan(DOC);
-    t.ops_scan(DOC);
+    t.doc_get(id);
+    t.chunk_scan(id);
+    t.ops_scan(id);
     let data = submit(&s, job(t, vec![]));
     let io = Io {
         req: 0,
@@ -106,7 +112,7 @@ pub fn read(dir: &Path) -> Doc {
         data: &data.data,
     };
     let mut r = Reply::new(&io);
-    assert_eq!(r.doc().unwrap().account, ACCOUNT);
+    let record = r.doc().unwrap();
     let mut loader = Loader::default();
     for (id, chunk) in r.chunks() {
         if id == 0 {
@@ -120,7 +126,7 @@ pub fn read(dir: &Path) -> Doc {
         doc.apply_owned(snapshot::decode_batch(bytes).unwrap());
     }
     assert!(r.reader().is_empty());
-    doc
+    (record, doc)
 }
 
 const ROOT: &str = "generated";

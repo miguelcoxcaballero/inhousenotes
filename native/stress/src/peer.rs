@@ -305,6 +305,20 @@ pub fn run() {
             let name = cmd[0].as_str().unwrap();
             if name == "android.back" {
                 results.push(json!(e.back()));
+            } else if name == "store.upgraded" {
+                assert!(init["identity"] == true && init["upgrade"] == true);
+                assert!(e.flush(Duration::from_secs(10)));
+                let (record, doc) = generate::read_with_record(&d.0, "scene-inline-images");
+                results.push(json!({
+                    "firstAccount":record.account=="ana@example.test",
+                    "secondAccount":record.account=="ben@example.test",
+                    "pending":record.upload_pending(),
+                    "pendingPdf":record.flags.export_pending,
+                    "pendingInk":record.flags.relay_pending,
+                    "created":record.flags.created,
+                    "live":doc.items.values().filter(|i|i.is_live()).count(),
+                    "snapshot":generate::fingerprint(&doc),
+                }));
             } else if name == "store.png" {
                 assert!(e.flush(Duration::from_secs(10)));
                 results.push(json!(png_hashes(&d.0)));
