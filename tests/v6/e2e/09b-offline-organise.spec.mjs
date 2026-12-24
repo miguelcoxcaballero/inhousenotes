@@ -272,6 +272,19 @@ test('what others changed meanwhile loses nothing', async ({ page, context, mock
   expect(problems).toEqual([]);
 });
 
+test('previews seen once are there after a restart without a connection', async ({ page, context, mock, problems }) => {
+  await open(page, context, mock);
+  const loadedIds = p => p.locator('#drive-recents .drive-card').evaluateAll(cards => cards
+    .filter(c => { const i = c.querySelector('.drive-card-preview.is-loaded img'); return i && i.complete && i.naturalWidth > 0; })
+    .map(c => c.dataset.driveItemId || c.closest('[data-drive-item-id]')?.dataset.driveItemId).sort());
+  await expect.poll(async () => (await loadedIds(page)).length, STEP).toBe(5);
+  const before = await loadedIds(page);
+  await page.waitForTimeout(500); // stored
+  page = await restart(page, context, mock);
+  await expect.poll(() => loadedIds(page), STEP).toEqual(before);
+  expect(problems).toEqual([]);
+});
+
 test('two tabs without a connection send everything once', async ({ page, context, mock, problems }) => {
   await open(page, context, mock);
   const other = await context.newPage();
