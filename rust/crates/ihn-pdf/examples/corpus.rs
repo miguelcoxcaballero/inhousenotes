@@ -1,6 +1,7 @@
 //! Runs the engine over files, for tests/v6/pdf/corpus.py: `corpus OUT_DIR FILE…` prints a line per file (JSON) and
 //! writes `OUT_DIR/<n>.pdf` with a copy of its pages (at most 40), every one with a mark as ink, and `<n>.src.pdf`
-//! with the source rebuilt from that copy.
+//! with the source rebuilt from that copy. With what pdflib-copy.mjs wrote before, also `<n>.new.pdf`, the copy placed as
+//! the web export does, and `<n>.oldnew.pdf`, the source rebuilt from pdf-lib's copy `<n>.old.pdf`.
 use ihn_pdf::*;
 use std::time::Instant;
 
@@ -16,6 +17,28 @@ fn json(s: &str) -> String {
         out += &format!("\\u{u:04x}");
     }
     out + "\""
+}
+
+fn uses(slots: usize) -> Vec<Use> { (0..slots).map(|i| Use { slot: i, page: i, inked: true }).collect() }
+
+fn copied(pdf: &mut Pdf, slots: usize, placement: Placement) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let mut b = Builder::new(&mut out, slots);
+    b.states(&[("GSn", 1.0, "Normal")]);
+    b.copy(pdf, &uses(slots), None)?;
+    let form = Form { content: "/GSn gs 1 0 0 rg 0 0 3 3 re f", size: (100.0, 100.0), images: &[] };
+    (0..slots).for_each(|i| b.ink(i, CALL, "IHN6Ink", &form, placement));
+    b.finish(&info());
+    Ok(out)
+}
+
+fn rebuilt(export: &[u8], slots: usize) -> Result<Vec<u8>, Error> {
+    let (mut export, mut out) = (export, Vec::new());
+    let mut exported = Pdf::open(&mut export)?;
+    let mut b = Builder::new(&mut out, slots);
+    b.copy(&mut exported, &uses(slots), Some(StripInk { call: CALL, name: "IHN6Ink" }))?;
+    b.finish(&info());
+    Ok(out)
 }
 
 fn run(data: &[u8], name: &str) -> Result<String, Error> {
@@ -50,23 +73,14 @@ fn run(data: &[u8], name: &str) -> Result<String, Error> {
     }
     let t = Instant::now();
     let slots = n.min(40);
-    let mut out = Vec::new();
-    let mut b = Builder::new(&mut out, slots);
-    b.states(&[("GSn", 1.0, "Normal")]);
-    let uses: Vec<Use> = (0..slots).map(|i| Use { slot: i, page: i, inked: true }).collect();
-    b.copy(&mut pdf, &uses, None)?;
-    let form = Form { content: "/GSn gs 1 0 0 rg 0 0 3 3 re f", size: (100.0, 100.0), images: &[] };
-    (0..slots).for_each(|i| b.ink(i, CALL, "IHN6Ink", &form, Placement::Visible));
-    b.finish(&info());
+    let out = copied(&mut pdf, slots, Placement::Visible)?;
     let copy = t.elapsed().as_secs_f64() * 1000.0;
     std::fs::write(format!("{name}.pdf"), &out).unwrap();
-    let mut again = &out[..];
-    let mut exported = Pdf::open(&mut again)?;
-    let mut source = Vec::new();
-    let mut b = Builder::new(&mut source, slots);
-    b.copy(&mut exported, &uses, Some(StripInk { call: CALL, name: "IHN6Ink" }))?;
-    b.finish(&info());
-    std::fs::write(format!("{name}.src.pdf"), &source).unwrap();
+    std::fs::write(format!("{name}.src.pdf"), rebuilt(&out, slots)?).unwrap();
+    if let Ok(old) = std::fs::read(format!("{name}.old.pdf")) {
+        std::fs::write(format!("{name}.new.pdf"), copied(&mut pdf, slots, Placement::Media)?).unwrap();
+        std::fs::write(format!("{name}.oldnew.pdf"), rebuilt(&old, slots)?).unwrap();
+    }
     Ok(format!(
         "\"pages\":{n},\"sizes\":[{sizes}],\"files\":[{}],\"title\":{},\"keywords\":{},\"rebuilt\":{},\"encrypted\":{},\"images\":{images},\"unread\":{unread},\"openMs\":{open:.2},\"copyMs\":{copy:.2},\"in\":{},\"out\":{}",
         files.join(","),

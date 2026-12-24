@@ -69,6 +69,8 @@ struct Page {
     contents: Vec<Obj>,
     info: PageInfo,
     copied: bool,
+    /// Content streams of the source that only draw one form, `q /Name Do Q`: position and text.
+    calls: Vec<(usize, Vec<u8>)>,
 }
 
 /// Kids per node of the page tree.
@@ -149,12 +151,18 @@ impl<'a> Builder<'a> {
             if let Some(s) = strip {
                 strip_ink(pdf, &mut dict, &mut contents, s)?;
             }
+            let mut calls = Vec::new();
+            if u.inked {
+                for (i, part) in contents.iter().enumerate() {
+                    calls.extend(short_part(pdf, part)?.filter(|t| t.starts_with(b"q /") && t.ends_with(b" Do Q")).map(|t| (i, t)));
+                }
+            }
             let mut value = Obj::Dict(dict);
             copier.renumber(&mut self.w, &mut value);
             contents.iter_mut().for_each(|c| copier.renumber(&mut self.w, c));
             copier.drain(pdf, &mut self.w)?;
             let Obj::Dict(dict) = value else { continue };
-            self.pages[u.slot] = Some(Page { dict, contents, info, copied: true });
+            self.pages[u.slot] = Some(Page { dict, contents, info, copied: true, calls });
         }
         self.copy_layers(pdf, &mut copier)
     }
@@ -245,12 +253,16 @@ impl<'a> Builder<'a> {
         }
         let rect = [0.0, 0.0, w, h];
         let dict = Dict::new().with("Type", Obj::name("Page")).with("MediaBox", Obj::Array(rect.map(Obj::Real).to_vec())).with("Resources", Obj::Dict(resources));
-        *page = Some(Page { dict, contents, info: PageInfo { media: rect, view: rect, rotate: 0 }, copied: false });
+        *page = Some(Page { dict, contents, info: PageInfo { media: rect, view: rect, rotate: 0 }, copied: false, calls: Vec::new() });
     }
 
     /// Puts `form` on the page as XObject `name`, drawn by one last content stream that is exactly `call`: removing
     /// that stream and that name gives the page back (see [`StripInk`]). The page's own content runs inside `q … Q`, so
     /// its graphics state cannot reach the ink.
+    ///
+    /// The source may already draw a form of that name. Without the form (sources that releases up to 6.2 rebuilt from
+    /// their exports kept the call) the call goes, or the new ink would be drawn twice; with it (an exported page that
+    /// another program put into another PDF) it is something to keep, under another name.
     pub fn ink(&mut self, slot: usize, call: &str, name: &str, form: &Form, placement: Placement) {
         let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) else { return };
         let mut images = Dict::new();
@@ -269,6 +281,17 @@ impl<'a> Builder<'a> {
         // `own_xobjects` made both dictionaries direct.
         let mut resources = if let Some(Obj::Dict(d)) = page.dict.remove("Resources") { d } else { Dict::new() };
         let mut x = if let Some(Obj::Dict(d)) = resources.remove("XObject") { d } else { Dict::new() };
+        let taken = x.get(name).clone();
+        page.calls.retain(|c| c.1 == call.as_bytes());
+        if taken != Obj::Null && !page.calls.is_empty() {
+            let other = (0..).map(|n| format!("{name}{n}")).find(|n| !x.has(n)).unwrap_or_default();
+            let part = self.w.alloc();
+            self.w.stream(part, Dict::new(), format!("q /{other} Do Q").as_bytes());
+            x.set(&other, taken);
+            page.calls.iter().for_each(|c| page.contents[c.0] = Obj::reference(part));
+        } else {
+            page.calls.iter().rev().for_each(|c| drop(page.contents.remove(c.0)));
+        }
         x.set(name, Obj::reference(num));
         resources.set("XObject", Obj::Dict(x));
         page.dict.set("Resources", Obj::Dict(resources));
@@ -428,22 +451,28 @@ fn remove_xobject(page: &mut Dict, hit: impl Fn(&(Vec<u8>, Obj)) -> bool) -> boo
 
 fn strip_ink(pdf: &mut Pdf, page: &mut Dict, contents: &mut Vec<Obj>, s: StripInk) -> Result<(), Error> {
     remove_xobject(page, |e| e.0 == s.name.as_bytes());
-    let mut is = |part: Option<&Obj>, text: &str| {
-        let Some(part) = part else { return Ok(false) };
-        let o = pdf.resolve(part)?;
-        // Only short streams are read.
-        Ok(o.stream.is_some_and(|r| r.1 < 256) && pdf.decode(&o)?.trim_ascii() == text.as_bytes())
-    };
-    if !is(contents.last(), s.call)? {
-        return Ok(());
-    }
-    contents.pop();
-    // The `q … Q` that was put around the page's own content with it.
-    if contents.len() >= 2 && is(contents.first(), "q")? && is(contents.last(), "Q")? {
+    let mut texts = contents.iter().map(|c| short_part(pdf, c)).collect::<Result<Vec<_>, Error>>()?;
+    let is = |part: Option<&Option<Vec<u8>>>, text: &str| part.is_some_and(|p| p.as_deref() == Some(text.as_bytes()));
+    if is(texts.last(), s.call) {
         contents.pop();
-        contents.remove(0);
+        texts.pop();
+        // The `q … Q` that was put around the page's own content with it.
+        if contents.len() >= 2 && is(texts.first(), "q") && is(texts.last(), "Q") {
+            contents.pop();
+            contents.remove(0);
+            texts.remove(0);
+        }
     }
+    // Calls of earlier exports that releases up to 6.2 left behind (see [`Builder::ink`]).
+    let mut texts = texts.iter();
+    contents.retain(|_| !is(texts.next(), s.call));
     Ok(())
+}
+
+/// The text of a content stream, if it is a short one: long ones are not read.
+fn short_part(pdf: &mut Pdf, part: &Obj) -> Result<Option<Vec<u8>>, Error> {
+    let o = pdf.resolve(part)?;
+    Ok(if o.stream.is_some_and(|r| r.1 < 256) { Some(pdf.decode(&o)?.trim_ascii().to_vec()) } else { None })
 }
 
 /// The form's `[0 0 w h]` on the page.

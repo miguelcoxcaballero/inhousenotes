@@ -439,17 +439,18 @@ test('a new pen contact stops an automatic PDF blocked inside synchronous worker
     };
   } });
   // A cancel message cannot run until synchronous PDF code returns. Hold
-  // only the first assembly, then let the actual replacement build run.
+  // only the first assembly (before the worker's own handler), then let the actual replacement build run.
   await A.context.route('**/host/export-worker.js*', async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: await response.text() + `
+    await route.fulfill({ response, body: `
       self.addEventListener('message', event => {
         const b = event.data?.bytes;
         if (b?.[0] !== 1 || b[1] !== 2) return;
         postMessage({ probe: 'started' });
         Atomics.wait(new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer), 0, 0, 3000);
         postMessage({ probe: 'finished' });
-      });` });
+      });
+` + await response.text() });
   }, { times: 1 });
   const page = A.page;
   await openDoc(page, id);
