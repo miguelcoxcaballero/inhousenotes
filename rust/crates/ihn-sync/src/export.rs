@@ -317,16 +317,17 @@ impl Export {
     /// Drive answered with an older state of the file than its metadata describes: ask again in a moment.
     fn read_again(&mut self, cx: &mut Core) {
         self.unlisted += 1;
-        self.retry_at = cx.now + 500.0 * (1u32 << self.unlisted) as f64;
+        self.retry_at = cx.now + 500.0 * (1u32 << self.unlisted.min(7)) as f64;
         cx.wake(self.retry_at);
         self.idle(cx);
     }
 
-    /// The current content was read (readers may not open revisions), and it is one of our PDFs, but not the one
-    /// whose writer described itself in the properties of `head`.
+    /// The current content was read (readers may not open revisions), but it is not the PDF whose writer described
+    /// itself in the properties of `head`. It can also be what another app saved over it or a revision restored in Drive:
+    /// both keep those properties, so it is believed after a while.
     fn another(cx: &Core, head: &str, vv: &VersionVector) -> bool {
         let tag = cx.meta.as_ref().filter(|(m, _)| m.head == head).and_then(|(m, _)| m.app.iter().find(|x| x.0 == "ihn6_vv"));
-        !vv.is_empty() && tag.is_some_and(|t| t.1 != vv_tag(vv))
+        tag.is_some_and(|t| t.1 != vv_tag(vv))
     }
 
     fn put(&mut self, cx: &mut Core, etag: &str) {
@@ -697,7 +698,7 @@ impl Part for Export {
                     }
                     cx.export.merge = None;
                     match vv {
-                        Some(vv) if !exact && self.unlisted < UNLISTED_MAX && Self::another(cx, &head, &vv) => {
+                        Some(vv) if !exact && self.unlisted <= UNLISTED_MAX * (2 - vv.is_empty() as u32) && Self::another(cx, &head, &vv) => {
                             self.read_again(cx); // merged, but it is not what this revision holds
                         }
                         Some(vv) => {

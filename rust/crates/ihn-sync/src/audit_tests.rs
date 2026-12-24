@@ -642,23 +642,26 @@ fn b25_a_lost_number_does_not_keep_the_relay_writing() {
 /// way to notice that strokes are missing.
 #[test]
 fn b33_a_reader_is_not_left_with_an_older_revision() {
-    let (mut sim, doc) = world(25, false);
-    sim.drive.share(&doc, "eve@x", false);
-    let eve = sim.add_dev("eve@x", 0x9000, 0.0, crate::parts);
-    sim.open(0, &doc);
-    sim.edit(0);
-    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
-    let old: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
-    sim.edit(0);
-    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
-    // The writer's relay file is gone, only the PDF is left.
-    sim.crash(0);
-    sim.drive.files.get_mut(&doc).unwrap().props.clear();
-    sim.drive.lagging = Some(old);
-    sim.open(eve, &doc);
-    go(&mut sim, 5_000.0);
-    sim.drive.lagging = None;
-    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, eve])), "the reader keeps the old state for ever");
+    for first in [false, true] {
+        let (mut sim, doc) = world(25, false);
+        let original: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
+        sim.drive.share(&doc, "eve@x", false);
+        let eve = sim.add_dev("eve@x", 0x9000, 0.0, crate::parts);
+        sim.open(0, &doc);
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        let old: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        // The writer's relay file is gone, only the PDF is left.
+        sim.crash(0);
+        sim.drive.files.get_mut(&doc).unwrap().props.clear();
+        sim.drive.lagging = Some(if first { original } else { old });
+        sim.open(eve, &doc);
+        go(&mut sim, 5_000.0);
+        sim.drive.lagging = None;
+        assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, eve])), "the reader keeps the old state for ever");
+    }
 }
 
 /// B32: the PDF has batches above a gap, which a description on the wire cannot say. Nobody may replace it believing to
@@ -688,4 +691,28 @@ fn b32_a_revision_with_a_gap_is_read_before_it_is_replaced() {
         assert!(holds(s).contains(actor, 3), "the PDF lost a stroke");
         green(s, other)
     }));
+}
+
+/// B34 (review R2): a gap in a browser with two tabs. Both turn green.
+#[test]
+fn b34_a_gap_leaves_every_tab_green() {
+    let (mut sim, doc) = world(31, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    go(&mut sim, 1000.0);
+    sim.open(tab, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0) && green(s, tab)));
+    let mut other = SimReplica::new(&doc, ActorId::tab(0x1000, 7));
+    other.load_snapshot(&sim.devs[0].replica.snapshot().unwrap(), PeerRef::Tab);
+    let mut rng = Rng::new(1);
+    let (_lost, kept) = (other.edit(sim.now as u64, &mut rng), other.edit(sim.now as u64, &mut rng));
+    for d in [0, tab] {
+        sim.io(d, SyncIo::Tab(Frame::Batches(vec![kept.clone()]).encode()));
+    }
+    go(&mut sim, 120_000.0);
+    sim.edit(tab);
+    go(&mut sim, 120_000.0);
+    assert!(green(&sim, 0), "leader");
+    assert!(green(&sim, tab), "sibling");
 }
