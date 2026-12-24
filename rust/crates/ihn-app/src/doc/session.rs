@@ -1098,6 +1098,9 @@ pub fn load(app: &mut App, host: &mut dyn Host, account: &str, doc_id: &str, not
     app.st.doc_session.load = Some(l);
 }
 
+#[cfg(test)]
+pub fn loading(app: &App) -> bool { app.st.doc_session.load.is_some() }
+
 /// A session for a document created on this device (`doc::create`): empty, writable at once, not in Drive yet.
 pub fn begin_new(app: &mut App, host: &mut dyn Host, account: &str, doc_id: &str, notify: u32) { load(app, host, account, doc_id, notify) }
 
