@@ -232,12 +232,12 @@ impl Ifc {
             let v = &self.levels[i];
             let m = l.fonts.line(&v.font);
             let h = v.line_height.unwrap_or(m.height);
-            let half = ((h - m.ascent - m.descent) / 2.0).floor();
+            let half = l.fonts.floor((h - m.ascent - m.descent) / 2.0);
             let p = &self.levels[v.parent as usize];
             let shift = if i == 0 { 0.0 } else {
                 p.shift - v.raise + match v.valign {
-                    VAlign::Sub => p.font.size / 5.0 + 1.0,
-                    VAlign::Super => -(p.font.size / 3.0 + 1.0),
+                    VAlign::Sub => p.font.size / 5.0 + 1.0 / l.vp.dpr,
+                    VAlign::Super => -(p.font.size / 3.0 + 1.0 / l.vp.dpr),
                     VAlign::Middle => -p.m.x_height / 2.0 + (m.ascent - m.descent) / 2.0,
                     VAlign::TextTop => m.ascent - p.m.ascent,
                     VAlign::TextBottom => p.m.descent - m.descent,
@@ -570,7 +570,7 @@ fn atom_ascent(l: &Layout, t: &Tree, id: Id, b: B, p: &Level) -> f32 {
         v => {
             let clipped = c.overflow_y != Overflow::Visible && matches!(c.display, Display::InlineBlock) && t.tag(id) != "button";
             let base = if clipped && !matches!(x.what, super::What::Replaced(_)) { h } else { x.base.1.map_or(h, |b| b + x.margin.top) };
-            base + c.raise + match v { VAlign::Sub => -(p.font.size / 5.0 + 1.0), VAlign::Super => p.font.size / 3.0 + 1.0, _ => 0.0 }
+            base + c.raise + match v { VAlign::Sub => -(p.font.size / 5.0 + 1.0 / l.vp.dpr), VAlign::Super => p.font.size / 3.0 + 1.0 / l.vp.dpr, _ => 0.0 }
         }
     }
 }

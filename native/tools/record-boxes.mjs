@@ -138,7 +138,7 @@ function pinSystemFont() {
   const rule = (from, to) => `<match target="pattern"><test qual="any" name="family"><string>${from}</string></test><edit name="family" mode="assign_replace" binding="strong"><string>${to}</string></edit></match>`;
   // Without these a density of 1 gets fully hinted glyphs with whole-pixel advances.
   const plain = '<match target="pattern"><edit name="hintstyle" mode="append"><const>hintslight</const></edit><edit name="antialias" mode="append"><bool>true</bool></edit><edit name="rgba" mode="append"><const>none</const></edit></match>';
-  const rules = ['system-ui', 'sans-serif', 'Google Sans Text', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI'].map(f => rule(f, 'Roboto')).concat(rule('monospace', 'Droid Sans Mono'));
+  const rules = ['system-ui', 'sans-serif', 'Arial', 'Helvetica', 'Google Sans Text', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI'].map(f => rule(f, 'Roboto')).concat(rule('monospace', 'Droid Sans Mono'));
   fs.writeFileSync(file, `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><dir>${fonts}</dir><cachedir>${path.join(os.tmpdir(), 'ihn-fonts-cache')}</cachedir>${plain}${rules.join('')}</fontconfig>`);
   process.env.FONTCONFIG_FILE = file;
 }
@@ -167,12 +167,27 @@ async function main() {
     for (const view of views) for (const theme of themes) {
       const cell = { viewport: view, theme, mode: state.only?.modes?.[0] || 'web' };
       if (state.only?.viewports && !state.only.viewports.includes(view) && !(view === 'tablet-820' && state.only.viewports.includes('tablet-800'))) continue;
+      // The display itself has this density, as a phone's has: layout, borders and boxes keep to its pixels. An emulated
+      // density only magnifies a page laid out for 1.
+      const { dpr } = matrix.VIEWPORTS[view], flag = `--force-device-scale-factor=${dpr}`;
+      matrix.CHROMIUM_FLAGS.push(flag);
       const browser = await run.launchBrowser(), t = new run.Driver({ browser, baseUrl: server.url, cell, side: 'b', state, trace: false });
       chromium = browser.version();
+      matrix.CHROMIUM_FLAGS.splice(matrix.CHROMIUM_FLAGS.indexOf(flag), 1);
+      const open = browser.newContext.bind(browser);
+      browser.newContext = async options => {
+        const context = await open(options), page = context.newPage.bind(context);
+        context.newPage = async () => {
+          const p = await page(), { width, height } = options.viewport;
+          if (dpr !== 1) await (await context.newCDPSession(p)).send('Emulation.setDeviceMetricsOverride', { width, height, screenWidth: width, screenHeight: height, deviceScaleFactor: 0, mobile: !!options.isMobile });
+          return p;
+        };
+        return context;
+      };
       let count = 0, fetched = null;
       t.capture = async label => {
         // The app draws its own update sheet, which knows no pointer: nothing is hovered. Elsewhere the reader repeats the hover.
-        if (name.startsWith('updater/')) await t.page.mouse.move(1, 1);
+        if (name.startsWith('updater/')) { await t.page.mouse.move(1, 1); await new Promise(done => setTimeout(done, 400)); }
         await t.settle();
         if (keep && !keep.includes(label)) return;
         const id = `${name.replace('/', '-')}${label ? `-${label}` : ''}.${view}${theme === 'light' ? '' : `.${theme}`}`;

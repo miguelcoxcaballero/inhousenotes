@@ -75,10 +75,12 @@ impl Page {
     pub fn load(name: &str, css: &str) -> Page {
         let fx: Value = serde_json::from_str(&gunzip(&dir().join(format!("{name}.json.gz")))).unwrap();
         let n = |v: &Value| v.as_f64().unwrap() as f32;
-        let vp = Viewport { w: n(&fx["vp"][0]), h: n(&fx["vp"][1]), dpr: n(&fx["vp"][2]), safe: [0.0; 4] };
+        // The window had whole pixels.
+        let dpr = n(&fx["vp"][2]);
+        let side = |k: usize| (n(&fx["vp"][k]) * dpr).ceil() / dpr;
+        let vp = Viewport { w: side(0), h: side(1), dpr, safe: [0.0; 4] };
         let b = |k: &str| fx["media"][k].as_bool().unwrap();
-        // Emulated fractional densities do not zoom layout, so Chromium snapped borders to whole CSS px.
-        let mut doc = Doc::new(&[css], Viewport { dpr: vp.dpr.floor().min(1.0), ..vp }, Media { dark: b("dark"), reduced_motion: false, hover: b("hover"), fine_pointer: b("fine") });
+        let mut doc = Doc::new(&[css], vp, Media { dark: b("dark"), reduced_motion: false, hover: b("hover"), fine_pointer: b("fine") });
         doc.load(&format!("<html{}>{}</html>", fx["root"].as_str().unwrap(), fx["html"].as_str().unwrap()));
         let mut els = vec![];
         fn walk(d: &Doc, id: Id, out: &mut Vec<Id>) {
@@ -139,7 +141,6 @@ impl Page {
     pub fn first_paint(&mut self) -> Vec<u8> {
         let mut out = vec![];
         self.layout.show_edited(true);
-        self.layout.snap_grid(1.0);
         self.layout.paint(&mut self.doc.tree, &self.vp, &mut out);
         for i in 1..5000 {
             let Some(m) = self.doc.tree.images.get(i) else { continue };

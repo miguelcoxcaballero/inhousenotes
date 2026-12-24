@@ -710,7 +710,7 @@ impl Flow<'_> {
         let c = t.style(id);
         let e = t.element(id).expect("replaced element");
         let num = |n: &str| e.attr(n).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
-        let line = |l: &mut Layout| { let m = l.fonts.line(&FontKey::of(c)); let h = c.line_height.map_or(m.height, unit); (h, ((h - m.ascent - m.descent) / 2.0).floor() + m.ascent) };
+        let line = |l: &mut Layout| { let m = l.fonts.line(&FontKey::of(c)); let h = c.line_height.map_or(m.height, unit); (h, l.fonts.floor((h - m.ascent - m.descent) / 2.0) + m.ascent) };
         let size = |w: f32, h: f32| Size { width: Some(w), height: Some(h) };
         match r {
             Rep::Image => {
@@ -739,7 +739,7 @@ impl Flow<'_> {
                 let mut v = vec![];
                 self.l.fonts.advance(&key, "0", false, &mut v);
                 let cols = num("size").unwrap_or(20.0);
-                Natural { size: size((v[0] * cols).ceil(), h), base: Some(base), centred: true, ..Default::default() }
+                Natural { size: size(self.l.fonts.ceil(v[0] * cols), h), base: Some(base), centred: true, ..Default::default() }
             }
             Rep::Area => {
                 let (h, base) = line(self.l);
@@ -757,7 +757,7 @@ impl Flow<'_> {
                 }
                 // The native look reserves room for its arrow and insets the text.
                 let extra = if c.appearance_none { 0.0 } else { 20.0 };
-                Natural { size: size(w.ceil() + extra, h), base: Some(base), centred: true, ..Default::default() }
+                Natural { size: size(self.l.fonts.ceil(w) + extra, h), base: Some(base), centred: true, ..Default::default() }
             }
         }
     }

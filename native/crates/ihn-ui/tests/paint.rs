@@ -109,7 +109,17 @@ fn fixed_boxes_in_a_scrolling_context_are_painted() {
     let (mut fonts, sys) = (fonts(), System::load());
     let mut s = raster::Scene::default();
     s.apply(&p.first_paint());
-    let a = p.find("a");
+    let (a, c) = (p.find("a"), p.find("c"));
+    // It may also come later, as a sheet does.
+    for show in ["none", "block"] {
+        p.doc.inline(c, "display", Some(show));
+        p.settle();
+        let mut out = vec![];
+        p.layout.paint(&mut p.doc.tree, &p.vp, &mut out);
+        s.apply(&out);
+        let red = raster::draw(&mut s, &mut fonts, &sys, 100, 100, 1.0).px.pixel(50, 80).unwrap().red();
+        assert_eq!(red, if show == "none" { 0 } else { 255 }, "display: {show}");
+    }
     for y in [0.0, 200.0] {
         p.scroll(a, y);
         let mut out = vec![];

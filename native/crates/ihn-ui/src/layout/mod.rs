@@ -150,7 +150,7 @@ impl Layout {
         }
         let resized = self.vp != *vp;
         if resized {
-            self.fonts.subpixel_system = vp.dpr >= 1.5;
+            self.fonts.set_dpr(vp.dpr);
             self.vp = *vp;
             if self.root != 0 { self.invalidate(self.root); for o in self.outs.clone() { self.invalidate(o) } }
         }

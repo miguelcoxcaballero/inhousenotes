@@ -300,7 +300,7 @@ impl Pen<'_> {
                         at += a + spacing;
                     }
                     if let Some(p) = b.finish() { self.paint_with(&st, &Fill::Color(*color), &p, FillRule::Winding) }
-                    if *deco & 1 != 0 { let t = (size / 10.0).max(1.0).round(); if let Some(p) = rrect([*x, (y + (size / 20.0).ceil().max(1.0)).round(), *width, t], [0.0; 8]) { self.paint_with(&st, &Fill::Color(*color), &p, FillRule::Winding) } }
+                    if *deco & 1 != 0 { let z = scale(&st.m); let t = (size * z / 10.0).max(1.0).round() / z; if let Some(p) = rrect([*x, (y * z + (size * z / 20.0).ceil().max(1.0)).round() / z, *width, t], [0.0; 8]) { self.paint_with(&st, &Fill::Color(*color), &p, FillRule::Winding) } }
                     if soft > 0.0 { let z = soft / 2.0 * scale(&st.m); blur(self.top(), z); self.end(&st, 1.0); soft = 0.0 }
                 }
                 Op::Path { m, fill, evenodd, stroke, dash, path } => {

@@ -52,8 +52,6 @@ pub struct State {
     vp: Option<Viewport>,
     /// The text of the focused field is painted too (no: the platform shows its own editor there).
     pub show_edited: bool,
-    /// Device px per CSS px that boxes snap to (0: the viewport's).
-    grid: f32,
     pub stats: Stats,
 }
 /// What the last `paint` did.
@@ -199,8 +197,6 @@ struct Rec<'a> {
 impl Layout {
     /// Paints the text of the focused field too; the platform's editor normally does.
     pub fn show_edited(&mut self, on: bool) { self.paint.show_edited = on }
-    /// Snaps boxes to another grid than the screen's: Chromium emulating a density keeps them on whole CSS px.
-    pub fn snap_grid(&mut self, dpr: f32) { self.paint.grid = dpr }
     pub fn paint_stats(&self) -> Stats { self.paint.stats }
 
     /// Appends the layers and properties that changed since the last call.
@@ -453,7 +449,7 @@ impl Rec<'_> {
         (x, y)
     }
     /// The nearest position of the device's pixel grid.
-    fn round(&self, v: f32) -> f32 { let g = if self.s.grid > 0.0 { self.s.grid } else { self.vp.dpr }; (v * g).round() / g }
+    fn round(&self, v: f32) -> f32 { (v * self.vp.dpr).round() / self.vp.dpr }
     fn baseline(&self, v: f32) -> f32 { (v * self.vp.dpr).round() / self.vp.dpr }
     fn snap(&self, x: f32, y: f32, w: f32, h: f32) -> R { let (a, b) = (self.round(x), self.round(y)); R { x: a, y: b, w: self.round(x + w) - a, h: self.round(y + h) - b } }
     fn rect(&mut self, id: Id) -> R { let (x, y) = self.at(id); let g = self.geo(id); self.snap(x, y, g.w, g.h) }
@@ -888,11 +884,15 @@ impl Rec<'_> {
         let m = self.l.fonts.line(&FontKey::of(c));
         let (x, y) = self.at(id);
         let g = self.geo(id);
-        let half = c.line_height.map_or(0.0, |h| ((h - m.ascent - m.descent) / 2.0).floor());
-        let asc: f32 = m.ascent.round();
-        let size = (((asc * 2.0 / 3.0).floor() + 1.0) / 2.0).floor();
-        let top = (3.0f32 * (asc - (asc * 2.0 / 3.0).floor()) / 2.0).floor();
-        let r = self.snap(x + g.border.left + g.padding.left - (asc * 2.0 / 3.0).floor() - size - 1.0, y + g.border.top + g.padding.top + half + top, size, size);
+        // Chrome's disc, in whole pixels of the screen.
+        let z = self.vp.dpr;
+        let half = c.line_height.map_or(0.0, |h| self.l.fonts.floor((h - m.ascent - m.descent) / 2.0));
+        let asc = (m.ascent * z).round();
+        let third = (asc * 2.0 / 3.0).floor();
+        let size = ((third + 1.0) / 2.0).floor();
+        let top = (3.0 * (asc - third) / 2.0).floor();
+        let r = self.snap(x + g.border.left + g.padding.left - (third + size + 1.0) / z, y + g.border.top + g.padding.top + half + top / z, size / z, size / z);
+        let size = size / z;
         let col = c.color;
         self.list.rrect(r, &[size / 2.0; 8], &Paint::Color(col));
     }

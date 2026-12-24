@@ -51,8 +51,8 @@ struct Face { family: Family, weight: u16, shaper: rustybuzz::Face<'static>, upm
 pub struct Fonts {
     faces: Vec<Face>,
     fallback: Option<Box<dyn Fallback>>,
-    /// Chrome moves a px from ascent to descent for system fonts drawn with subpixel positioning (dpr ≥ 1.5).
-    pub subpixel_system: bool,
+    /// Pixels of the screen per CSS px: Chrome's line metrics are whole ones of these.
+    dpr: f32,
     shaped: HashMap<(u8, bool), HashMap<Box<str>, Rc<[i32]>>>,
     lines: Vec<(FontKey, LineMetrics)>,
     count: usize,
@@ -76,7 +76,7 @@ impl Default for Fonts { fn default() -> Fonts { Fonts::bundled() } }
 impl Fonts {
     /// Comfortaa and DM Sans, compiled in.
     pub fn bundled() -> Fonts {
-        let mut f = Fonts { faces: vec![], fallback: None, subpixel_system: true, shaped: HashMap::new(), lines: vec![], count: 0 };
+        let mut f = Fonts { faces: vec![], fallback: None, dpr: 1.0, shaped: HashMap::new(), lines: vec![], count: 0 };
         for (family, weight, data) in BUNDLED { f.add(family, weight, data); }
         f
     }
@@ -93,6 +93,11 @@ impl Fonts {
         self.faces.push(Face { family, weight, shaper, upm, raw });
         true
     }
+    /// Sets the density of the screen.
+    pub fn set_dpr(&mut self, dpr: f32) { if self.dpr != dpr { self.dpr = dpr; self.lines.clear() } }
+    /// Whole pixels of the screen, downwards.
+    pub fn floor(&self, v: f32) -> f32 { (v * self.dpr + 1e-3).floor() / self.dpr }
+    pub fn ceil(&self, v: f32) -> f32 { (v * self.dpr - 1e-3).ceil() / self.dpr }
     pub fn set_fallback(&mut self, f: Box<dyn Fallback>) { self.fallback = Some(f); self.lines.clear() }
 
     /// CSS font matching among the weights of a family.
@@ -151,7 +156,7 @@ impl TextMetrics for Fonts {
             return;
         };
         let units = self.shape(face, spaced, text);
-        let k = scaled(font.size) / self.faces[face].upm;
+        let k = scaled(font.size, self.dpr) / self.faces[face].upm;
         let at = out.len();
         out.extend(units.iter().map(|u| if *u == MISSING { f32::NAN } else { *u as f32 * k }));
         if !units.contains(&MISSING) { return }
@@ -167,7 +172,7 @@ impl TextMetrics for Fonts {
             let system = FontKey { family: Family::System, ..*font };
             if let Some(s) = self.face(Family::System, font.weight) {
                 let u = self.shape(s, spaced, run);
-                let k = scaled(font.size) / self.faces[s].upm;
+                let k = scaled(font.size, self.dpr) / self.faces[s].upm;
                 v.extend(u.iter().map(|x| if *x == MISSING { font.size } else { *x as f32 * k }));
             } else if let Some(f) = &mut self.fallback { f.advance(&system, run, &mut v) }
             v.resize(i - start, if v.is_empty() { font.size } else { 0.0 });
@@ -177,15 +182,15 @@ impl TextMetrics for Fonts {
     fn line(&mut self, font: &FontKey) -> LineMetrics {
         if let Some((_, m)) = self.lines.iter().find(|(k, _)| k == font) { return *m }
         let r = self.raw(font);
-        let s = font.size;
+        let (s, z) = (font.size, font.size * self.dpr);
         let round = |v: f32| (v + 0.5).floor();
-        let (mut ascent, mut descent) = (round(r.ascent * s), round(r.descent * s));
-        // SimpleFontData::PlatformInit: keep descenders whole when glyphs are not snapped to whole pixels.
+        let (mut ascent, mut descent) = (round(r.ascent * z), round(r.descent * z));
+        // SimpleFontData::PlatformInit: a px of the ascent goes to the descent for system fonts drawn with subpixel positioning.
         let system = matches!(font.family, Family::System | Family::Mono);
-        if system && self.subpixel_system && descent < r.descent * s && ascent >= 1.0 { descent += 1.0; ascent -= 1.0; }
+        if system && self.dpr >= 1.5 && descent < r.descent * z && ascent >= 1.0 { descent += 1.0; ascent -= 1.0; }
         let m = LineMetrics {
-            ascent, descent, height: ascent + descent + round(r.gap * s), x_height: r.x_height * s,
-            underline: (r.underline * s, (r.thickness * s).max(1.0)),
+            ascent: ascent / self.dpr, descent: descent / self.dpr, height: (ascent + descent + round(r.gap * z)) / self.dpr, x_height: r.x_height * s,
+            underline: (r.underline * s, (r.thickness * s).max(1.0 / self.dpr)),
         };
         if self.lines.len() > 64 { self.lines.clear() }
         self.lines.push((*font, m));
@@ -194,7 +199,7 @@ impl TextMetrics for Fonts {
 }
 
 /// FreeType scales glyphs to a size in 1/64 px; Skia truncates to it.
-fn scaled(size: f32) -> f32 { (size * 64.0).floor() / 64.0 }
+fn scaled(size: f32, dpr: f32) -> f32 { (size * dpr * 64.0 + 1e-3).floor() / 64.0 / dpr }
 
 /// Chrome's layout unit: 1/64 px.
 pub fn unit_ceil(v: f32) -> f32 { (v * 64.0 - 0.001).ceil() / 64.0 }
@@ -223,7 +228,6 @@ mod tests {
     /// `IHN_PROBE=<tsv>`: a larger comparison, family index, weight, size, spacing, width, height, baseline, text.
     fn probe(path: &str) {
         let mut f = Fonts::bundled();
-        f.subpixel_system = path.contains("-3");
         f.add(Family::System, 400, Box::leak(std::fs::read("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf").unwrap().into()));
         let (mut n, mut bad, mut worst) = (0, 0, 0.0f32);
         for l in std::fs::read_to_string(path).unwrap().lines() {
