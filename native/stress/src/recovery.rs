@@ -1,5 +1,4 @@
 //! Adversarial fixtures only. Mutations are confined to newly-created synthetic stores.
-//! Ignored reproducers assert the intended invariant. Enable with --include-ignored.
 use crate::{evidence::Sandbox, generate};
 use ihn_app::store::{sv::Value, v5, DB_NAME};
 use ihn_legacy::{Database, KeyPath, Profile, Record, Store, APP};
@@ -233,7 +232,6 @@ fn different_size_originals_survive() {
 }
 
 #[test]
-#[ignore = "A4: equal size and MIME type do not imply identical blob contents"]
 fn same_size_originals_survive() {
     original_pair([200_000, 200_000]);
 }
@@ -369,13 +367,11 @@ fn complete_local() {
 }
 
 #[test]
-#[ignore = "A4: a later successful import must take a setting that was unreadable"]
 fn recovered_local_key() {
     local_retry(true, false);
 }
 
 #[test]
-#[ignore = "A4: local storage progress must track keys already taken, including deletes"]
 fn recovered_local_unknown_key() {
     local_retry(true, true);
 }

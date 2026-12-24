@@ -114,3 +114,39 @@ pub fn allocator() -> Value {
 pub fn allocator() -> Value {
     Value::Null
 }
+
+/// Optional Linux diagnostics only. The profile helper loads jemalloc into a
+/// separate cycles-settled process. Ordinary stress and Android runs never
+/// require it. Keep raw profiles on the host's private temporary directory.
+pub fn profile(label: &str) {
+    use std::{ffi::CString, ptr};
+    let Some(dir) = std::env::var_os("IHN_STRESS_PROFILE") else {
+        return;
+    };
+    let path = std::path::Path::new(&dir).join(format!("{label}.heap"));
+    let filename = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    let mut name = filename.as_ptr();
+    type Mallctl = unsafe extern "C" fn(
+        *const libc::c_char,
+        *mut libc::c_void,
+        *mut usize,
+        *mut libc::c_void,
+        usize,
+    ) -> libc::c_int;
+    // SAFETY: resolve only the public jemalloc mallctl function in this
+    // process. prof.dump takes a pointer to a C string pointer, copied
+    // synchronously. Both pointers live until the call has returned.
+    let rc = unsafe {
+        let symbol = libc::dlsym(libc::RTLD_DEFAULT, c"mallctl".as_ptr());
+        assert!(!symbol.is_null(), "profiling requires jemalloc");
+        let call = std::mem::transmute::<*mut libc::c_void, Mallctl>(symbol);
+        call(
+            c"prof.dump".as_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            (&raw mut name).cast(),
+            std::mem::size_of_val(&name),
+        )
+    };
+    assert_eq!(rc, 0, "could not dump the sampled heap");
+}
