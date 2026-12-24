@@ -26,7 +26,6 @@ _ZN3ihn3outE
 _ZN3ihn4textE
 _ZN43_$LT$bool$u20$as$u20$core..fmt..Display$GT$3fmtE
 _ZN44_$LT$$RF$T$u20$as$u20$core..fmt..Display$GT$3fmtE
-_ZN48_$LT$A$u20$as$u20$core..slice..cmp..SliceOrd$GT$7compareE
 _ZN49_$LT$ihn..Wasm$u20$as$u20$ihn_app..host..Host$GT$2ls28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN49_$LT$ihn..Wasm$u20$as$u20$ihn_app..host..Host$GT$2lsE
 _ZN49_$LT$ihn..Wasm$u20$as$u20$ihn_app..host..Host$GT$3nowE
@@ -153,6 +152,7 @@ _ZN53_$LT$F$u20$as$u20$core..str..pattern..MultiCharEq$GT$7matchesE
 _ZN53_$LT$T$u20$as$u20$core..slice..cmp..SliceContains$GT$14slice_containsE
 _ZN55_$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$15is_contained_inE
 _ZN55_$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$15strip_suffix_ofE
+_ZN56_$LT$alloc..string..String$u20$as$u20$core..cmp..Ord$GT$3cmpE
 _ZN58_$LT$alloc..string..String$u20$as$u20$core..fmt..Write$GT$9write_strE
 _ZN5alloc11collections5btree3set21BTreeSet$LT$T$C$A$GT$6insertE
 _ZN5alloc11collections5btree4node115NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$16push_with_handleE
