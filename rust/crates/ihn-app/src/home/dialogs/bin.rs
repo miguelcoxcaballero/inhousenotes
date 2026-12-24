@@ -3,7 +3,7 @@
 
 use super::{id, on_overlay};
 use crate::abi::{ptr, ret, DomEvent, Handles, Io, PointerBatch};
-use crate::drive::{home::entry, manage};
+use crate::drive::{home::entry, manage, queue};
 use crate::home::cards::esc;
 use crate::shell::fx::Response;
 use crate::shell::json::Json;
@@ -12,6 +12,7 @@ use crate::testapi::json_str;
 use crate::{auth, App, Host, IntlOp, Mod, Node, Ui};
 use ihn_core::catalog::{parse_time, Entry};
 use ihn_core::jsfmt::num;
+use ihn_core::outbox::Op;
 
 const L_DOWN: u32 = id(60);
 const L_MOVE: u32 = id(61);
@@ -41,11 +42,6 @@ struct Row {
     parents: Vec<String>,
 }
 
-enum Job {
-    Trash,
-    List,
-    Restore,
-}
 
 #[derive(Default)]
 pub struct State {
@@ -59,7 +55,7 @@ pub struct State {
     rows: Vec<Row>,
     /// The row whose menu is open (`activeBinMenu`).
     active: Option<usize>,
-    jobs: Vec<(u32, Job)>,
+    list_req: u32,
 }
 
 impl State {
@@ -178,9 +174,8 @@ pub fn close_trash(app: &mut App, host: &mut dyn Host) {
 fn confirm_trash(app: &mut App, host: &mut dyn Host) {
     let Some(target) = app.st.home_dialogs.bin.target.clone().filter(|t| !t.id.is_empty()) else { return };
     close_trash(app, host);
-    shell::loading(app, host, "Moving to bin...");
-    let req = manage::trash(app, host, Mod::HomeDialogs, &target.id);
-    st(app).jobs.push((req, Job::Trash));
+    queue::push(app, host, &target.id, Op::Bin);
+    shell::status(app, host, "Moved to bin", StatusOpts::from(Status::Info).preserve());
 }
 
 pub fn timer(app: &mut App, host: &mut dyn Host, t: u32) {
@@ -193,7 +188,7 @@ pub fn timer(app: &mut App, host: &mut dyn Host, t: u32) {
 
 // v5: app-v5.js:openDriveBinModal
 fn open_bin(app: &mut App, host: &mut dyn Host) {
-    if auth::token(app).is_none() {
+    if !super::can_manage(app) {
         return;
     }
     st(app).open = true;
@@ -216,17 +211,18 @@ fn clear_rows(app: &mut App, host: &mut dyn Host) {
 
 // v5: app-v5.js:refreshDriveBin
 fn refresh(app: &mut App, host: &mut dyn Host) {
-    if auth::token(app).is_none() {
-        return;
-    }
     clear_rows(app, host);
     let out = host.out();
     out.html(Ui::DRIVE_BIN_LIST, "");
     out.attr(Ui::DRIVE_BIN_LIST, "aria-busy", Some("true"));
     out.class(Ui::DRIVE_BIN_EMPTY, "hidden", true);
     out.class(Ui::DRIVE_BIN_LOADING, "hidden", false);
+    if shell::offline(app) || auth::token(app).is_none() {
+        let known = app.st.home.catalog.trash().into_iter().map(|e| { let m = if e.modified.is_empty() { e.created.clone() } else { e.modified.clone() }; (e, m) }).collect();
+        return show_files(app, host, known);
+    }
     let req = manage::bin_list(app, host, Mod::HomeDialogs);
-    st(app).jobs.push((req, Job::List));
+    st(app).list_req = req;
 }
 
 // v5: app-v5.js:formatDriveDate
@@ -264,15 +260,23 @@ fn render(app: &mut App, host: &mut dyn Host, files: Vec<(Entry, String)>) {
 }
 
 fn listed(app: &mut App, host: &mut dyn Host, io: &Io) {
-    let out = host.out();
-    out.class(Ui::DRIVE_BIN_LOADING, "hidden", true);
-    out.attr(Ui::DRIVE_BIN_LIST, "aria-busy", Some("false"));
     let files: Vec<(Entry, String)> = (io.status >= 0)
         .then(|| Json::parse(Response::parse(io.data).text()))
         .flatten()
         .map(|b| b.get("files").map(|f| f.items().iter().map(|j| (entry(j), if j.text("modifiedTime").is_empty() { j.text("createdTime") } else { j.text("modifiedTime") }.to_string())).collect()).unwrap_or_default())
         .unwrap_or_default();
     let files: Vec<(Entry, String)> = files.into_iter().filter(|(e, _)| !app.st.home.catalog.hidden(e)).collect();
+    // What was binned or restored here and Drive does not know yet.
+    let (into, out) = app.st.home.catalog.binned();
+    let mut list: Vec<(Entry, String)> = into.into_iter().filter(|e| !files.iter().any(|f| f.0.id == e.id)).map(|e| { let m = e.modified.clone(); (e, m) }).collect();
+    list.extend(files.into_iter().filter(|(e, _)| !out.contains(&e.id)));
+    show_files(app, host, list);
+}
+
+fn show_files(app: &mut App, host: &mut dyn Host, files: Vec<(Entry, String)>) {
+    let out = host.out();
+    out.class(Ui::DRIVE_BIN_LOADING, "hidden", true);
+    out.attr(Ui::DRIVE_BIN_LIST, "aria-busy", Some("false"));
     if files.is_empty() {
         host.out().class(Ui::DRIVE_BIN_EMPTY, "hidden", false);
         return;
@@ -311,9 +315,10 @@ pub fn document_click(app: &mut App, host: &mut dyn Host, path: &Handles) {
 fn restore(app: &mut App, host: &mut dyn Host, i: usize) {
     close_item_menu(app, host);
     let (id, parents) = { let r = &app.st.home_dialogs.bin.rows[i]; (r.id.clone(), r.parents.clone()) };
-    shell::loading(app, host, "Restoring...");
-    let req = manage::restore(app, host, Mod::HomeDialogs, &id, &parents);
-    st(app).jobs.push((req, Job::Restore));
+    // An entry the library knows returns where it was; its folder is only sent for one Drive listed here.
+    queue::push(app, host, &id, Op::Restore(parents));
+    shell::status(app, host, "Restored", StatusOpts::from(Status::Info).preserve());
+    refresh(app, host);
 }
 
 pub fn dom(app: &mut App, host: &mut dyn Host, e: &DomEvent) -> u32 {
@@ -342,28 +347,11 @@ pub fn dom(app: &mut App, host: &mut dyn Host, e: &DomEvent) -> u32 {
 }
 
 pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
-    let Some(at) = st(app).jobs.iter().position(|j| j.0 == io.req) else { return false };
-    let (_, job) = st(app).jobs.swap_remove(at);
-    let ok = io.status >= 0;
-    let preserve = StatusOpts::from(Status::Info).preserve();
-    match job {
-        Job::Trash => {
-            shell::status(app, host, if ok { "Moved to bin" } else { "Move to bin failed" }, preserve);
-            if ok {
-                crate::home::refresh_quiet(app, host);
-            }
-            shell::hide_loading(app, host);
-        }
-        Job::List => listed(app, host, io),
-        Job::Restore => {
-            shell::status(app, host, if ok { "Restored" } else { "Restore failed" }, preserve);
-            if ok {
-                refresh(app, host);
-                crate::home::refresh_quiet(app, host);
-            }
-            shell::hide_loading(app, host);
-        }
+    if io.req == 0 || app.st.home_dialogs.bin.list_req != io.req {
+        return false;
     }
+    st(app).list_req = 0;
+    listed(app, host, io);
     true
 }
 

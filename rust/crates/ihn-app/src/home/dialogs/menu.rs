@@ -2,7 +2,7 @@
 
 use super::{frame, id, px, want_frame, window};
 use crate::abi::{ret, DomEvent, Handles, Io};
-use crate::drive::manage;
+use crate::drive::queue;
 use crate::home::{self, Slot};
 use crate::host::Rect;
 use crate::shell::{self, Status, StatusOpts, View};
@@ -10,6 +10,7 @@ use crate::store::{self, Reply, Tx};
 use crate::store::sv::Value;
 use crate::{App, Host, Mod, Node, Ui};
 use ihn_core::catalog::{DocInfo, Entry};
+use ihn_core::outbox::Op;
 
 const L_SLOT: u32 = id(30); // + slot
 const L_DROPDOWN: u32 = id(40);
@@ -51,8 +52,6 @@ struct Popup {
 }
 
 enum Job {
-    Star(bool),
-    Color,
     Pin(String),
     Pinned { id: String, pinned: bool },
 }
@@ -234,8 +233,8 @@ fn action(app: &mut App, host: &mut dyn Host, path: &Handles) {
         // v5: app-v5.js:updateDriveStarStatus
         "star" => {
             let on = !entry.starred;
-            let req = manage::star(app, host, Mod::HomeDialogs, &entry.id, on);
-            st(app).jobs.push((req, Job::Star(on)));
+            queue::push(app, host, &entry.id, Op::Star(on));
+            shell::status(app, host, if on { "Added to favorites" } else { "Removed from favorites" }, StatusOpts::from(Status::Info).preserve());
         }
         "move" => super::picker::open(app, host, super::picker::Mode::Move, Some(super::picker::Target { id: entry.id.clone(), name: entry.name.clone(), parents: entry.parents.clone().unwrap_or_default() }), None),
         _ => super::bin::open_trash(app, host, &entry),
@@ -294,8 +293,8 @@ pub fn dom(app: &mut App, host: &mut dyn Host, e: &DomEvent) -> u32 {
                 let id = p.entry.id.clone();
                 close_popup(app, host);
                 // v5: app-v5.js:updateDriveFolderColor
-                let req = manage::color(app, host, Mod::HomeDialogs, &id, color);
-                st(app).jobs.push((req, Job::Color));
+                queue::push(app, host, &id, Op::Color(color.into()));
+                shell::status(app, host, "Folder color updated", StatusOpts::from(Status::Info).preserve());
             }
             ret::STOP_PROPAGATION
         }
@@ -309,19 +308,6 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
     let ok = io.status >= 0;
     let preserve = StatusOpts::from(Status::Info).preserve();
     match job {
-        Job::Star(on) => {
-            let text = if !ok { "Failed to update favorites" } else if on { "Added to favorites" } else { "Removed from favorites" };
-            shell::status(app, host, text, preserve);
-            if ok {
-                home::refresh_quiet(app, host);
-            }
-        }
-        Job::Color => {
-            shell::status(app, host, if ok { "Folder color updated" } else { "Failed to update folder color" }, preserve);
-            if ok {
-                home::refresh_quiet(app, host);
-            }
-        }
         Job::Pin(id) => pin_read(app, host, id, io),
         Job::Pinned { id, pinned } => {
             if !ok {

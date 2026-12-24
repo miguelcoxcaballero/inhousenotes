@@ -206,13 +206,14 @@ pub fn folder_art(e: &Entry, night: bool, menu: bool, extra_class: &str, extra_a
 
 /// A whole folder card.
 // v5: app-v5.js:createDriveFolderCard
-pub fn folder_card(e: &Entry, night: bool, arriving: bool) -> String {
+pub fn folder_card(e: &Entry, night: bool, arriving: bool, deco: &Deco) -> String {
     format!(
-        "<div class=\"drive-folder-card{}\" tabindex=\"0\" data-drive-item-id=\"{}\" data-drive-item-fp=\"{}\">{}</div>",
+        "<div class=\"drive-folder-card{}\" tabindex=\"0\" data-drive-item-id=\"{}\" data-drive-item-fp=\"{}\">{}{}</div>",
         if arriving { " drive-folder-item-arriving" } else { "" },
         esc(&e.id),
         esc(&e.fingerprint()),
         folder_art(e, night, true, "", "", "", false),
+        deco.badge_html(),
     )
 }
 
@@ -290,7 +291,7 @@ mod tests {
     #[test]
     fn a_folder_card_prints_its_name_on_the_cover_with_the_palette() {
         let folder = Entry { id: "d1".into(), name: "Extraordinarily long".into(), mime: FOLDER.into(), folder_color: "#4986E7".into(), ..Default::default() };
-        let html = folder_card(&folder, false, false);
+        let html = folder_card(&folder, false, false, &Deco::default());
         assert!(html.starts_with("<div class=\"drive-folder-card\" tabindex=\"0\" data-drive-item-id=\"d1\" data-drive-item-fp=\"d1|Extraordinarily long|0|#4986E7|application/vnd.google-apps.folder\"><div class=\"drive-folder-art\" style=\"--folder-name-size: 8.00cqi; --folder-color: #4986e7; --folder-cover: #528ce8; --folder-inside: #90b2e8; --folder-tab: #1c64d7; --folder-ink: #1f1a14; --folder-hl: rgba(0, 0, 0, 0.07); --folder-hl-strong: rgba(0, 0, 0, 0.12); --folder-line: rgba(0, 0, 0, 0.25);\" data-folder-color=\"#4986e7\"><span class=\"drive-folder-back\" aria-hidden=\"true\"></span>"), "{html}");
         assert!(html.contains("<span class=\"drive-folder-print\"><span class=\"drive-card-title\" title=\"Extraordinarily long\">Extraordinarily long</span><span class=\"drive-folder-rule\" aria-hidden=\"true\"></span></span><div class=\"drive-card-menu\">"));
         assert!(html.ends_with("</div></span><span class=\"drive-folder-cover-inside\" aria-hidden=\"true\"></span></span></div></div>"));

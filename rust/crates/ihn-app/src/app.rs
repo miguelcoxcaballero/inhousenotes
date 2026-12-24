@@ -21,8 +21,8 @@ use crate::doc::{
     versions as doc_versions,
 };
 use crate::drive::{
-    client as drive_client, home as drive_home, manage as drive_manage, perms as drive_perms, relay as drive_relay,
-    revisions as drive_revisions,
+    client as drive_client, home as drive_home, manage as drive_manage, perms as drive_perms, queue as drive_queue,
+    relay as drive_relay, revisions as drive_revisions,
 };
 use crate::editor::{
     eraser as editor_eraser, history as editor_history, images as editor_images, input as editor_input,
@@ -89,6 +89,7 @@ modules! {
     DrivePerms drive_perms "drive.perms";
     DriveRevisions drive_revisions "drive.revisions";
     DriveRelay drive_relay "drive.relay";
+    DriveQueue drive_queue "drive.queue";
     DocSession doc_session "doc.session";
     DocOpen doc_open "doc.open";
     DocLinks doc_links "doc.links";

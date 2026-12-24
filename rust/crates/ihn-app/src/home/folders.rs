@@ -637,7 +637,7 @@ fn card_html(card: &Card, night: bool) -> String {
     if card.deferred {
         cards::deferred_card(&card.entry, false, (!card.folder).then_some(&card.deco))
     } else if card.folder {
-        cards::folder_card(&card.entry, night, false)
+        cards::folder_card(&card.entry, night, false, &card.deco)
     } else {
         cards::file_card(&card.entry, &card.sub, &card.sheet, &card.deco, false)
     }

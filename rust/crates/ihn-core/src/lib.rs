@@ -13,6 +13,7 @@ pub mod jsfmt;
 pub mod jsmath;
 pub mod motion;
 pub mod op;
+pub mod outbox;
 pub mod palette;
 pub mod pos;
 pub mod render;

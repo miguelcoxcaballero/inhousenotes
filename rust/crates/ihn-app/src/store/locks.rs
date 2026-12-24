@@ -1,9 +1,10 @@
-//! Web Locks (effect family 3.9, executed by `host/idb.js`) and the three locks of ARCHITECTURE §7.1:
+//! Web Locks (effect family 3.9, executed by `host/idb.js`) and the locks of ARCHITECTURE §7.1:
 //!
 //! | Name | Holder | Helper |
 //! |---|---|---|
 //! | `ihn6-slot:<account>:<n>` | each tab, for its lifetime: actor slot `n` | [`acquire_slot`] |
 //! | `ihn6-net:<account>:<docId>` | one tab (or the Android headless page) per document | [`net_name`] + [`request`] |
+//! | `ihn6-queue:<account>` | the tab that sends the library's queued changes | [`queue_name`] + [`request`] |
 //! | `ihn6-migrate:<account>` | the migrating tab | [`migrate_name`] + [`request`] |
 //!
 //! A lock is identified by the request id that asked for it. [`request`] completes with an `Event::Io` at the
@@ -29,6 +30,7 @@ pub const EXHAUSTED: i32 = -17;
 pub fn slot_prefix(account: &str) -> String { format!("ihn6-slot:{account}:") }
 pub fn slot_name(account: &str, slot: u8) -> String { format!("ihn6-slot:{account}:{slot}") }
 pub fn net_name(account: &str, doc: &str) -> String { format!("ihn6-net:{account}:{doc}") }
+pub fn queue_name(account: &str) -> String { format!("ihn6-queue:{account}") }
 pub fn migrate_name(account: &str) -> String { format!("ihn6-migrate:{account}") }
 
 /// Asks for the exclusive lock `name`.
