@@ -370,4 +370,34 @@ mod file_tests {
             assert!(read_profile(root).is_err());
         });
     }
+
+    #[test]
+    fn local_storage_bad_value_is_attributable_even_when_repeated() {
+        test_dir("local-issues", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            let mut wal = item(5, APP, "kept", Some("saved"));
+            for i in 0..180 {
+                let key = format!("bad-{i}");
+                let mut row = item(6 + i, APP, &key, Some("x"));
+                let at = if i == 0 {
+                    7 + 12 + 2 + 1 + APP.len() + 1
+                } else {
+                    row.len() - 2
+                };
+                row[at] = 2; // unsupported encoding, but a checksum-valid batch
+                wal.extend(physical(1, &row[7..]));
+            }
+            fs::write(dir.join("000004.log"), wal).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.issues.is_empty());
+            assert!(!p.is_complete());
+            assert_eq!(p.unread_local.len(), 180);
+            assert!(p
+                .unread_local
+                .contains(&(APP.to_owned(), Some("bad-179".into()))));
+            assert!(p.unread_local.contains(&(APP.to_owned(), None)));
+            assert_eq!(&p.local_storage[APP]["kept"], "saved");
+        });
+    }
 }

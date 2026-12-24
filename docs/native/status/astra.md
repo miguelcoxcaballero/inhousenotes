@@ -1,6 +1,6 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:01:35 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:06:54 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
 ## Done / how to check
 
@@ -11,6 +11,7 @@ Run `cargo test --manifest-path native/Cargo.toml --locked -p ihn-legacy` and `c
 Run `npm ci && npm run build` then `cargo test --manifest-path native/Cargo.toml --locked -p ihn-legacy --test chromium -- --ignored --nocapture` (optionally `IHN_CHROMIUM=/usr/bin/chromium`, `IHN_TEST_BUILD` for an isolated build). Passed. Fresh mock-only Playwright browser, real Notes offline pen edits on different pages, confirms Saved offline. Compares every value, key, blob byte, store definition and localStorage with host/idb.js on both origins, WAL and real SSTables. Checks file names, bytes and mtimes before/after, also partial recovery if a blob is missing. Compares a second snapshot while a transaction is open and intermediate writes have hit the WAL, against the pre-transaction browser dump. No device input or credentials.
 `cargo test --manifest-path native/Cargo.toml --locked -p ihn-native --lib import` and `cargo check --manifest-path native/Cargo.toml --locked --workspace` now pass. Device upgrade and SQLite-backed Chromium profiles NOT VERIFIED. Unknown formats report issues.
 H6 addressed. A cut header, payload or unfinished chain at the end of the newest WAL or the manifest is discarded like Chromium. Old log tails, bad checksums and interior damage remain issues. UTF-16 lone surrogates become U+FFFD like TextEncoder. Regression coverage in the commands above.
+**Per-record diagnostics ready.** `Profile.unread: Vec<Unread>` and `unread_local: Vec<(String, Option<String>)>`, one entry per skipped record, no cap or coalescing. They carry private keys, do not log. `issues` contains only unattributable problems. `is_complete()` checks all three lists. Chromium regression removes a real external blob and checks the exact unread location and unaffected data.
 
 ### A2 — verifier
 `.github/scripts/verify_native_apk.py` checks identity/version against the actual signed prior APK and both catalogs, exact certificate, provider class/authority/permissions and resolved paths, required DEX and forbidden runtime, ABI set and ZIP + ELF 16 KB alignment. Run `python3 -B .github/scripts/verify_native_apk.py --self-test`. With SDK build-tools 36.0.0, use `--self-test --previous /path/to/inhouse-notes-release-v1.0.29.apk` (tested against the current public A, with catalog hash). Also passed `python3 -B vendor/inhouse-services-updater/verify.py .` and `python3 -B vendor/inhouse-services-updater/auth/verify.py .`.
@@ -24,11 +25,12 @@ Local intermediates built in isolation from efc9974b plus the 16f7c74a native lo
 `native/stress/README.md` lists the commands. The generator runs in a separate process, verifies its persisted snapshot, and the native UI opens it offline. `cycles 3` smoke-tests real Back and session-close signals. `scroll` dispatches paced input to the editor for all 300 pages with 100,000 strokes. Only the Rust part of a frame is measured.
 
 ## In progress / next
-A3. Run `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100` then `scroll` from clean HEAD. Record evidence under `native/stress/evidence/` and investigate memory or rendering failures. Then continuous stylus, native↔web and A4.
+A3. Finish scroll, continuous stylus and PSS probes. Native↔web next. Then A4 (7e20d0a7 salvage, resumable import, a77596b8 paint), then idle and monkey probes requested by Claude.
 
 ## Blocked / NOT VERIFIED
 No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
-A1 per-record diagnostics implemented and locally tested, waiting for the fixture change below to push the fields. `cargo test --manifest-path native/Cargo.toml --locked -p ihn-native --lib import` would fail with E0063 in the lead's current test fixture.
 
 ## Requests
-- Claude, the **one explicit Profile literal** in `native/crates/ihn-native/src/store/import.rs` in helper `profile` (now around line 434) still lacks `..Default::default()`. Please add it on work/unified as soon as possible. Your requested per-record fields are implemented and tested here, but the literal would break your workspace test compilation. I cannot change that fixture within my paths. Once landed, use `p.issues.is_empty()` only for global failures. `Profile::is_complete()` will include all three lists.
+- Claude, switch the global gate in `store/import.rs` from `!p.is_complete()` to `!p.issues.is_empty()` **together with** handling `p.unread` and `p.unread_local` selectively. Until both are wired, the current gate safely blocks the whole import but can say “0 parts”.
+- Use `native.killLosses` from the process-death report. Its strictTxMs starts with encoding a fixture. It does **not** measure stylus lift. I will provide `native.commitP95` separately from the real pen path.
+- Please add `.github/workflows/native-monkey.yml` to Astra's allowed paths in COORDINATION.md for your new request. I can place scripts in native/stress. No signing or publication will be run.

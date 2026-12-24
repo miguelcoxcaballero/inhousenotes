@@ -3,7 +3,8 @@
 //! Call only after all Chromium writers are stopped. The returned blob paths refer to
 //! immutable source files: copy their bytes into the destination, never move them.
 //! A partial profile is **not** a successful migration. Check [`Profile::is_complete`]
-//! before committing any destination changes or persisting a migration marker.
+//! before persisting a completion marker. Only records proven independent of
+//! every unread item can be made visible after a partial read.
 
 mod bytes;
 mod idb;
@@ -24,14 +25,27 @@ pub struct Profile {
     pub local_storage: BTreeMap<String, BTreeMap<String, String>>,
     /// Value::Blob.obj is a zero-based index into this vector.
     pub blobs: Vec<Blob>,
-    /// Redacted diagnostics. Neither keys nor values appear in error messages.
+    /// One location per skipped record, including repeats. Keys are private
+    /// data needed for document attribution. Never log these lists.
+    pub unread: Vec<Unread>,
+    pub unread_local: Vec<(String, Option<String>)>,
+    /// Unattributable damage only. No user keys or values appear in diagnostics.
     pub issues: Vec<Error>,
 }
 
 impl Profile {
     pub fn is_complete(&self) -> bool {
-        self.issues.is_empty()
+        self.issues.is_empty() && self.unread.is_empty() && self.unread_local.is_empty()
     }
+}
+
+/// A skipped IndexedDB record. A missing store or key could not be decoded.
+/// Intentionally lacks Debug, so keys do not end up in diagnostics.
+pub struct Unread {
+    pub origin: String,
+    pub database: String,
+    pub store: Option<String>,
+    pub key: Option<Value>,
 }
 
 pub struct Database {

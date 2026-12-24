@@ -7,7 +7,7 @@ mod v8;
 
 use crate::{
     bytes::Cursor, directory, level, report, Database, Error, KeyPath, Profile, Record, Result,
-    Store, Value, APP, SHELL,
+    Store, Unread, Value, APP, SHELL,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -33,6 +33,7 @@ struct StoreInfo<'a> {
     has_path: Option<bool>,
     auto: Option<bool>,
     next: Option<u64>,
+    invalid: Option<Error>,
     rows: BTreeMap<&'a [u8], Row<'a>>,
 }
 
@@ -97,13 +98,8 @@ impl<'a> Catalog<'a> {
                     let field = r.byte()?;
                     r.finish()?;
                     let def = info.stores.entry(id).or_default();
-                    match field {
-                        0 => def.name = Some(key::string(data)?),
-                        1 => def.path = Some(key::path(data)?),
-                        2 => def.auto = Some(boolean(data)?),
-                        6 => def.has_path = Some(boolean(data)?),
-                        7 => def.next = Some(key::int(data)?),
-                        _ => {}
+                    if let Err(e) = def.metadata(field, data) {
+                        def.invalid = Some(e);
                     }
                 }
                 _ => {}
@@ -137,32 +133,47 @@ fn boolean(data: &[u8]) -> Result<bool> {
     }
 }
 
+struct Source<'a> {
+    origin: &'a str,
+    database: &'a str,
+    db_id: u64,
+    schema: u64,
+    base: &'a Path,
+}
+
+impl Source<'_> {
+    fn unread(&self, p: &mut Profile, store: Option<&str>, key: Option<Value>) {
+        p.unread.push(Unread {
+            origin: self.origin.to_owned(),
+            database: self.database.to_owned(),
+            store: store.map(str::to_owned),
+            key,
+        });
+    }
+}
+
 impl Row<'_> {
-    fn record(
+    fn value(
         self,
-        raw_key: &[u8],
-        schema: u64,
-        db: u64,
-        base: &Path,
-        profile: &mut Profile,
+        source: &Source<'_>,
         decoder: &mut v8::Decoder,
-    ) -> Result<Record> {
-        let key = key::decode(raw_key)?;
+        first: usize,
+    ) -> Result<(Value, Vec<crate::Blob>)> {
         let mut data = Cursor(self.data.ok_or(Error::Invalid("missing record data"))?);
         let version = data.var()?;
         if self.exists.and_then(|b| key::int(b).ok()) != Some(version) {
-            report(
-                &mut profile.issues,
-                Error::Invalid("record version mismatch"),
-            );
+            return Err(Error::Invalid("record version mismatch"));
         }
-        let mut files = external::blobs(base, db, self.blobs.unwrap_or_default(), schema)?;
+        let mut files = external::blobs(
+            source.base,
+            source.db_id,
+            self.blobs.unwrap_or_default(),
+            source.schema,
+        )?;
         let body = external::unwrap(data.0, &mut files)?;
-        let first =
-            u32::try_from(profile.blobs.len()).map_err(|_| Error::Limit("profile blobs"))?;
+        let first = u32::try_from(first).map_err(|_| Error::Limit("profile blobs"))?;
         let value = decoder.decode(&body, &files, first)?;
-        profile.blobs.append(&mut files);
-        Ok(Record { key, value })
+        Ok((value, files))
     }
 }
 
@@ -201,16 +212,23 @@ fn inject_generated(value: &mut Value, path: &str, key: &Value) -> Result<()> {
 }
 
 impl StoreInfo<'_> {
-    fn decode(
-        self,
-        db: u64,
-        schema: u64,
-        base: &Path,
-        profile: &mut Profile,
-        decoder: &mut v8::Decoder,
-    ) -> Result<Store> {
-        let name = self.name.ok_or(Error::Invalid("missing store name"))?;
-        let key_path = match (self.path, self.has_path) {
+    fn metadata(&mut self, field: u8, data: &[u8]) -> Result<()> {
+        match field {
+            0 => self.name = Some(key::string(data)?),
+            1 => self.path = Some(key::path(data)?),
+            2 => self.auto = Some(boolean(data)?),
+            6 => self.has_path = Some(boolean(data)?),
+            7 => self.next = Some(key::int(data)?),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn descriptor(&mut self) -> Result<Store> {
+        if let Some(e) = self.invalid {
+            return Err(e);
+        }
+        let key_path = match (self.path.take(), self.has_path) {
             (Some(KeyPath::String(s)), Some(false)) if s.is_empty() => KeyPath::None,
             (Some(path), present) if present.is_none_or(|b| b != matches!(path, KeyPath::None)) => {
                 path
@@ -218,41 +236,81 @@ impl StoreInfo<'_> {
             _ => return Err(Error::Invalid("store key path")),
         };
         let auto_increment = self.auto.ok_or(Error::Invalid("store auto increment"))?;
-        let mut records = vec![];
-        let mut next_key = self.next.unwrap_or(1);
-        for (encoded, row) in self.rows {
-            match row.record(encoded, schema, db, base, profile, decoder) {
-                Ok(mut record) => {
-                    if let (true, KeyPath::String(path)) = (auto_increment, &key_path) {
-                        if let Err(e) = inject_generated(&mut record.value, path, &record.key) {
-                            report(&mut profile.issues, e);
-                            continue;
-                        }
-                    }
-                    if self.next.is_none() && auto_increment {
-                        if let Value::Num(n) = record.key {
-                            next_key = next_key.max((n as u64).saturating_add(1));
-                        }
-                    }
-                    records.push(record);
-                }
-                Err(e) => report(&mut profile.issues, e),
-            }
-        }
-        records.sort_unstable_by(|a, b| key::compare(&a.key, &b.key));
-        if records
-            .windows(2)
-            .any(|p| key::compare(&p[0].key, &p[1].key).is_eq())
-        {
-            report(&mut profile.issues, Error::Invalid("duplicate primary key"));
-        }
+        let name = self
+            .name
+            .take()
+            .ok_or(Error::Invalid("missing store name"))?;
         Ok(Store {
             name,
             key_path,
             auto_increment,
-            next_key,
-            records,
+            next_key: self.next.unwrap_or(1),
+            records: vec![],
         })
+    }
+
+    fn decode(
+        mut self,
+        source: &Source<'_>,
+        profile: &mut Profile,
+        decoder: &mut v8::Decoder,
+    ) -> Option<Store> {
+        let mut store = match self.descriptor() {
+            Ok(store) => store,
+            Err(e) => {
+                if self.rows.is_empty() {
+                    report(&mut profile.issues, e);
+                }
+                for raw in self.rows.keys() {
+                    source.unread(profile, self.name.as_deref(), key::decode(raw).ok());
+                }
+                return None;
+            }
+        };
+        let name = Some(store.name.as_str());
+        // Sort decoded keys before materializing values. If two corrupt keys
+        // normalize to the same JS key, neither can safely overwrite the other.
+        let mut rows = vec![];
+        for (encoded, row) in self.rows {
+            match key::decode(encoded) {
+                Ok(key) => rows.push((key, row)),
+                Err(_) => source.unread(profile, name, None),
+            }
+        }
+        rows.sort_unstable_by(|a, b| key::compare(&a.0, &b.0));
+        let mut rows = rows.into_iter().peekable();
+        while let Some((key, row)) = rows.next() {
+            if rows
+                .peek()
+                .is_some_and(|(next, _)| key::compare(&key, next).is_eq())
+            {
+                while let Some((duplicate, _)) =
+                    rows.next_if(|(next, _)| key::compare(&key, next).is_eq())
+                {
+                    source.unread(profile, name, Some(duplicate));
+                }
+                source.unread(profile, name, Some(key));
+                continue;
+            }
+            if self.next.is_none() && store.auto_increment {
+                if let Value::Num(n) = key {
+                    store.next_key = store.next_key.max((n as u64).saturating_add(1));
+                }
+            }
+            let Ok((mut value, mut files)) = row.value(source, decoder, profile.blobs.len()) else {
+                source.unread(profile, name, Some(key));
+                continue;
+            };
+            if let (true, KeyPath::String(path)) = (store.auto_increment, &store.key_path) {
+                if inject_generated(&mut value, path, &key).is_err() {
+                    source.unread(profile, name, Some(key));
+                    continue;
+                }
+            }
+            profile.blobs.append(&mut files);
+            store.records.push(Record { key, value });
+        }
+        Some(store)
     }
 }
 
@@ -301,13 +359,18 @@ fn origin(
         if version == 0 {
             continue;
         } // never completed its initial upgrade
-        let mut stores = vec![];
-        for def in info.stores.into_values() {
-            match def.decode(id, schema, &base, p, decoder) {
-                Ok(store) => stores.push(store),
-                Err(e) => report(&mut p.issues, e),
-            }
-        }
+        let source = Source {
+            origin,
+            database: &name,
+            db_id: id,
+            schema,
+            base: &base,
+        };
+        let mut stores: Vec<_> = info
+            .stores
+            .into_values()
+            .filter_map(|def| def.decode(&source, p, decoder))
+            .collect();
         stores.sort_unstable_by(|a, b| a.name.encode_utf16().cmp(b.name.encode_utf16()));
         p.databases.push(Database {
             origin: origin.to_owned(),
@@ -350,5 +413,102 @@ mod tests {
         inject_generated(&mut v, "a.id", &key).unwrap();
         assert!(inject_generated(&mut v, "a.id", &Value::Num(8.)).is_err());
         assert_eq!(v, before);
+    }
+
+    fn test_source() -> Source<'static> {
+        Source {
+            origin: APP,
+            database: "notes",
+            schema: 5,
+            db_id: 1,
+            base: Path::new("not-used"),
+        }
+    }
+
+    fn def<'a>() -> StoreInfo<'a> {
+        StoreInfo {
+            name: Some("ops".into()),
+            auto: Some(false),
+            path: Some(KeyPath::None),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unread_rows_are_not_capped_or_coalesced() {
+        let mut p = Profile::default();
+        let mut store = def();
+        // One valid row, unreadable values, a malformed primary key, then a
+        // version conflict that must not also be imported as a good record.
+        let keys: Vec<_> = (0..200u16)
+            .map(|id| [1, 1, (id >> 8) as u8, id as u8])
+            .collect();
+        for key in &keys {
+            store.rows.insert(
+                key,
+                Row {
+                    data: Some(b"\x01\xff"),
+                    exists: Some(b"\x01"),
+                    blobs: None,
+                },
+            );
+        }
+        let add = |v| Row {
+            data: Some(b"\x01\xff\x14\xff\x10T"),
+            exists: Some(v),
+            blobs: None,
+        };
+        store.rows.insert(b"\x01\x01\x01\x01", add(b"\x01"));
+        store.rows.insert(b"\x01\x01\x01\x02", add(b"\x02"));
+        store.rows.insert(b"\x01\x01\x01", add(b"\x01"));
+        let read = store
+            .decode(&test_source(), &mut p, &mut v8::Decoder::new())
+            .unwrap();
+        assert_eq!(read.records.len(), 1);
+        assert!(p.issues.is_empty());
+        assert!(!p.is_complete());
+        assert_eq!(p.unread.len(), keys.len() + 2);
+        assert_eq!(p.unread.iter().filter(|e| e.key.is_none()).count(), 1);
+        assert!(p.unread.iter().all(|e| e.origin == APP
+            && e.database == "notes"
+            && e.store.as_deref() == Some("ops")));
+    }
+
+    #[test]
+    fn missing_store_name_still_reports_the_primary_key() {
+        let mut p = Profile::default();
+        let mut store = def();
+        store.name = None;
+        store.rows.insert(b"\x01\x01\x00K", Row::default());
+        assert!(store
+            .decode(&test_source(), &mut p, &mut v8::Decoder::new())
+            .is_none());
+        assert!(p.issues.is_empty());
+        assert_eq!(p.unread.len(), 1);
+        assert_eq!(p.unread[0].store, None);
+        assert_eq!(p.unread[0].key, Some(Value::Str("K".into())));
+    }
+
+    #[test]
+    fn replacement_character_collisions_preserve_both_failures() {
+        let mut p = Profile::default();
+        let mut store = def();
+        for key in [
+            b"\x01\x01\xd8\x00",
+            b"\x01\x01\xdc\x00",
+            b"\x01\x01\xff\xfd",
+        ] {
+            store.rows.insert(key, Row::default());
+        }
+        let read = store
+            .decode(&test_source(), &mut p, &mut v8::Decoder::new())
+            .unwrap();
+        assert!(read.records.is_empty());
+        assert!(p.issues.is_empty());
+        assert_eq!(p.unread.len(), 3);
+        assert!(p
+            .unread
+            .iter()
+            .all(|e| e.key == Some(Value::Str("�".into()))));
     }
 }

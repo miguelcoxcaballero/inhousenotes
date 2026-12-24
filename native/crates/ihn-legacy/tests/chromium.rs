@@ -215,11 +215,33 @@ fn offline_notes_match_web_host() {
     // Damage an external file in the disposable test fixture. It must not
     // be silently substituted by an empty blob, or cost unrelated records.
     let p = read_profile(&profile).unwrap();
-    let path = p.blobs.iter().find_map(|b| b.path.as_ref()).unwrap();
+    let db = p
+        .databases
+        .iter()
+        .find(|d| d.origin == APP && d.name == "Astra-ñ🌵")
+        .unwrap();
+    let store = db.stores.iter().find(|s| s.name == "compound").unwrap();
+    let record = store
+        .records
+        .iter()
+        .find(|r| matches!(r.value.get("blob"), Value::Blob { .. }))
+        .unwrap();
+    let Value::Blob { obj, .. } = record.value.get("blob") else {
+        unreachable!()
+    };
+    let path = p.blobs[*obj as usize].path.as_ref().unwrap();
     fs::remove_file(path).unwrap();
     let before = snapshot(&profile);
     let partial = read_profile(&profile).unwrap();
     assert!(!partial.is_complete());
+    assert!(partial.issues.is_empty());
+    assert_eq!(partial.unread.len(), 1);
+    let unread = &partial.unread[0];
+    assert_eq!(unread.origin, db.origin);
+    assert_eq!(unread.database, db.name);
+    assert_eq!(unread.store.as_ref(), Some(&store.name));
+    assert_eq!(unread.key.as_ref(), Some(&record.key));
+    assert!(encode(&partial, SHELL) == encode(&p, SHELL));
     assert!(partial
         .databases
         .iter()
