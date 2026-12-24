@@ -236,6 +236,21 @@ def wait_for_import():
     raise RuntimeError("no successful Android migration marker")
 
 
+def wait_for_frame():
+    # Android can report a successful launch while the window only contains
+    # the splash background. CoreView's first draw emits the app's boot mark.
+    pid = shell("pidof -s " + PACKAGE)
+    require(pid.isdigit(), "no running Notes process")
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        marks = adb("logcat", "-d", "--pid=" + pid, "-s", "ihn-start:I")
+        if re.search(r"\bihn-start:\s+.*\bdrawn=\d+", marks):
+            return pid
+        require(pid == shell("pidof -s " + PACKAGE), "process changed before the first frame")
+        time.sleep(0.5)
+    raise RuntimeError("no native frame drawn by Notes")
+
+
 def verify(spec, proof):
     require(proof["serial"] == emulator(), "the emulator changed")
     require(proof["apk"] == digest(spec.new), "the signed APK changed")
@@ -253,11 +268,13 @@ def verify(spec, proof):
         event("Starting the updated app " + mode)
         launch()
         wait_for_import()
-        # A successful Activity start can precede the first native frame.
+        pid = wait_for_frame()
+        # Let Home consume the imported library while the activity is visible.
         time.sleep(3)
-        require(shell("pidof " + PACKAGE), "process exited after launch")
         screenshot = subprocess.check_output(["adb", "exec-out", "screencap", "-p"], timeout=180)
-        require(screenshot.startswith(b"\x89PNG\r\n\x1a\n"), "invalid display capture")
+        require(screenshot.startswith(b"\x89PNG\r\n\x1a\n") and screenshot.endswith(b"IEND\xaeB\x60\x82"),
+                "invalid or truncated display capture")
+        require(pid == shell("pidof -s " + PACKAGE), "process changed after its first frame")
         (spec.output / (mode + ".png")).write_bytes(screenshot)
         shell("am force-stop " + PACKAGE)
         require(initial == profile_manifest(), "Android modified the Chromium source " + mode)
@@ -274,7 +291,7 @@ def verify(spec, proof):
         candidateSha256=proof["apk"], priorSha256=PRIOR, referenceSha256=proof["expected"],
         chromium=proof["chromium"], androidApi=shell("getprop ro.build.version.sdk"),
         scope="Real install -r over v1.0.29. Prepared synthetic Chromium data. Reopen offline and online. No real account or Drive upload.",
-        uidPreserved=True, sourceUnchanged=True, sourceFiles=len(initial[0]), checkedAfter=["offline", "online"],
+        firstDrawVerified=True, uidPreserved=True, sourceUnchanged=True, sourceFiles=len(initial[0]), checkedAfter=["offline", "online"],
         interrupted=spec.kill, unitsCommittedBeforeKill=pieces,
         documents=len(record["documents"]), addedStrokes=sum(d["added"] for d in record["documents"]),
         distinctImages=len(record["assets"]), batchKeys=record["padding"],
