@@ -73,6 +73,7 @@ impl PartialEq<&str> for Atom { fn eq(&self, o: &&str) -> bool { self.as_str() =
 /// CSS px.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Viewport { pub w: f32, pub h: f32, pub dpr: f32, /** top, right, bottom, left */ pub safe: [f32; 4] }
+impl Default for Viewport { fn default() -> Viewport { Viewport { w: 0.0, h: 0.0, dpr: 1.0, safe: [0.0; 4] } } }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Media { pub dark: bool, pub reduced_motion: bool, pub hover: bool, pub fine_pointer: bool }
 

@@ -253,7 +253,7 @@ pub enum Name { Long(Prop), Short(Short), Custom(Atom), /** Understood, without 
 pub enum Short {
     Margin, MarginInline, MarginBlock, Padding, PaddingInline, PaddingBlock, Inset, Border, BorderTop, BorderRight, BorderBottom, BorderLeft, BorderWidth, BorderStyle, BorderColor,
     BorderRadius, Outline, Background, BackgroundPosition, BackgroundSize, BackgroundRepeat, Font, Flex, FlexFlow, Gap, Overflow, OverscrollX, OverscrollY, PlaceItems, PlaceContent, PlaceSelf,
-    TextDecoration, ListStyle, GridColumnStart, GridColumnEnd, GridRowStart, GridRowEnd, Transition, TransitionProperty, TransitionDuration, TransitionDelay, TransitionTiming,
+    TextDecoration, ListStyle, GridColumnStart, GridColumnEnd, GridRowStart, GridRowEnd, GridArea, Clip, Transition, TransitionProperty, TransitionDuration, TransitionDelay, TransitionTiming,
     Animation, AnimationName, AnimationDuration, AnimationDelay, AnimationTiming, AnimationIteration, AnimationDirection, AnimationFill, AnimationPlay, ScrollPaddingBottom, ScrollPaddingTop, BoxOrient, All,
 }
 /// Properties that need no work in this runtime, and why.
@@ -295,7 +295,7 @@ pub fn name(s: &str) -> Name {
         "font" => Font, "flex" => Flex, "flex-flow" => FlexFlow, "gap" | "grid-gap" => Gap, "overflow" => Overflow,
         "overscroll-behavior-x" => OverscrollX, "overscroll-behavior-y" => OverscrollY,
         "place-items" => PlaceItems, "place-content" => PlaceContent, "place-self" => PlaceSelf, "text-decoration" => TextDecoration, "list-style" | "list-style-type" => ListStyle,
-        "grid-column-start" => GridColumnStart, "grid-column-end" => GridColumnEnd, "grid-row-start" => GridRowStart, "grid-row-end" => GridRowEnd,
+        "grid-column-start" => GridColumnStart, "grid-column-end" => GridColumnEnd, "grid-row-start" => GridRowStart, "grid-row-end" => GridRowEnd, "grid-area" => GridArea, "clip" => Clip,
         "transition" => Transition, "transition-property" => TransitionProperty, "transition-duration" => TransitionDuration, "transition-delay" => TransitionDelay, "transition-timing-function" => TransitionTiming,
         "animation" | "-webkit-animation" => Animation, "animation-name" => AnimationName, "animation-duration" => AnimationDuration, "animation-delay" => AnimationDelay, "animation-timing-function" => AnimationTiming,
         "animation-iteration-count" => AnimationIteration, "animation-direction" => AnimationDirection, "animation-fill-mode" => AnimationFill, "animation-play-state" => AnimationPlay,
@@ -309,7 +309,7 @@ pub fn name(s: &str) -> Name {
 pub fn short_name(s: Short) -> &'static str {
     const NAMES: &[&str] = &["margin", "margin-inline", "margin-block", "padding", "padding-inline", "padding-block", "inset", "border", "border-top", "border-right", "border-bottom", "border-left", "border-width", "border-style",
         "border-color", "border-radius", "outline", "background", "background-position", "background-size", "background-repeat", "font", "flex", "flex-flow", "gap", "overflow", "overscroll-behavior-x", "overscroll-behavior-y", "place-items",
-        "place-content", "place-self", "text-decoration", "list-style", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "transition", "transition-property", "transition-duration", "transition-delay",
+        "place-content", "place-self", "text-decoration", "list-style", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "grid-area", "clip", "transition", "transition-property", "transition-duration", "transition-delay",
         "transition-timing-function", "animation", "animation-name", "animation-duration", "animation-delay", "animation-timing-function", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state",
         "scroll-padding-bottom", "scroll-padding-top", "-webkit-box-orient", "all"];
     NAMES.iter().find(|n| name(n) == Name::Short(s)).copied().unwrap_or("")
@@ -739,6 +739,13 @@ impl<'a> Work<'a> {
             }
             K::ListStyle => while let Some(k) = c.ident() { match k { "none" => self.x.list_type = 0, "disc" => self.x.list_type = 1, "decimal" => self.x.list_type = 2, "inside" | "outside" => {} _ => return None } },
             K::GridColumnStart => self.c.grid_column.0 = grid_line(c)?, K::GridColumnEnd => self.c.grid_column.1 = grid_line(c)?, K::GridRowStart => self.c.grid_row.0 = grid_line(c)?, K::GridRowEnd => self.c.grid_row.1 = grid_line(c)?,
+            K::GridArea => {
+                let mut l = [GridLine::Auto; 4];
+                for (i, x) in l.iter_mut().enumerate() { if i > 0 && !c.eat(&Tok::Slash) { break } *x = grid_line(c)? }
+                (self.c.grid_row, self.c.grid_column) = ((l[0], l[2]), (l[1], l[3]))
+            }
+            // Only `rect(0 0 0 0)`, which hides a box visually.
+            K::Clip => { if c.is("auto") { self.c.clip = Clip::None } else { let Some(Tok::Func("rect")) = c.next() else { return None }; let mut a = c.args(); while !a.done() { if a.px()? != 0.0 { return None } a.comma(); } self.c.clip = Clip::Inset(Sides { top: Len::ZERO, right: Len::Pct(1.0), bottom: Len::Pct(1.0), left: Len::ZERO }, 0.0) } }
             K::Transition => {
                 let m = &mut self.motion;
                 (m.targets, m.durations, m.delays, m.easings) = (vec![], vec![], vec![], vec![]);
@@ -980,7 +987,7 @@ pub fn longhands(s: Short) -> &'static [Prop] {
         Short::Font => &[FontFamily, FontWeight, FontStyle, FontVariantNumeric, LineHeight], Short::Flex => &[FlexGrow, FlexShrink, FlexBasis], Short::FlexFlow => &[FlexDirection, FlexWrap],
         Short::Gap => &[RowGap, ColumnGap], Short::Overflow => &[OverflowX, OverflowY], Short::OverscrollX | Short::OverscrollY => &[OverscrollBehavior],
         Short::PlaceItems => &[AlignItems, JustifyItems], Short::PlaceContent => &[AlignContent, JustifyContent], Short::PlaceSelf => &[AlignSelf, JustifySelf], Short::TextDecoration => &[TextDecorationLine, LineThrough],
-        Short::GridColumnStart | Short::GridColumnEnd => &[GridColumn], Short::GridRowStart | Short::GridRowEnd => &[GridRow],
+        Short::GridColumnStart | Short::GridColumnEnd => &[GridColumn], Short::GridRowStart | Short::GridRowEnd => &[GridRow], Short::GridArea => &[GridRow, GridColumn], Short::Clip => &[ClipPath],
         _ => &[],
     }
 }
