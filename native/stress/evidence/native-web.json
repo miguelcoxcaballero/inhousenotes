@@ -2,28 +2,28 @@
   "sync.nativeWeb": {
     "value": true,
     "command": "npm run build && node native/stress/cross.mjs",
-    "date": "2026-12-24T02:22:58.381Z",
-    "commit": "775bab1724a02dffc13e82f468e65727c64a130f",
+    "date": "2026-12-24T02:52:55.361Z",
+    "commit": "d19bb2dcfdb41227568d7d50443e4a3bb2085c1e",
     "dirty": false,
     "scope": "Production Rust native editor and Chromium wasm editor on separate stores. Local Google Drive mock. No Android bitmap encoder, real account or TURN. Each edits offline, reconnects and exports. PDF.js renders and Rust decodes both copies plus the uploaded PDF.",
     "details": {
       "initialItems": 2,
       "mergedItems": 4,
-      "convergenceMs": 3766,
+      "convergenceMs": 3817,
       "android": {
-        "bytes": 10923,
+        "bytes": 10925,
         "darkPixels": 142,
         "pages": 1,
         "liveItems": 4
       },
       "web": {
-        "bytes": 181315,
+        "bytes": 181320,
         "darkPixels": 160,
         "pages": 1,
         "liveItems": 4
       },
       "uploaded": {
-        "bytes": 181315,
+        "bytes": 181320,
         "darkPixels": 160,
         "pages": 1,
         "liveItems": 4

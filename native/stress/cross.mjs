@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { intercept, inFlight, faults } from './in-flight.mjs';
 import { upgraded, readPdf, scenes as upgradeScenes } from './upgrade-home.mjs';
 import { chromium } from 'playwright';
 import { startMock } from '../../tests/v6/mock/http.mjs';
@@ -16,7 +17,7 @@ import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder'].includes(variant));
+assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder', ...faults].includes(variant));
 const fromUpgrade = variant === '--upgrade-home' || variant === '--lost-folder';
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
@@ -41,6 +42,7 @@ let browser, page;
 let responses = [], nativePdf, ready = false;
 const unsupported = new Set(), problems = [];
 let last;
+const gate = faults.includes(variant) ? intercept(variant, id, http) : null;
 const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
 
 async function send(data) {
@@ -81,7 +83,7 @@ async function http(request) {
 async function native(commands = [], online, restart = false) {
   const reply = await send({ responses, commands, online, restart });
   ready = reply.ready;
-  responses = await Promise.all(reply.http.map(http));
+  responses = gate ? await gate.deliver(reply.http) : await Promise.all(reply.http.map(http));
   for (const op of reply.unsupported) unsupported.add(op);
   for (const pdf of reply.pdfs) nativePdf = Buffer.from(pdf, 'base64');
   return reply.results;
@@ -243,17 +245,17 @@ async function exportBoth() {
   return [nativePdf, webPdf];
 }
 
-async function verify(reader, data, expected, withBrowser = true) {
+async function verify(reader, data, expected, withBrowser = true, nativeCount = 1, durable = null) {
   const result = await readPdf(reader, data);
   assert.equal(result.pages,1);
   assert.ok(result.dark > 5, 'blank rendered PDF');
   const encoded = result.keywords.split(';IHN6:')[1]?.split(';')[0];
   assert.ok(encoded, 'missing editable snapshot');
   const raw = zlib.inflateSync(Buffer.from(encoded,'base64'));
-  const [reopened] = await native([['read.snapshot', raw.toString('base64')]]);
+  const [reopened] = await native([['read.snapshot', raw.toString('base64'), durable]]);
   assert.equal(reopened.pages, 1);
-  assert.deepEqual(reopened.strokes, [2, 1, Number(withBrowser)], 'PDF must include both originals and each new pen path');
-  assert.equal(reopened.items, withBrowser ? 4 : 3, 'lost or duplicated an offline stroke');
+  assert.deepEqual(reopened.strokes, [2, nativeCount, Number(withBrowser)], 'PDF must include both originals and each new pen path');
+  assert.equal(reopened.items, 2 + nativeCount + Number(withBrowser), 'lost or duplicated an offline stroke');
   if (expected) assert.equal(reopened.fingerprint, expected, 'embedded PDF revision differs from editor');
   return { bytes: data.length, darkPixels: result.dark, pages: result.pages, liveItems: reopened.items };
 }
@@ -337,6 +339,23 @@ async function test() {
     });
   }
   const original = await seed();
+  if (gate) {
+    await startNative();
+    await wait('native editor open', async () => {
+      const [s, c] = await native([['doc.session.state', []], ['collab.state', []]]);
+      return s?.docId === id && s.live === 2 && s.writable && c.active;
+    });
+    const run = await inFlight({ variant, id, gate, native, wait, original,
+      enqueue: replies => responses.push(...replies),
+      readRemote: () => Buffer.from(mock.drive.content(id))
+    });
+    assert.equal(nativePdf, undefined, 'no manual download permitted');
+    browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+    const uploaded = await verify(await pdfReader(), run.confirmed, run.expected, false, run.count, run.durable);
+    console.log(JSON.stringify({ variant, commit, dirty, date, uploaded,
+      elapsed: run.elapsed, hits: run.hits, checks: run.checks }, null, 2));
+    return;
+  }
   if (variant.startsWith('--native')) return nativeOnly(original);
   const ctx = await boot();
   const latency = await editSeparately(ctx);

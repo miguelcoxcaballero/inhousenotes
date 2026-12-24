@@ -186,3 +186,16 @@ IHN_STRESS_DEBUG=1 node native/stress/cross.mjs --lost-folder
 By default both trials import the prepared Chromium profile into a new native store. After running the Android verifier on the same fixture, set `IHN_DEVICE_COPY=/tmp/upgrade-proof/online` (or its `offline` sibling) to run with a private copy of that emulator's database and blobs. The reference digest in the verified upgrade report must match. Use only these synthetic files. All HTTP calls go to the local Drive mock.
 
 The first run restores the original synthetic Drive PDFs and their sync folder. The second keeps the local cached folder ID but removes that folder from the mock. The documents themselves are still readable and writable. Both runs require the native Home queue to finish automatically with no editor or browser running. They compare both uploaded PDF revisions, verify the SHA-256 of every attachment and the two embedded PNGs against the source, then reopen each PDF in its own empty Chromium context with reads of other Drive media blocked. A passing PDF upload alone does not count as a completed sync. The removed-folder case currently reproduces a queue timeout and intentionally exits nonzero until recovery works.
+
+## Saving while the network is in flight
+
+```sh
+npm run build
+for m in block-ink block-pdf edit-in-flight lost-pdf-ack lost-ink-ack; do
+  node native/stress/cross.mjs --"$m" || exit 1
+done
+```
+
+The native engine and asynchronous store stay active while a selected network request or response is held. The two block cases delay one required write, checking that the dot stays pending. The edit case changes the document while a successful PDF response for the older state is still withheld. The lost-response cases let Drive accept the write and return a network failure to the app. No manual save or second editor is present.
+
+Once the engine reports saved, the verifier uses the PDF that was already on the mock at the beginning of that pump. It checks every original and new pen path, coverage of the version vector from the latest local commit, the exact confirmed snapshot including automatic history, no unsealed strokes, and rendering through PDF.js. These are individual fault regressions, separate from the randomized sync scorer.

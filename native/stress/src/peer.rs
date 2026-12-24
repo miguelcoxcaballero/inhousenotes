@@ -183,6 +183,15 @@ pub fn run() {
             } else if name == "read.snapshot" {
                 let bytes = b64_decode(cmd[1].as_str().unwrap().as_bytes()).unwrap();
                 let doc = snapshot::decode(&bytes).unwrap();
+                if let Some(vv) = cmd[2].as_str() {
+                    let bytes = b64_decode(vv.as_bytes()).unwrap();
+                    let before =
+                        ihn_core::stamp::VersionVector::decode(&mut Reader::new(&bytes)).unwrap();
+                    assert!(
+                        doc.vv.covers(&before),
+                        "uploaded PDF is behind the durable edit"
+                    );
+                }
                 let originals = original
                     .items
                     .iter()
