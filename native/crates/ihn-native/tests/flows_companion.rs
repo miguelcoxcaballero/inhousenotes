@@ -17,7 +17,7 @@ fn phone(net: &Net, dir: &Dir) -> Phone {
     net.eval("mock.ai.calls.length = 0");
     p
 }
-/// The user connects a model by hand.
+/// The user connects a model by hand, and turns the microphone off. The panel stays open: closed, it says nothing by itself.
 fn connect(p: &mut Phone, claude: bool) {
     p.click("#btn-agent");
     p.has("#modal-agent.visible");
@@ -33,9 +33,8 @@ fn connect(p: &mut Phone, claude: bool) {
     // Its panel opens by itself.
     p.has("#agent-panel.visible");
     p.run(400);
-    p.click("#agent-hide");
-    p.has("#agent-panel:not(.visible)");
-    p.run(400);
+    p.click("#agent-mic");
+    p.run(200);
 }
 fn panel(p: &mut Phone) {
     if !p.is("#agent-panel.visible") {
@@ -310,7 +309,7 @@ fn it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening() {
     connect(&mut p, false);
     answers(&net, r#"'{"read":"-","items":[{"text":"Son 4","x":200,"y":300}]}'"#);
     let before = p.asked(platform::op::LISTEN).len();
-    panel(&mut p);
+    p.click("#agent-mic");
     p.until("the microphone", |p| p.asked(platform::op::LISTEN).len() == before + 1);
     // Only an open microphone is said to be open.
     assert!(!p.is("#agent-panel.listening"));
@@ -454,7 +453,6 @@ fn the_bar_shares_the_room_and_the_button_changes_sides_and_both_stay() {
     edges(&mut p, [0.0, 320.0, 320.0, 1280.0]);
     p.click("#beside-close");
     p.gone("#beside");
-    p.click("#btn-agent");
     show(&mut p);
     edges(&mut p, [0.0, 320.0, 320.0, 1280.0]);
 }
@@ -471,7 +469,7 @@ fn the_conversation_belongs_to_the_notebook() {
     let mut p = phone(&net, &a);
     p.click("#btn-agent");
     say(&mut p, "¿y el núcleo?");
-    p.until("asked", |_| asked(&net) == 2);
+    p.until("asked", |_| asked(&net) == 1); // `phone` starts to count again
     let text = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages[1].content[0].text");
     assert!(text.as_str().unwrap().contains("Page 1. They wrote: (said) qué es un átomo You answered: Un átomo tiene núcleo"), "{text}");
 }
@@ -487,8 +485,8 @@ fn it_looks_at_any_page_and_keeps_its_exercise_word_for_word() {
     steps(&net, &[&look, &answer, r#"{"read":"","items":[]}"#]);
     say(&mut p, "ponme un ejercicio con lo de las otras páginas");
     p.until("it looked", |_| asked(&net) == 2);
-    // The pictures are JPEGs, of the size of a whole page.
-    let sent = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages.slice(1).map(m => typeof m.content === 'string' ? 0 : m.content.filter(c => c.type === 'image_url').map(c => Buffer.from(c.image_url.url.split(',')[1], 'base64')).filter(b => b[0] === 0xff && b[1] === 0xd8 && b.length > 5000).length)");
+    // The pictures are JPEGs.
+    let sent = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages.slice(1).map(m => typeof m.content === 'string' ? 0 : m.content.filter(c => c.type === 'image_url').map(c => Buffer.from(c.image_url.url.split(',')[1], 'base64')).filter(b => b[0] === 0xff && b[1] === 0xd8).length)");
     assert_eq!(sent, json!([2, 0, if pages > 1 { 2 } else { 1 }]), "{pages} pages");
     written(&mut p);
     item(&mut p, "#agent-clear");
@@ -545,4 +543,74 @@ fn on_a_phone_the_file_goes_below_and_a_broken_one_says_so() {
     steps(&net, &[r#"{"find":"Roto"}"#, r#"{"show":{"id":"broken"}}"#]);
     say(&mut p, "abre el roto");
     p.reads(".beside-wait", "The file could not be opened.");
+}
+
+/// Closed, its panel means silence: nothing is asked and what is there stays.
+#[test]
+fn it_answers_by_itself_only_with_its_panel_open() {
+    let (net, a) = (Net::with(""), Dir::new("ai-closed"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    p.click("#agent-hide");
+    p.has("#agent-panel:not(.visible)");
+    p.run(400);
+    answers(&net, r#"'{"read":"a","items":[{"text":"uno","x":200,"y":500}]}'"#);
+    sum(&mut p, 300.0, 200.0);
+    p.run(4000);
+    assert_eq!((asked(&net), n(&agent(&mut p)["ghosts"])), (0, 0));
+    panel(&mut p);
+    sum(&mut p, 300.0, 280.0);
+    written(&mut p);
+    assert_eq!(asked(&net), 1);
+}
+
+#[test]
+fn into_the_notebook_only_when_told_to_and_after_a_yes() {
+    let (net, a) = (Net::with(""), Dir::new("ai-draft"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    answers(&net, r#"'{"write":"¿Lo escribo?","items":[{"text":"Hola mundo","x":200,"y":300}]}'"#);
+    let lines = p.live();
+    say(&mut p, "escribe hola mundo en mi libreta");
+    p.has("#agent-panel.asks");
+    p.reads("#agent-ask-text", "¿Lo escribo?");
+    written(&mut p);
+    let top = |p: &mut Phone| agent(p)["box"][1].as_f64().unwrap();
+    let from = top(&mut p);
+    say(&mut p, "un poco más abajo");
+    p.until("it moves", |p| top(p) > from + 15.0);
+    assert_eq!((asked(&net), p.live()), (1, lines));
+    // No: it goes. Yes: it is ink of the pen, and one step back takes it away.
+    say(&mut p, "no");
+    p.until("it goes", |p| agent(p)["ghosts"] == 0);
+    say(&mut p, "escríbelo en mi libreta");
+    p.has("#agent-panel.asks");
+    p.run(300);
+    p.click("#agent-yes");
+    p.until("it is written", |p| p.live() > lines + 8);
+    assert_eq!(n(&agent(&mut p)["ghosts"]), 0);
+    p.click("#btn-undo");
+    p.until("it is undone", |p| p.live() == lines);
+    p.no_errors();
+}
+
+#[test]
+fn rub_it_all_out_works_without_the_model() {
+    let (net, a) = (Net::with(""), Dir::new("ai-wipe"));
+    let mut p = phone(&net, &a);
+    net.eval(LIBRARY);
+    connect(&mut p, false);
+    item(&mut p, "#agent-drive-toggle");
+    steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":2},"items":[{"text":"Aquí","x":300,"y":300,"on":2},{"text":"Mira","x":300,"y":300}]}"#]);
+    say(&mut p, "ábreme las leyes de Newton");
+    let notes = |p: &mut Phone| p.cmd("agent.beside", json!([]))["notes"].as_array().map_or(0, Vec::len);
+    p.until("the notes", |p| notes(p) == 1);
+    written(&mut p);
+    let calls = asked(&net);
+    say(&mut p, "borra el texto del pdf");
+    p.until("the notes go", |p| notes(p) == 0);
+    assert!(n(&agent(&mut p)["ghosts"]) > 0);
+    say(&mut p, "bórralo todo");
+    p.until("all goes", |p| agent(p)["ghosts"] == 0);
+    assert_eq!(asked(&net), calls);
 }

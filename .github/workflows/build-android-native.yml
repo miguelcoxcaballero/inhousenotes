@@ -44,7 +44,6 @@ jobs:
     outputs:
       file: ${{ steps.plan.outputs.file }}
       tag: ${{ steps.plan.outputs.tag }}
-      url: ${{ steps.plan.outputs.url }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
       previous_file: ${{ steps.plan.outputs.previous_file }}
       sha256: ${{ steps.sign.outputs.sha256 }}
@@ -165,7 +164,8 @@ jobs:
       FILE: ${{ needs.build.outputs.file }}
       PREVIOUS_TAG: ${{ needs.build.outputs.previous_tag }}
       PREVIOUS_FILE: ${{ needs.build.outputs.previous_file }}
-      APK_URL: ${{ needs.build.outputs.url }}
+      # Built here: as an output of the other job it is masked, for it contains the value of a secret.
+      APK_URL: https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.tag }}/${{ needs.build.outputs.file }}
       APK_SHA256: ${{ needs.build.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
