@@ -116,10 +116,23 @@ pub struct State {
     next: u32,
     rebuild: Option<Rebuild>,
     /// Heads whose rebuild already ran (a head is tried once per session).
-    rebuilt_heads: Vec<String>,
+    rebuilt_heads: Vec<(String, u8)>,
     /// Test: `(purpose, ok, size)` of the finished builds.
     log: Vec<(String, bool, usize)>,
 }
+
+/// A source is missing: it is looked for in the latest export.
+const T_MISSING: u32 = crate::tag(Mod::ExportPdf, 1);
+/// The worker owes a file.
+const T_LIMIT: u32 = crate::tag(Mod::ExportPdf, 2);
+/// A worker that answers nothing for this long is stopped: the largest files take seconds.
+const LIMIT_MS: f64 = 120_000.0;
+/// Attempts to rebuild sources from one revision when a download or the worker fails.
+const REBUILD_TRIES: u8 = 3;
+
+/// `doc::backgrounds` lists a source that this device lacks. The next task looks for it: no other change of the
+/// session may follow.
+pub fn source_missing(app: &mut App, host: &mut dyn Host) { app.sched.timer(host.out(), T_MISSING, 0.0); }
 
 fn post(app: &mut App, host: &mut dyn Host, obj: u32, bytes: &[u8]) { crate::doc::v5open::worker_send(app, host, obj, bytes) }
 
@@ -345,6 +358,7 @@ fn maybe_build(app: &mut App, host: &mut dyn Host) {
     let Some(j) = app.st.export_pdf.job.as_mut().filter(|j| j.paper_wait.is_empty() && j.tpl_wait.is_empty() && !j.build.is_empty()) else { return };
     let bytes = std::mem::take(&mut j.build);
     post(app, host, 0, &bytes);
+    app.sched.timer(host.out(), T_LIMIT, LIMIT_MS);
 }
 
 fn template_done(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
@@ -422,8 +436,17 @@ fn worker_failed(app: &mut App, host: &mut dyn Host) {
     if let Some(j) = app.st.export_pdf.job.take() {
         finish(app, host, j.purpose, None, "worker".into());
     }
-    if let Some(rb) = app.st.export_pdf.rebuild.take() {
-        end_rebuild(host, rb);
+    if app.st.export_pdf.rebuild.as_ref().is_some_and(|rb| !rb.posted.is_empty()) {
+        rebuild_failed(app, host);
+    }
+}
+
+/// Nothing came back for [`LIMIT_MS`]: the worker goes, and what it owed is done again by a new one.
+fn worker_silent(app: &mut App, host: &mut dyn Host) {
+    let st = &app.st.export_pdf;
+    let owed = st.job.as_ref().is_some_and(|j| j.build.is_empty()) || st.rebuild.as_ref().is_some_and(|rb| !rb.posted.is_empty());
+    if owed && crate::doc::v5open::interrupt_worker(app, host) {
+        worker_failed(app, host);
     }
 }
 
@@ -495,7 +518,7 @@ fn rebuild(app: &mut App, host: &mut dyn Host, extra: Vec<Hash>) {
     }
     let Some(s) = session::get(app) else { return };
     let head = s.record.last_export.as_ref().map(|l| l.head.clone()).or_else(|| s.record.exports.last().map(|e| e.0.clone())).unwrap_or_default();
-    if head.is_empty() || app.st.export_pdf.rebuilt_heads.contains(&head) || !s.record.flags.created {
+    if head.is_empty() || app.st.export_pdf.rebuilt_heads.iter().any(|h| h.0 == head && h.1 >= REBUILD_TRIES) || !s.record.flags.created {
         return;
     }
     let mut hashes = backgrounds::take_missing(app);
@@ -507,11 +530,25 @@ fn rebuild(app: &mut App, host: &mut dyn Host, extra: Vec<Hash>) {
     if hashes.is_empty() {
         return;
     }
-    app.st.export_pdf.rebuilt_heads.push(head);
+    // Once, unless `rebuild_failed` takes some of it back. The current revision is the last of the list.
+    let heads = &mut app.st.export_pdf.rebuilt_heads;
+    let failed = heads.iter().position(|h| h.0 == head).map_or(0, |at| heads.remove(at).1);
+    heads.push((head, failed + REBUILD_TRIES));
     let doc = session::doc_id(app).to_string();
     let key = session::get(app).map_or(String::new(), |s| s.record.drive_meta.get("resourceKey").text());
     let media = revisions::download(app, host, Mod::ExportPdf, &doc, &key);
     app.st.export_pdf.rebuild = Some(Rebuild { hashes, media, blob: 0, pdf_req: 0, pdf: 0, keywords: String::new(), inflate_req: 0, fetching: Vec::new(), posted: Vec::new() });
+}
+
+/// The download or the worker failed, not the file: the sources stay wanted and the revision may be tried again.
+fn rebuild_failed(app: &mut App, host: &mut dyn Host) {
+    let Some(rb) = app.st.export_pdf.rebuild.take() else { return };
+    if let Some(h) = app.st.export_pdf.rebuilt_heads.last_mut() {
+        h.1 -= REBUILD_TRIES - 1;
+    }
+    backgrounds::still_missing(app, &rb.hashes);
+    end_rebuild(host, rb);
+    app.sched.timer(host.out(), T_MISSING, 5000.0);
 }
 
 fn end_rebuild(host: &mut dyn Host, rb: Rebuild) {
@@ -527,7 +564,7 @@ fn rebuild_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
         rb.media = 0;
         if io.status < 0 || io.obj == 0 || !(200..300).contains(&io.status) {
             host.out().obj_release(io.obj);
-            app.st.export_pdf.rebuild = None;
+            rebuild_failed(app, host);
             return true;
         }
         rb.blob = io.obj;
@@ -583,6 +620,7 @@ fn rebuild_io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
                 rebuild_plan(&mut w, &pages);
                 post(app, host, rb.blob, &w.buf);
                 rb.posted.push((h, job));
+                app.sched.timer(host.out(), T_LIMIT, LIMIT_MS);
             }
         }
         app.st.export_pdf.rebuild = Some(rb);
@@ -608,6 +646,8 @@ fn rebuild_done(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.export_pdf;
     if let Some(rb) = st.rebuild.take_if(|rb| rb.posted.is_empty() && rb.fetching.is_empty() && rb.inflate_req == 0) {
         end_rebuild(host, rb);
+        // Listed while this one ran.
+        source_missing(app, host);
     }
 }
 
@@ -677,6 +717,8 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             worker_msg(app, host, m.obj, m.data);
         }
         Event::Msg(m) if m.chan == chan::WORKER_ERROR => worker_failed(app, host),
+        Event::Timer(T_MISSING) => rebuild(app, host, Vec::new()),
+        Event::Timer(T_LIMIT) => worker_silent(app, host),
         Event::Msg(m) if m.chan == session::sig::STATE || m.chan == session::sig::CHANGED => rebuild(app, host, Vec::new()),
         Event::Msg(m) if m.chan == session::sig::CLOSED => {
             app.st.export_pdf.rebuilt_heads.clear();
@@ -773,6 +815,34 @@ mod tests {
                 assert!(app.st.export_pdf.rebuild.is_none());
             }
         }
+    }
+
+    /// A worker that neither answers nor fails is replaced; a rebuild it owed is asked for again, three times at most.
+    #[test]
+    fn a_silent_worker_is_stopped_and_a_failed_rebuild_tried_again() {
+        let mut app = App::new(Default::default());
+        let mut host = crate::host::FakeHost::default();
+        for attempt in 1..=REBUILD_TRIES {
+            let heads = &mut app.st.export_pdf.rebuilt_heads;
+            let failed = heads.pop().map_or(0, |h| h.1);
+            assert!(failed < REBUILD_TRIES, "attempt {attempt}");
+            heads.push(("h1".into(), failed + REBUILD_TRIES));
+            app.st.export_pdf.rebuild = Some(Rebuild {
+                hashes: vec![[1; 32]], media: 0, blob: 0, pdf_req: 0, pdf: 0, keywords: String::new(), inflate_req: 0, fetching: vec![], posted: vec![([1; 32], 7)],
+            });
+            post(&mut app, &mut host, 0, &[]);
+            host.out().w.buf.clear();
+            event(&mut app, &mut host, &Event::Timer(T_LIMIT));
+            assert_eq!(host.out().w.buf[..2], [fam::FX, fx::WORKER_STOP]);
+            assert!(app.st.export_pdf.rebuild.is_none());
+            assert_eq!(backgrounds::take_missing(&mut app), [[1; 32]]);
+        }
+        assert!(app.st.export_pdf.rebuilt_heads[0].1 >= REBUILD_TRIES);
+        // Nothing owed: the worker stays.
+        post(&mut app, &mut host, 0, &[]);
+        host.out().w.buf.clear();
+        event(&mut app, &mut host, &Event::Timer(T_LIMIT));
+        assert!(host.out().w.buf.is_empty());
     }
 
     #[test]

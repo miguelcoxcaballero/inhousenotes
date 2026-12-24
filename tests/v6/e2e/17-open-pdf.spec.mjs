@@ -105,3 +105,16 @@ test('a document opens and is drawn when the reader worker cannot run', async ({
   expect((await cmd(page, 'doc.session.state')).missing).toBe(0);
   expect(seen).toContain('/vendor/pdfjs/pdf.min.js');
 });
+
+test('a document opens and is drawn when the reader worker never answers', async ({ page, context, mock, problems }) => {
+  await seedSession(context, mock);
+  mock.drive.addFile({ id: 'v5', name: 'v5.pdf', data: v5Fixture('inline-images').pdf, ...modified });
+  let started = 0;
+  await page.route('**/host/export-worker.js*', route => { started++; return route.fulfill({ contentType: 'text/javascript', body: 'for (;;);' }); });
+  const seen = pdfjs(page);
+  await openDoc(page, 'v5');
+  expect((await cmd(page, 'doc.session.state')).missing).toBe(0);
+  expect(seen).toContain('/vendor/pdfjs/pdf.min.js');
+  expect(started).toBeGreaterThan(0);
+  expect(problems).toEqual([]);
+});

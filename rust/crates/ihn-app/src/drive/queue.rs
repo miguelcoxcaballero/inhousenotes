@@ -103,7 +103,8 @@ pub struct State {
     wants: Vec<Want>,
     ask: Option<(u32, Ask)>,
     candidate: String,
-    /// Test: what was sent.
+    /// What was sent.
+    #[cfg(any(test, feature = "testapi"))]
     log: Vec<String>,
 }
 
@@ -356,8 +357,7 @@ fn asked(app: &mut App, host: &mut dyn Host, what: Ask, io: &Io) {
             }
             let low = free.len() < IDS_LOW;
             if !tx.is_empty() {
-                let req = app.req(Mod::DriveQueue);
-                store::tx(app, host, req, tx);
+                run_tx(app, host, tx);
             }
             if low && online {
                 generate(app, host, false);
@@ -371,8 +371,7 @@ fn asked(app: &mut App, host: &mut dyn Host, what: Ask, io: &Io) {
             if !ids.is_empty() && !account.is_empty() {
                 let mut tx = Tx::new();
                 ids.iter().for_each(|id| tx.kv_put(&account, &format!("{IDS}{id}"), &Value::Num(0.0)));
-                let req = app.req(Mod::DriveQueue);
-                store::tx(app, host, req, tx);
+                run_tx(app, host, tx);
             }
             if wanted {
                 give(app, host, mine);
@@ -595,9 +594,20 @@ fn advance(app: &mut App, host: &mut dyn Host) {
     note_log(app, &step);
 }
 
+#[cfg(any(test, feature = "testapi"))]
 fn note_log(app: &mut App, step: &Step) {
     let text = format!("{:?}", step.act);
     st(app).log.push(text.split([' ', '(']).next().unwrap_or("").to_string());
+}
+#[cfg(not(any(test, feature = "testapi")))]
+fn note_log(_: &mut App, _: &Step) {}
+
+/// Sends `tx` to the store; the request it is answered at.
+#[inline(never)]
+fn run_tx(app: &mut App, host: &mut dyn Host, tx: Tx) -> u32 {
+    let req = app.req(Mod::DriveQueue);
+    store::tx(app, host, req, tx);
+    req
 }
 
 fn read_bytes(app: &mut App, host: &mut dyn Host, id: &str) {
@@ -749,8 +759,7 @@ fn delete(app: &mut App, host: &mut dyn Host, keys: &[String], mut tx: Tx) {
         tx.kv_del(&account, key);
     }
     st(app).rows.retain(|r| !keys.contains(&r.key));
-    let req = app.req(Mod::DriveQueue);
-    store::tx(app, host, req, tx);
+    run_tx(app, host, tx);
 }
 
 /// Settles the step with Drive's answer (`real`: the id Drive gave a creation) and goes on.
@@ -944,9 +953,13 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
     let s = &app.st.drive_queue;
     match name {
         "state" => {
+            #[cfg(any(test, feature = "testapi"))]
+            let log = s.log.clone();
+            #[cfg(not(any(test, feature = "testapi")))]
+            let log = Vec::new();
             let list = |v: Vec<String>| v.iter().map(|x| json_str(x)).collect::<Vec<_>>().join(",");
             let rows = list(s.rows.iter().map(|r| format!("{} {}", r.id, value(r).get("op").text())).collect());
-            Some(format!("{{\"rows\":[{rows}],\"running\":{},\"failing\":{},\"sent\":[{}]}}", s.run.is_some(), s.retry_armed, list(s.log.clone())))
+            Some(format!("{{\"rows\":[{rows}],\"running\":{},\"failing\":{},\"sent\":[{}]}}", s.run.is_some(), s.retry_armed, list(log)))
         }
         "ids" => {
             if s.ask.is_none() {

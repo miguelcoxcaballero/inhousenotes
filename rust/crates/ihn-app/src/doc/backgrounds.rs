@@ -153,6 +153,7 @@ fn source(app: &mut App, host: &mut dyn Host, hash: Hash) -> Option<u32> {
         if !st(app).missing.contains(&hash) {
             st(app).missing.push(hash);
             host.log(1, "PDF background source missing; rebuild from the latest export requested");
+            crate::export::pdf::source_missing(app, host);
         }
         return None;
     };
@@ -293,6 +294,15 @@ fn reset(app: &mut App, host: &mut dyn Host) {
 
 /// Source assets this device lacks; the export worker rebuilds them from the latest export (W5.4).
 pub fn take_missing(app: &mut App) -> Vec<Hash> { std::mem::take(&mut st(app).missing) }
+
+/// The rebuild of these failed before it could say whether the export has them.
+pub fn still_missing(app: &mut App, hashes: &[Hash]) {
+    for h in hashes {
+        if !st(app).missing.contains(h) {
+            st(app).missing.push(*h);
+        }
+    }
+}
 
 /// A source asset became available (`session::put_asset` by sync or a rebuild): its active pages are queued.
 pub fn asset_arrived(app: &mut App, host: &mut dyn Host, hash: Hash) {

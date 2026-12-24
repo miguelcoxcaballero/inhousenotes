@@ -4,8 +4,10 @@
 import { test, expect, seedSession, fixtures, ANA, blankPdf } from '../mock/fixtures.mjs';
 import { FOLDER } from '../mock/drive.mjs';
 
-test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
-test.describe.configure({ timeout: 180_000 });
+// Every step has 15 s at most, so that a failure says which one within seconds.
+const STEP = { timeout: 15_000 };
+test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 }, actionTimeout: STEP.timeout, navigationTimeout: STEP.timeout });
+test.describe.configure({ timeout: 120_000 });
 
 const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
 const home = page => cmd(page, 'home.state');
@@ -16,9 +18,9 @@ const named = (mock, name) => [...mock.drive.files.values()].filter(f => f.name 
 const WAITING = '.document-sync-status';
 
 async function loaded(page) {
-  await page.waitForFunction(() => window.__IHN_TEST_API__);
-  await expect.poll(async () => { const h = await home(page); return [h.library, h.entries > 0]; }).toEqual([true, true]);
-  await expect.poll(async () => (await home(page)).requests).toBe(0);
+  await page.waitForFunction(() => window.__IHN_TEST_API__, null, STEP);
+  await expect.poll(async () => { const h = await home(page); return [h.library, h.entries > 0]; }, STEP).toEqual([true, true]);
+  await expect.poll(async () => (await home(page)).requests, STEP).toBe(0);
 }
 
 /** Home with the small library and reserved ids. */
@@ -34,14 +36,16 @@ async function open(page, context, mock) {
 async function offline(page, context, mock) {
   mock.offline = true;
   await context.setOffline(true);
-  await expect.poll(async () => (await cmd(page, 'shell.state')).offline).toBe(true);
+  await expect.poll(async () => (await cmd(page, 'shell.state')).offline, STEP).toBe(true);
 }
 async function online(page, context, mock) {
   mock.offline = false;
   await context.setOffline(false);
-  await expect.poll(async () => (await cmd(page, 'shell.state')).offline, { timeout: 45_000 }).toBe(false);
+  // After `restart` the browser never lost its connection, only Drive did: without the event the app waits for its next probe.
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(async () => (await cmd(page, 'shell.state')).offline, STEP).toBe(false);
 }
-const drained = page => expect.poll(async () => { const q = await queue(page); return [q.rows, q.running]; }, { timeout: 60_000 }).toEqual([[], false]);
+const drained = page => expect.poll(async () => { const q = await queue(page); return [q.rows, q.running]; }, STEP).toEqual([[], false]);
 
 /** A new page of the same browser that starts without Drive. */
 async function restart(page, context, mock) {
@@ -51,7 +55,7 @@ async function restart(page, context, mock) {
   const next = await context.newPage();
   await next.goto('/?e2e=1');
   await loaded(next);
-  await expect.poll(async () => (await cmd(next, 'shell.state')).offline).toBe(true);
+  await expect.poll(async () => (await cmd(next, 'shell.state')).offline, STEP).toBe(true);
   return next;
 }
 
@@ -77,7 +81,7 @@ async function menu(page, grid, id, action) {
 }
 async function enter(page, grid, id) {
   await page.locator(`${grid} ${card(id)}`).click();
-  await expect.poll(async () => { const h = await home(page); return [h.folder, h.animating]; }).toEqual([id, false]);
+  await expect.poll(async () => { const h = await home(page); return [h.folder, h.animating]; }, STEP).toEqual([id, false]);
 }
 async function move(page, grid, id, to) {
   await menu(page, grid, id, 'move');
@@ -129,10 +133,10 @@ test('a folder, a document in it, its name, place and star without a connection'
   await expect(page.locator('#folder-picker-breadcrumbs .folder-picker-breadcrumb')).toHaveText(['My Drive', 'Offline trip']);
   await page.fill('#folder-picker-name', 'Plan');
   await page.click('#folder-picker-confirm');
-  await expect.poll(async () => (await session(page))?.name).toBe('Plan');
+  await expect.poll(async () => (await session(page))?.name, STEP).toBe('Plan');
   const doc = (await session(page)).docId;
   await draw(page);
-  await expect.poll(async () => { const s = await session(page); return [s.live, s.uncommitted]; }).toEqual([1, 0]);
+  await expect.poll(async () => { const s = await session(page); return [s.live, s.uncommitted]; }, STEP).toEqual([1, 0]);
   await page.locator('#doc-title').click();
   await page.keyboard.press('Control+a');
   await page.keyboard.type('Route');
@@ -162,13 +166,13 @@ test('a folder, a document in it, its name, place and star without a connection'
 
   await online(page, context, mock);
   await drained(page);
-  await expect.poll(() => mock.drive.file(doc)?.name, { timeout: 60_000 }).toBe('Route.pdf');
+  await expect.poll(() => mock.drive.file(doc)?.name, STEP).toBe('Route.pdf');
   await drained(page);
-  await expect.poll(() => [mock.drive.file(doc).parents, mock.drive.accounts.get(ANA).starred.has(doc)]).toEqual([['lib-folder-travel'], true]);
+  await expect.poll(() => [mock.drive.file(doc).parents, mock.drive.accounts.get(ANA).starred.has(doc)], STEP).toEqual([['lib-folder-travel'], true]);
   expect(named(mock, 'Offline trip').map(f => [f.id, f.mimeType])).toEqual([[folder, FOLDER]]);
   expect(mock.drive.accounts.get(ANA).starred.has(folder)).toBe(true);
   expect([...mock.drive.files.values()].filter(f => /Plan|Route/.test(f.name)).length).toBe(1);
-  await expect(page.locator(`#drive-home ${WAITING}`)).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator(`#drive-home ${WAITING}`)).toHaveCount(0, STEP);
   expect(problems).toEqual([]);
 });
 
@@ -262,9 +266,9 @@ test('what others changed meanwhile loses nothing', async ({ page, context, mock
   expect(named(mock, 'Hotels').length).toBe(1);
   await files(page);
   await expect(page.locator('#drive-folders .drive-folder-card', { hasText: 'Hotels' })).toBeVisible();
-  await expect(page.locator('#drive-folder-files .drive-card', { hasText: 'Ideas (other device)' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#drive-folder-files .drive-card', { hasText: 'Ideas (other device)' })).toBeVisible(STEP);
   await expect(page.locator('#drive-status')).toContainText(/not moved|saved in My Drive|no longer in Drive/);
-  await expect(page.locator(`#drive-home ${card('lib-doc-journal')}`)).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator(`#drive-home ${card('lib-doc-journal')}`)).toHaveCount(0, STEP);
   expect(problems).toEqual([]);
 });
 
@@ -274,7 +278,7 @@ test('two tabs without a connection send everything once', async ({ page, contex
   await other.goto('/?e2e=1');
   await loaded(other);
   await offline(page, context, mock);
-  await expect.poll(async () => (await cmd(other, 'shell.state')).offline).toBe(true);
+  await expect.poll(async () => (await cmd(other, 'shell.state')).offline, STEP).toBe(true);
   for (const [tab, name] of [[page, 'From A'], [other, 'From B']]) {
     await tab.bringToFront();
     await files(tab);
