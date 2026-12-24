@@ -97,6 +97,19 @@ def main() -> None:
 
     gradlew = project_dir / "android" / "gradlew"
     gradlew.chmod(gradlew.stat().st_mode | 0o111)
+    if os.environ.get("INHOUSE_DEVICE_TESTS"):
+        # The same app, unsigned, with the tests that need a device: run by the workflow on an emulator.
+        tests = project_dir / "android/app/src/androidTest"
+        shutil.rmtree(tests, ignore_errors=True)
+        java = tests / "java/com/local/inhousenotes"
+        java.mkdir(parents=True)
+        for source in (REPO_ROOT / ".github/android/test").iterdir():
+            shutil.copy2(source, tests if source.suffix == ".xml" else java)
+        gradle = project_dir / "android/app/build.gradle"
+        gradle.write_text(gradle.read_text() + "\ndependencies {\n    androidTestImplementation 'androidx.test:core:1.6.1'\n"
+                          "    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'\n}\n")
+        run([str(gradlew), "assembleDebug", "assembleDebugAndroidTest", "--console=plain", "--warning-mode=none"], project_dir / "android")
+        return
     run([str(gradlew), "assembleRelease", "--console=plain", "--warning-mode=none"], project_dir / "android")
 
     built_apk = builder.find_apk(project_dir, "release")
