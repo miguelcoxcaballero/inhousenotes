@@ -1,0 +1,82 @@
+name: Native upgrade
+
+# The published app (1.0.29) with documents that Drive does not have yet, then the signed native candidate installed over
+# it on an emulator: every stroke, image and setting must arrive, and the old profile must stay untouched.
+# `kill` stops the app in the middle of the import. Nothing is signed or published here (native/stress/README.md).
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Run of "Build and verify native Android (A)" whose signed package is tested
+        required: true
+        type: string
+  push:
+    branches: [work/unified]
+    paths: ['.github/workflows/native-upgrade.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  REHEARSAL: ${{ inputs.run || '51555810920' }}
+  IHN_DEVICE_FIXTURE: ${{ github.workspace }}/../fixture/profile
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [plain, kill]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: Signed candidate and published app
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir -p "$RUNNER_TEMP/new" "$RUNNER_TEMP/old"
+          gh run download "$REHEARSAL" --dir "$RUNNER_TEMP/new" --pattern 'native-android-v*'
+          mv "$RUNNER_TEMP"/new/*/*.apk "$RUNNER_TEMP/new/" && ls -l "$RUNNER_TEMP/new"
+          gh release download android-v1.0.29 --pattern 'inhouse-notes-release-v1.0.29.apk' --dir "$RUNNER_TEMP/old"
+      - name: Toolchains
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' > /dev/null
+          rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.90.0
+          sudo apt-get install -y -q tesseract-ocr > /dev/null
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium > /dev/null
+      - run: IHN_SIZE_REPORT_ONLY=1 npm run build 2>&1 | tail -5
+        shell: bash -eo pipefail {0}
+      - name: Documents written by the real editor without a connection
+        run: |
+          mkdir -p "$(dirname "$IHN_DEVICE_FIXTURE")"
+          node native/stress/upgrade-profile.mjs "$IHN_DEVICE_FIXTURE" ${{ matrix.trial == 'kill' && '30000' || '' }}
+          cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exact device::fixture_import --ignored --nocapture
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Install over the published app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 4
+          ram-size: 4096M
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 -B native/stress/upgrade.py --fixture "$IHN_DEVICE_FIXTURE" --old "$RUNNER_TEMP/old/inhouse-notes-release-v1.0.29.apk" --new "$(ls "$RUNNER_TEMP"/new/*.apk)" --output "$RUNNER_TEMP/proof" ${{ matrix.trial == 'kill' && '--kill' || '--check-home' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proof-${{ matrix.trial }}
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
