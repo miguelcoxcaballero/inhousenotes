@@ -37,6 +37,8 @@ const STAGED_SLICE_MS: f64 = 4.0;
 /// 5.18.0 yields a scroll preview after more than 3 ms.
 const PREVIEW_SLICE_MS: f64 = 3.0;
 const PREVIEW_SLICE: usize = 40;
+/// The same while the view moves: at most this much of a frame, so a long scroll shows the pages it passes.
+const PREVIEW_SCROLL_MS: f64 = 1.5;
 
 const T_VISIBLE_RETRY: u32 = tag(Mod::EditorPages, 2);
 const T_ACTIVATE: u32 = tag(Mod::EditorPages, 3);
@@ -1577,14 +1579,28 @@ fn schedule_previews(app: &mut App, host: &mut dyn Host, ms: f64) {
 /// append while the browser encodes an immutable snapshot in the background.
 fn preview_step(app: &mut App, host: &mut dyn Host) {
     app.st.editor_pages.preview_armed = false;
-    if viewport::interacting(app, host.now()) {
+    let scrolling = viewport::scrolling(app);
+    if !scrolling && viewport::interacting(app, host.now()) {
         schedule_previews(app, host, 240.0);
         return;
     }
+    let (next, middle) = nearest_preview(app, host);
+    if scrolling {
+        // The sheet the job draws has left the view: the one in the middle goes first.
+        let gone = app.st.editor_pages.preview_job.as_ref().map(|j| j.page).filter(|&id| index(app, id).is_none_or(|i| i.abs_diff(middle) > 2));
+        if let Some(id) = gone {
+            if let Some(job) = app.st.editor_pages.preview_job.take() {
+                with_gfx(app, |_, g| job.sp.cancel(&mut g.cmds));
+                flush(app, host);
+            }
+            if row(app, id).is_some() && !app.st.editor_pages.previews.iter().any(|p| p.0 == id) {
+                app.st.editor_pages.previews.push((id, 0)); // behind `next`: the indices before it stay
+            }
+        }
+    }
     if app.st.editor_pages.preview_job.is_none() {
-        let st = &mut app.st.editor_pages;
-        let Some(at) = st.previews.iter().enumerate().min_by_key(|(_, p)| p.1).map(|(i, _)| i) else { return };
-        let (id, _) = st.previews.remove(at);
+        let Some(at) = next else { return };
+        let (id, _) = app.st.editor_pages.previews.remove(at);
         let Some(r) = row(app, id) else { return schedule_previews(app, host, 16.0) };
         if (r.preview.is_some() && !r.preview_dirty)
             || app.st.editor_pages.preview_reqs.iter().any(|&(_, page, gen)| page == id && gen == r.gen) {
@@ -1640,7 +1656,7 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
             }
             flush_gfx(g, host);
             host.flush();
-            if host.now() - started > PREVIEW_SLICE_MS {
+            if host.now() - started > if scrolling { PREVIEW_SCROLL_MS } else { PREVIEW_SLICE_MS } {
                 return false;
             }
         }
@@ -1659,7 +1675,19 @@ fn preview_step(app: &mut App, host: &mut dyn Host) {
         app.st.editor_pages.preview_job = Some(job);
     }
     flush(app, host);
-    schedule_previews(app, host, if done { 16.0 } else { 0.0 });
+    schedule_previews(app, host, if done || scrolling { 16.0 } else { 0.0 });
+}
+
+/// The queued preview whose page is nearest to the middle of the view, and the page in the middle.
+fn nearest_preview(app: &mut App, host: &mut dyn Host) -> (Option<usize>, usize) {
+    let vh = viewport::rect(app, host).h;
+    let v = &app.st.editor_viewport;
+    let (s, e) = layout::visible_range(app, vh, v.pan_y, v.zoom, 0);
+    let middle = ((s.max(0) + e.max(0)) / 2) as usize;
+    let st = &app.st.editor_pages;
+    let place: std::collections::HashMap<Id, usize> = st.rows.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
+    let at = st.previews.iter().enumerate().min_by_key(|(_, p)| place.get(&p.0).map_or(usize::MAX, |i| i.abs_diff(middle))).map(|(i, _)| i);
+    (at, middle)
 }
 
 fn images_pending(app: &mut App, id: Id) -> bool {
@@ -2035,6 +2063,42 @@ mod tests {
         clear(&mut app, &mut host);
         assert!(!app.st.editor_pages.preview_armed);
         assert!(app.sched.defer(W_INK_PREVIEW, PREVIEW_QUIET_MS, true), "old session left a job behind");
+    }
+
+    #[test]
+    fn a_long_scroll_draws_the_sheets_it_passes_and_handwriting_none() {
+        let (mut app, mut host, _) = crate::store::fake::boot();
+        host.rects.insert(Ui::CANVAS_VIEWPORT, Rect { x: 0.0, y: 0.0, w: 800.0, h: 700.0 });
+        for n in 0..40u128 {
+            let row = make_row(&mut app, &mut host, Id(n + 1), n as usize, false);
+            app.st.editor_pages.rows.push(row);
+        }
+        sync_layout(&mut app);
+        queue_scroll_previews(&mut app, &mut host, true);
+        let middle = |app: &App| {
+            let v = &app.st.editor_viewport;
+            let (s, e) = layout::visible_range(app, 700.0, v.pan_y, v.zoom, 0);
+            ((s + e) / 2) as usize
+        };
+        viewport::note_scroll_for_test(&mut app, true);
+        for target in [30.0, 10.0] {
+            app.st.editor_viewport.pan_y = -layout::page_top(&app, target as usize) * app.st.editor_viewport.zoom;
+            app.sched.activity(host.now);
+            let near = nearest_preview(&mut app, &mut host);
+            assert_eq!(near.1, middle(&app));
+            assert_eq!(index(&app, app.st.editor_pages.previews[near.0.unwrap()].0), Some(near.1), "the sheet in the middle goes first");
+            app.st.editor_pages.preview_armed = true;
+            let queued = app.st.editor_pages.previews.len();
+            preview_step(&mut app, &mut host);
+            assert!(app.st.editor_pages.previews.len() < queued, "the queue waits for the end of the scroll");
+            assert!(app.st.editor_pages.preview_armed);
+            host.advance(16.0);
+        }
+        // The pen owns the frame: nothing is drawn while it writes.
+        app.st.editor_viewport.pen_writing = true;
+        let queued = app.st.editor_pages.previews.len();
+        preview_step(&mut app, &mut host);
+        assert_eq!(app.st.editor_pages.previews.len(), queued);
     }
 
     #[test]
