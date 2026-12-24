@@ -142,3 +142,102 @@ fn salvage_valid_text() {
         generate::fingerprint(&generate::document(2, 20))
     );
 }
+
+fn original_pair(chunk_sizes: [usize; 2]) {
+    use ihn_legacy::{Blob, SHELL};
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = Sandbox::new();
+    let src = Sandbox::new();
+    let mut profile = Profile::default();
+    let mut expected = Vec::new();
+    // Same per-record fields. The imported assets differ in their last byte.
+    for (i, origin) in [APP, SHELL].into_iter().enumerate() {
+        let path = src.0.join(format!("original-{i}"));
+        let size = chunk_sizes[i];
+        let mut bytes = vec![0x31; size];
+        bytes[size - 1] += i as u8;
+        std::fs::write(&path, &bytes).unwrap();
+        expected.push((path.clone(), bytes));
+        let mime = "application/pdf";
+        profile.blobs.push(Blob {
+            path: Some(path),
+            size: size as u64,
+            mime: mime.into(),
+        });
+        let value = Value::obj([
+            ("fileId", generate::DOC.into()),
+            (
+                "blob",
+                Value::Blob {
+                    obj: i as u32,
+                    size: size as f64,
+                    mime: mime.into(),
+                },
+            ),
+        ]);
+        profile.databases.push(Database {
+            origin: origin.into(),
+            name: v5::ORIGINALS_DB.into(),
+            version: 1,
+            last_sequence: 7,
+            stores: vec![Store {
+                name: "originals".into(),
+                key_path: KeyPath::String("fileId".into()),
+                auto_increment: false,
+                next_key: 1,
+                records: vec![Record {
+                    key: generate::DOC.into(),
+                    value,
+                }],
+            }],
+        });
+    }
+    let importer = bare(&dir.0);
+    assert!(matches!(
+        importer.import(profile).unwrap(),
+        Outcome::Complete(_)
+    ));
+    drop(importer);
+    let s = bare(&dir.0);
+    let names = [
+        v5::ORIGINALS_DB.into(),
+        format!("kept:{SHELL}:{}", v5::ORIGINALS_DB),
+    ];
+    for (i, (path, bytes)) in expected.iter().enumerate() {
+        assert!(fs::read(path).unwrap() == *bytes);
+        assert_eq!(fs::metadata(path).unwrap().nlink(), 1);
+        let (send, recv) = mpsc::channel();
+        s.v5_read(
+            &names[i],
+            "originals",
+            Value::Undef,
+            5,
+            1e6,
+            Box::new(move |r| send.send(r).unwrap()),
+        );
+        let read = recv
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap()
+            .expect("missing distinct original after successful import");
+        assert_eq!(read.blobs.len(), 1);
+        assert!(
+            read.blobs[0].1.read().unwrap() == *bytes,
+            "wrong original bytes"
+        );
+    }
+}
+
+#[test]
+fn different_size_originals_survive() {
+    original_pair([200_000, 200_001]);
+}
+
+#[test]
+#[ignore = "A4: equal size and MIME type do not imply identical blob contents"]
+fn same_size_originals_survive() {
+    original_pair([200_000, 200_000]);
+}

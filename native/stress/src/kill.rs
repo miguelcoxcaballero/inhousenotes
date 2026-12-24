@@ -157,7 +157,7 @@ fn verify(dir: &Path, seed: usize) -> bool {
 
 // WAL_WRITE_LOCK is the first of the 8 lock bytes after two 48-byte WAL index headers and
 // 24 bytes of checkpoint state. This only asks the kernel who holds it. Never take the lock.
-fn owns_lock(shm: &File, pid: libc::pid_t) -> bool {
+pub(crate) fn owns_lock(shm: &File, pid: libc::pid_t) -> bool {
     // SAFETY: flock consists of integer fields. F_GETLK fills that struct synchronously.
     unsafe {
         let mut lock: libc::flock = std::mem::zeroed();
