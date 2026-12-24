@@ -45,6 +45,9 @@ export default function install(host) {
   // The reader: an instance of host/export-worker.js of its own, so that nothing the app does with the export worker
   // interrupts an open. It goes away after a while without work.
   const READER = 3, READ_OPEN = 1, READ_PAGES = 2, READ_FILE = 3, IDLE_MS = 15000;
+  // A reader that neither answers nor fails (a file it loops on, a process the system ended) is given up after this;
+  // pdf.js takes the file.
+  const LIMIT_MS = 10000, BYTES_PER_MS = 5000, slow = new WeakSet();
   let reader = null, idle = 0, asked = 0;
   const answers = new Map(); // request → function(answer or null)
   const stop = () => {
@@ -73,11 +76,13 @@ export default function install(host) {
   };
   // The reader's answer about `blob`, or null: then pdf.js is asked.
   const read = (blob, op, ...fields) => new Promise(resolve => {
+    if (slow.has(blob)) return resolve(null);
     const req = ++asked;
-    answers.set(req, resolve);
+    const limit = setTimeout(() => { slow.add(blob); stop(); }, LIMIT_MS + blob.size / BYTES_PER_MS);
+    answers.set(req, answer => { clearTimeout(limit); resolve(answer); });
     start().then(worker => {
-      if (!worker) { answers.delete(req); return resolve(null); }
       if (!answers.has(req)) return; // stopped meanwhile
+      if (!worker) { const done = answers.get(req); answers.delete(req); return done(null); }
       const bytes = pack(...fields), message = new Uint8Array(6 + bytes.length);
       message[0] = READER;
       message[1] = op;
