@@ -31,3 +31,15 @@ A separate process creates actual editable pen strokes using the app's document 
 - `scroll` opens a 300-page document with 100,000 strokes. Each target vsync delivers a wheel event to the native viewport, pumps messages, runs a Rust UI frame and collects display commands. The test checks page activation, distance traversed, display output, final page drawing and snapshot stability. The 120 Hz pacing target is an input to the test. Frame times stop before Android playback and composition. Neither host result is an on-device score.
 
 `native/stress/evidence/` holds individual reports in the scorer's JSON format. Only the lead combines eligible measurements into the official evidence file.
+
+## Continuous writing
+
+```sh
+cargo run --manifest-path native/stress/Cargo.toml --release --locked -- write 120
+```
+
+The same offline native editor gets stylus down, move with one historical sample, and up through the pointer ABI. Each stroke must issue a live-ink draw command before lift. The display reader validates the framing, follows surface bindings, counts draws on the live canvas and returns an explicit unavailable status to image encoders. It supplies no synthetic pixels. The scroll probe reports missing drawings and previews at sampled viewport centers, the number of canvas requests in motion and the time until the last full page renders after stopping. Rendering and encoding on Android require separate verification.
+
+Immediately after lift the probe puts a FIFO callback behind the editor's own native write. The timestamp at that barrier is an upper bound on the time to commit. A read of the document sequence inside the callback must include the exact stroke. This uses the native adapter's FULL synchronous setting for journal writes. Reopening the store and replaying the journal must yield the complete snapshot seen in the session.
+
+On a clean release build the full commands emit the scorer keys `native.leakPct`, `native.stressWorst` and `native.commitP95`. All three are Linux native host measurements with their boundaries recorded. The PSS result includes allocator memory. On glibc 2.33 or later the test also records allocator snapshots without trimming. Display-list timing and coverage are distinct. A rapid frame whose page has no drawing is still a visual defect.
