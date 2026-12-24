@@ -15,7 +15,7 @@ const saved = page => page.evaluate(() => document.getElementById('save-indicato
 async function green(page, timeout = 60_000) {
   const end = Date.now() + timeout;
   while (!await saved(page)) {
-    if (Date.now() > end) throw new Error(`not green: ${JSON.stringify([await page.locator('#save-indicator').getAttribute('class'), await cmd(page, 'collab.state'), await cmd(page, 'doc.save_state.state'), await session(page)]).slice(0, 3000)}`);
+    if (Date.now() > end) throw new Error(`not green: ${JSON.stringify([await page.locator('#save-indicator').getAttribute('class'), await cmd(page, 'collab.state'), await cmd(page, 'doc.save_state.state'), await session(page), await cmd(page, 'doc.v5open.state').catch(String), await cmd(page, 'export.upload.state').catch(String), (await cmd(page, 'doc.open.state')).log]).slice(0, 5000)}`);
     await page.waitForTimeout(100);
   }
 }
@@ -89,7 +89,8 @@ test('reopening with strokes written offline over a newer PDF of another device 
     await pa.waitForTimeout(250);
   }
   await a.unroute(/upload\/drive\/v3\/files/);
-  await green(pa, 90_000);
+  // B is gone without a word: it may count as the one that writes the PDF for another 90 s.
+  await green(pa, 150_000);
   expect((await inDrive(browser, mock, id)).live).toBe(mine + 1);
   await a.close();
 });
