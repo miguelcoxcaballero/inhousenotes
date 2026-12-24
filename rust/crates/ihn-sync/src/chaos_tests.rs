@@ -17,6 +17,7 @@ fn env(name: &str, or: u64) -> u64 { std::env::var(name).ok().and_then(|v| v.par
 fn green(sim: &Sim, d: usize) -> bool {
     let Some(sync) = sim.devs[d].sync.as_ref() else { return false };
     let s = sync.status();
+    // Also offline: `save_state::derive` shows the green dot there too when nothing is pending.
     sync.core.can_edit && s.export == ExportPhase::Idle && s.unsealed_local == 0 && !s.not_created && !s.export_pending && !s.head_unknown && s.last_error.is_none()
         && !matches!(sync.phase(), Phase::Closed | Phase::CatchingUp)
 }
@@ -34,7 +35,8 @@ struct World {
     seed: u64,
     /// Heads another application replaced.
     replaced: Vec<String>,
-    /// Images and snapshots that were in a PDF in Drive: what the document still shows is never gone from it.
+    /// Images and snapshots in the last PDF: the next one has them too, unless its document does not show them any more.
+    /// (An erased image whose erasure is undone later comes back from a device that still has it.)
     had: Vec<Hash>,
     last: String,
     gens: std::collections::BTreeMap<u64, u64>,
@@ -62,7 +64,7 @@ impl World {
                 Some((held, wanted)) => {
                     let gone = wanted.iter().filter(|h| self.had.contains(h) && !held.contains(h)).count();
                     assert!(gone == 0, "seed {}: {} at {:.0} lacks {gone} images or snapshots that Drive had\n{}", self.seed, self.last, self.sim.now - T0, story(self));
-                    self.had.extend(held.into_iter().filter(|h| !self.had.contains(h)).collect::<Vec<_>>());
+                    self.had = held;
                 }
                 None => self.had.clear(), // another application's file
             }
@@ -267,8 +269,8 @@ fn settle(w: &mut World, n: usize) {
     let fresh = w.sim.add_dev("ann@x", 0x77_0000_0000, 0.0, crate::parts);
     w.open(fresh);
     let mut waited = 0.0;
-    while !w.sim.converged(&[0, fresh]) || !w.sim.devs[fresh].replica.missing_assets().is_empty() {
-        assert!(waited < 120_000.0, "seed {}: a fresh device does not get the document from Drive, images missing {}\n{}", w.seed, w.sim.devs[fresh].replica.missing_assets().len(), story(w));
+    while !w.sim.converged(&[0, fresh]) || !w.sim.devs[fresh].replica.missing_visible().is_empty() {
+        assert!(waited < 120_000.0, "seed {}: a fresh device does not get the document from Drive, images missing {}\n{}", w.seed, w.sim.devs[fresh].replica.missing_visible().len(), story(w));
         w.step(500.0);
         waited += 500.0;
     }

@@ -1193,7 +1193,8 @@ impl Sync {
         c.status.head_unknown = c.can_edit && c.head_unknown();
         c.status.export_pending = c.stored.export_pending || c.export_unsure || (c.can_edit && !r.version_vector().is_empty() && !c.drive_vv().is_some_and(|vv| vv.covers(r.version_vector())));
         if c.leader {
-            let waits = c.can_edit && c.status.export_pending && c.drive_vv().is_some_and(|vv| vv.covers(r.version_vector()));
+            // A tab counts its strokes itself. Unknown contents are not "nothing is missing".
+            let waits = c.can_edit && c.status.export_pending && c.drive_vv().is_none_or(|vv| vv.covers(r.version_vector()));
             c.saved_dirty |= std::mem::replace(&mut c.tabs_wait, waits) != waits;
         } else {
             c.status.export_pending |= c.tabs_wait;

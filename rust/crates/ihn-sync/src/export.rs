@@ -249,7 +249,7 @@ fn lack_tag(h: &Hash) -> String { h[..8].iter().map(|b| format!("{b:02x}")).coll
 
 fn lack_text(missing: &[Hash]) -> String { missing.iter().take(LACK_LISTED).map(lack_tag).collect::<Vec<_>>().join(",") }
 
-fn hist_tag(h: &Hash) -> String { h[..3].iter().map(|b| format!("{b:02x}")).collect() }
+pub(crate) fn hist_tag(h: &Hash) -> String { h[..3].iter().map(|b| format!("{b:02x}")).collect() }
 
 /// The snapshots of the version history that are not here.
 fn missing_hist(r: &dyn Replica) -> Vec<Hash> {
@@ -600,8 +600,8 @@ impl Part for Export {
     #[cfg(test)]
     fn debug(&self) -> String {
         format!(
-            "   export {:?} {:?} unknown {:?} gap {:?} looked {:?} wanted {:?} searched {} behind {} absent {:?} lack {:?} since {:?} assets {}/{}\n",
-            self.st, self.why, self.unknown, self.gap, self.looked, self.wanted_at, self.searched, self.behind, self.absent.iter().map(|(h, n)| (lack_tag(h), *n)).collect::<Vec<_>>(), self.lack, self.lack_since, self.assets_put, self.assets_built
+            "   export {:?} {:?} unknown {:?} gap {:?} looked {:?} wanted {:?} searched {} read {} unlisted {} base {} behind {} absent {:?} lack {:?} since {:?} assets {}/{}\n",
+            self.st, self.why, self.unknown, self.gap, self.looked, self.wanted_at, self.searched, self.read, self.unlisted, self.base, self.behind, self.absent.iter().map(|(h, n)| (lack_tag(h), *n)).collect::<Vec<_>>(), self.lack, self.lack_since, self.assets_put, self.assets_built
         )
     }
     fn local_batch(&mut self, _cx: &mut Core, _b: &EncodedBatch, _r: &mut dyn Replica) { self.seen += 1 }
@@ -746,10 +746,11 @@ impl Part for Export {
         if cx.head.as_ref() == Some(&self.own.0) && cx.now >= self.own_lacks.1 + 10_000.0 {
             self.look_at_own(cx, r);
         }
-        // The version vector says nothing about images. Until a poll brings the list of the head's writer, nobody knows
+        // The version vector says nothing about images. Until a poll brings the list of the head's writer, nobody knows,
+        // also when no head is known yet, as after opening without a connection
         // (in another tab: until the leader has said it).
-        let asked = if cx.leader { cx.polled } else { cx.head.as_ref() != Some(&cx.tabs_head) };
-        let unsure = asked && cx.can_edit && cx.head.as_ref().is_some_and(|h| !h.is_empty() && *h != self.own.0) && !Self::described(cx) && !r.held_attached().is_empty();
+        let asked = cx.leader || cx.head.as_ref() != Some(&cx.tabs_head);
+        let unsure = asked && cx.can_edit && cx.head.as_ref().is_none_or(|h| h.is_empty() || *h != self.own.0) && !Self::described(cx) && !r.held_attached().is_empty();
         if unsure && !cx.export_unsure && cx.leader {
             cx.poll_now();
             cx.wake(cx.now);

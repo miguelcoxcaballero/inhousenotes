@@ -965,3 +965,70 @@ fn b42_a_reader_gets_the_image_of_the_newer_of_two_equal_revisions() {
     sim.drive.lagging = None;
     assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, eve]) && s.devs[eve].replica.missing_visible().is_empty()), "the reader never sees the image");
 }
+
+/// B43 (seed 2001702): the document is reopened without a connection. Another tab of the browser had learnt that the PDF
+/// has all strokes, nobody here has read what its writer says about images and snapshots. The dot is green offline too
+/// when nothing is pending (`save_state::derive`), so "not asked yet" must count as pending.
+#[test]
+fn b43_reopened_offline_is_not_green_on_strokes_alone() {
+    let (mut sim, doc) = world(45, true);
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    sim.edit_with(0, SimReplica::version);
+    let snapshot = attached(&sim.devs[0].replica.doc)[0];
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1])));
+    sim.crash(0);
+    let vv = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(until(&mut sim, 300_000.0, |s| vv(s).covers(&s.devs[1].replica.doc.vv)));
+    assert!(!pdf_has(&sim, &doc, &snapshot));
+    let (head, vv) = (sim.drive.files[&doc].head_id(), vv(&sim));
+    let dev = &mut sim.devs[0];
+    dev.stored.apply(&SyncRecord::KnownExport { head, vv });
+    dev.stored.apply(&SyncRecord::Flags { relay_pending: None, export_pending: Some(false), created: None });
+    dev.online = false;
+    sim.open(0, &doc);
+    for _ in 0..300 {
+        go(&mut sim, 100.0);
+        assert!(!green(&sim, 0), "green offline, the snapshot is only here");
+    }
+    sim.set_online(0, true);
+    assert!(until(&mut sim, 200_000.0, |s| {
+        assert!(!green(s, 0) || pdf_has(s, &doc, &snapshot));
+        green(s, 0)
+    }));
+}
+
+/// B44 (seed 2064772): the leading tab knows a new head but not its contents, the other tab knows the contents. The
+/// leader's "I do not know" is not "nothing is missing".
+#[test]
+fn b44_a_leader_that_does_not_know_the_head_makes_no_tab_green() {
+    let (mut sim, doc) = world(46, false);
+    let tab = sim.add_sibling(0);
+    sim.open(0, &doc);
+    go(&mut sim, 1_000.0);
+    sim.open(tab, &doc);
+    sim.edit_with(0, SimReplica::version);
+    let snapshot = attached(&sim.devs[0].replica.doc)[0];
+    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, tab]) && green(s, 0) && green(s, tab) && pdf_has(s, &doc, &snapshot)));
+    // Another device replaces the PDF by one without the snapshot.
+    let held = std::mem::take(&mut sim.devs[0].replica.assets);
+    let (bytes, now, vv) = (pdf_of(&sim.devs[0].replica), sim.now, sim.devs[0].replica.doc.vv.clone());
+    sim.devs[0].replica.assets = held;
+    sim.drive.overwrite(&doc, &bytes, now);
+    let app = &mut sim.drive.files.get_mut(&doc).unwrap().app;
+    let said = format!("{}:{}", &app["ihn6_vv"][..8], crate::export::hist_tag(&snapshot));
+    app.insert(crate::export::HIST_KEY.into(), said);
+    let head = sim.drive.files[&doc].head_id();
+    let core = &mut sim.sync(tab).core;
+    core.persist(SyncRecord::KnownExport { head: head.clone(), vv });
+    core.see_head(&head);
+    sim.sync(0).core.see_head(&head);
+    sim.tick(tab);
+    sim.tick(0);
+    assert!(until(&mut sim, 300_000.0, |s| {
+        assert!(!green(s, tab) || pdf_has(s, &doc, &snapshot), "green, the snapshot is not in Drive");
+        green(s, 0) && green(s, tab) && pdf_has(s, &doc, &snapshot)
+    }));
+}

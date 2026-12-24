@@ -1126,6 +1126,9 @@ impl Sim {
             Ev::Arrive { dev, boot, id, req } => {
                 let account = self.devs[dev].account.clone();
                 let (status, etag, body) = self.drive.faulty(dev, &account, &req, self.now, &mut self.rng);
+                if self.drive.trace && matches!(req, HttpReq::Pdf { .. } | HttpReq::Put { .. }) {
+                    println!("[{:9.0}] dev {dev} {} -> {status}, images {:?}", self.now - T0, match &req { HttpReq::Pdf { rev, .. } => format!("reads {rev:?}"), _ => "puts".into() }, pdf_parts(&body).map(|p| p.0.len()));
+                }
                 let down = self.latency(&req);
                 self.push(down, Ev::Io { dev, boot, io: SyncIo::Http { id, status, etag, body } });
             }
@@ -1823,7 +1826,7 @@ mod tests {
         sim.edit(a);
         assert!(sim.run_until(100.0, |s| s.converged(&[a, b, a2])));
         assert!((sim.link_ms..sim.link_ms + 11.0).contains(&(sim.now - t)));
-        assert_eq!(trace(), ["10:batch 1", "10:applied 1 from Tab", format!("20:applied 1 from Peer({ia})").as_str()]);
+        assert_eq!(trace(), ["10:batch 1", "10:applied 1 from Tab", "10:frame 0x1a from Tab", format!("20:applied 1 from Peer({ia})").as_str()]);
         assert_eq!(sim.devs[b].replica.received, [PeerRef::Peer(ia)]);
         sim.io(b, SyncIo::Tab(Frame::Batches(vec![sim.devs[a].replica.journal.values().next().unwrap().clone()]).encode()));
         assert_eq!(trace(), ["20:applied 0 from Tab"]);
