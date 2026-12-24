@@ -157,13 +157,22 @@ pub struct Paper<'a> {
     pub size: f64,
     pub pen: f64,
     pub seed: u64,
+    /// For the document itself: it may go where they write.
+    pub draft: bool,
 }
 
 /// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
 pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
+    let (ghosts, pieces, _) = compose_at(paper, items);
+    (ghosts, pieces)
+}
+
+/// Also tells the corner that each text was given.
+pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec<(f64, f64)>) {
+    let mut spots = Vec::new();
     let (mut taken, mut next) = (Taken::new(paper.w, paper.h), Taken::new(paper.w, paper.h));
     if let Some((doc, page)) = paper.doc {
-        for b in self::next(doc, page, paper.w, paper.size) {
+        for b in if paper.draft { Vec::new() } else { self::next(doc, page, paper.w, paper.size) } {
             next.area(b);
         }
         next.sum();
@@ -210,6 +219,7 @@ pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
                     }
                 }
                 let Some((written, (px, py, _))) = best else { continue };
+                spots.push((px, py));
                 for mut s in written.strokes {
                     for q in s.xy.chunks_exact_mut(2) {
                         q[0] += px;
@@ -275,7 +285,7 @@ pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
             Item::Circle([x, y, a, b]) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
         }
     }
-    (out, pieces)
+    (out, pieces, spots)
 }
 
 /// The box around the strokes, with room for the pen.
@@ -290,7 +300,7 @@ pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
 mod tests {
     use super::*;
 
-    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5 } }
+    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false } }
 
     #[test]
     fn the_tone_is_lighter_than_the_pen() {
@@ -335,7 +345,7 @@ mod tests {
         let next = next(&doc, page, 794.0, 9.0);
         assert_eq!(next.len(), 2);
         assert!(next[0][0] > 195.0 && next[0][1] > 310.0 && next[0][3] < 360.0 && next[1][3] > 420.0, "{next:?}");
-        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5 };
+        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false };
         // Right after the line and just below it, where a model likes to write.
         for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
             let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y }]).0);

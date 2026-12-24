@@ -26,6 +26,11 @@ pub const L_LOADED: u32 = tag(Mod::Agent, 25);
 pub const L_SIDE: u32 = tag(Mod::Agent, 26);
 pub const L_SIZE: u32 = tag(Mod::Agent, 27);
 pub const L_SIZE_KEY: u32 = tag(Mod::Agent, 28);
+pub const L_WHEEL: u32 = tag(Mod::Agent, 32);
+pub const L_TOUCH: u32 = tag(Mod::Agent, 33);
+pub const L_TOUCH_MOVE: u32 = tag(Mod::Agent, 34);
+pub const L_TOUCH_END: u32 = tag(Mod::Agent, 35);
+pub const L_DOUBLE: u32 = tag(Mod::Agent, 36);
 
 /// `localStorage`: `left|right WIDTH HEIGHT`, the side and the per cent of the screen that the file takes beside and below.
 const LS: &str = "inhouse_beside";
@@ -59,6 +64,12 @@ const LONG: f64 = 1123.0;
 /// Pixels between two pages, and the longest side of a page's picture.
 const GAP: f64 = 12.0;
 const SHARP: f64 = 2600.0;
+const SHARPER: f64 = 3600.0;
+/// How large a page can be made, 1 being the width of the pane.
+const LARGEST: f64 = 5.0;
+
+/// A point of the file: the page, and how far right and down in it, in parts of its width.
+type Point = (usize, f64, f64);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Step {
@@ -105,9 +116,18 @@ pub struct Beside {
     place: Place,
     /// The pointer on the bar, how far from the edge it took it, and the page and the part of it that stay on top.
     drag: Option<(i32, f64, (usize, f64))>,
+    /// How large its pages are, 1 being the width of the pane.
+    scale: f64,
+    /// Two fingers on it: how far apart they came down, the scale then, and the point between them.
+    pinch: Option<(f64, f64, Point)>,
+    /// What to show large once the pages are there.
+    aim: Option<(f64, Option<(f64, f64)>)>,
 }
 
 impl Beside {
+    /// It has writing of the companion on it.
+    pub fn noted(&self) -> bool { self.pages.iter().any(|p| !p.ghosts.is_empty()) }
+    fn sharp(&self) -> f64 { if self.scale > 1.4 { SHARPER } else { SHARP } }
     /// The open PDF and its number of pages.
     pub fn pdf(&self) -> Option<(u32, u32)> { (self.pdf != 0 && !self.pages.is_empty()).then_some((self.pdf, self.pages.len() as u32)) }
 }
@@ -138,7 +158,8 @@ pub fn open(app: &mut App, host: &mut dyn Host, file: File, page: u32, notes: Ve
     fx::dispatch_resize(host.out());
     let what = files::kind(&file.mime);
     let url = files::content_url(&file);
-    app.st.agent.beside = Some(Beside { file, step: Step::Idle, req: 0, blob: 0, pdf: pdf.map_or(0, |p| p.0), pages: Vec::new(), drawing: 0, page, notes, color: Some(ink.0), pen: ink.1, writing: None, zoom: (1.0, 1.0), place, drag: None });
+    app.st.agent.beside = Some(Beside { file, step: Step::Idle, req: 0, blob: 0, pdf: pdf.map_or(0, |p| p.0), pages: Vec::new(), drawing: 0, page, notes, color: Some(ink.0), pen: ink.1, writing: None, zoom: (1.0, 1.0), place, drag: None, scale: 1.0, pinch: None, aim: None });
+    host.out().style(Ui::BESIDE_PAGES, "--beside-z", None);
     let was = app.st.editor_viewport.zoom;
     viewport::refit(app, host, was, true);
     let zoom = (was, app.st.editor_viewport.zoom);
@@ -391,7 +412,7 @@ fn arrive(app: &mut App, host: &mut dyn Host) {
                 continue;
             }
             let p = &mut b.pages[i];
-            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed) }, &items).0;
+            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false }, &items).0;
             if i == at && !p.ghosts.is_empty() {
                 top = Some(ink::bounds(&p.ghosts)[1] / p.w);
             }
@@ -421,6 +442,111 @@ fn arrive(app: &mut App, host: &mut dyn Host) {
     }
     show(app, host);
     ink_all(app, host);
+    if let Some(aim) = state(app).and_then(|b| b.aim.take()) {
+        self::aim(app, host, Some(aim));
+    }
+}
+
+// ---- how large ---------------------------------------------------------------------------------------------------
+
+/// The point of the file under a point of the window.
+fn point(app: &mut App, host: &mut dyn Host, x: f64, y: f64) -> Option<Point> {
+    let (first, tops) = layout(app, host)?;
+    let i = tops.iter().rposition(|t| first.y + t <= y).unwrap_or(0);
+    let w = first.w.max(1.0);
+    Some((i, (x - first.x) / w, (y - first.y - tops[i]) / w))
+}
+
+/// Shows the pages at `scale` with a point of them at `(x, y)` of the window.
+fn scale_to(app: &mut App, host: &mut dyn Host, scale: f64, (i, u, v): Point, x: f64, y: f64) {
+    let Some(b) = state(app) else { return };
+    b.scale = scale.clamp(1.0, LARGEST);
+    let width = format!("{}%", num(b.scale * 100.0));
+    host.out().style(Ui::BESIDE_PAGES, "--beside-z", Some(&width));
+    let Some((first, tops)) = layout(app, host) else { return };
+    let top = tops[i.min(tops.len() - 1)];
+    let left = host.metric(Ui::BESIDE_PAGES, Metric::ScrollLeft) + first.x + u * first.w - x;
+    let down = host.metric(Ui::BESIDE_PAGES, Metric::ScrollTop) + first.y + top + v * first.w - y;
+    let out = host.out();
+    out.prop(Ui::BESIDE_PAGES, "scrollLeft", Prop::Num(left.max(0.0)));
+    out.prop(Ui::BESIDE_PAGES, "scrollTop", Prop::Num(down.max(0.0)));
+}
+
+/// The size stays for now: pages and notes are drawn as sharp as it asks for.
+fn sharpen(app: &mut App, host: &mut dyn Host) {
+    let Some((first, _)) = layout(app, host) else { return };
+    let dpr = app.cfg.dpr.max(1.0);
+    let Some(b) = state(app) else { return };
+    let sharp = b.sharp();
+    let mut old = Vec::new();
+    for p in &mut b.pages {
+        let better = (first.w * dpr).min(sharp) / p.w.max(1.0);
+        old.extend(p.sheet.take_if(|s| s.3 < better * 0.85));
+    }
+    let any = !old.is_empty();
+    drop_sheets(app, host, old);
+    if any {
+        ink_all(app, host);
+    }
+    show(app, host);
+}
+
+/// The model shows a part of the page larger; the point is in its picture of the page.
+pub fn aim(app: &mut App, host: &mut dyn Host, zoom: Option<(f64, Option<(f64, f64)>)>) {
+    let Some((scale, at)) = zoom else { return };
+    let Some(b) = state(app) else { return };
+    let i = (b.page.max(1) as usize).min(b.pages.len().max(1)) - 1;
+    let Some(w) = b.pages.get(i).map(|p| p.w).filter(|w| *w > 0.0) else {
+        b.aim = zoom;
+        return;
+    };
+    let k = LONG / files::SIDE / w;
+    let r = host.rect(Ui::BESIDE_PAGES);
+    let (u, v, y) = at.map_or((0.5, 0.0, r.y + GAP), |(x, y)| (x * k, y * k, r.y + r.h / 2.0));
+    scale_to(app, host, scale, (i, u, v), r.x + r.w / 2.0, y);
+    sharpen(app, host);
+}
+
+/// Two fingers, the wheel with Ctrl (also what a touchpad sends for a pinch) and a double click change the size.
+#[inline(never)]
+pub fn zoom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) -> u32 {
+    let Some(now) = state(app).map(|b| b.scale) else { return 0 };
+    match d.listener {
+        L_WHEEL if d.has(crate::abi::ev::CTRL) || d.has(crate::abi::ev::META) => {
+            if let Some(p) = point(app, host, d.x, d.y) {
+                scale_to(app, host, now * if d.dy > 0.0 { 0.92 } else { 1.087 }, p, d.x, d.y);
+                sharpen(app, host);
+            }
+            return ret::PREVENT_DEFAULT;
+        }
+        L_DOUBLE => {
+            if let Some(p) = point(app, host, d.x, d.y) {
+                scale_to(app, host, if now > 1.05 { 1.0 } else { 2.0 }, p, d.x, d.y);
+                sharpen(app, host);
+            }
+        }
+        L_TOUCH | L_TOUCH_MOVE if d.touches.len() == 2 => {
+            let t: Vec<_> = d.touches.iter().collect();
+            let apart = ihn_core::jsmath::hypot(t[0].x - t[1].x, t[0].y - t[1].y).max(1.0);
+            let (x, y) = ((t[0].x + t[1].x) / 2.0, (t[0].y + t[1].y) / 2.0);
+            if d.listener == L_TOUCH {
+                let p = point(app, host, x, y);
+                if let Some(b) = state(app) {
+                    b.pinch = p.map(|p| (apart, now, p));
+                }
+            } else if let Some((from, scale, p)) = state(app).and_then(|b| b.pinch) {
+                scale_to(app, host, scale * apart / from, p, x, y);
+                return ret::PREVENT_DEFAULT;
+            }
+        }
+        L_TOUCH_END => {
+            if state(app).and_then(|b| b.pinch.take()).is_some() {
+                sharpen(app, host);
+            }
+        }
+        _ => {}
+    }
+    0
 }
 
 /// The box of the first page in the window, and the top of every page below it.
@@ -449,11 +575,12 @@ pub fn show(app: &mut App, host: &mut dyn Host) {
     let Some((first, tops)) = layout(app, host) else { return };
     let (dpr, req) = (app.cfg.dpr.max(1.0), app.req(Mod::Agent));
     let Some(b) = state(app).filter(|b| b.pdf != 0) else { return };
+    let sharp = b.sharp();
     let near = |i: usize, p: &Page, by: f64| first.y + tops[i] < r.bottom() + r.h * by && first.y + tops[i] + first.w * p.h / p.w.max(1.0) > r.y - r.h * by;
     let mut want: Option<(f64, usize)> = None;
     for (i, p) in b.pages.iter_mut().enumerate() {
         // One that has to be a good deal larger than it was made is made again.
-        let small = (first.w * dpr).min(SHARP) > p.px * 1.15;
+        let small = (first.w * dpr).min(sharp) > p.px * 1.15;
         if (p.img.is_none() || small) && near(i, p, 1.0) {
             let far = (first.y + tops[i] - r.y).abs();
             if want.is_none_or(|w| far < w.0) {
@@ -465,8 +592,8 @@ pub fn show(app: &mut App, host: &mut dyn Host) {
     }
     if let (Some((_, i)), Step::Idle) = (want, b.step) {
         let p = &mut b.pages[i];
-        let px = (first.w * dpr).min(SHARP * p.w / p.w.max(p.h));
-        p.px = (first.w * dpr).min(SHARP);
+        let px = (first.w * dpr).min(sharp * p.w / p.w.max(p.h));
+        p.px = (first.w * dpr).min(sharp);
         (b.step, b.req, b.drawing) = (Step::Draw, req, i);
         pdfjs::render(host.out(), req, b.pdf, i as u32 + 1, px / p.points.max(1.0));
     }
@@ -487,10 +614,11 @@ fn forget(host: &mut dyn Host, p: &mut Page) {
 fn ink_all(app: &mut App, host: &mut dyn Host) {
     let Some((first, _)) = layout(app, host) else { return };
     let dpr = app.cfg.dpr.max(1.0);
+    let sharp = state(app).map_or(SHARP, |b| b.sharp());
     for i in 0..state(app).map_or(0, |b| b.pages.len()) {
         let Some(p) = state(app).and_then(|b| b.pages.get(i)).filter(|p| !p.ghosts.is_empty()) else { continue };
         if p.sheet.is_none() {
-            let scale = (first.w * dpr).min(SHARP) / p.w;
+            let scale = (first.w * dpr).min(sharp) / p.w;
             let px = ((p.w * scale).ceil() as u32, (p.h * scale).ceil() as u32);
             let node = host.out().insert_html(p.node, Node::NONE, &format!("<canvas class=\"beside-ink\" aria-hidden=\"true\" width=\"{}\" height=\"{}\"></canvas>", px.0, px.1));
             let surf = pages::with_gfx(app, |_, g| g.cmds.bind(node.0));
@@ -540,6 +668,11 @@ pub fn wipe(app: &mut App, host: &mut dyn Host) {
         p.ghosts.clear();
         sheets.extend(p.sheet.take());
     }
+    drop_sheets(app, host, sheets);
+    super::show_state(app, host);
+}
+
+fn drop_sheets(app: &mut App, host: &mut dyn Host, sheets: Vec<(Node, Surf, (u32, u32), f64)>) {
     if sheets.is_empty() {
         return;
     }
@@ -587,8 +720,8 @@ pub fn test_state(app: &mut App, host: &mut dyn Host) -> String {
     let list = |f: &dyn Fn(&Page) -> bool| b.pages.iter().enumerate().filter(|(_, p)| f(p)).map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>().join(",");
     let all = || b.pages.iter().flat_map(|p| &p.ghosts);
     format!(
-        "{{\"file\":{},\"page\":{page},\"pages\":{},\"drawn\":[{}],\"notes\":[{}],\"points\":{},\"shown\":{}}}",
-        crate::testapi::json_str(&b.file.name), b.pages.len(), list(&|p| p.img.is_some()), list(&|p| !p.ghosts.is_empty()),
+        "{{\"file\":{},\"zoom\":{},\"page\":{page},\"pages\":{},\"drawn\":[{}],\"notes\":[{}],\"points\":{},\"shown\":{}}}",
+        crate::testapi::json_str(&b.file.name), num(b.scale), b.pages.len(), list(&|p| p.img.is_some()), list(&|p| !p.ghosts.is_empty()),
         all().map(|g| g.p.len()).sum::<usize>(), all().map(|g| g.shown).sum::<usize>()
     )
 }

@@ -38,6 +38,7 @@ _ZN4core3cmp5impls69_$LT$impl$u20$core..cmp..PartialEq$LT$$RF$B$GT$$u20$for$u20$
 _ZN4core3cmp9PartialEq2neE
 _ZN4core3fmt3num3imp21_$LT$impl$u20$u32$GT$4_fmtE
 _ZN4core3fmt3num3imp21_$LT$impl$u20$u64$GT$10_fmt_innerE
+_ZN4core3fmt3num3imp21_$LT$impl$u20$u64$GT$4_fmtE
 _ZN4core3fmt3num3imp51_$LT$impl$u20$core..fmt..Display$u20$for$u20$u8$GT$3fmtE
 _ZN4core3fmt3num3imp52_$LT$impl$u20$core..fmt..Display$u20$for$u20$i32$GT$3fmtE
 _ZN4core3fmt3num3imp52_$LT$impl$u20$core..fmt..Display$u20$for$u20$u32$GT$3fmtE
@@ -178,6 +179,7 @@ _ZN5alloc3vec16Vec$LT$T$C$A$GT$4pushE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$6removeE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$6retain28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$7reserveE
+_ZN5alloc3vec16Vec$LT$T$C$A$GT$8dedup_byE
 _ZN5alloc3vec16Vec$LT$T$C$A$GT$8push_mutE
 _ZN5alloc3vec6splice55_$LT$impl$u20$alloc..vec..drain..Drain$LT$T$C$A$GT$$GT$4fillE
 _ZN5alloc3vec9from_elemE

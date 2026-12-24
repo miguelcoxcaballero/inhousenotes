@@ -544,6 +544,7 @@ pub fn add_page(app: &mut App, host: &mut dyn Host, animate: bool) -> Option<Id>
     }
     schedule_visible(app, host, true);
     shell::status(app, host, "Page added", StatusOpts::from(Status::Info).preserve());
+    crate::agent::page_added(app, host, new_id);
     Some(new_id)
 }
 

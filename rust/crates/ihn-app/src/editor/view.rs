@@ -199,6 +199,7 @@ fn opened(app: &mut App, host: &mut dyn Host) {
     pages::rebuild_opened(app, host);
     pages::set_active_page(app, 0);
     viewport::center_on_top(app, host);
+    viewport::restore(app, host);
     update_title(app, host);
     let new_doc = std::mem::take(&mut app.st.editor_view.new_doc);
     set_read_only(app, host, true, true);

@@ -12,7 +12,7 @@ use ihn_core::render::cmd::{Src as Pic, Surf};
 use ihn_core::render::page::{self, Bg};
 
 /// Longest side of the picture of a page, and pages shown at once.
-const SIDE: f64 = 1200.0;
+pub const SIDE: f64 = 1200.0;
 const PAGES: usize = 4;
 /// How long a page waits for its images and its PDF, in milliseconds.
 const WAIT: f64 = 5000.0;

@@ -379,6 +379,7 @@ its row here, or the command fails.
 | a file of Drive opens beside the notebook, and the notes over its pages are never saved | yes | `flows_companion::allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook` |  |
 | the bar shares the room between the file and the notebook, a button changes sides, and both are remembered | yes | `flows_companion::the_bar_shares_the_room_and_the_button_changes_sides_and_both_stay` |  |
 | the conversation belongs to the notebook: closed and opened again, it goes on | yes | `flows_companion::the_conversation_belongs_to_the_notebook` |  |
+| it looks at any page of the notebook by itself and keeps its own exercise word for word | yes | `flows_companion::it_looks_at_any_page_and_keeps_its_exercise_word_for_word` |  |
 | on a phone the file goes below the notebook; one that cannot be read says so | yes | `flows_companion::on_a_phone_the_file_goes_below_and_a_broken_one_says_so` |  |
 
 ## 21-phone-mode-button.spec.mjs

@@ -13,6 +13,9 @@ const IDLE_MS: f64 = 2_500.0;
 const REMOTE_IDLE_MS: f64 = 4_000.0;
 const MIN_INTERVAL_MS: f64 = 6_000.0;
 const MAX_INTERVAL_MS: f64 = 60_000.0;
+/// Once they have rested this long, a large PDF does not wait for its whole interval: the dot turns green.
+const REST_MS: f64 = 6_000.0;
+const REST_INTERVAL_MS: f64 = 10_000.0;
 const BUSY_INTERVAL_MS: f64 = 300_000.0;
 pub const LOOPS: u32 = 3;
 pub const FAST_RETRIES: u32 = 10;
@@ -509,7 +512,8 @@ impl Export {
         // A single elected editor pays the cost of the PDF in company.
         // Space uploads by actual bytes (64 KiB/s) just as when working solo.
         let spacing = (self.last_pdf_bytes as f64 * 1000.0 / 65_536.0).clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
-        let local = (self.last_put_at + spacing).max(cx.last_input_at + IDLE_MS);
+        let rested = (cx.last_input_at + REST_MS).max(self.last_put_at + REST_INTERVAL_MS);
+        let local = (self.last_put_at + spacing).min(rested).max(cx.last_input_at + IDLE_MS);
         if cx.mode == Mode::Alone {
             return local;
         }

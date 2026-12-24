@@ -477,6 +477,28 @@ fn the_conversation_belongs_to_the_notebook() {
 }
 
 #[test]
+fn it_looks_at_any_page_and_keeps_its_exercise_word_for_word() {
+    let (net, a) = (Net::with(""), Dir::new("ai-leaves"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    let pages = p.cmd("doc.v5open.doc", json!([]))["pages"].as_array().unwrap().len();
+    let exercise = "Un tren sale de Madrid a las 9:00 a 80 km/h y otro sale de Sevilla a las 10:30 a 120 km/h. ".repeat(5) + "¿A qué hora se cruzan?";
+    let (look, answer) = (json!({ "look": [1, pages, 99] }).to_string(), json!({ "items": [{ "text": exercise, "x": 60, "y": 200 }] }).to_string());
+    steps(&net, &[&look, &answer, r#"{"read":"","items":[]}"#]);
+    say(&mut p, "ponme un ejercicio con lo de las otras páginas");
+    p.until("it looked", |_| asked(&net) == 2);
+    // The pictures are JPEGs, of the size of a whole page.
+    let sent = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages.slice(1).map(m => typeof m.content === 'string' ? 0 : m.content.filter(c => c.type === 'image_url').map(c => Buffer.from(c.image_url.url.split(',')[1], 'base64')).filter(b => b[0] === 0xff && b[1] === 0xd8 && b.length > 5000).length)");
+    assert_eq!(sent, json!([2, 0, if pages > 1 { 2 } else { 1 }]), "{pages} pages");
+    written(&mut p);
+    item(&mut p, "#agent-clear");
+    say(&mut p, "¿cuál era el enunciado?");
+    p.until("asked again", |_| asked(&net) == 3);
+    let text = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages[1].content[0].text");
+    assert!(text.as_str().unwrap().contains(&exercise), "{text}");
+}
+
+#[test]
 fn a_drawing_with_values_moves_and_a_cover_opens_and_nothing_is_saved() {
     let (net, a) = (Net::with(""), Dir::new("ai-live"));
     let mut p = phone(&net, &a);

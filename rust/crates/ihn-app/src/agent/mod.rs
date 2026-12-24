@@ -9,18 +9,24 @@
 //! Its button opens a small panel at the top right, where the person can also talk or type to it; what they say is
 //! turned into text by the system and goes to the model with the picture. The answer is always written on the page.
 //!
+//! Only one thing leads from here to the document: what they asked it to write there, shown first as a draft and
+//! accepted by them ([`draft`]).
+//!
 //! With their permission it also reads their Google Drive ([`files`]): lists files and looks at pages, never changes
 //! anything.
 //!
 //! The key and the model are kept in this browser only and sent to nobody but the provider.
 
 mod beside;
+mod draft;
 mod files;
 mod ink;
 mod leaves;
 mod past;
 mod live;
+mod rules;
 mod talk;
+mod words;
 
 use crate::abi::{chan, ev, life, mode};
 use crate::doc::session;
@@ -65,6 +71,9 @@ const L_MIC: u32 = tag(Mod::Agent, 19);
 const L_MORE: u32 = tag(Mod::Agent, 20);
 const L_VOICE: u32 = tag(Mod::Agent, 21);
 const L_DRIVE: u32 = tag(Mod::Agent, 22);
+const L_YES: u32 = tag(Mod::Agent, 29);
+const L_NO: u32 = tag(Mod::Agent, 30);
+const L_MEMORY: u32 = tag(Mod::Agent, 31);
 const T_PAUSE: u32 = tag(Mod::Agent, 1);
 const T_EAR: u32 = tag(Mod::Agent, 40);
 const T_LEAF: u32 = tag(Mod::Agent, 41);
@@ -172,6 +181,16 @@ pub struct State {
     pen: Option<(Color, f64)>,
     answers: u32,
     beside: Option<beside::Beside>,
+    // ---- what it asks, and what they always want
+    wait: Option<draft::Wait>,
+    /// They have said yes before the model answers.
+    granted: bool,
+    /// New pages get what goes on every page.
+    stamping: bool,
+    /// This notebook was looked at for something to ask.
+    greeted: bool,
+    /// The rows of the memory: the row, its button and the number of the rule, 0 for what goes on every page.
+    notes: Vec<(Node, Node, usize)>,
     // ---- its panel
     panel: bool,
     more: bool,
@@ -292,7 +311,13 @@ pub fn stroke_done(app: &mut App, host: &mut dyn Host, page: Id, item: Id) {
     }
 }
 
-fn auto(app: &App) -> bool { !app.st.agent.halted && app.st.agent.link.as_ref().is_some_and(|l| l.auto) }
+/// It speaks by itself only while its panel is open, and not over a draft that waits for them.
+fn auto(app: &App) -> bool {
+    let st = &app.st.agent;
+    st.panel && !st.halted && !draft::drafting(app) && st.link.as_ref().is_some_and(|l| l.auto)
+}
+
+pub use draft::page_added;
 
 fn arm(app: &mut App, host: &mut dyn Host, ms: f64) {
     if !std::mem::replace(&mut app.st.agent.armed, true) {
@@ -342,6 +367,10 @@ fn ask(app: &mut App, host: &mut dyn Host, words: String, spoken: bool) {
     if words.is_empty() {
         return answer_now(app, host);
     }
+    if let Some(order) = words::order(words, app.st.agent.wait.is_some()) {
+        return draft::obey(app, host, order);
+    }
+    app.st.agent.granted = false;
     stop_asking(app, host);
     let st = &mut app.st.agent;
     // What they say while the last question is still on its way goes with it.
@@ -434,6 +463,10 @@ fn look(app: &mut App, host: &mut dyn Host) {
     let here = page.hex();
     let memory = past.relevant(&here).map(|t| (number(&t.page), t.read.clone(), t.said.clone())).collect();
     let last = if past.last.0 == here { past.last.1.clone() } else { String::new() };
+    let (rules, every) = draft::known(app, host);
+    let (y, m, d) = draft::today(host);
+    let now = host.time();
+    let today = format!("{y}-{m:02}-{d:02}, {}", crate::panels::timeline::date(host, now, "date", r#"{"weekday":"long"}"#));
     let s = session::get(app);
     let size = s.map_or(9.0, |s| ink::letter(&s.doc, page));
     let next = s.map_or(Vec::new(), |s| ink::next(&s.doc, page, w, size));
@@ -456,6 +489,12 @@ fn look(app: &mut App, host: &mut dyn Host) {
         beside: open,
         memory,
         last,
+        shown: (!app.st.agent.ghosts.is_empty() && app.st.agent.page == page, app.st.agent.beside.as_ref().is_some_and(beside::Beside::noted)),
+        draft: draft::drafting(app),
+        today,
+        rules,
+        every,
+        unsure: app.st.agent.on && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
     };
     app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files });
     show_state(app, host);
@@ -543,6 +582,7 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         arm(app, host, PAUSE); // they went on writing while it was thinking
     }
     let said = app.st.agent.said.take();
+    let granted = std::mem::take(&mut app.st.agent.granted);
     credits(app, host);
     let reply = reply.unwrap_or_else(|| {
         // Plain words instead of the asked form: below the writing they answer.
@@ -558,11 +598,31 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
     if !reply.notes.is_empty() {
         answer += " (notes on the file)";
     }
+    // Into the document only what they asked for with words, and never by itself.
+    let write_it = reply.write.clone().filter(|_| said.is_some() && !reply.items.is_empty());
+    if write_it.is_some() {
+        answer += " (a draft for their notebook)";
+    }
+    if reply.erase != (false, false) {
+        answer += " (rubbed out your writing)";
+    }
     let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(600).collect::<String>()));
     if !read.is_empty() || !answer.is_empty() {
         let doc = session::doc_id(app).to_string();
         past::add(host, &doc, past::Turn { page: a.page.hex(), read, said: answer }, &text);
     }
+    if reply.erase.0 {
+        draft::drop(app, host);
+        clear(app, host);
+    }
+    if reply.erase.1 {
+        beside::wipe(app, host);
+    }
+    if let Some(language) = reply.language.filter(|_| app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty())) {
+        speak(app, host, language);
+    }
+    let quiet = reply.erase != (false, false) || reply.remember.is_some() || !reply.forget.is_empty();
+    draft::learn(app, host, a.page, reply.remember, &reply.forget);
     let there = show.is_some() || app.st.agent.beside.is_some() && !reply.notes.is_empty();
     if there {
         let ink = pen(app);
@@ -573,16 +633,28 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
             Some(((file, pdf), _)) => beside::open(app, host, file, page, reply.notes, ink, pdf),
             None => beside::annotate(app, host, page, reply.notes, ink),
         }
+        beside::aim(app, host, reply.zoom);
     }
     if reply.items.is_empty() {
         // The microphone also hears what is not for it.
-        if tapped && !there && !app.st.agent.spoken {
+        if tapped && !there && !quiet && !app.st.agent.spoken {
             shell::toast(app, host, "Nothing to add here.");
         }
         return;
     }
-    let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
-    write(app, host, a.page, &items);
+    let Some(question) = write_it else {
+        let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
+        write(app, host, a.page, &items, false);
+        return;
+    };
+    // On another page the places are those of the picture that it looked at.
+    let other = reply.page.map(|n| n as usize - 1).and_then(|i| app.st.editor_pages.rows.get(i).map(|r| (i, r.id, leaves::SIDE / r.w.max(r.h)))).filter(|o| o.1 != a.page);
+    let (page, at, scale) = other.map_or((a.page, (a.x, a.y), a.scale), |o| (o.1, (0.0, 0.0), o.2));
+    if let Some(o) = other {
+        viewport::go_to_page(app, host, o.0);
+    }
+    let items = reply.items.into_iter().map(|i| i.moved(at, scale)).collect();
+    draft::propose(app, host, page, items, &question, reply.every, granted);
 }
 
 /// An answer in words, whole, for the conversation: what it asked them must not be lost when it leaves the page.
@@ -607,18 +679,21 @@ fn pen(app: &App) -> (Color, f64) {
     (color, width.clamp(1.0, 3.0))
 }
 
-/// Writes an answer on `page` in place of the one before.
-fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item]) {
+/// Writes an answer on `page` in place of the one before; returns the corners of its texts. `draft`: for the document.
+fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], draft: bool) -> Vec<(f64, f64)> {
     clear(app, host);
-    let Some((w, h)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return };
+    let Some((w, h)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return Vec::new() };
     let mut seed = [0u8; 8];
     host.random(&mut seed);
-    let Some(s) = session::get(app) else { return };
+    let Some(s) = session::get(app) else { return Vec::new() };
     let (color, pen) = pen(app);
     let size = ink::letter(&s.doc, page);
-    let (mut ghosts, mut pieces) = ink::compose(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen, seed: u64::from_le_bytes(seed) }, items);
+    let (mut ghosts, mut pieces, spots) = ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen, seed: u64::from_le_bytes(seed), draft }, items);
     if ghosts.is_empty() {
-        return;
+        return Vec::new();
+    }
+    if draft {
+        pieces.clear(); // as it will stay on paper
     }
     let mut b = ink::bounds(&ghosts);
     let mut wider = |o: [f64; 4]| b = [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])];
@@ -656,6 +731,7 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item]) {
     }
     page_shown(app, host, page);
     show_state(app, host);
+    spots
 }
 
 fn shift(g: &mut Ghost, by: (f64, f64)) {
@@ -887,6 +963,9 @@ fn clear(app: &mut App, host: &mut dyn Host) {
     (st.held, st.clock, st.stale) = (None, None, None);
     st.writing = None;
     st.page = Id::NONE;
+    if draft::drafting(app) {
+        app.st.agent.wait = None;
+    }
     show_state(app, host);
 }
 
@@ -940,6 +1019,7 @@ fn reset(app: &mut App, host: &mut dyn Host) {
     st.tapped = false;
     st.said = None;
     st.pen = None;
+    (st.granted, st.stamping, st.greeted) = (false, false, false);
     if std::mem::take(&mut st.armed) {
         app.sched.clear(host.out(), T_PAUSE);
     }
@@ -981,6 +1061,10 @@ fn close_panel(app: &mut App, host: &mut dyn Host) {
     }
     app.st.agent.on = false;
     hush(app, host);
+    // Closed, it writes nothing more; what is there stays, unless it is a draft.
+    stop_asking(app, host);
+    (app.st.agent.tapped, app.st.agent.said) = (false, None);
+    draft::drop(app, host);
     show_more(app, host, false);
     let out = host.out();
     out.blur(Ui::AGENT_SAY);
@@ -993,6 +1077,7 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
     let out = host.out();
     out.class(Ui::AGENT_PANEL, "more", on);
     out.attr(Ui::AGENT_MORE, "aria-expanded", Some(if on { "true" } else { "false" }));
+    draft::list(app, host);
 }
 
 /// Shows what it is doing.
@@ -1005,13 +1090,14 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     if !st.panel {
         return;
     }
+    out.class(Ui::AGENT_PANEL, "asks", st.wait.is_some());
     out.class(Ui::AGENT_PANEL, "thinking", thinking);
     out.class(Ui::AGENT_PANEL, "listening", listening);
     out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.on { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
     let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
     out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
-    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty()));
+    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty() && !st.beside.as_ref().is_some_and(beside::Beside::noted)));
 }
 
 fn turn_on(app: &mut App, host: &mut dyn Host) {
@@ -1036,6 +1122,18 @@ fn listen(app: &mut App, host: &mut dyn Host) {
     show_state(app, host);
 }
 
+/// The language that the microphone expects.
+fn speak(app: &mut App, host: &mut dyn Host, language: &str) {
+    let Some(l) = app.st.agent.link.as_mut() else { return };
+    l.voice = language.into();
+    host.out().prop(Ui::AGENT_VOICE, "value", Prop::Str(language));
+    save(app, host);
+    if app.st.agent.ear.is_some() {
+        hush(app, host);
+        listen(app, host);
+    }
+}
+
 /// The recogniser has stopped, as they all do sooner or later: another one goes on, not too soon when that does not go well.
 fn go_on(app: &mut App, host: &mut dyn Host, well: bool) {
     let st = &mut app.st.agent;
@@ -1044,7 +1142,8 @@ fn go_on(app: &mut App, host: &mut dyn Host, well: bool) {
         listen(app, host);
     } else {
         st.tries += 1;
-        st.hearing = false;
+        // It is on all the time for them: a recogniser that starts again is not shown.
+        st.hearing &= st.tries < 3;
         let wait = (250u32 << st.tries.min(5)) as f64;
         app.sched.timer(host.out(), T_EAR, wait);
     }
@@ -1396,6 +1495,9 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         (Ui::AGENT_NOW, "click", L_NOW),
         (Ui::AGENT_CLEAR, "click", L_CLEAR),
         (Ui::AGENT_MODEL, "click", L_MODEL),
+        (Ui::AGENT_YES, "click", L_YES),
+        (Ui::AGENT_NO, "click", L_NO),
+        (Ui::AGENT_MEMORY, "click", L_MEMORY),
         (Ui::BTN_AGENT_CLOSE, "click", L_CLOSE),
         (Ui::MODAL_AGENT, "click", L_OVERLAY),
         (Ui::AGENT_PROVIDER_OPENROUTER, "click", L_OPENROUTER),
@@ -1417,6 +1519,9 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         out.listen(node, event, l, 0);
     }
     out.listen(Ui::BESIDE_PAGES, "scroll", beside::L_SCROLL, crate::abi::listen::PASSIVE);
+    for (event, l, flags) in [("wheel", beside::L_WHEEL, crate::abi::listen::ACTIVE), ("touchstart", beside::L_TOUCH, crate::abi::listen::PASSIVE), ("touchmove", beside::L_TOUCH_MOVE, crate::abi::listen::ACTIVE), ("touchend", beside::L_TOUCH_END, 0), ("touchcancel", beside::L_TOUCH_END, 0), ("dblclick", beside::L_DOUBLE, 0)] {
+        out.listen(Ui::BESIDE_PAGES, event, l, flags);
+    }
 }
 
 fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
@@ -1453,22 +1558,16 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
             show_more(app, host, on);
         }
         L_HIDE => close_panel(app, host),
-        L_VOICE => {
-            if let Some(l) = app.st.agent.link.as_mut() {
-                l.voice = d.value.into();
-                save(app, host);
-                if app.st.agent.ear.is_some() {
-                    hush(app, host);
-                    listen(app, host);
-                }
-            }
-        }
+        L_VOICE => speak(app, host, d.value),
         L_DRIVE => {
             if let Some(l) = app.st.agent.link.as_mut() {
                 l.drive = d.flags & ev::CHECKED != 0;
                 save(app, host);
             }
         }
+        L_YES => draft::yes(app, host),
+        L_NO => draft::drop(app, host),
+        L_MEMORY => draft::forget(app, host, &d.path),
         L_NOW => {
             show_more(app, host, false);
             answer_now(app, host);
@@ -1521,13 +1620,18 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     // The messages of the boot reach every module: only what concerns this one leads to its code (fetched after boot).
     let ours = match event {
-        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT || m.chan == chan::SPEECH || m.chan == view::sig::MODE && app.st.agent.panel,
+        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT || m.chan == chan::SPEECH || m.chan == view::sig::MODE && app.st.agent.link.is_some(),
         Event::Life(l) => app.st.agent.on && matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) || l.code == life::RESIZE && app.st.agent.beside.is_some(),
         Event::Dom(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
         _ => false,
     };
     if let Event::Pointer(p) = event {
         return beside::size(app, host, p);
+    }
+    if let Event::Dom(d) = event {
+        if (beside::L_WHEEL..=beside::L_DOUBLE).contains(&d.listener) {
+            return beside::zoom(app, host, d);
+        }
     }
     if ours {
         act(app, host, event);
@@ -1580,7 +1684,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         }
         Event::Msg(m) if m.chan == session::sig::CLOSED => reset(app, host),
         Event::Msg(m) if m.chan == chan::SPEECH => heard(app, host, m.data),
-        Event::Msg(m) if m.chan == view::sig::MODE && m.data == b"read" => close_panel(app, host),
+        Event::Msg(m) if m.chan == view::sig::MODE => if m.data == b"read" { close_panel(app, host) } else { draft::greet(app, host) },
         Event::Life(l) if l.code == life::RESIZE => beside::show(app, host),
         Event::Life(l) if matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) => if app.cfg.has(mode::HIDDEN) { hush(app, host) } else { listen(app, host) },
         Event::Msg(m) if m.chan == sig::SIGNED_OUT => disconnect(app, host),
@@ -1597,9 +1701,9 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
     (name == "state").then(|| {
         let b = if st.ghosts.is_empty() { [0.0; 4] } else { ink::bounds(&st.ghosts) };
         format!(
-            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"answers\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"pieces\":[{}]}}",
+            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"pieces\":[{}]}}",
             st.ghosts.len(), st.ghosts.iter().map(|g| g.shown).sum::<usize>(), st.ghosts.iter().map(|g| g.p.len()).sum::<usize>(),
-            st.color.as_ref().map_or(String::new(), Color::css), st.asking.is_some(), st.answers,
+            st.color.as_ref().map_or(String::new(), Color::css), st.asking.is_some(), st.wait.is_some(), st.answers,
             b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1,
             st.pieces.iter().map(|p| {
                 let values: Vec<String> = match &p.kind { Kind::Live(l) => l.vars.iter().map(|v| num(v.value)).collect(), Kind::Cover(_) => Vec::new() };

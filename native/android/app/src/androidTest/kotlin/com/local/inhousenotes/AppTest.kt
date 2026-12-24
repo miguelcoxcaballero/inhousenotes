@@ -139,12 +139,20 @@ class AppTest {
         val yes = device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_allow_(foreground_only_)?button"))), 20_000)
         assertNotNull("Android did not ask for the microphone", yes)
         yes.click()
-        until("the words: $told") { told.toList() == listOf("0 ", "1 dos y", "1 dos y dos es-ES", "2 ") }
+        // It stays open: one sentence after another, and nobody is told that the recogniser starts again.
+        until("the words: $told") { told.count { it == "3 " } >= 3 }
+        assertEquals(listOf("0 ", "1 dos y", "1 dos y dos es-ES", "3 ", "0 "), told.take(5))
+        assertFalse("it closed: $told", told.any { it.startsWith("2") })
         assertTrue(allowed())
-        // Again, as the companion does after each silence: no question, and nothing heard is said as the web says it.
+        i.runOnMainSync { activity.hush() }
+        // One that never hears anything is given up after a while, with the web's word for it.
         listen("xx")
-        until("nothing heard: $told") { told.toList() == listOf("0 ", "2 no-speech") }
+        until("nothing heard: $told") { told.lastOrNull() == "2 no-speech" }
         listen("en-US")
-        until("the words again: $told") { told.lastOrNull() == "2 " && "1 dos y dos en-US" in told }
+        until("the words again: $told") { "1 dos y dos en-US" in told }
+        i.runOnMainSync { activity.hush() }
+        val quiet = told.size
+        Thread.sleep(1500)
+        assertEquals("it went on after it was closed", quiet, told.size)
     }
 }

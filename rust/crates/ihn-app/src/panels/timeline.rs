@@ -149,10 +149,10 @@ fn snapshot_of(app: &App, e: &Entry) -> Option<Snapshot> {
 
 // ---- dates --------------------------------------------------------------------------------------------------------
 
-fn date(host: &mut dyn Host, ms: f64, method: &str, options: &str) -> String { host.intl(IntlOp::Date, &format!("{}\0{method}\0\0{options}", num(ms))) }
+pub fn date(host: &mut dyn Host, ms: f64, method: &str, options: &str) -> String { host.intl(IntlOp::Date, &format!("{}\0{method}\0\0{options}", num(ms))) }
 
 /// Local `(year, month 1-12, day)`.
-fn ymd(host: &mut dyn Host, ms: f64) -> (i64, i64, i64) {
+pub fn ymd(host: &mut dyn Host, ms: f64) -> (i64, i64, i64) {
     let s = host.intl(IntlOp::Date, &format!("{}\0date\0\"en-CA\"\0", num(ms)));
     let mut it = s.split('-').map(|p| p.trim().parse::<i64>().unwrap_or(0));
     (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))

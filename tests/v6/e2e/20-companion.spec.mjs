@@ -12,6 +12,9 @@ const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1'
 
 async function open(page, context, mock, link = LINK, query = '') {
   await seedSession(context, mock);
+  // It speaks by itself only with its panel open.
+  const auto = link?.auto && link.mute === undefined;
+  if (auto) link = { ...link, mute: true };
   if (link) await context.addInitScript(l => { if (!localStorage.getItem('inhouse_agent')) localStorage.setItem('inhouse_agent', JSON.stringify(l)); }, link);
   addScene(mock, 'template');
   await page.goto(`/?drive=${sceneId('template')}&e2e=1${query}`);
@@ -19,6 +22,7 @@ async function open(page, context, mock, link = LINK, query = '') {
   await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
   await page.click('#mode-toggle-btn');
   await expect(page.locator('#btn-agent')).toBeVisible();
+  if (auto) await page.click('#btn-agent');
 }
 
 async function pen(page, points, button = 'left', buttons = 1) {
@@ -157,7 +161,6 @@ test('the eraser rubs a phrase out, a new answer replaces the old one, an empty 
   expect((await agent(page)).ghosts).toBe(left);
   // The second question remembers the first.
   expect(chats(mock)[1].body.messages[1].content[0].text).toContain('They wrote: a You answered: uno / dos');
-  await page.click('#btn-agent');
   await page.click('#agent-more');
   await page.click('#agent-clear');
   expect((await agent(page)).ghosts).toBe(0);
@@ -185,7 +188,6 @@ test('writing again calls the question off; a refused key or no credit is said o
   await page.waitForTimeout(3000);
   expect(chats(mock)).toHaveLength(calls); // no more automatic questions
   mock.ai.fail = null;
-  await page.click('#btn-agent');
   await page.click('#agent-more');
   await page.click('#agent-now');
   await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(2);
@@ -792,4 +794,180 @@ test('on a phone the file goes below the notebook; one that cannot be read says 
   await page.click('#btn-agent');
   await say(page, 'abre el roto');
   await expect(page.locator('.beside-wait')).toHaveText('The file could not be opened.');
+});
+
+const asks = page => page.locator('#agent-panel.asks #agent-ask-text');
+/** Strokes of the document, one number for every page. */
+const strokes = async page => (await cmd(page, 'doc.v5open.doc')).pages.map(p => p.strokes.length);
+
+test('it writes on the page only while its panel is open; closed, it is quiet and what is there stays', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  mock.ai.answer = () => '{"read":"a","items":[{"text":"uno","x":200,"y":500}]}';
+  await sum(page, 560, 250);
+  await written(page);
+  mock.ai.delay = 1500;
+  await sum(page, 560, 330);
+  await expect.poll(() => chats(mock).length, { timeout: 10_000 }).toBe(2);
+  await page.click('#agent-hide'); // on its way: called off
+  await sum(page, 560, 410);
+  await page.waitForTimeout(3500);
+  expect(chats(mock)).toHaveLength(2);
+  expect(await agent(page)).toMatchObject({ answers: 1, asking: false });
+  expect((await agent(page)).ghosts).toBeGreaterThan(0);
+});
+
+test('into the notebook only when told to, as a draft first, moved with words, and after their yes', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await page.click('#btn-agent');
+  const draft = '{"write":"¿Lo escribo?","items":[{"text":"Hola mundo","x":200,"y":300}]}';
+  mock.ai.answer = () => draft;
+  // Not asked for with words, it is only an answer.
+  await page.click('#agent-more');
+  await page.click('#agent-now');
+  await written(page);
+  await expect(asks(page)).toHaveCount(0);
+  await say(page, 'escribe hola mundo en mi libreta');
+  await expect(asks(page)).toHaveText('¿Lo escribo?');
+  await written(page);
+  await shot(page, 'draft');
+  const had = await strokes(page);
+  const calls = chats(mock).length, from = (await agent(page)).box;
+  await say(page, 'un poco más abajo');
+  await say(page, 'Más a la derecha, por favor');
+  const to = (await agent(page)).box;
+  expect([to[0] - from[0], to[1] - from[1]].map(Math.round)).toEqual([50, 22]);
+  // No: the draft goes. Yes: it is their ink, one step of the history.
+  await say(page, 'no');
+  expect((await agent(page)).ghosts).toBe(0);
+  await expect(asks(page)).toHaveCount(0);
+  expect(chats(mock)).toHaveLength(calls);
+  expect(await strokes(page)).toEqual(had);
+  await say(page, 'escríbelo en mi libreta');
+  await expect(asks(page)).toHaveText('¿Lo escribo?');
+  await page.click('#agent-yes');
+  expect((await agent(page)).ghosts).toBe(0);
+  expect((await strokes(page))[0]).toBeGreaterThan(had[0] + 8);
+  await shot(page, 'draft-yes');
+  await page.click('#btn-undo');
+  expect(await strokes(page)).toEqual(had);
+  // Closed, a draft is not kept.
+  await say(page, 'escríbelo en mi libreta');
+  await expect(asks(page)).toHaveText('¿Lo escribo?');
+  await page.click('#agent-hide');
+  expect((await agent(page)).ghosts).toBe(0);
+});
+
+test('"borra todo" always works, also on the file, and pages of the file can be made larger', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  const both = '{"show":{"id":"exam","page":5},"items":[{"text":"Aquí","x":300,"y":300,"on":5},{"text":"Mira","x":300,"y":300}]}';
+  mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : both;
+  await page.click('#btn-agent');
+  await say(page, 'abre el examen');
+  await noted(page); await written(page);
+  await say(page, 'borra el texto del pdf');
+  expect([(await beside(page)).notes, (await agent(page)).ghosts > 0]).toEqual([[], true]);
+  await say(page, 'bórralo todo');
+  expect((await agent(page)).ghosts).toBe(0);
+  expect(chats(mock)).toHaveLength(2);
+  // The model can do it as well.
+  await say(page, 'abre el examen');
+  await noted(page); await written(page);
+  mock.ai.answer = () => '{"erase":"all","items":[]}';
+  await say(page, 'ya no necesito esas notas tuyas, gracias');
+  await expect.poll(async () => [(await beside(page)).notes, (await agent(page)).ghosts]).toEqual([[], 0]);
+  await expect(page.getByText('Nothing to add here.')).toHaveCount(0);
+
+  // The wheel with Ctrl and two fingers keep the point under them where it is.
+  const under = (x, y) => page.evaluate(([x, y]) => { const it = [...document.querySelectorAll('.beside-page')].map(p => p.getBoundingClientRect()), i = it.findIndex(r => r.bottom > y); return [i, (x - it[i].x) / it[i].width, (y - it[i].y) / it[i].width, it[i].width]; }, [x, y]);
+  const same = (a, b) => { expect(b[0]).toBe(a[0]); expect(Math.abs(b[1] - a[1]) + Math.abs(b[2] - a[2])).toBeLessThan(0.02); };
+  let was = await under(1000, 500);
+  await page.mouse.move(1000, 500);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 8; i++) await page.mouse.wheel(0, -100);
+  await page.keyboard.up('Control');
+  await expect.poll(async () => (await beside(page)).zoom).toBeGreaterThan(1.8);
+  same(was, await under(1000, 500));
+  was = await under(900, 500);
+  const cdp = await context.newCDPSession(page);
+  const fingers = (type, d) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: d ? [{ x: 900 - d, y: 500, id: 1 }, { x: 900 + d, y: 500, id: 2 }] : [] });
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  const z = (await beside(page)).zoom;
+  await fingers('touchStart', 60);
+  for (const d of [70, 80, 90]) await fingers('touchMove', d);
+  await fingers('touchEnd', 0);
+  await expect.poll(async () => (await beside(page)).zoom / z).toBeCloseTo(1.5, 1);
+  same(was, await under(900, 500));
+  await shot(page, 'beside-zoom');
+  // Sharp at its size.
+  await expect.poll(() => page.evaluate(() => { const i = [...document.querySelectorAll('.beside-page img')].find(it => { const r = it.getBoundingClientRect(); return r.bottom > 300 && r.top < 500; }); return !!i && i.naturalWidth >= Math.min(i.getBoundingClientRect().width, 2400) * 0.95; })).toBe(true);
+  await page.mouse.dblclick(1000, 500);
+  await expect.poll(async () => (await beside(page)).zoom).toBe(1);
+  // The model shows a part of a page larger.
+  mock.ai.answer = () => '{"show":{"id":"exam","page":7,"zoom":2.5,"at":[650,900]},"items":[]}';
+  await say(page, 'amplía el ejercicio 3');
+  await expect.poll(async () => (await beside(page)).zoom).toBe(2.5);
+  const pane = await page.locator('#beside-pages').boundingBox();
+  const seen = await under(pane.x + pane.width / 2, pane.y + pane.height / 2);
+  expect(seen[0]).toBe(6);
+  expect(seen[1]).toBeCloseTo(0.5, 1);
+});
+
+test('what they always want: remembered for the account, asked on opening, written on every new page', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await page.click('#btn-agent');
+  mock.ai.answer = () => '{"remember":{"text":"Escribir la fecha y la asignatura abajo en cada página","ask":"¿Te escribo la fecha como siempre?","same":true},"items":[]}';
+  await say(page, 'en todas las libretas con esta plantilla quiero la fecha y la asignatura abajo, pregúntamelo al abrir');
+  await expect(page.locator('#soon-toast')).toHaveText('Remembered.');
+  await page.click('#agent-more');
+  await expect(page.locator('.agent-note')).toHaveText(['Escribir la fecha y la asignatura abajo en cada página']);
+  await shot(page, 'memory');
+  const again = async () => {
+    await page.reload();
+    await page.waitForFunction(() => window.__IHN_TEST_API__);
+    await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+    await expect(asks(page)).toHaveCount(0);
+    await page.click('#mode-toggle-btn');
+    await expect(asks(page)).toHaveText('¿Te escribo la fecha como siempre?');
+  };
+  await again();
+  await shot(page, 'greet');
+  // Their yes to the question is the yes to the draft too.
+  mock.ai.answer = () => '{"write":"¿Lo escribo?","every":true,"items":[{"text":"{dd}/{mm}/{yyyy} Física","x":150,"y":700}]}';
+  const had = await strokes(page);
+  await say(page, 'sí');
+  await expect.poll(async () => (await strokes(page))[0] - had[0]).toBeGreaterThan(8);
+  expect(question(mock)).toContain('1. Escribir la fecha y la asignatura abajo en cada página');
+  expect(question(mock)).toMatch(/Today is \d{4}-\d\d-\d\d, \w+day\./);
+  await expect(asks(page)).toHaveCount(0);
+  await shot(page, 'stamped');
+  // Every new page gets it, without the model.
+  const calls = chats(mock).length;
+  const before = await strokes(page);
+  await cmd(page, 'editor.pages.add');
+  await expect.poll(async () => (await strokes(page)).length).toBe(before.length + 1);
+  expect((await strokes(page)).at(-1)).toBeGreaterThan(8);
+  expect(chats(mock)).toHaveLength(calls);
+  // Forgotten, nothing is asked.
+  await page.click('#agent-more');
+  await expect(page.locator('.agent-note')).toHaveCount(2);
+  await page.locator('.agent-note button').first().click();
+  await expect(page.locator('.agent-note')).toHaveText(['Every page: {dd}/{mm}/{yyyy} Física']);
+});
+
+test('the microphone learns which language they speak from the model, once', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  mock.ai.answer = () => '{"language":"es-ES","items":[]}';
+  await open(page, context, mock, { ...LINK, auto: false });
+  await page.click('#btn-agent');
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+  await page.evaluate(() => { hear('ola ke tall'); rest(); });
+  await expect.poll(() => page.evaluate(() => ears.langs.at(-1))).toBe('es-ES');
+  expect(question(mock)).toContain('does not know yet which language they speak');
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+  await expect(page.locator('#agent-voice')).toHaveValue('es-ES');
+  await idle(page);
+  await page.evaluate(() => { hear('qué es esto'); rest(); });
+  await expect.poll(() => question(mock)).toContain('"qué es esto"');
+  expect(question(mock)).not.toContain('does not know yet');
 });

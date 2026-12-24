@@ -9,6 +9,8 @@ use super::{layout, pages, view};
 use crate::abi::{life, listen, ptr, ret, DomEvent, PointerBatch};
 use crate::host::{LsOp, Rect};
 use crate::{shell, tag, App, Event, Host, Mod, Node, Ui};
+use crate::shell::json::Json;
+use crate::testapi::json_str;
 use ihn_core::jsfmt::num;
 use ihn_core::jsmath;
 
@@ -26,6 +28,10 @@ const TOUCH_INERTIA_STOP: f64 = 0.015;
 const CANVAS_RESYNC_IDLE_MS: f64 = 90.0;
 const VIEW_SAVE_DELAY: f64 = 250.0;
 pub const VIEW_STORAGE_KEY: &str = "notebook-view-v1";
+/// `localStorage`: where they were in each document, `[{d: document, p: page, x, y: the middle of the screen on that page, z: zoom}…]`,
+/// the last one at the end. None for one that was left at its top.
+const PLACES_KEY: &str = "notebook-places-v1";
+const PLACES: usize = 200;
 /// v5 `hasRecentUserActivity(240)` inside `isViewportInteracting`.
 const RECENT_ACTIVITY_MS: f64 = 240.0;
 
@@ -97,6 +103,8 @@ pub struct State {
     indicator: Node,
     /// v5 `isGestureInteracting` and its idle deadline.
     gesture: bool,
+    /// They moved the view since it was kept last.
+    moved: bool,
     gesture_deadline: f64,
     gesture_armed: bool,
     /// Layout reads made by this module (gesture budget test).
@@ -135,6 +143,7 @@ impl Default for State {
             pen_writing: false,
             indicator: Node::NONE,
             gesture: false,
+            moved: false,
             gesture_deadline: 0.0,
             gesture_armed: false,
             reads: 0,
@@ -316,13 +325,68 @@ fn save_view(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.editor_viewport;
     let data = format!("{{\"panX\":{},\"panY\":{},\"zoom\":{}}}", num(st.pan_x), num(st.pan_y), num(st.zoom));
     host.ls(LsOp::Set, VIEW_STORAGE_KEY, Some(&data));
+    remember(app, host);
+}
+
+/// Keeps where they are in this document.
+#[inline(never)]
+pub fn remember(app: &mut App, host: &mut dyn Host) {
+    let doc = crate::doc::session::doc_id(app).to_string();
+    if doc.is_empty() || !std::mem::take(&mut app.st.editor_viewport.moved) || shell::view(app) != shell::View::Editor {
+        return;
+    }
+    let r = host.rect(Ui::CANVAS_VIEWPORT);
+    if r.w <= 0.0 || r.h <= 0.0 || layout::len(app) == 0 {
+        return;
+    }
+    let st = &app.st.editor_viewport;
+    let (z, top) = (st.zoom, st.pan_y >= 0.0);
+    let (x, y) = ((r.w / 2.0 - st.pan_x) / z, (r.h / 2.0 - st.pan_y) / z);
+    let i = (0..layout::len(app)).rev().find(|&i| layout::page_top(app, i) <= y).unwrap_or(0);
+    let page = layout::pages(app)[i].id.hex();
+    let old = host.ls(LsOp::Get, PLACES_KEY, None).and_then(|s| Json::parse(&s));
+    let mut all: Vec<String> = old.as_ref().map(Json::items).unwrap_or_default().iter().filter(|p| p.text("d") != doc).map(place_text).collect();
+    if !top {
+        all.push(format!("{{\"d\":{},\"p\":\"{page}\",\"x\":{},\"y\":{},\"z\":{}}}", json_str(&doc), num(x), num(y - layout::page_top(app, i)), num(z)));
+    }
+    all.drain(..all.len().saturating_sub(PLACES));
+    host.ls(LsOp::Set, PLACES_KEY, Some(&format!("[{}]", all.join(","))));
+}
+
+fn place_text(p: &Json) -> String {
+    let n = |k| num(p.get(k).and_then(Json::as_f64).unwrap_or(0.0));
+    format!("{{\"d\":{},\"p\":{},\"x\":{},\"y\":{},\"z\":{}}}", json_str(p.text("d")), json_str(p.text("p")), n("x"), n("y"), n("z"))
+}
+
+/// Goes back to where they were in this document. Its page may be gone, or not here yet: then it opens at the top.
+#[inline(never)]
+pub fn restore(app: &mut App, host: &mut dyn Host) {
+    let doc = crate::doc::session::doc_id(app).to_string();
+    let Some(all) = host.ls(LsOp::Get, PLACES_KEY, None).and_then(|s| Json::parse(&s)) else { return };
+    let Some(p) = all.items().iter().find(|p| p.text("d") == doc) else { return };
+    let Some(i) = layout::pages(app).iter().position(|q| q.id.hex() == p.text("p")) else { return };
+    let n = |k| p.get(k).and_then(Json::as_f64).filter(|v| v.is_finite());
+    let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) else { return };
+    let r = rect(app, host);
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let top = layout::page_top(app, i);
+    let st = &mut app.st.editor_viewport;
+    st.zoom = z.max(MIN_ZOOM).min(MAX_ZOOM);
+    (st.pan_x, st.pan_y) = (r.w / 2.0 - x * st.zoom, r.h / 2.0 - (top + y) * st.zoom);
+    clamp(app, host);
+    update_indicator(app, host);
+    update_transform(app, host);
+    pages::set_active_page(app, i);
+    pages::schedule_visible(app, host, true);
 }
 
 /// Resets the view of a new session (v5 `openDriveFile`: zoom 1, pan 0, no overscroll).
 pub fn reset(app: &mut App, host: &mut dyn Host) {
     release_gesture(app, host);
     let st = &mut app.st.editor_viewport;
-    (st.zoom, st.pan_x, st.pan_y, st.overscroll_y, st.pending_create) = (1.0, 0.0, 0.0, 0.0, false);
+    (st.zoom, st.pan_x, st.pan_y, st.overscroll_y, st.pending_create, st.moved) = (1.0, 0.0, 0.0, 0.0, false, false);
     app.sched.clear(host.out(), T_OVERSCROLL);
 }
 
@@ -373,6 +437,7 @@ pub fn go_to_page(app: &mut App, host: &mut dyn Host, i: usize) {
     let r = rect(app, host);
     let (top, (w, h)) = (layout::page_top(app, i), layout::dims(app, i));
     let st = &mut app.st.editor_viewport;
+    st.moved = true;
     st.pan_y = -(top * st.zoom) + r.h / 2.0 - (h * st.zoom) / 2.0;
     st.pan_x = r.w / 2.0 - (w * st.zoom) / 2.0 - layout::PAGE_PADDING * st.zoom;
     update_transform(app, host);
@@ -392,6 +457,7 @@ pub fn scroll_metrics(app: &mut App, host: &mut dyn Host) -> (f64, f64, Rect) {
 /// The thumb was dragged to `offset` (v5 `move` of the fast scroller).
 pub fn scroll_to(app: &mut App, host: &mut dyn Host, offset: f64) {
     let st = &mut app.st.editor_viewport;
+    st.moved = true;
     st.pan_y = 20.0 - offset;
     st.overscroll_y = 0.0;
     if st.inertia {
@@ -598,6 +664,7 @@ pub fn note_interaction(app: &mut App, host: &mut dyn Host, t: f64) {
     let now = host.now();
     let st = &mut app.st.editor_viewport;
     st.gesture = true;
+    st.moved = true;
     st.gesture_deadline = now + INTERACTION_IDLE_MS;
     if !std::mem::replace(&mut st.gesture_armed, true) {
         app.sched.timer(host.out(), T_GESTURE, INTERACTION_IDLE_MS);
