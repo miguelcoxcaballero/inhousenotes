@@ -103,9 +103,6 @@ pub fn boot(c: &mut Ctx, dark: bool) {
 pub fn back(ui: &mut Ui) -> bool {
     let (home, editor) = (ui.doc.by_id("drive-home"), ui.doc.by_id("editor-view"));
     let editing = !has(ui, editor, "hidden");
-    if !editing && (has(ui, home, "hidden") || !has(ui, home, "folder-open")) {
-        return false;
-    }
     // A modal must never turn Back into a confirmation or a document exit.
     let modal = find(ui, ".modal-overlay.visible");
     if some(modal) {
@@ -124,6 +121,9 @@ pub fn back(ui: &mut Ui) -> bool {
     } else if some(find(ui, "#drive-create-menu:not([hidden])")) {
         let b = ui.doc.by_id("btn-drive-new");
         click(ui, b);
+    } else if !editing && (has(ui, home, "hidden") || !has(ui, home, "folder-open")) {
+        // Nothing of Home is open: Back leaves the app.
+        return false;
     } else {
         let title = ui.doc.by_id("doc-title");
         if editing && some(title) && ui.doc.tree.focus == title {

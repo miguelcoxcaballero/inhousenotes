@@ -1,6 +1,8 @@
 //! The desktop driver: the engine with the real app and UI, a scripted platform, and the Drive mock of the e2e suite
 //! (`drive.mjs`, needs node) behind real HTTP.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
+
+pub mod user;
 
 use ihn_app::abi::mode;
 use ihn_core::codec::{Reader, Writer};
@@ -87,6 +89,19 @@ pub struct Device {
     pub wake: Condvar,
     pub secrets: Mutex<HashMap<String, String>>,
     pub log: Mutex<Vec<String>>,
+    /// Who agrees in the browser; empty: Ana.
+    pub account: Mutex<String>,
+    /// Every request but HTTP and secrets.
+    pub asked: Mutex<Vec<(u8, Vec<u8>)>>,
+    /// The files the user picks next: name, type, bytes.
+    /// Only this device has no connection.
+    pub offline: std::sync::atomic::AtomicBool,
+    /// PDFs saved in the Downloads of the phone, and whether the next one finds the disk full.
+    pub saved: Mutex<Vec<(String, Vec<u8>)>>,
+    pub full: Mutex<bool>,
+    pub pick: Mutex<Vec<(String, String, Vec<u8>)>>,
+    /// The line the user picks in the next list of a `<select>`.
+    pub option: Mutex<i32>,
 }
 
 pub struct Shim(pub Arc<Device>);
@@ -99,6 +114,9 @@ impl Device {
     }
 
     pub fn http(&self, req: u32, args: &[u8]) -> Option<(i32, Vec<u8>)> {
+        if self.offline.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some((-1, b"offline".to_vec()));
+        }
         let mut r = Reader::new(args);
         let (method, url, headers) = (r.str()?, r.str()?, r.str()?);
         r.u32()?;
@@ -133,7 +151,7 @@ impl Device {
     pub fn oauth(&self, args: &[u8]) -> Option<()> {
         let mut r = Reader::new(args);
         let state = r.str()?.split(['?', '&']).find_map(|p| p.strip_prefix("state="))?.to_string();
-        post(self.port, "/eval", "", format!("mock.codes.set('code-1', '{ANA}')").as_bytes()).ok()?;
+        post(self.port, "/eval", "", format!("mock.codes.set('code-1', '{}')", Some(self.account.lock().unwrap().clone()).filter(|a| !a.is_empty()).unwrap_or(ANA.into())).as_bytes()).ok()?;
         self.remote.lock().unwrap().as_ref()?.message(1, format!("code=code-1&state={state}").into_bytes());
         Some(())
     }
@@ -158,6 +176,9 @@ impl Platform for Shim {
     }
     fn request(&self, req: u32, op: u8, args: &[u8]) {
         let (d, args) = (self.0.clone(), args.to_vec());
+        if !matches!(op, op::HTTP | op::SECRET) {
+            d.asked.lock().unwrap().push((op, args.clone()));
+        }
         std::thread::spawn(move || match op {
             op::HTTP => {
                 let (status, data) = d.http(req, &args).unwrap_or((-1, b"bad request".to_vec()));
@@ -165,13 +186,24 @@ impl Platform for Shim {
             }
             op::OAUTH => {
                 d.answer(req, 0, vec![]);
+                if d.account.lock().unwrap().as_str() == "deny" {
+                    if let Some(r) = d.remote.lock().unwrap().as_ref() {
+                        let args = String::from_utf8_lossy(&args).to_string();
+                        let state = args.split(['?', '&']).find_map(|p| p.strip_prefix("state=")).unwrap_or("").split('\0').next().unwrap().to_string();
+                        r.message(1, format!("error=access_denied&state={state}").into_bytes());
+                    }
+                    return;
+                }
                 d.oauth(&args).unwrap();
             }
             // The paper of a page.
             op::CANVAS_ENCODE => d.answer(req, 0, include_bytes!("../white.jpg").to_vec()),
             op::SECRET => d.answer(req, 0, d.secret(&args).unwrap()),
             op::CANCEL | op::PDF_CLOSE => {}
-            _ => d.answer(req, -1, vec![]),
+            _ => match user::answer(&d, op, &args) {
+                Some(data) => d.answer(req, 0, data),
+                None => d.answer(req, -1, vec![]),
+            },
         });
     }
     fn intl(&self, _: u32, input: &str) -> String { input.into() }
@@ -210,11 +242,15 @@ pub struct Phone {
     pub files: u32,
     pub last: f64,
     pub status: u32,
+    /// Commands that put something on a canvas.
+    pub painted: u32,
 }
 
 impl Phone {
-    pub fn start(net: &Net, dir: &Dir) -> Phone {
-        let device = Arc::new(Device { port: net.port, ..Default::default() });
+    pub fn start(net: &Net, dir: &Dir) -> Phone { Phone::start_with(net, dir, Options::default(), "") }
+    /// With the viewport, the address and more of `like`, for the user `account`.
+    pub fn start_with(net: &Net, dir: &Dir, like: Options, account: &str) -> Phone {
+        let device = Arc::new(Device { port: net.port, account: Mutex::new(account.into()), ..Default::default() });
         let options = Options {
             language: "en".into(),
             platform: "Android".into(),
@@ -223,12 +259,12 @@ impl Phone {
             user_agent: "test".into(),
             flags: mode::APP | mode::E2E | mode::ONLINE,
             touch_points: 5,
-            url: "https://inhousenotes.com/".into(),
-            ..Default::default()
+            url: if like.url.is_empty() { "https://inhousenotes.com/".into() } else { like.url.clone() },
+            ..like
         };
         let e = Engine::create(options, &dir.0.join("files"), &dir.0.join("cache"), Arc::new(Shim(device.clone()))).unwrap();
         *device.remote.lock().unwrap() = Some(e.remote());
-        Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0 }
+        Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0, painted: 0 }
     }
     pub fn new(net: &Net, dir: &Dir) -> Phone {
         let mut p = Phone::start(net, dir);
@@ -260,6 +296,7 @@ impl Phone {
     pub fn images(&mut self) {
         let remote = self.e.remote();
         let stream = self.e.stream();
+        self.painted += user::canvases(&remote, stream);
         let mut at = 0;
         while at < stream.len() {
             let n = u32::from_le_bytes(stream[at + 2..at + 6].try_into().unwrap()) as usize;
@@ -277,7 +314,7 @@ impl Phone {
         }
     }
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Phone) -> bool) {
-        let end = Instant::now() + Duration::from_secs(60);
+        let end = Instant::now() + Duration::from_secs(40);
         while !done(self) {
             if Instant::now() > end {
                 let states = ["shell", "doc.open", "doc.session", "doc.save_state", "collab", "export.pdf", "export.upload"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]")));

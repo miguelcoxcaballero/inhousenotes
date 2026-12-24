@@ -1,0 +1,278 @@
+//! What a user does at Home, on the real app and UI (tests/driver/): tabs, folders, search, refresh, offline.
+//! The web tests of the same behaviours are in tests/v6/e2e (docs/native/FLOWS.md).
+#![cfg(all(feature = "ui", feature = "testapi"))]
+
+mod driver;
+
+use driver::user::*;
+use driver::*;
+use serde_json::json;
+
+
+#[test]
+fn home_shows_recents_starred_and_shared_and_its_tabs() {
+    let (net, a) = (Net::library(), Dir::new("home"));
+    let mut p = Phone::tablet(&net, &a);
+    assert_eq!(p.titles("#drive-recents"), ["Shared plan.pdf", "Syllabus.pdf", "Algebra notes.pdf", "Journal.pdf", "Ideas.pdf"]);
+    p.until("the starred one", |p| p.items("#drive-starred") == ["lib-doc-journal"]);
+    let mut shared = p.items("#drive-shared");
+    shared.sort();
+    assert_eq!(shared, ["lib-doc-shared", "lib-folder-shared"]);
+    p.until("the thumbnails", |p| p.count("#drive-recents .drive-card-preview.is-loaded img") == 5);
+    for name in ["starred", "shared", "files", "home"] {
+        tab(&mut p, name);
+        assert!(p.is(&format!(r#"#home-nav [data-home-tab="{name}"].is-active"#)));
+        assert_eq!(p.count("#home-nav .home-nav-tab.is-active"), 1);
+        // The glider goes under the tab.
+        p.until("the glider arrives", |p| {
+            let (g, t) = (p.e.rect(".home-nav-glider").unwrap(), p.e.rect(".home-nav-tab.is-active .home-nav-pill").unwrap());
+            (g[0] - t[0]).abs() < 0.6 && (g[2] - t[2]).abs() < 0.6
+        });
+    }
+    tab(&mut p, "files");
+    assert_eq!(p.items("#drive-folders"), ["lib-folder-school", "lib-folder-travel"]);
+    assert_eq!(p.items("#drive-folder-files"), ["lib-doc-journal", "lib-doc-ideas"]);
+    assert!(p.items("#drive-home").iter().all(|i| !i.starts_with("sync-")), "a file of the sync shows");
+    p.no_errors();
+}
+
+#[test]
+fn folders_open_and_close_with_crumbs_escape_and_back() {
+    let (net, a) = (Net::library(), Dir::new("folders"));
+    let mut p = Phone::tablet(&net, &a);
+    tab(&mut p, "files");
+    p.click(&card("#drive-folders", "lib-folder-school"));
+    stack(&mut p, &["My Drive", "School"]);
+    p.sees("#drive-folder-view");
+    p.until("its contents", |p| p.items("#drive-view-folders") == ["lib-folder-maths"] && p.items("#drive-view-files") == ["lib-doc-syllabus"]);
+    p.click(&card("#drive-view-folders", "lib-folder-maths"));
+    stack(&mut p, &["My Drive", "School", "Maths"]);
+    p.until("its file", |p| p.items("#drive-view-files") == ["lib-doc-algebra"]);
+    let crumbs = p.text("#drive-breadcrumbs");
+    assert!(crumbs.contains("My Drive") && crumbs.contains("School") && crumbs.contains("Maths"), "{crumbs}");
+    p.key("Escape", 0);
+    stack(&mut p, &["My Drive", "School"]);
+    p.until("the parent again", |p| p.items("#drive-view-files") == ["lib-doc-syllabus"]);
+    p.click("#btn-folder-view-back");
+    stack(&mut p, &["My Drive"]);
+    p.gone("#drive-folder-view");
+    // From two levels down the first crumb goes to My Drive.
+    p.click(&card("#drive-folders", "lib-folder-school"));
+    stack(&mut p, &["My Drive", "School"]);
+    p.click(&card("#drive-view-folders", "lib-folder-maths"));
+    stack(&mut p, &["My Drive", "School", "Maths"]);
+    p.click("#drive-breadcrumbs button, #drive-breadcrumbs [data-crumb-index]");
+    stack(&mut p, &["My Drive"]);
+    p.gone("#drive-folder-view");
+    p.no_errors();
+}
+
+/// `09-offline`: Android Back; host/platform.js.
+#[test]
+fn back_leaves_nested_folders_one_by_one_and_then_the_app() {
+    let (net, a) = (Net::library(), Dir::new("back"));
+    let mut p = Phone::tablet(&net, &a);
+    assert!(!p.e.back(), "at Home, Back is for Android");
+    tab(&mut p, "files");
+    p.click(&card("#drive-folders", "lib-folder-school"));
+    stack(&mut p, &["My Drive", "School"]);
+    p.click(&card("#drive-view-folders", "lib-folder-maths"));
+    stack(&mut p, &["My Drive", "School", "Maths"]);
+    assert!(p.e.back());
+    stack(&mut p, &["My Drive", "School"]);
+    p.reads("#drive-folder-view-title", "School");
+    assert!(p.e.back());
+    stack(&mut p, &["My Drive"]);
+    p.gone("#drive-folder-view");
+    assert!(!p.e.back());
+    // A menu and a dialog take it first.
+    p.click("#btn-drive-new");
+    p.sees("#drive-create-menu");
+    assert!(p.e.back());
+    p.gone("#drive-create-menu");
+    p.click("#btn-drive-new");
+    p.click("#drive-create-pdf");
+    p.has("#modal-folder-picker.visible");
+    assert!(p.e.back());
+    p.has("#modal-folder-picker:not(.visible)");
+}
+
+#[test]
+fn back_while_a_folder_opens_turns_around() {
+    let (net, a) = (Net::library(), Dir::new("turn"));
+    let mut p = Phone::tablet(&net, &a);
+    tab(&mut p, "files");
+    p.click(&card("#drive-folders", "lib-folder-school"));
+    p.until("the lid moves", |p| p.state("home")["animating"] == true);
+    p.run(60);
+    assert!(p.e.back());
+    stack(&mut p, &["My Drive"]);
+    p.gone("#drive-folder-view");
+    p.gone(".drive-folder-transition");
+    // And it opens again.
+    p.click(&card("#drive-folders", "lib-folder-school"));
+    stack(&mut p, &["My Drive", "School"]);
+    p.until("its contents", |p| p.items("#drive-view-files") == ["lib-doc-syllabus"]);
+}
+
+#[test]
+fn a_folder_opened_for_the_first_time_shows_what_drive_answers_late() {
+    let (net, a) = (Net::library(), Dir::new("cold"));
+    let mut p = Phone::tablet(&net, &a);
+    // Somebody adds a file; the list of that folder comes late.
+    net.eval("mock.drive.addFile({ id: 'late', name: 'Late.pdf', owner: lib.ANA, parents: ['lib-folder-travel'], data: lib.blankPdf(), modifiedTime: '2026-10-28T08:00:00.000Z' });
+        mock.inject({ path: '/drive/v3/files', query: /lib-folder-travel/, delay: 900, times: Infinity })");
+    tab(&mut p, "files");
+    p.click(&card("#drive-folders", "lib-folder-travel"));
+    stack(&mut p, &["My Drive", "Travel"]);
+    p.until("the late file", |p| p.items("#drive-view-files") == ["late"]);
+    p.click("#btn-folder-view-back");
+    stack(&mut p, &["My Drive"]);
+    // Leaving before the answer: it changes nothing at Home.
+    let files = p.items("#drive-folder-files");
+    net.eval("mock.drive.addFile({ id: 'later', name: 'Later.pdf', owner: lib.ANA, parents: ['lib-folder-travel'], data: lib.blankPdf(), modifiedTime: '2026-10-28T09:00:00.000Z' })");
+    p.click(&card("#drive-folders", "lib-folder-travel"));
+    p.run(80);
+    assert!(p.e.back());
+    stack(&mut p, &["My Drive"]);
+    p.run(1500);
+    assert_eq!(p.items("#drive-folder-files"), files);
+    p.gone("#drive-folder-view");
+}
+
+#[test]
+fn search_waits_for_the_last_letter_and_never_finds_sync_files() {
+    let (net, a) = (Net::library(), Dir::new("search"));
+    let mut p = Phone::tablet(&net, &a);
+    let lists = |net: &Net| net.eval("return lib.lists(mock)").as_array().unwrap().clone();
+    let before = lists(&net).len();
+    p.click("#drive-search");
+    p.write("Idea");
+    p.until("a search", |_| lists(&net).len() > before);
+    p.quiet();
+    let sent = lists(&net).split_off(before);
+    let named: Vec<_> = sent.iter().filter(|q| q.as_str().unwrap().contains("name contains")).collect();
+    assert!(!named.is_empty() && named.iter().all(|q| q.as_str().unwrap().contains("name contains 'Idea'")), "{sent:?}");
+    assert_eq!(p.titles("#drive-recents"), ["Ideas.pdf"]);
+    tab(&mut p, "files");
+    assert_eq!(p.items("#drive-folder-files"), ["lib-doc-ideas"]);
+    assert!(p.items("#drive-folders").is_empty());
+    p.fill("#drive-search", "zzzz");
+    p.until("no result", |p| p.items("#drive-folder-files").is_empty() && p.visible("#drive-folder-empty"));
+    p.fill("#drive-search", "");
+    p.until("everything again", |p| p.items("#drive-folder-files").len() == 2 && p.items("#drive-folders").len() == 2);
+}
+
+#[test]
+fn pulling_home_down_refreshes_it_once() {
+    let (net, a) = (Net::library(), Dir::new("pull"));
+    let mut p = Phone::of(&net, &a, ihn_native::engine::Options { viewport: ihn_native::ui::Viewport { w: 360.0, h: 800.0, dpr: 3.0, safe: [0.0; 4] }, ..Default::default() }, ANA);
+    let lists = |net: &Net| net.eval("return lib.lists(mock).length").as_u64().unwrap();
+    let before = lists(&net);
+    // A short pull springs back.
+    p.press_at(TOUCH, (180.0, 300.0));
+    p.move_over(TOUCH, &[(180.0, 300.0), (180.0, 312.0), (180.0, 330.0), (180.0, 350.0)], 1);
+    p.has("#drive-home.home-is-pulling");
+    assert_eq!(p.attr("#home-pull-refresh", "aria-label"), "Pull to refresh");
+    p.lift(TOUCH, (180.0, 350.0));
+    p.has("#drive-home:not(.home-is-pulling)");
+    p.run(300);
+    assert_eq!(lists(&net), before);
+    net.eval("mock.drive.addFile({ id: 'fresh', name: 'Fresh.pdf', owner: lib.ANA, data: lib.blankPdf(), modifiedTime: '2026-10-30T08:00:00.000Z' })");
+    p.press_at(TOUCH, (180.0, 300.0));
+    p.move_over(TOUCH, &[(180.0, 300.0), (180.0, 312.0), (180.0, 340.0), (180.0, 380.0), (180.0, 420.0)], 1);
+    assert_eq!(p.attr("#home-pull-refresh", "aria-label"), "Release to refresh");
+    p.lift(TOUCH, (180.0, 420.0));
+    p.until("a refresh", |_| lists(&net) > before);
+    p.quiet();
+    p.has("#drive-home:not(.home-is-refreshing)");
+    assert_eq!(p.titles("#drive-recents")[0], "Fresh.pdf");
+    let sent = net.eval("return lib.lists(mock)").as_array().unwrap().split_at(before as usize).1.to_vec();
+    let mut once = sent.clone();
+    once.sort_by_key(|q| q.to_string());
+    once.dedup();
+    assert_eq!(once.len(), sent.len(), "a list was asked for twice: {sent:?}");
+}
+
+#[test]
+fn without_a_connection_home_stays_and_says_so() {
+    let (net, a) = (Net::library(), Dir::new("offline"));
+    let mut p = Phone::tablet(&net, &a);
+    let shown = p.titles("#drive-recents");
+    p.online(&net, false);
+    p.reads("#drive-status", "Offline · changes stay on this device");
+    assert_eq!(p.titles("#drive-recents"), shown);
+    assert_eq!(p.attr(&card("#drive-recents", "lib-doc-syllabus"), "aria-disabled"), "true");
+    // A folder that was never opened.
+    tab(&mut p, "files");
+    p.click(&card("#drive-folders", "lib-folder-school"));
+    stack(&mut p, &["My Drive", "School"]);
+    p.until("its contents", |p| p.items("#drive-view-files") == ["lib-doc-syllabus"]);
+    p.key("Escape", 0);
+    stack(&mut p, &["My Drive"]);
+    // A new process without a connection.
+    drop(p);
+    let mut p = Phone::start_with(&net, &a, landscape(), "");
+    p.until("Home from this device", |p| p.titles("#drive-recents") == shown);
+    p.until("it knows", |p| p.state("shell")["offline"] == true);
+    tab(&mut p, "files");
+    assert_eq!(p.items("#drive-folders"), ["lib-folder-school", "lib-folder-travel"]);
+    p.online(&net, true);
+    p.until("back online", |p| p.state("shell")["offline"] == false);
+    p.quiet();
+}
+
+#[test]
+fn a_change_in_drive_moves_only_its_own_card() {
+    let (net, a) = (Net::library(), Dir::new("remote"));
+    let mut p = Phone::tablet(&net, &a);
+    let neighbour = p.all(&card("#drive-recents", "lib-doc-journal"))[0];
+    net.eval("const d = mock.drive; Object.assign(d.file('lib-doc-ideas'), { name: 'Better ideas.pdf', modifiedTime: '2026-10-30T10:00:00.000Z' });
+        d.addFile({ id: 'new-doc', name: 'New.pdf', owner: lib.ANA, data: lib.blankPdf(), modifiedTime: '2026-10-29T10:00:00.000Z' }); d.file('lib-doc-syllabus').trashed = true");
+    p.cmd("home.refresh", json!([]));
+    p.until("the new list", |p| p.titles("#drive-recents").len() == 5 && p.titles("#drive-recents").contains(&"New.pdf".to_string()));
+    p.quiet();
+    let titles = p.titles("#drive-recents");
+    assert!(titles.contains(&"Better ideas.pdf".into()) && !titles.contains(&"Syllabus.pdf".into()) && !titles.contains(&"Ideas.pdf".into()), "{titles:?}");
+    assert_eq!(p.all(&card("#drive-recents", "lib-doc-journal"))[0], neighbour, "the card of another file was replaced");
+}
+
+/// `02-home`: a long library scrolls, and a card of a later batch opens.
+#[test]
+fn a_long_library_scrolls_to_its_end_and_opens_there() {
+    let (net, a) = (Net::with("lib.fixtures.long(mock, { count: 150, folders: 12 })"), Dir::new("long"));
+    let mut p = Phone::tablet(&net, &a);
+    tab(&mut p, "files");
+    p.until("all cards", |p| p.items("#drive-folder-files").len() == 150 && p.items("#drive-folders").len() == 12);
+    let last = p.items("#drive-folder-files").pop().unwrap();
+    // Flings up, as a finger does.
+    let sel = card("#drive-folder-files", &last);
+    for _ in 0..60 {
+        let r = p.e.rect(&sel).unwrap();
+        if r[1] + r[3] < 760.0 {
+            break;
+        }
+        p.drag(TOUCH, &[(640.0, 650.0), (640.0, 150.0)], 5);
+        p.run(250);
+    }
+    p.run(600);
+    let r = p.e.rect(&sel).unwrap();
+    assert!(r[1] > 0.0 && r[1] + r[3] <= 800.0, "the last card is at {r:?}");
+    p.click(&sel);
+    p.until("it opens", |p| p.state("doc.open")["log"].as_array().is_some_and(|l| l.iter().any(|e| e[0] == *last)));
+}
+
+#[test]
+fn a_finger_slides_over_the_tabs() {
+    let (net, a) = (Net::library(), Dir::new("slide"));
+    let mut p = Phone::tablet(&net, &a);
+    let from = p.aim(r#"#home-nav [data-home-tab="home"]"#);
+    let to = p.aim(r#"#home-nav [data-home-tab="files"]"#);
+    p.press_at(TOUCH, from);
+    p.move_over(TOUCH, &[from, to], 12);
+    assert_eq!(p.attr("#drive-home", "data-home-tab"), "files", "the tab under the finger is not open before the lift");
+    p.lift(TOUCH, to);
+    p.run(50);
+    assert_eq!(p.attr("#drive-home", "data-home-tab"), "files");
+    assert!(p.is(r#"#home-nav [data-home-tab="files"].is-active"#));
+}
