@@ -13,6 +13,27 @@
   "date": "2026-12-24",
   "scope": "web only; 944 controls, 56 layouts"
  },
+ "apk.capacitorRefs": {
+  "value": 0,
+  "command": "node tests/scorers/apk.mjs inhouse-notes-release-v1.1.0.apk",
+  "commit": "b789808cde1216ef4c76515de90d0f23afe8e99b",
+  "date": "2026-12-24",
+  "scope": "50 files, 1 dex; found: none"
+ },
+ "apk.scriptFiles": {
+  "value": 0,
+  "command": "node tests/scorers/apk.mjs inhouse-notes-release-v1.1.0.apk",
+  "commit": "b789808cde1216ef4c76515de90d0f23afe8e99b",
+  "date": "2026-12-24",
+  "scope": "50 files, 1 dex; found: none"
+ },
+ "apk.webviewRefs": {
+  "value": 0,
+  "command": "node tests/scorers/apk.mjs inhouse-notes-release-v1.1.0.apk",
+  "commit": "b789808cde1216ef4c76515de90d0f23afe8e99b",
+  "date": "2026-12-24",
+  "scope": "50 files, 1 dex; found: none"
+ },
  "arch.sharedLogicShare": {
   "value": 0.7826,
   "command": "node tests/scorers/arch.mjs",
@@ -83,12 +104,26 @@
   "date": "2026-12-24T01:08:52Z",
   "scope": "Linux host native Rust UI and SQLite, offline. Wheel, pump, frame, display list. Target 120 Hz, no Android GPU or compositor. Includes stream parsing. Sampling and pacing excluded. Cold scroll, canvas encoding unavailable. Check content coverage separately."
  },
+ "quality.warnings": {
+  "value": 188,
+  "command": "cargo clippy --workspace --all-targets --message-format=json (rust, native); gradlew :app:compileDebugKotlin; node tests/scorers/warnings.mjs",
+  "commit": "2aa26c04a6af23047fd9aa1c3eb64ea3ba53c50f",
+  "date": "2026-12-24",
+  "scope": "clippy::excessive_precision 38, clippy::type_complexity 17, clippy::too_many_arguments 17, kotlin 14, clippy::suspicious_else_formatting 9, clippy::precedence 8"
+ },
  "sync.nativeWeb": {
   "value": true,
   "command": "npm run build && node native/stress/cross.mjs",
   "commit": "bc582d4f58bf183aadc36be5851d84b46f28391c",
   "date": "2026-12-24T01:33:27.223Z",
   "scope": "Production Rust native editor and Chromium wasm editor on separate stores. Local Google Drive mock. No Android bitmap encoder, real account or TURN. Each edits offline, reconnects and exports. PDF.js renders and Rust decodes both copies plus the uploaded PDF."
+ },
+ "sync.simFailures": {
+  "value": 1,
+  "command": "node tests/scorers/ci.mjs --chaos 51561002333",
+  "commit": "0284e2f9ba2a5cb50216c5cd9d6aa29d38e3780d",
+  "date": "2026-12-24",
+  "scope": "96000 new seeds, simulated Drive; 1 to 5 devices and tabs, refused, lost, repeated, stale and cut answers, crashes, offline periods"
  },
  "web.desktopFrames": {
   "value": 0.9977,

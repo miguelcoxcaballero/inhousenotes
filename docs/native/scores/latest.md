@@ -1,28 +1,28 @@
-# Scores for 6.2.134
+# Scores for 6.3.0
 
 | # | Category | Score | Points not verified |
 |---|---|---:|---:|
-| 1 | Android 100 % native | **0.0** | 100 |
+| 1 | Android 100 % native | **45.0** | 55 |
 | 2 | Shared architecture and parity | **32.7** | 60 |
 | 3 | 120 FPS | **30.1** | 65 |
 | 4 | Pen latency and accuracy | **25.0** | 60 |
-| 5 | Multi-device sync and Drive saving | **10.0** | 90 |
+| 5 | Multi-device sync and Drive saving | **10.0** | 65 |
 | 6 | Local persistence, integrity, offline | **45.0** | 55 |
 | 7 | Energy and memory | **19.3** | 65 |
 | 8 | Design and motion | **30.8** | 65 |
-| 9 | Code quality and stability | **0.0** | 100 |
+| 9 | Code quality and stability | **0.0** | 90 |
 | 10a | Mobile web | **88.1** | 0 |
 | 10b | Desktop web | **93.1** | 0 |
 
-Mean: **34.0**. Target: every category ≥ 95, mean ≥ 97.
+Mean: **38.1**. Target: every category ≥ 95, mean ≥ 97.
 
 ## 1. Android 100 % native
 
 | Criterion | Weight | Value | Result | Evidence |
 |---|---:|---|---|---|
-| No android.webkit / androidx.webkit reference in any dex of the release APK (= 0) | 25 | — | NOT VERIFIED | none |
-| No Capacitor or Cordova class, plugin or config in the APK (= 0) | 10 | — | NOT VERIFIED | none |
-| No JavaScript, wasm or JS engine in the APK (= 0) | 10 | — | NOT VERIFIED | none |
+| No android.webkit / androidx.webkit reference in any dex of the release APK (= 0) | 25 | 0 | pass | `node tests/scorers/apk.mjs inhouse-notes-release-v1.1.0.apk` @b789808; 50 files, 1 dex; found: none |
+| No Capacitor or Cordova class, plugin or config in the APK (= 0) | 10 | 0 | pass | `node tests/scorers/apk.mjs inhouse-notes-release-v1.1.0.apk` @b789808; 50 files, 1 dex; found: none |
+| No JavaScript, wasm or JS engine in the APK (= 0) | 10 | 0 | pass | `node tests/scorers/apk.mjs inhouse-notes-release-v1.1.0.apk` @b789808; 50 files, 1 dex; found: none |
 | Share of the web e2e behaviours that pass on the native app (>= 1) | 30 | — | NOT VERIFIED | none |
 | Installed WebView data imported byte for byte from real profiles (true) | 15 | — | NOT VERIFIED | none |
 | The published channel-A APK is the native app (true) | 10 | — | NOT VERIFIED | none |
@@ -61,7 +61,7 @@ Mean: **34.0**. Target: every category ≥ 95, mean ≥ 97.
 
 | Criterion | Weight | Value | Result | Evidence |
 |---|---:|---|---|---|
-| Simulated multi-device histories that converge without loss (≥ 10,000 seeds with faults) (= 0) | 25 | — | NOT VERIFIED | none |
+| Simulated multi-device histories that converge without loss (≥ 10,000 seeds with faults) (= 0) | 25 | 1 | FAIL | `node tests/scorers/ci.mjs --chaos 51561002333` @0284e2f; 96000 new seeds, simulated Drive; 1 to 5 devices and tabs, refused, lost, repeated, stale and cut answers, crashes, offline periods |
 | Histories where green shows before both strokes and PDF are confirmed (= 0) | 20 | — | NOT VERIFIED | none |
 | P95 stroke visible on the second device over P2P (ms), local network (<= 100) | 15 | — | NOT VERIFIED | none |
 | P95 stroke visible through Drive only (s), with a mock that has Drive-like latency (<= 5) | 15 | — | NOT VERIFIED | none |
@@ -103,7 +103,7 @@ Mean: **34.0**. Target: every category ≥ 95, mean ≥ 97.
 | Criterion | Weight | Value | Result | Evidence |
 |---|---:|---|---|---|
 | All suites green on the released commit (cargo, native, JVM, browser) (true) | 25 | — | NOT VERIFIED | none |
-| Warnings: rustc + clippy + Kotlin (= 0) | 10 | — | NOT VERIFIED | none |
+| Warnings: rustc + clippy + Kotlin (= 0) | 10 | 188 | partial 0 % | `cargo clippy --workspace --all-targets --message-format=json (rust, native); gradlew :app:compileDebugKotlin; node tests/scorers/warnings.mjs` @2aa26c0; clippy::excessive_precision 38, clippy::type_complexity 17, clippy::too_many_arguments 17, kotlin 14, clippy::suspicious_else_formatting 9, clippy::precedence 8 |
 | Unreferenced or duplicated modules found by the review (= 0) | 15 | — | NOT VERIFIED | none |
 | Crashes or ANRs in ≥ 100,000 random events on the emulator (= 0) | 20 | — | NOT VERIFIED | none |
 | Known critical bugs open (= 0) | 20 | — | NOT VERIFIED | none |
