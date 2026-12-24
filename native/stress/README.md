@@ -247,3 +247,15 @@ node native/stress/cross.mjs --historical
 The first command after the build runs the installed-origin integration test on a clean revision and emits `native.importExact` only when the exact Chromium test ran and the byte comparisons agree. It accepts `IHN_CHROMIUM` for an installed browser.
 
 The historical probe discovers the complete checked-in 5.x set through `v5Fixtures()`. It compares the Rust engine with each archived import expectation, including page dimensions and order, templates, PDF sources, image counts, legacy cover strokes, stable IDs and pen order. It compares the native and fresh Chromium snapshots, then restarts the native engine and opens every file again with networking disabled. Both Drive bytes and editable state are checked. Set `IHN_FIXTURE=inline-images` to investigate one case. The cross-runtime and upgraded-store probes above cover generated 6.x PDFs separately. No historical 6.x binary corpus is assumed.
+
+## Taking over a background upload
+
+Use the same fixture and optional install-over copy as in Pending uploads after migration.
+
+```sh
+for mode in handoff-same handoff-neighbor handoff-close; do
+  node native/stress/cross.mjs --"$mode" || exit 1
+done
+```
+
+The mock accepts the first Home PDF but withholds the HTTP reply. Open that notebook or its neighbor, add a pen stroke and wait for local durability. Release the stale response only after the new edit. The green dot requires a newer PDF already in Drive, the unsealed count at zero, and exact snapshot agreement. The close case leaves the editor immediately after the local commit, waits for both Home uploads and restarts the engine offline before checking the local revision. In all three cases verify version-vector coverage, content-addressed PNG attachments for the image notebook, and a fresh web reader with all other downloads blocked.

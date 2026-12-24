@@ -18,8 +18,9 @@ import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack', '--historical', ...faults].includes(variant));
-const fromUpgrade = ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
+const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
+const fromUpgrade = handoff || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
+assert.ok(fromUpgrade || ['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -43,7 +44,8 @@ let browser, page;
 let responses = [], nativePdf, ready = false;
 const unsupported = new Set(), problems = [];
 let last;
-const gate = faults.includes(variant) ? intercept(variant, id, http) : null;
+const gate = handoff ? intercept('--edit-in-flight', 'scene-inline-images', http)
+  : faults.includes(variant) ? intercept(variant, id, http) : null;
 const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
 
 async function send(data) {
@@ -337,7 +339,9 @@ async function test() {
     });
   }
   if (fromUpgrade) {
-    return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant,
+    gate?.arm();
+    return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant, gate,
+      enqueue: replies => responses.push(...replies),
       restartOffline: async () => {
         // Drop replies still in transit before the engine sees them. Its
         // private SQLite store survives. No editor or browser is opened.

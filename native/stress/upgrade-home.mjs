@@ -1,5 +1,5 @@
-// Start on Home with a pending synthetic migration. Never open the files until
-// both PDFs have reached the Drive mock, then check a clean web client as well.
+// Start on Home with a pending synthetic migration. Except in the handoff
+// tests, keep the editor closed until both PDFs have reached the Drive mock.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -63,14 +63,14 @@ export function readPdf(reader, data) {
   }, data.toString('base64'));
 }
 
-async function inspect(reader, data, doc, native) {
+async function inspect(reader, data, doc, native, durable) {
   const result = await readPdf(reader, data);
   assert.ok(result.dark > 5, 'blank rendered PDF');
   assert.equal(result.pages, doc.pages);
   const encoded = result.keywords?.split(';IHN6:')[1]?.split(';')[0];
   assert.ok(encoded, 'missing editable revision for ' + doc.docId);
   const raw = zlib.inflateSync(Buffer.from(encoded, 'base64'), { maxOutputLength: 16 << 20 });
-  const [decoded] = await native([['read.snapshot', raw.toString('base64')]]);
+  const [decoded] = await native([['read.snapshot', raw.toString('base64'), durable]]);
   assert.equal(decoded.pages, doc.pages);
   assert.equal(decoded.fingerprint, doc.snapshot, 'uploaded PDF differs from the original offline revision of ' + doc.docId);
   return { bytes: data.length, darkPixels: result.dark, pages: result.pages, assets: result.assets };
@@ -103,7 +103,7 @@ async function freshWeb(browser, mock, url, doc) {
   } finally { await ctx.close(); }
 }
 
-export async function upgraded({ mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant }) {
+export async function upgraded({ mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant, gate, enqueue }) {
   const spec = await fixture();
   const ids = spec.documents.map(d => d.docId);
   const original = new Map(ids.map(id => [id, Buffer.from(mock.drive.content(id))]));
@@ -126,6 +126,10 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
     const [account, shell] = await native([['auth.state', []], ['shell.state', []]]);
     return account?.signedIn && shell?.view === 'home';
   });
+  if (gate) {
+    return handoff({ mock, url, native, wait, openReader, commit, dirty, variant, gate, enqueue,
+      blockedId, healthyId, spec, original, started });
+  }
   const done = new Set();
   const observations = {};
   let restarted = false;
@@ -225,4 +229,118 @@ export async function upgraded({ mock, url, native, init, wait, restartOffline, 
   console.log(JSON.stringify({ variant, commit, dirty, elapsed, android: spec.android || null,
     scope: 'Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.',
     ...(restarted ? { observations } : {}), uploaded: output }, null, 2));
+}
+
+// Android users can take over a document with its background PDF reply still
+// pending. A delayed response must neither green-light a later revision nor
+// close the active editor, even when both uploads share one Drive file ID.
+async function handoff({ mock, url, native, wait, openReader, commit, dirty, variant, gate, enqueue,
+    blockedId, healthyId, spec, original, started }) {
+  await wait('Drive accepted Home PDF but response is still held', async () => {
+    const [jobs, shell] = await native([['export.headless.state', []], ['shell.state', []]]);
+    assert.equal(shell.view, 'home');
+    assert.ok(!jobs.done.includes(blockedId));
+    if (jobs.errors.length) throw Error(jobs.errors.join(', '));
+    return gate.hit();
+  });
+  assert.ok(!Buffer.from(mock.drive.content(blockedId)).equals(original.get(blockedId)));
+  const id = variant === '--handoff-neighbor' ? healthyId : blockedId;
+  const doc = spec.documents.find(d => d.docId === id);
+  const remote = () => Buffer.from(mock.drive.content(id));
+  const baseline = remote();
+  const requested = Date.now();
+  assert.equal((await native([['doc.open.open', { id, name: doc.name }]]))[0], true);
+  let last;
+  await wait('foreground editor took over ' + id, async () => {
+    const [session, jobs, shell, opening] = await native([
+      ['doc.session.state', []], ['export.headless.state', []], ['shell.state', []], ['doc.open.state', []]
+    ]);
+    const state = [session?.docId, session?.live, session?.writable, jobs.running, shell.view].join('/');
+    if (process.env.IHN_STRESS_DEBUG && state !== last) console.error('handoff', state);
+    last = state;
+    if (jobs.running || opening?.busy || session?.docId !== id || !session.writable || session.missing) return false;
+    assert.equal(session.failed, false);
+    assert.equal(session.snapshot, doc.snapshot);
+    assert.equal(session.live, doc.live);
+    return true;
+  }, 15_000);
+  const openedMs = Date.now() - requested;
+  await native([['editor.view.edit', []]]);
+  assert.equal((await native([['doc.session.stroke', []]]))[0], true);
+  let durable;
+  await wait('durable foreground ink before Home response', async () => {
+    const [s, save] = await native([['doc.session.state', []], ['doc.save_state.state', []]]);
+    assert.equal(s.docId, id);
+    assert.equal(s.failed, false);
+    if (remote().equals(baseline)) assert.notEqual(save.phase, 'saved', 'saved before the foreground edit reached Drive');
+    if (s.live !== doc.live + 1 || s.uncommitted) return false;
+    assert.notEqual(s.vv, doc.vv);
+    durable = s.vv;
+    return true;
+  }, 10_000);
+  const close = variant === '--handoff-close';
+  if (close) {
+    assert.equal((await native([['android.back', []]]))[0], true);
+    await wait('Home immediately after writing', async () => (await native([['shell.state', []]]))[0].view === 'home');
+  }
+  enqueue(await gate.release());
+  let confirmed, published;
+  if (close) {
+    await wait('resumed Home queue after close', async () => {
+      const before = remote();
+      const [jobs, shell] = await native([['export.headless.state', []], ['shell.state', []]]);
+      assert.equal(shell.view, 'home');
+      if (jobs.errors.length) throw Error(jobs.errors.join(', '));
+      if (jobs.done.includes(id)) assert.ok(!before.equals(baseline), 'stale Home reply acknowledged the new stroke');
+      if (jobs.running || !jobs.done.includes(id) || !jobs.done.includes(healthyId)) return false;
+      assert.ok(!Buffer.from(mock.drive.content(healthyId)).equals(original.get(healthyId)));
+      published = before;
+      return true;
+    }, 100_000);
+    // Compare the Drive PDF with the revision reopened on the device. Read
+    // both before reconnecting so neither client can repair the other.
+    mock.offline = true;
+    await native([], false, true);
+    await wait('cold start offline', async () => {
+      const [s] = await native([['shell.state', []]]);
+      return s?.view === 'home' && s.offline;
+    });
+    assert.equal((await native([['doc.open.open', { id, name: doc.name }]]))[0], true);
+    await wait('offline recovery after close', async () => {
+      const [s, opening] = await native([['doc.session.state', []], ['doc.open.state', []]]);
+      if (s?.docId !== id || !s.writable || s.missing || opening?.busy) return false;
+      assert.equal(s.failed, false);
+      assert.equal(s.live, doc.live + 1);
+      confirmed = { ...doc, ...s };
+      return true;
+    });
+    mock.offline = false;
+  } else await wait('foreground revision confirmed after stale Home response', async () => {
+    const before = remote();
+    const [s, save, collab] = await native([
+      ['doc.session.state', []], ['doc.save_state.state', []], ['collab.state', []]
+    ]);
+    assert.equal(s.docId, id, 'stale response changed the active document');
+    assert.equal(s.failed, false);
+    assert.equal(s.live, doc.live + 1, 'foreground stroke lost or duplicated');
+    assert.equal(s.missing, 0);
+    if (save.phase !== 'saved') return false;
+    assert.equal(collab.unsealed, 0, 'unconfirmed ink at green');
+    assert.ok(!before.equals(baseline), 'stale Home reply acknowledged the new stroke');
+    confirmed = { ...doc, ...s };
+    published = before;
+    return true;
+  }, 95_000);
+  const elapsed = Date.now() - started;
+  const { browser, reader } = await openReader();
+  const pdf = await inspect(reader, published, confirmed, native, durable);
+  if (id === blockedId) {
+    const hashes = pdf.assets.filter(f => f.isPng).map(f => f.hash);
+    assert.deepEqual(hashes.sort(), spec.assets.map(a => a.sha256).sort());
+  }
+  await freshWeb(browser, mock, url, confirmed);
+  console.log(JSON.stringify({ variant, commit, dirty, elapsed, openedMs, android: spec.android || null,
+    scope: 'Rust foreground edit while the Home PDF response is held, mock Drive and a clean web reader.',
+    held: gate.hits(), id, before: doc.live, after: confirmed.live,
+    pages: pdf.pages, bytes: pdf.bytes, attachments: pdf.assets.length }, null, 2));
 }
