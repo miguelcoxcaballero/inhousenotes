@@ -7,8 +7,17 @@ use std::io::Read;
 const BLOCK: usize = 32768;
 const HEADER: usize = 7;
 
+// LevelDB treats a torn write at the current end-of-file as uncommitted.
+// An older log, or a full record with a bad checksum, is never a torn tail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tail {
+    Sealed,
+    Writable,
+}
+
 pub(super) fn records(
     mut source: impl Read,
+    tail: Tail,
     issues: &mut Vec<Error>,
     mut visit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
@@ -20,6 +29,8 @@ pub(super) fn records(
         if block.is_empty() {
             break;
         }
+        // read_to_end through take() returns a short block only at EOF.
+        let final_partial = tail == Tail::Writable && block.len() < BLOCK;
         let mut rest = block.as_slice();
         while rest.len() >= HEADER {
             let mut r = Cursor(rest);
@@ -31,7 +42,10 @@ pub(super) fn records(
                 break;
             }
             let Ok(part) = r.take(n) else {
-                report(issues, Error::Invalid("truncated log record"));
+                let start = block.len() - rest.len();
+                if !final_partial || n > BLOCK - start - HEADER {
+                    report(issues, Error::Invalid("truncated log record"));
+                }
                 pending = None;
                 rest = &[];
                 break;
@@ -79,12 +93,12 @@ pub(super) fn records(
             }
         }
         // Zeroes pad the final one to six bytes of a physical block.
-        if rest.iter().any(|&b| b != 0) {
+        if !final_partial && rest.iter().any(|&b| b != 0) {
             report(issues, Error::Invalid("log trailer"));
             pending = None;
         }
     }
-    if pending.is_some() {
+    if tail == Tail::Sealed && pending.is_some() {
         report(issues, Error::Invalid("unfinished log chain"));
     }
     Ok(())
@@ -134,7 +148,7 @@ mod tests {
     fn read(b: &[u8]) -> (Vec<Vec<u8>>, Vec<Error>) {
         let mut values = vec![];
         let mut issues = vec![];
-        records(b, &mut issues, |v| {
+        records(b, Tail::Writable, &mut issues, |v| {
             values.push(v.to_vec());
             Ok(())
         })
@@ -177,6 +191,38 @@ mod tests {
             let (records, _) = read(&data[..n]);
             assert!(records.is_empty() || records == [b"safe"]);
         }
+    }
+
+    #[test]
+    fn only_a_cut_at_the_current_end_is_ignored() {
+        let good = physical(1, b"committed");
+        let body = physical(1, b"trailing");
+        for cut in 1..body.len() {
+            let bytes = [good.as_slice(), &body[..cut]].concat();
+            let (values, issues) = read(&bytes);
+            assert!(issues.is_empty(), "offset {cut}");
+            assert_eq!(values, [b"committed"]);
+            let mut older = vec![];
+            records(&bytes[..], Tail::Sealed, &mut older, |_| Ok(())).unwrap();
+            assert!(!older.is_empty());
+        }
+        let mut chain = physical(2, &vec![1; BLOCK - HEADER]);
+        chain.extend(physical(3, &vec![2; BLOCK - HEADER]));
+        assert_eq!(read(&chain), (vec![], vec![]));
+        let mut issues = vec![];
+        records(&chain[..], Tail::Sealed, &mut issues, |_| Ok(())).unwrap();
+        assert_eq!(issues, [Error::Invalid("unfinished log chain")]);
+        chain.extend(physical(1, b"new"));
+        assert!(!read(&chain).1.is_empty());
+        let mut corrupt = good;
+        corrupt[0] ^= 1;
+        assert_eq!(read(&corrupt).1, [Error::Invalid("log checksum")]);
+        let mut corrupt = vec![0; BLOCK];
+        corrupt[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
+        corrupt.extend(physical(1, b"valid later"));
+        let (values, issues) = read(&corrupt);
+        assert_eq!(values, [b"valid later"]);
+        assert_eq!(issues, [Error::Invalid("truncated log record")]);
     }
 
     #[test]

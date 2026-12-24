@@ -95,7 +95,7 @@ async function extraTypes(page) {
     const views = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
       Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView]
       .map(T => new T(buffer, 8, 2));
-    const repeated = { text: 'å☃', views };
+    const repeated = { text: 'å☃', lone: '\ud800 alone \udffe', views };
     const shared = new Blob(['one ☃'], { type: 'text/plain' });
     const arr = [repeated, , undefined, 0, -4, null, false, 1.25, 0n, -(1n << 94n)];
     arr[300] = true;
@@ -137,6 +137,7 @@ async function extraTypes(page) {
       await new Promise((ok, no) => { cleanup.oncomplete = ok; cleanup.onabort = () => no(cleanup.error); });
     }
     db.close();
+    localStorage.setItem('lone', '\udc01');
     localStorage.setItem('z', location.origin);
     localStorage.setItem('¿?', 'áé');
     localStorage.setItem('🤍', 'x\0☃');
