@@ -55,7 +55,7 @@ pub fn enabled() -> bool {
 }
 
 /// The first samples of a stroke say whether it carries real pressure, so ink that is already on the page never
-/// changes its shape because of a later sample. No window ends before them ([`window_end`]).
+/// changes its shape because of a later sample. No window ends before that is known ([`window_end`]).
 pub const DECIDE: usize = 8;
 /// A stroke is drawn in windows, each with its own fill: a window ends at the first point that is this many points
 /// or this long a way (page px) after its start. The ends depend only on the points before them, so the windows of a
@@ -64,7 +64,7 @@ pub const WINDOW_POINTS: usize = 16;
 pub const WINDOW_LENGTH: f64 = 24.0;
 
 /// The end of the window that starts at point `from`; `None` while the points do not reach it.
-pub fn window_end(xy: &[f64], from: usize) -> Option<usize> {
+pub fn window_end(xy: &[f64], p: Option<&[f32]>, from: usize) -> Option<usize> {
     if !enabled() {
         return None;
     }
@@ -72,7 +72,8 @@ pub fn window_end(xy: &[f64], from: usize) -> Option<usize> {
     for i in from + 1..xy.len() / 2 {
         let (a, b) = (pt(xy, i - 1), pt(xy, i));
         way += ((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1)).sqrt();
-        if i >= DECIDE && (i - from >= WINDOW_POINTS || way >= WINDOW_LENGTH) {
+        let known = || i >= DECIDE || p.is_some_and(|p| has_pressure(Some(&p[..p.len().min(i + 1)])));
+        if (i - from >= WINDOW_POINTS || way >= WINDOW_LENGTH) && known() {
             return Some(i);
         }
     }

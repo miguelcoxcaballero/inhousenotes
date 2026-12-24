@@ -860,7 +860,7 @@ fn ink_written_in_any_rhythm_equals_its_repaint() {
         let radii = super::pen::fills(&whole).then(|| super::ink::radii(whole.width, n, whole.p));
         let (mut from, mut windows) = (0, Vec::new());
         while from < n - 1 {
-            let to = super::ink::window_end(&xy, from).unwrap_or(n - 1);
+            let to = super::ink::window_end(&xy, Some(&p), from).unwrap_or(n - 1);
             let mut c = Cmds::new();
             c.begin_path();
             super::pen::window(&mut c, &xy, radii.as_deref(), from, to);

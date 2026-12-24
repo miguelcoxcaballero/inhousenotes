@@ -152,7 +152,7 @@ impl PathCache {
         let whole = s.tool == Tool::LegacyEraseArea;
         let (mut from, last, mut built) = (0, s.len() - 1, Vec::new());
         while from < last {
-            let to = if whole { last } else { ink::window_end(s.xy, from).unwrap_or(last) };
+            let to = if whole { last } else { ink::window_end(s.xy, s.p, from).unwrap_or(last) };
             let p = c.path_begin();
             pen::window(c, s.xy, radii.as_deref(), from, to);
             c.path_end();

@@ -137,7 +137,7 @@ pub(super) fn tail(c: &mut Cmds, s: &StrokeRef, done: &mut Option<usize>, last_t
     let mut begun = false;
     loop {
         // Whole windows (`ink::window_end`), each drawn as a repaint draws it, then the open one if it is wanted.
-        let to = match ink::window_end(s.xy, from) {
+        let to = match ink::window_end(s.xy, s.p, from) {
             Some(end) if end < last => end,
             _ if last_too => last,
             _ if !ink::enabled() => last - 1, // 5.18.0
