@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.0",
-    "versionCode": 32,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.0/inhouse-notes-release-v2.0.0.apk",
-    "apkSha256": "5fa9f34916613dc87f608aaebc194acdf37f94d7937e08b4580e403c628eb9b7",
-    "apkSizeBytes": 32341190,
-    "changelog": "Fully native app: faster, same notebooks.",
-    "releasedAt": "2026-12-24T20:01:51+00:00"
+    "version": "2.0.1",
+    "versionCode": 33,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.1/inhouse-notes-release-v2.0.1.apk",
+    "apkSha256": "50d0d689fd3c2c9f9dcbc25565cda8d5b110f726f052b0051510d1c2c91b51bd",
+    "apkSizeBytes": 32648390,
+    "changelog": "The AI asks before writing; the microphone stays on.",
+    "releasedAt": "2026-12-24T20:36:36+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.1",
+      "versionCode": 33,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.1/inhouse-notes-release-v2.0.1.apk",
+      "apkSha256": "50d0d689fd3c2c9f9dcbc25565cda8d5b110f726f052b0051510d1c2c91b51bd",
+      "apkSizeBytes": 32648390,
+      "changelog": "The AI asks before writing; the microphone stays on.",
+      "releasedAt": "2026-12-24T20:36:36+00:00"
+    },
     {
       "version": "2.0.0",
       "versionCode": 32,
