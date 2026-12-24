@@ -189,3 +189,167 @@ fn a_damaged_file_keeps_the_readable_records() {
     let s = d.open();
     assert_eq!(open(&s, 1, 1, "a", 1), Ok(()));
 }
+
+/// A store with five files of 200 kB each; returns their content.
+fn with_files(d: &Dir) -> Vec<Vec<u8>> {
+    let files: Vec<Vec<u8>> = (0..5u32).map(|n| (0..200_000u32).map(|i| (i * 7 + n) as u8).collect()).collect();
+    let s = d.open();
+    open(&s, 1, 1, "a", 1).unwrap();
+    for (i, f) in files.iter().enumerate() {
+        let mut t = Tx::new();
+        t.put(Store::Assets, Put::Replace, Key::Str(&format!("f{i}")), &Value::Blob { obj: 1, size: f.len() as f64, mime: "image/png".into() });
+        run(&s, 1, 1, t, &[Blob::mem(f.clone(), "image/png")]).unwrap();
+    }
+    s.call(|db| db.checkpoint_now());
+    files
+}
+
+fn assets(d: &Dir) -> Vec<Vec<u8>> {
+    let s = d.open();
+    open(&s, 1, 1, "a", 1).unwrap();
+    let mut t = Tx::new();
+    t.scan(Store::Assets, Range::All, 0, false);
+    run(&s, 1, 1, t, &[]).unwrap().1.iter().map(|b| b.read().unwrap_or_default()).collect()
+}
+
+/// Every file of blob content below the store, wherever it was put.
+fn kept(d: &Dir) -> usize {
+    ["blobs", "blobs.orphans"].iter().filter_map(|n| std::fs::read_dir(d.0.join("files/ihn").join(n)).ok()).map(Iterator::count).sum()
+}
+
+#[test]
+fn a_destroyed_header_loses_no_file_and_no_record() {
+    let d = Dir::new("header");
+    let files = with_files(&d);
+    let file = d.0.join("files/ihn/store.db");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[..100].fill(0);
+    std::fs::write(&file, &bytes).unwrap();
+    assert!(assets(&d) == files);
+    assert_eq!(kept(&d), 5);
+    assert!(assets(&d) == files);
+}
+
+#[test]
+fn an_unreadable_database_keeps_every_file() {
+    let d = Dir::new("gone");
+    with_files(&d);
+    let file = d.0.join("files/ihn/store.db");
+    let n = std::fs::metadata(&file).unwrap().len() as usize;
+    std::fs::write(&file, vec![0u8; n]).unwrap();
+    for _ in 0..3 {
+        assert_eq!(assets(&d).len(), 0);
+        assert_eq!(kept(&d), 5);
+    }
+    // What is stored next takes no file of the lost records and shows up in none of them.
+    let s = d.open();
+    open(&s, 1, 1, "a", 1).unwrap();
+    let mut t = Tx::new();
+    t.put(Store::Assets, Put::Replace, Key::Str("new"), &Value::Blob { obj: 1, size: 100_000.0, mime: String::new() });
+    run(&s, 1, 1, t, &[Blob::mem(vec![9; 100_000], "")]).unwrap();
+    assert_eq!(kept(&d), 6);
+}
+
+#[test]
+fn a_salvage_can_stop_after_any_step() {
+    for step in 0..12 {
+        let d = Dir::new(&format!("step{step}"));
+        let files = with_files(&d);
+        let file = d.0.join("files/ihn/store.db");
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[..100].fill(0);
+        std::fs::write(&file, &bytes).unwrap();
+        let blobs = Blobs::open(d.0.join("files/ihn/blobs")).unwrap();
+        let stopped = salvage::stop_after(step, || salvage::open(&file, &blobs).is_err());
+        assert!(assets(&d) == files, "stopped after step {step}: {stopped}");
+        assert_eq!(kept(&d), 5);
+    }
+}
+
+/// What a version that renamed without a marker left behind when it was killed between the two renames.
+#[test]
+fn a_missing_database_is_resumed_from_the_one_set_aside() {
+    let d = Dir::new("between");
+    let files = with_files(&d);
+    let dir = d.0.join("files/ihn");
+    std::fs::copy(dir.join("store.db"), dir.join("store.db.new")).unwrap();
+    std::fs::rename(dir.join("store.db"), dir.join("store.db.bad-1700000000000")).unwrap();
+    assert!(assets(&d) == files);
+    assert_eq!(kept(&d), 5);
+}
+
+#[test]
+fn a_lost_blob_row_breaks_only_that_blob() {
+    let d = Dir::new("row");
+    let files = with_files(&d);
+    {
+        let s = d.open();
+        s.call(|db| drop(db.conn.execute("DELETE FROM blobs WHERE id = 3", [])));
+        s.flush(Duration::from_secs(5));
+        open(&s, 1, 1, "a", 1).unwrap();
+        let mut t = Tx::new();
+        t.scan(Store::Assets, Range::All, 0, false);
+        let blobs = run(&s, 1, 1, t, &[]).unwrap().1;
+        assert_eq!(blobs.len(), 5);
+        assert!(blobs[1].read().unwrap() == files[1]);
+    }
+    let again = assets(&d);
+    assert!(again.len() == 5 && again[4] == files[4]);
+}
+
+#[test]
+fn a_document_that_lost_a_page_does_not_claim_to_be_whole() {
+    use ihn_app::store::schema::DocRecord;
+    let d = Dir::new("claims");
+    let name = ihn_app::store::DB_NAME;
+    let row = |doc: usize, n: usize| vec![(1 + doc * 40 + n) as u8; 3000];
+    {
+        let s = d.open();
+        open(&s, 1, 1, name, 1).unwrap();
+        // Documents 0 and 1 are in Drive, 2 was made offline.
+        for n in 0..40 {
+            for doc in 0..3 {
+                let id = format!("doc{doc}");
+                let mut t = Tx::new();
+                if n == 0 {
+                    let mut r = DocRecord { account: "a".into(), ..Default::default() };
+                    if doc < 2 {
+                        r.exports.push(("head".into(), vec![1]));
+                    }
+                    t.doc_put(&id, &r);
+                    t.put(Store::Kv, Put::Replace, Key::Pair("a", "inst"), &"0000000000000100".into());
+                }
+                t.chunk_put(&id, n as u32, &row(doc, n));
+                run(&s, 1, 1, t, &[]).unwrap();
+            }
+        }
+        s.call(|db| db.checkpoint_now());
+    }
+    let file = d.0.join("files/ihn/store.db");
+    let whole = std::fs::read(&file).unwrap();
+    let damage = |doc: usize, n: usize| {
+        let mut bytes = whole.clone();
+        let at = bytes.windows(3000).position(|w| w == row(doc, n)).unwrap() / 4096 * 4096;
+        bytes[at..at + 100].fill(0x5a);
+        std::fs::write(&file, &bytes).unwrap();
+        std::fs::write(d.0.join("files/ihn/store.db.damaged"), b"").unwrap();
+        let s = d.open();
+        open(&s, 1, 1, name, 1).unwrap();
+        let left = |doc: &str| {
+            let mut t = Tx::new();
+            t.chunk_scan(doc);
+            run(&s, 1, 1, t, &[]).unwrap().0[0].items().len() / 2
+        };
+        let mut t = Tx::new();
+        t.get(Store::Kv, Key::Pair("a", "inst"));
+        assert_eq!(run(&s, 1, 1, t, &[]).unwrap().0[0], Value::Undef, "ids start anew");
+        (["doc0", "doc1", "doc2"].map(left), s.salvaged.clone().unwrap().reset)
+    };
+    let (left, reset) = damage(1, 20);
+    assert_eq!((left[0], left[1], left[2]), (40, 0, 40), "{reset:?}");
+    assert_eq!(reset, ["doc1"]);
+    // Nothing in Drive could replace what is left of this one.
+    let (left, reset) = damage(2, 7);
+    assert_eq!((left[0], left[1]), (40, 40), "{reset:?}");
+    assert!((38..40).contains(&left[2]), "{left:?}");
+}

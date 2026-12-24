@@ -23,6 +23,7 @@ use ihn_core::jsmath::round;
 use ihn_core::id::{migration_source, ActorId, Hash, Id};
 use ihn_core::op::{Background, Batch, Body, Op};
 use ihn_core::snapshot::{encode_batch, EncodedBatch};
+use ihn_core::stamp::VersionVector;
 use ihn_core::v5::import::{self, PdfFacts, Source};
 use ihn_core::v5::keywords::OverlayRef;
 use ihn_core::v5::{check_page_count, idb::iso_ms};
@@ -418,6 +419,13 @@ fn imported(app: &mut App, host: &mut dyn Host, r: Result<(Option<(Source, Hash)
     // once instead of once per batch (21 rebuilds of every page for a 20-page 5.x document).
     let mut batches = std::mem::take(&mut j.encoded);
     batches.extend(sup.as_ref().map(encode_batch));
+    if app.st.doc_v5open.notify == 0 {
+        let mut vv = VersionVector::default();
+        for (actor, seq, _) in batches.iter().filter_map(EncodedBatch::header) {
+            vv.add(actor, seq);
+        }
+        open::set_revision(app, vv);
+    }
     session::receive_owned(app, host, batches);
     mark(app);
     log(app, &id, format!("{}:{pages}", if v5 { "v5" } else { "plain" }));

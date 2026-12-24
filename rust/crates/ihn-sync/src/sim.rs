@@ -127,7 +127,20 @@ pub struct SimReplica {
     pub can_edit: bool,
     /// Every source a batch or snapshot was received from, in order.
     pub received: Vec<PeerRef>,
+    /// Images added here.
+    pub added: u32,
     wall: u64,
+}
+
+/// A simulated export: `IHN6:`, the attached assets, the snapshot.
+pub fn pdf_of(r: &SimReplica) -> Vec<u8> {
+    let held: Vec<Hash> = r.images().into_iter().filter(|h| r.assets.contains_key(h)).collect();
+    [b"IHN6:".to_vec(), vec![held.len() as u8], held.concat(), snapshot::encode(&r.doc).0].concat()
+}
+pub fn pdf_parts(bytes: &[u8]) -> Option<(Vec<Hash>, EncodedSnapshot)> {
+    let (&n, rest) = bytes.strip_prefix(b"IHN6:")?.split_first()?;
+    let (held, snap) = rest.split_at_checked(n as usize * 32)?;
+    Some((held.chunks(32).map(|h| h.try_into().unwrap()).collect(), EncodedSnapshot(snap.to_vec())))
 }
 
 impl SimReplica {
@@ -140,6 +153,7 @@ impl SimReplica {
             assets: BTreeMap::new(),
             can_edit: true,
             received: Vec::new(),
+            added: 0,
             wall: 0,
         }
     }
@@ -153,6 +167,68 @@ impl SimReplica {
         };
         let xy = (0..8).map(|_| rng.range(0.0, 700.0)).collect();
         tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: Color::Hex(rng.below(1 << 24) as u32), width: 2.0, xy, p: None });
+        let batch = tx.commit();
+        let bytes = snapshot::encode_batch(&batch);
+        self.doc.apply(&batch);
+        self.journal.insert((batch.actor, batch.seq), bytes.clone());
+        bytes
+    }
+    /// One random user action: writing, erasing, splitting, moving, recolouring, page work, renames, undo.
+    pub fn act(&mut self, wall_ms: u64, rng: &mut Rng) -> EncodedBatch {
+        self.wall = wall_ms;
+        let pages: Vec<_> = self.doc.order().to_vec();
+        let Some(&page) = (!pages.is_empty()).then(|| rng.pick(&pages)) else { return self.edit(wall_ms, rng) };
+        let items = self.doc.page_items(page);
+        let some: Vec<_> = items.iter().copied().filter(|_| rng.chance(0.3)).take(6).collect();
+        let mut tx = Tx::new(&self.doc, &mut self.author, wall_ms);
+        match rng.below(20) {
+            0..=2 if !some.is_empty() => tx.erase(&some),
+            3 if !some.is_empty() => drop(tx.split_ranges(some[0], &[(0, 3), (5, 8)])),
+            4 if !some.is_empty() => tx.transform(&some, ihn_core::geom::Affine::new((0.0, 0.0), 1.0, 1.0, 0.0, rng.range(-20.0, 20.0), 7.0)),
+            5 if !some.is_empty() => tx.recolor(&some, Color::Hex(rng.below(1 << 24) as u32)),
+            6 if !some.is_empty() => tx.move_to_page(&some, *rng.pick(&pages), 11.0),
+            7 | 8 if pages.len() < 12 => drop(tx.page_new(Some(page), Template::Default, (794, 1123), Background::Template)),
+            9 => tx.page_move(page, Some(*rng.pick(&pages)).filter(|p| *p != page)),
+            10 => tx.page_delete(page),
+            11 => tx.set_name(&format!("Name {}", rng.below(1000))),
+            12 => {
+                // Undo of an erase by anyone: the body comes back with the restored item.
+                let gone: Vec<_> = self.doc.items.iter().filter(|(_, i)| i.deleted.v && !i.body.v.is_dropped()).map(|(id, i)| (*id, i.page.v, i.z.v, i.body.v.clone())).collect();
+                if let Some((item, page, z, body)) = (!gone.is_empty()).then(|| gone.iter().min_by_key(|g| g.0 .0 ^ rng.next() as u128).unwrap().clone()) {
+                    tx.push(ihn_core::op::Op::ItemPut { item, page, z, body });
+                    tx.push(ihn_core::op::Op::ItemDel { item, deleted: false });
+                }
+            }
+            _ => {}
+        }
+        if tx.is_empty() {
+            let n = 4 + rng.below(12) as usize;
+            let xy = (0..n * 2).map(|_| rng.range(0.0, 700.0)).collect();
+            tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: Color::Hex(1), width: 2.0, xy, p: None });
+        }
+        let batch = tx.commit();
+        let bytes = snapshot::encode_batch(&batch);
+        self.doc.apply(&batch);
+        self.journal.insert((batch.actor, batch.seq), bytes.clone());
+        bytes
+    }
+    /// Images on the pages.
+    pub fn images(&self) -> Vec<Hash> {
+        let mut out: Vec<Hash> = self.doc.items.values().filter(|i| i.is_live()).filter_map(|i| if let Body::Image { asset, .. } = i.body.v { Some(asset) } else { None }).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    /// The user inserts an image.
+    pub fn image(&mut self, wall_ms: u64, rng: &mut Rng) -> EncodedBatch {
+        let Some(&page) = self.doc.order().first() else { return self.edit(wall_ms, rng) };
+        self.wall = wall_ms;
+        let mut asset = [0; 32];
+        asset.iter_mut().for_each(|b| *b = rng.next() as u8);
+        self.assets.insert(asset, 1);
+        self.added += 1;
+        let mut tx = Tx::new(&self.doc, &mut self.author, wall_ms);
+        tx.add_stroke(page, Body::Image { asset, cx: 90.0, cy: 90.0, w: 50.0, h: 50.0, rotation: 0.0 });
         let batch = tx.commit();
         let bytes = snapshot::encode_batch(&batch);
         self.doc.apply(&batch);
@@ -204,7 +280,9 @@ impl Replica for SimReplica {
         self.received.push(from);
         ReceiveResult { applied: 1, changed_pages: changes.pages, ..Default::default() }
     }
-    fn missing_assets(&self) -> Vec<Hash> { Vec::new() }
+    fn missing_assets(&self) -> Vec<Hash> { self.images().into_iter().filter(|h| !self.assets.contains_key(h)).collect() }
+    fn held_assets(&self) -> Vec<Hash> { self.assets.keys().copied().collect() }
+    fn assets_added(&self) -> u32 { self.added }
     fn put_asset(&mut self, h: Hash, bytes: BlobHandle) { self.assets.insert(h, bytes); }
     fn asset(&self, h: &Hash) -> Option<BlobHandle> { self.assets.get(h).copied() }
     fn can_edit(&self) -> bool { self.can_edit }
@@ -276,12 +354,38 @@ pub struct Drive {
     /// Accounts whose policy refuses link sharing (record flag `x`).
     pub no_link: BTreeSet<String>,
     pub injected: Vec<Inject>,
+    /// Print the uploads.
+    pub trace: bool,
+    /// PDF revisions by (file, head).
+    pub revs: BTreeMap<(String, String), Vec<u8>>,
     /// `Props` writes allowed per file per window: `(count, window ms)`; more answer 403 `rateLimitExceeded`.
     pub rate_limit: Option<(usize, f64)>,
     pub log: Vec<Logged>,
+    /// Random faults of the chaos runs (`chaos_tests.rs`); all zero in every scripted scenario.
+    pub faults: Faults,
+    /// Every state a file went through, while `faults.stale` is on: `(from, state)`, oldest first.
+    past: BTreeMap<String, Vec<(f64, Option<DFile>)>>,
     reserved: BTreeSet<String>,
     folders: BTreeMap<String, String>,
     next: u64,
+}
+
+/// Probabilities per request (0 = never).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Faults {
+    /// Refused before it runs: 0, 401, 403 (rate limit), 404, 408, 429, 500, 502, 503.
+    pub refuse: f64,
+    /// It runs, but its answer is lost.
+    pub lost: f64,
+    /// It runs twice (a proxy or the network stack sent it again); the second answer is the one that arrives.
+    pub twice: f64,
+    /// Its answer body is cut short (a `Meta` body the executor cannot parse is "no answer").
+    pub cut: f64,
+    /// A read is served by a replica that lags up to `stale_ms`.
+    pub stale: f64,
+    pub stale_ms: f64,
+    /// Up to 20 s of extra latency each way: answers overtake each other.
+    pub slow: f64,
 }
 
 pub const PROP_BYTES: usize = 124;
@@ -298,12 +402,13 @@ pub fn kind(req: &HttpReq) -> &'static str {
         HttpReq::Delete { .. } => "delete",
         HttpReq::GenerateIds { .. } => "ids",
         HttpReq::SyncFolder => "folder",
+        HttpReq::OwnFiles { .. } => "list",
     }
 }
 
 fn file_of(req: &HttpReq) -> &str {
     match req {
-        HttpReq::Meta { file } | HttpReq::Media { file } | HttpReq::Pdf { file } | HttpReq::Create { file, .. } | HttpReq::Update { file, .. } | HttpReq::Props { file, .. } | HttpReq::Put { file, .. } | HttpReq::Delete { file } => file,
+        HttpReq::Meta { file } | HttpReq::Media { file } | HttpReq::Pdf { file, .. } | HttpReq::Create { file, .. } | HttpReq::Update { file, .. } | HttpReq::Props { file, .. } | HttpReq::Put { file, .. } | HttpReq::Delete { file } => file,
         _ => "",
     }
 }
@@ -346,6 +451,12 @@ impl Drive {
         self.files.insert(id.clone(), copy);
         id
     }
+    /// Another application replaces the content.
+    pub fn overwrite(&mut self, file: &str, bytes: &[u8], now: f64) {
+        let f = self.files.get_mut(file).expect("file");
+        f.bytes = bytes.to_vec();
+        f.touch(now, true);
+    }
     pub fn inject(&mut self, when: fn(&HttpReq) -> bool, status: u16, body: &'static str, times: u32) {
         self.injected.push(Inject { when, status, body, skip: 0, times, lost: false });
     }
@@ -373,6 +484,11 @@ impl Drive {
                     }
                 };
                 ok(if self.no_link.contains(account) { format!("{id}\n1") } else { id }.into_bytes())
+            }
+            HttpReq::OwnFiles { doc, inst } => {
+                let has = |f: &DFile, k: &str, v: &str| f.app.get(k).is_some_and(|x| x == v);
+                let mine = |f: &&DFile| f.owner == account && f.app.contains_key("ihn6Kind") && has(f, "ihn6Doc", doc) && has(f, "ihn6Inst", inst);
+                ok(self.files.iter().filter(|(_, f)| mine(f)).map(|(id, _)| id.as_str()).collect::<Vec<_>>().join("\n").into_bytes())
             }
             HttpReq::Create { file, name, app, bytes, .. } => {
                 if self.files.contains_key(file) {
@@ -405,6 +521,12 @@ impl Drive {
                         };
                         (200, f.etag_id(), meta.encode())
                     }
+                    HttpReq::Pdf { file, rev } if !rev.is_empty() => match self.revs.get(&(file.clone(), rev.clone())) {
+                        _ if !can_edit => err(403, "insufficientFilePermissions"),
+                        Some(bytes) => (200, String::new(), bytes.clone()),
+                        None if *rev == f.head_id() => (200, String::new(), f.bytes.clone()),
+                        None => err(404, "revisionNotFound"),
+                    },
                     HttpReq::Media { .. } | HttpReq::Pdf { .. } => (200, f.etag_id(), f.bytes.clone()),
                     _ if !can_edit => err(403, "insufficientFilePermissions"),
                     HttpReq::Update { bytes, .. } => {
@@ -451,7 +573,12 @@ impl Drive {
                         }
                         f.bytes = bytes.clone();
                         f.app.extend(app.iter().cloned());
+                        let was = f.head_id();
                         f.touch(now, true);
+                        if self.trace {
+                            println!("[{:9.0}] put {was} -> {} {:?}", now - T0, f.head_id(), pdf_parts(bytes).and_then(|p| p.1.version_vector()));
+                        }
+                        self.revs.insert((file_of(req).to_string(), f.head_id()), bytes.clone());
                         (200, f.etag_id(), f.head_id().into_bytes())
                     }
                     HttpReq::Delete { .. } => {
@@ -465,6 +592,69 @@ impl Drive {
                 }
             }
         }
+    }
+
+    fn remember(&mut self, file: &str, now: f64) {
+        if self.faults.stale > 0.0 && !file.is_empty() {
+            let state = self.files.get(file).cloned();
+            self.past.entry(file.into()).or_default().push((now, state));
+        }
+    }
+
+    /// `request` behind the random faults of a chaos run.
+    fn faulty(&mut self, dev: usize, account: &str, req: &HttpReq, now: f64, rng: &mut Rng) -> Answer {
+        let (f, file) = (self.faults, file_of(req).to_string());
+        if f == Faults::default() {
+            return self.request(dev, account, req, now); // scripted scenarios keep their random sequence
+        }
+        if rng.chance(f.refuse) {
+            let (status, body) = *rng.pick(&[(0, ""), (401, "authError"), (403, "rateLimitExceeded"), (403, "userRateLimitExceeded"), (404, "notFound"), (408, ""), (429, "rateLimitExceeded"), (500, "internalError"), (502, ""), (503, "backendError")]);
+            // Drive answers 404 only for reads of a file a lagging replica does not know yet.
+            let status = if status == 404 && !matches!(req, HttpReq::Meta { .. } | HttpReq::Media { .. } | HttpReq::Pdf { .. }) { 500 } else { status };
+            self.log.push(Logged { at: now - T0, dev, kind: kind(req), file, status, keepalive: keepalive(req) });
+            return (status, String::new(), body.into());
+        }
+        let read = matches!(req, HttpReq::Meta { .. } | HttpReq::Media { .. } | HttpReq::Pdf { .. });
+        let read = read && !matches!(req, HttpReq::Pdf { rev, .. } if !rev.is_empty()); // a revision never changes
+        if read && rng.chance(f.stale) {
+            let at = now - rng.range(0.0, f.stale_ms);
+            let old = self.past.get(&file).and_then(|p| p.iter().rev().find(|(t, _)| *t <= at).or(p.first())).map(|p| p.1.clone());
+            if let Some(old) = old {
+                let live = self.files.remove(&file);
+                if let Some(old) = old {
+                    self.files.insert(file.clone(), old);
+                }
+                let answer = self.request(dev, account, req, now);
+                self.files.remove(&file);
+                if let Some(live) = live {
+                    self.files.insert(file, live);
+                }
+                return answer;
+            }
+        }
+        let read = read || matches!(req, HttpReq::Pdf { .. });
+        if !read && self.past.get(&file).is_none_or(Vec::is_empty) {
+            self.remember(&file, T0);
+        }
+        let mut answer = self.request(dev, account, req, now);
+        if rng.chance(f.twice) {
+            answer = self.request(dev, account, req, now);
+        }
+        if !read {
+            self.remember(&file, now);
+        }
+        if rng.chance(f.lost) {
+            return (0, String::new(), Vec::new());
+        }
+        if !answer.2.is_empty() && rng.chance(f.cut) {
+            // A browser reports a PDF body that ends early as a failed request (`revisions`, blob read).
+            if matches!(req, HttpReq::Media { .. }) {
+                answer.2.truncate(rng.below(answer.2.len() as u64) as usize);
+            } else {
+                answer = (0, String::new(), Vec::new());
+            }
+        }
+        answer
     }
 
     /// One request arriving at Drive at true time `now`.
@@ -522,6 +712,10 @@ pub struct Dev {
     /// Every effect the device emitted (tests inspect it).
     pub effects: Vec<SyncEffect>,
     boot: u32,
+    /// True time of the page load.
+    booted: f64,
+    /// PDFs built by [`serve`].
+    pub builds: u32,
     timer: u32,
     crash_on: Option<(Box<dyn Fn(&SyncEffect) -> bool>, bool)>,
 }
@@ -553,6 +747,9 @@ pub struct Sim {
     pub link_ms: f64,
     /// Multiplies the Drive latency model of SYNC §17.
     pub latency_scale: f64,
+    /// As in a browser: the engine schedules with a monotonic clock that starts at 0 when the page loads
+    /// (`performance.now()`), and `Date.now()` is only `Core::wall_ms`. Off: both are the device's wall clock.
+    pub page_clock: bool,
     queue: BTreeMap<(u64, u64), Ev>,
     seq: u64,
     conns: BTreeMap<(usize, u64), Conn>,
@@ -570,6 +767,7 @@ impl Sim {
             devs: Vec::new(),
             link_ms: 20.0,
             latency_scale: 1.0,
+            page_clock: false,
             queue: BTreeMap::new(),
             seq: 0,
             conns: BTreeMap::new(),
@@ -605,6 +803,8 @@ impl Sim {
             parts,
             effects: Vec::new(),
             boot: 0,
+            booted: 0.0,
+            builds: 0,
             timer: 0,
             crash_on: None,
         });
@@ -612,6 +812,8 @@ impl Sim {
     }
 
     pub fn local(&self, d: usize) -> f64 { self.now + self.devs[d].skew }
+    /// The clock the engine of `d` is driven with.
+    pub fn mono(&self, d: usize) -> f64 { if self.page_clock { self.now - self.devs[d].booted } else { self.local(d) } }
     pub fn sync(&mut self, d: usize) -> &mut Sync { self.devs[d].sync.as_mut().expect("device is open") }
     pub fn core(&self, d: usize) -> &Core { &self.devs[d].sync.as_ref().expect("device is open").core }
     /// `d` currently counts installation `inst` as present / vouched (by its own clock).
@@ -622,7 +824,9 @@ impl Sim {
     /// Opens (or reopens after a crash) the document: a new `Sync` from what the device persisted.
     pub fn open(&mut self, d: usize, doc: &str) {
         let seed = self.rng.next();
+        let now = self.now;
         let dev = &mut self.devs[d];
+        dev.booted = now;
         if dev.doc != doc {
             dev.replica = SimReplica::new(doc, dev.replica.author.actor);
             dev.doc = doc.into();
@@ -647,6 +851,8 @@ impl Sim {
     /// Crash when the device emits an effect matching `when`: with `after`, that effect is still executed.
     pub fn crash_on(&mut self, d: usize, when: impl Fn(&SyncEffect) -> bool + 'static, after: bool) { self.devs[d].crash_on = Some((Box::new(when), after)) }
 
+    pub fn no_crash(&mut self, d: usize) { self.devs[d].crash_on = None }
+
     pub fn set_online(&mut self, d: usize, online: bool) {
         self.devs[d].online = online;
         self.io(d, SyncIo::Lifecycle(if online { Lifecycle::Online } else { Lifecycle::Offline }));
@@ -659,10 +865,11 @@ impl Sim {
     pub fn block_all_p2p(&mut self) { self.all_blocked = true }
 
     /// A local edit on `d`: committed to its journal, then handed to sync (SYNC §7.2).
-    pub fn edit(&mut self, d: usize) -> EncodedBatch {
+    pub fn edit(&mut self, d: usize) -> EncodedBatch { self.edit_with(d, SimReplica::edit) }
+    pub fn edit_with(&mut self, d: usize, f: fn(&mut SimReplica, u64, &mut Rng) -> EncodedBatch) -> EncodedBatch {
         let wall = self.local(d) as u64;
         let dev = &mut self.devs[d];
-        let batch = dev.replica.edit(wall, &mut self.rng);
+        let batch = f(&mut dev.replica, wall, &mut self.rng);
         if let Some(sync) = dev.sync.as_mut() {
             sync.local_batch(&batch);
         }
@@ -674,16 +881,18 @@ impl Sim {
 
     /// Delivers an input now.
     pub fn io(&mut self, d: usize, io: SyncIo) {
-        let local = self.local(d);
+        let (local, wall) = (self.mono(d), self.page_clock.then(|| self.local(d) as u64));
         let dev = &mut self.devs[d];
         let Some(sync) = dev.sync.as_mut() else { return };
+        sync.core.wall_ms = wall;
         let fx = sync.at(local).on_io(io, &mut dev.replica);
         self.effects(d, fx);
     }
     pub fn tick(&mut self, d: usize) {
-        let local = self.local(d);
+        let (local, wall) = (self.mono(d), self.page_clock.then(|| self.local(d) as u64));
         let dev = &mut self.devs[d];
         let Some(sync) = dev.sync.as_mut() else { return };
+        sync.core.wall_ms = wall;
         let fx = sync.tick(local, &mut dev.replica);
         self.effects(d, fx);
     }
@@ -705,7 +914,9 @@ impl Sim {
             HttpReq::Media { .. } | HttpReq::Pdf { .. } => (150.0, 400.0),
             _ => (300.0, 700.0),
         };
-        self.rng.range(lo, hi) * self.latency_scale / 2.0
+        let slow = self.drive.faults.slow;
+        let extra = if slow > 0.0 && self.rng.chance(slow) { self.rng.range(0.0, 20_000.0) } else { 0.0 };
+        self.rng.range(lo, hi) * self.latency_scale / 2.0 + extra
     }
 
     fn unlock(&mut self, d: usize) {
@@ -748,13 +959,20 @@ impl Sim {
                 let out = if inf { inflate(&bytes).unwrap_or_default() } else { deflate(&bytes) };
                 self.push_io(d, 0.2, SyncIo::Deflate { id, out });
             }
-            SyncEffect::Persist(rec) => self.devs[d].stored.apply(&rec),
+            // The `docs` record and the `kv` keys belong to the browser: every tab of it reopens from them.
+            SyncEffect::Persist(rec) => {
+                let (browser, doc) = (self.devs[d].browser, self.devs[d].doc.clone());
+                for x in self.devs.iter_mut().filter(|x| x.browser == browser && x.doc == doc) {
+                    x.stored.apply(&rec);
+                }
+            }
+            SyncEffect::Mirror(_) => {}
             SyncEffect::Timer { at } => {
                 self.devs[d].timer += 1;
                 let timer = self.devs[d].timer;
                 // Never early: the queue key truncates to microseconds and `local` is a float sum, and a tick that
                 // arrives before `at` would ask for the same timer again, forever.
-                self.push((at - self.local(d)).max(0.0) + 0.01, Ev::Tick { dev: d, boot, timer });
+                self.push((at - self.mono(d)).max(0.0) + 0.01, Ev::Tick { dev: d, boot, timer });
             }
             SyncEffect::Lock { hold: true } => {
                 let queue = self.locks.entry((self.devs[d].browser, self.devs[d].doc.clone())).or_default();
@@ -858,7 +1076,7 @@ impl Sim {
             }
             Ev::Arrive { dev, boot, id, req } => {
                 let account = self.devs[dev].account.clone();
-                let (status, etag, body) = self.drive.request(dev, &account, &req, self.now);
+                let (status, etag, body) = self.drive.faulty(dev, &account, &req, self.now, &mut self.rng);
                 let down = self.latency(&req);
                 self.push(down, Ev::Io { dev, boot, io: SyncIo::Http { id, status, etag, body } });
             }
@@ -908,6 +1126,69 @@ impl Sim {
 }
 
 /// `"ihn6_" + inst13`.
+/// The host side of the export desk and of renames (what W4.5/W5.4 will do), then a tick.
+pub fn serve(sim: &mut Sim) {
+    // Assets are the browser's: every tab reads what another one stored.
+    for d in 0..sim.devs.len() {
+        for o in 0..d {
+            if sim.devs[o].browser == sim.devs[d].browser && !sim.devs[o].replica.assets.keys().eq(sim.devs[d].replica.assets.keys()) {
+                let all: BTreeMap<Hash, BlobHandle> = sim.devs[o].replica.assets.iter().chain(&sim.devs[d].replica.assets).map(|(h, b)| (*h, *b)).collect();
+                (sim.devs[o].replica.assets, sim.devs[d].replica.assets) = (all.clone(), all);
+            }
+        }
+    }
+    for d in 0..sim.devs.len() {
+        let wall = sim.local(d) as u64;
+        let dev = &mut sim.devs[d];
+        let Some(sync) = dev.sync.as_mut() else { continue };
+        let rep = &mut dev.replica;
+        let desk = &mut sync.core.export;
+        let mut touched = false;
+        if let (Some(job), None) = (desk.build, &desk.built) {
+            desk.built = Some((job, Some((crate::PdfFile::Bytes(pdf_of(rep)), rep.doc.vv.clone()))));
+            dev.builds += 1;
+            touched = true;
+        }
+        if let (Some((job, _, _, bytes)), None) = (&desk.merge, &desk.merged) {
+            let vv = if let Some((held, snap)) = pdf_parts(bytes) {
+                let vv = snap.decode().ok().map(|d| d.vv);
+                rep.load_snapshot(&snap, PeerRef::Export);
+                let wanted = rep.missing_assets();
+                rep.assets.extend(held.into_iter().filter(|h| wanted.contains(h)).map(|h| (h, 1)));
+                vv
+            } else if let Some(batch) = bytes.strip_prefix(b"STROKES_") {
+                let b = EncodedBatch(batch.to_vec());
+                let mut vv = VersionVector::default();
+                if let Some((a, s, _)) = b.header() {
+                    vv.add(a, s);
+                }
+                let _: ReceiveResult = rep.receive(&[b], PeerRef::Export);
+                Some(vv)
+            } else {
+                Some(VersionVector::default())
+            };
+            desk.merged = Some((*job, vv));
+            touched = true;
+        }
+        if let Some(name) = desk.rename.take() {
+            if rep.doc.name.v != name {
+                let mut tx = Tx::new(&rep.doc, &mut rep.author, wall);
+                tx.set_name(&name);
+                let b = tx.commit();
+                let bytes = snapshot::encode_batch(&b);
+                rep.doc.apply(&b);
+                rep.journal.insert((b.actor, b.seq), bytes.clone());
+                sync.local_batch(&bytes);
+            }
+            touched = true;
+        }
+        if touched {
+            sim.tick(d);
+        }
+    }
+}
+
+
 pub fn record_key(inst: u64) -> String { format!("ihn6_{}", inst13(inst)) }
 
 // ------------------------------------------------------------------------------------------------ self-tests
@@ -1579,7 +1860,8 @@ mod tests {
         assert_eq!(sim.devs[a].replica.journal.len(), 2);
         let mut vv = VersionVector::default();
         vv.raise(actor, 1);
-        sim.sync(a).core.persist(SyncRecord::KnownExport { head: "rev-2".into(), vv: vv.clone() });
+        let head = sim.drive.files[&doc].head_id();
+        sim.sync(a).core.persist(SyncRecord::KnownExport { head, vv: vv.clone() });
         let all = sim.devs[a].replica.doc.vv.clone();
         sim.sync(a).core.peer_vv.insert(PeerRef::Tab, all);
         sim.run(21_000.0);

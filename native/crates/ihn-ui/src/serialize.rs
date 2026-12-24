@@ -6,10 +6,10 @@ use crate::matrix;
 use crate::style::Styled;
 use crate::tree::Geom;
 
-/// Numbers with at most six significant decimals, as Chromium prints them.
+/// Numbers with at most six significant digits, as Chromium prints them.
 pub fn num(v: f64) -> String {
     let v = if v == 0.0 || v.abs() < 1e-7 { 0.0 } else { v };
-    let digits = (6 - (v.abs().max(1.0).log10().floor() as i32 + 1)).clamp(0, 6) as usize;
+    let digits = if v == 0.0 { 0 } else { (5 - v.abs().log10().floor() as i32).clamp(0, 12) as usize };
     let s = format!("{v:.digits$}");
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }

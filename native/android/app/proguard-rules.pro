@@ -9,3 +9,5 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn org.jetbrains.annotations.**
+# WorkManager stores the name.
+-keep class com.local.inhousenotes.InhouseSyncWorker { <init>(...); }

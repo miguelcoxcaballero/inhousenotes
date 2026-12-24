@@ -35,9 +35,11 @@ fn relative(s: &Style) -> bool {
 }
 
 // ---- styles --------------------------------------------------------------------------------------------------------
+/// Chrome keeps lengths in 1/64 px and drops the rest.
+pub(crate) fn unit(v: f32) -> f32 { (v * 64.0).trunc() / 64.0 }
 fn dim(l: Len) -> Dimension {
     match l {
-        Len::Px(v) => Dimension::length(v),
+        Len::Px(v) => Dimension::length(unit(v)),
         Len::Pct(v) => Dimension::percent(v),
         Len::Calc(c) => Dimension::calc(c as *const Calc as *const ()),
         _ => Dimension::auto(),
@@ -45,7 +47,7 @@ fn dim(l: Len) -> Dimension {
 }
 fn lp(l: Len) -> LengthPercentage {
     match l {
-        Len::Px(v) => LengthPercentage::length(v),
+        Len::Px(v) => LengthPercentage::length(unit(v)),
         Len::Pct(v) => LengthPercentage::percent(v),
         Len::Calc(c) => LengthPercentage::calc(c as *const Calc as *const ()),
         _ => LengthPercentage::length(0.0),
@@ -53,14 +55,14 @@ fn lp(l: Len) -> LengthPercentage {
 }
 fn lpa(l: Len) -> LengthPercentageAuto {
     match l {
-        Len::Px(v) => LengthPercentageAuto::length(v),
+        Len::Px(v) => LengthPercentageAuto::length(unit(v)),
         Len::Pct(v) => LengthPercentageAuto::percent(v),
         Len::Calc(c) => LengthPercentageAuto::calc(c as *const Calc as *const ()),
         _ => LengthPercentageAuto::auto(),
     }
 }
 /// SAFETY-free resolver of the pointers made above: they come from `&'static Calc`.
-fn calc(p: *const (), basis: f32) -> f32 { unsafe { &*(p as *const Calc) }.resolve(basis) }
+fn calc(p: *const (), basis: f32) -> f32 { unit(unsafe { &*(p as *const Calc) }.resolve(basis)) }
 
 pub(crate) fn keyword(l: Len) -> bool { matches!(l, Len::MinContent | Len::MaxContent | Len::FitContent) }
 /// Padding in px for a containing block of width `w`.
@@ -245,13 +247,13 @@ impl Flow<'_> {
     pub fn model(&self, b: B, parent: Pair) -> Model {
         let s = &self.l.bx[b as usize].style;
         let w = parent.width.unwrap_or(0.0);
-        let lp = |v: LengthPercentage, basis: f32| { let r = v.into_raw(); match r.tag() { taffy::CompactLength::LENGTH_TAG => r.value(), taffy::CompactLength::PERCENT_TAG => r.value() * basis, _ => calc(r.calc_value(), basis) } };
+        let lp = |v: LengthPercentage, basis: f32| { let r = v.into_raw(); match r.tag() { taffy::CompactLength::LENGTH_TAG => r.value(), taffy::CompactLength::PERCENT_TAG => unit(r.value() * basis), _ => calc(r.calc_value(), basis) } };
         let lpa = |v: LengthPercentageAuto| v.resolve_to_option(w, calc);
         let dim = |v: Dimension, basis: Option<f32>| {
             let r = v.into_raw();
             match r.tag() {
                 taffy::CompactLength::LENGTH_TAG => Some(r.value()),
-                taffy::CompactLength::PERCENT_TAG => basis.map(|b| b * r.value()),
+                taffy::CompactLength::PERCENT_TAG => basis.map(|b| unit(b * r.value())),
                 taffy::CompactLength::AUTO_TAG => None,
                 _ => basis.map(|b| calc(r.calc_value(), b)),
             }
@@ -296,8 +298,8 @@ impl Flow<'_> {
             }
         }
         let mut out = match what {
-            What::Flex => { self.keywords(b, i.parent_size); taffy::compute_flexbox_layout(self, nid(b), i) }
-            What::Grid => { self.keywords(b, i.parent_size); taffy::compute_grid_layout(self, nid(b), i) }
+            What::Flex => self.flex(b, i),
+            What::Grid => self.grid(b, i),
             What::Block => self.block(b, i),
             What::Lines => self.lines(b, i),
             What::Replaced(r) => self.replaced(b, r, i),
@@ -318,6 +320,80 @@ impl Flow<'_> {
         }
         if perform { self.l.performs += 1 }
         out
+    }
+
+    fn flex(&mut self, b: B, mut i: LayoutInput) -> LayoutOutput {
+        self.keywords(b, i.parent_size);
+        if i.known_dimensions.width.is_none() && definite(i.available_space.width).is_none() {
+            let m = self.model(b, i.parent_size);
+            if self.outer(b, &i, &m).width.is_none() {
+                let w = clamp(self.flex_content(b, i.available_space.width) + m.pb.width, m.min.width, m.max.width).max(m.pb.width);
+                i.known_dimensions.width = Some(w);
+            }
+        }
+        if i.run_mode == RunMode::ComputeSize && i.axis == RequestedAxis::Horizontal { if let Some(w) = i.known_dimensions.width { return LayoutOutput::from_outer_size(Size { width: w, height: i.known_dimensions.height.unwrap_or(0.0) }) } }
+        let o = taffy::compute_flexbox_layout(self, nid(b), i);
+        if i.run_mode == RunMode::PerformLayout { self.auto_margins(b) }
+        o
+    }
+    /// `taffy` forgets the gaps of a line whose free space goes to `auto` margins.
+    fn auto_margins(&mut self, b: B) {
+        let x = &self.l.bx[b as usize];
+        if x.anon { return }
+        let c = self.t.style(x.node);
+        let row = matches!(c.flex_direction, css::FlexDirection::Row | css::FlexDirection::RowReverse);
+        let Some(gap) = (if row { c.column_gap } else { c.row_gap }).resolve(0.0).filter(|g| *g > 0.0) else { return };
+        let auto = |l: &Layout, k: B| { let (s, x) = (&l.bx[k as usize].style.margin, &l.bx[k as usize].margin); if row { s.left.is_auto() && x.left > 0.0 || s.right.is_auto() && x.right > 0.0 } else { s.top.is_auto() && x.top > 0.0 || s.bottom.is_auto() && x.bottom > 0.0 } };
+        let kids = std::mem::take(&mut self.l.bx[b as usize].kids);
+        let mut line = 0;
+        while line < kids.len() {
+            // Items of one line follow each other along the main axis.
+            let pos = |l: &Layout, i: usize| { let k = &l.bx[kids[i] as usize]; if row { k.x } else { k.y } };
+            let mut end = line + 1;
+            while end < kids.len() && (c.flex_wrap == css::FlexWrap::NoWrap || pos(self.l, end) >= pos(self.l, end - 1)) { end += 1 }
+            if kids[line..end].iter().any(|k| auto(self.l, *k)) {
+                let back = matches!(c.flex_direction, css::FlexDirection::RowReverse | css::FlexDirection::ColumnReverse);
+                for n in line..end { let d = gap * if back { end - 1 - n } else { n - line } as f32; let k = &mut self.l.bx[kids[n] as usize]; if row { k.x += d } else { k.y += d } }
+            }
+            line = end;
+        }
+        self.l.bx[b as usize].kids = kids;
+    }
+    /// Min- or max-content width of a flex container as Chrome defines it: the items' contributions, whatever their
+    /// flex basis. (`taffy` raises every item to the container's own padding.)
+    fn flex_content(&mut self, b: B, a: AvailableSpace) -> f32 {
+        let node = self.l.bx[b as usize].node;
+        let c = self.t.style(node);
+        if c.container { return 0.0 }
+        let row = matches!(c.flex_direction, css::FlexDirection::Row | css::FlexDirection::RowReverse);
+        let wrap = c.flex_wrap != css::FlexWrap::NoWrap && a == AvailableSpace::MinContent;
+        let gap = c.column_gap.resolve(0.0).unwrap_or(0.0);
+        let (mut sum, mut max) = (0.0f32, 0.0f32);
+        let kids = std::mem::take(&mut self.l.bx[b as usize].kids);
+        for (n, &k) in kids.iter().enumerate() {
+            let km = self.model(k, NONE);
+            let w = self.contribution(k, a, &km) + km.margin.left.unwrap_or(0.0) + km.margin.right.unwrap_or(0.0);
+            sum += w + if n > 0 { gap } else { 0.0 };
+            max = max.max(w);
+        }
+        self.l.bx[b as usize].kids = kids;
+        if row && !wrap { sum } else { max }
+    }
+    fn grid(&mut self, b: B, mut i: LayoutInput) -> LayoutOutput {
+        self.keywords(b, i.parent_size);
+        // `taffy` stretches `auto` rows to `min-height` without subtracting the padding: find the height first.
+        if i.known_dimensions.height.is_none() {
+            let m = self.model(b, i.parent_size);
+            if let (Some(min), None) = (m.min.height.filter(|v| *v > m.pb.height), m.size.height) {
+                let old = std::mem::replace(&mut self.l.bx[b as usize].style.min_size.height, Dimension::auto());
+                let o = taffy::compute_grid_layout(self, nid(b), LayoutInput { run_mode: RunMode::ComputeSize, axis: RequestedAxis::Both, ..i });
+                if o.size.height < min { i.known_dimensions.height = Some(min) }
+                let o = taffy::compute_grid_layout(self, nid(b), i);
+                self.l.bx[b as usize].style.min_size.height = old;
+                return o;
+            }
+        }
+        taffy::compute_grid_layout(self, nid(b), i)
     }
 
     fn measure(&mut self, b: B, parent: Pair, w: AvailableSpace, axis: RequestedAxis) -> Size<f32> {
@@ -363,8 +439,8 @@ impl Flow<'_> {
         if let Some(r) = ratio {
             // The ratio applies to the box `box-sizing` names.
             let add = if self.l.bx[b as usize].style.box_sizing == taffy::BoxSizing::ContentBox { m.pb } else { Size::ZERO };
-            if h.is_none() { if let Some(w) = w { h = Some(clamp((w - add.width) / r + add.height, m.min.height, m.max.height)) } }
-            else if w.is_none() { w = h.map(|h| clamp((h - add.height) * r + add.width, m.min.width, m.max.width)) }
+            if h.is_none() { if let Some(w) = w { h = Some(clamp(unit((w - add.width) / r) + add.height, m.min.height, m.max.height)) } }
+            else if w.is_none() { w = h.map(|h| clamp(unit((h - add.height) * r) + add.width, m.min.width, m.max.width)) }
         }
         Size { width: w.map(|v| v.max(m.pb.width)), height: h.map(|v| v.max(m.pb.height)) }
     }
@@ -569,19 +645,19 @@ impl Flow<'_> {
         let n = self.natural(id, r);
         let style = if i.sizing_mode == SizingMode::InherentSize { m.size } else { NONE };
         // Percentages without a reference behave as auto (and as 0 for min-content contributions of images).
-        let mut w = i.known_dimensions.width.or(style.width).map(|v| (v - m.pb.width).max(0.0)).or(n.attr.width);
-        let mut h = i.known_dimensions.height.or(style.height).map(|v| (v - m.pb.height).max(0.0)).or(n.attr.height);
+        let mut w = i.known_dimensions.width.or(style.width).map(|v| (v - m.pb.width).max(0.0));
+        let mut h = i.known_dimensions.height.or(style.height).map(|v| (v - m.pb.height).max(0.0));
         let ratio = self.l.bx[b as usize].style.aspect_ratio.or(n.ratio);
         let cut = |v: Option<f32>, p: f32| v.map(|v| (v - p).max(0.0));
         let (minw, maxw, minh, maxh) = (cut(m.min.width, m.pb.width), cut(m.max.width, m.pb.width), cut(m.min.height, m.pb.height), cut(m.max.height, m.pb.height));
         let (kw, kh) = (i.known_dimensions.width.is_some(), i.known_dimensions.height.is_some());
         match (w, h, ratio) {
-            (Some(a), None, Some(r)) => { let a = if kw { a } else { clamp(a, minw, maxw) }; w = Some(a); h = Some(a / r) }
-            (None, Some(a), Some(r)) => { let a = if kh { a } else { clamp(a, minh, maxh) }; h = Some(a); w = Some(a * r) }
+            (Some(a), None, Some(r)) => { let a = if kw { a } else { clamp(a, minw, maxw) }; w = Some(a); h = Some(unit(a / r)) }
+            (None, Some(a), Some(r)) => { let a = if kh { a } else { clamp(a, minh, maxh) }; h = Some(a); w = Some(unit(a * r)) }
             (None, None, r) => {
                 let (nw, nh) = match (n.size.width, n.size.height, r) {
                     (Some(a), Some(b), _) => (a, b),
-                    (None, None, Some(r)) => { let a = definite(i.available_space.width).map_or(300.0, |v| (v - m.pb.width - m.margin.left.unwrap_or(0.0) - m.margin.right.unwrap_or(0.0)).max(0.0)); (a, a / r) }
+                    (None, None, Some(r)) => { let a = definite(i.available_space.width).map_or(300.0, |v| (v - m.pb.width - m.margin.left.unwrap_or(0.0) - m.margin.right.unwrap_or(0.0)).max(0.0)); (a, unit(a / r)) }
                     (a, b, _) => (a.unwrap_or(300.0), b.unwrap_or(150.0)),
                 };
                 // The constraint violation table of CSS 2.1 §10.4 for elements with a ratio.
@@ -591,7 +667,7 @@ impl Flow<'_> {
                     let (mut a, mut b) = (nw, nh);
                     if a > maxw || b > maxh { let k = (maxw / a).min(maxh / b); (a, b) = (a * k, b * k); if a < minw { a = minw } if b < minh { b = minh } }
                     if a < minw || b < minh { let k = (minw / a).max(minh / b).max(1.0); (a, b) = ((a * k).min(maxw), (b * k).min(maxh)) }
-                    (w, h) = (Some(a), Some(b));
+                    (w, h) = (Some(unit(a)), Some(unit(b)));
                 } else { (w, h) = (Some(nw), Some(nh)) }
             }
             _ => {}
@@ -615,24 +691,25 @@ impl Flow<'_> {
         let c = t.style(id);
         let e = t.element(id).expect("replaced element");
         let num = |n: &str| e.attr(n).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
-        let auto = |w: Option<f32>, h: Option<f32>| Size { width: w.filter(|_| matches!(c.width, Len::Auto)), height: h.filter(|_| matches!(c.height, Len::Auto)) };
-        let line = |l: &mut Layout| { let m = l.fonts.line(&FontKey::of(c)); let h = c.line_height.unwrap_or(m.height); (h, ((h - m.ascent - m.descent) / 2.0).floor() + m.ascent) };
+        let line = |l: &mut Layout| { let m = l.fonts.line(&FontKey::of(c)); let h = c.line_height.map_or(m.height, unit); (h, ((h - m.ascent - m.descent) / 2.0).floor() + m.ascent) };
         let size = |w: f32, h: f32| Size { width: Some(w), height: Some(h) };
         match r {
             Rep::Image => {
                 let (aw, ah) = (num("width"), num("height"));
                 match t.images.size(e.image) {
-                    Some((w, h)) => Natural { size: size(w as f32, h as f32), attr: auto(aw, ah), ratio: (h > 0).then(|| w as f32 / h as f32), ..Default::default() },
-                    None => Natural { size: size(0.0, 0.0), attr: auto(aw, ah), ratio: aw.zip(ah).filter(|x| x.1 > 0.0).map(|(w, h)| w / h), ..Default::default() },
+                    // Natural sizes are whole px; a vector picture keeps its exact proportions.
+                    Some(_) if t.images.get(e.image).is_some_and(|i| self.l.docs.get(&i.url).is_some()) => { let d = self.l.docs.get(&t.images.get(e.image).unwrap().url).unwrap(); let ratio = d.size.0 / d.size.1; Natural { size: if d.sized() { size(d.size.0, d.size.1) } else { size(300.0, 300.0 / ratio) }, ratio: Some(ratio), ..Default::default() } }
+                    Some((w, h)) => Natural { size: size(w as f32, h as f32), ratio: (h > 0).then(|| w as f32 / h as f32), ..Default::default() },
+                    None => Natural { size: size(0.0, 0.0), ratio: aw.zip(ah).filter(|x| x.1 > 0.0).map(|(w, h)| w / h), ..Default::default() },
                 }
             }
             Rep::Canvas => { let (w, h) = (e.canvas.0 as f32, e.canvas.1 as f32); Natural { size: size(w, h), ratio: (h > 0.0).then_some(w / h), ..Default::default() } }
             Rep::Svg => {
                 let vb = e.attr("viewBox").and_then(crate::svg::view_box);
                 let ratio = match num("width").zip(num("height")) { Some((w, h)) if h > 0.0 => Some(w / h), _ => vb.filter(|v| v[3] > 0.0).map(|v| v[2] / v[3]) };
-                Natural { size: if ratio.is_some() { NONE } else { size(300.0, 150.0) }, attr: auto(num("width"), num("height")), ratio, ..Default::default() }
+                Natural { size: if ratio.is_some() { NONE } else { size(300.0, 150.0) }, ratio, ..Default::default() }
             }
-            Rep::Frame => Natural { size: size(300.0, 150.0), attr: auto(num("width"), num("height")), ..Default::default() },
+            Rep::Frame => Natural { size: size(300.0, 150.0), ..Default::default() },
             Rep::Check => Natural { size: size(13.0, 13.0), ..Default::default() },
             Rep::Range => Natural { size: size(129.0, 16.0), ..Default::default() },
             Rep::Field => {
@@ -669,8 +746,8 @@ impl Flow<'_> {
 
 /// Intrinsic dimensions of replaced content.
 #[derive(Clone, Copy)]
-struct Natural { size: Pair, /** Presentational `width` / `height` attributes, where CSS says `auto`. */ attr: Pair, ratio: Option<f32>, base: Option<f32>, centred: bool }
-impl Default for Natural { fn default() -> Natural { Natural { size: NONE, attr: NONE, ratio: None, base: None, centred: false } } }
+struct Natural { size: Pair, ratio: Option<f32>, base: Option<f32>, centred: bool }
+impl Default for Natural { fn default() -> Natural { Natural { size: NONE, ratio: None, base: None, centred: false } } }
 
 pub(super) fn relative_offset(c: &Computed, inner: Pair) -> (f32, f32) {
     if c.position != Position::Relative { return (0.0, 0.0) }

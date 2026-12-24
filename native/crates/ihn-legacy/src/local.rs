@@ -72,7 +72,8 @@ mod tests {
         assert_eq!(string(&[0, 0x3c, 0xd8, 0x35, 0xdf]).unwrap(), "🌵");
         assert_eq!(string(&[1]).unwrap(), "");
         assert!(string(&[0, 0xd8]).is_err());
-        assert!(string(&[0, 0x3c, 0xd8]).is_err());
+        assert_eq!(string(&[0, 0x3c, 0xd8]).unwrap(), "�");
+        assert_eq!(string(&[0, 0, 0xdc, b'A', 0, 0, 0xd8]).unwrap(), "�A�");
         assert!(string(&[2]).is_err());
     }
 }

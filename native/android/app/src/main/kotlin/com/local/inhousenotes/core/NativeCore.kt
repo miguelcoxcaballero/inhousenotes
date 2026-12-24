@@ -12,6 +12,8 @@ object NativeCore {
         false
     }
 
+    /** Opens the store and brings old data over; may take seconds, not on the UI thread. null, or the reason why it failed. */
+    external fun prepare(filesDir: String, cacheDir: String): String?
     external fun create(config: ByteArray, filesDir: String, cacheDir: String, platform: Platform): Long
     external fun destroy(core: Long)
     external fun frame(core: Long, timeMs: Double): Int

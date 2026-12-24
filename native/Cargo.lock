@@ -212,7 +212,6 @@ name = "ihn-app"
 version = "6.0.0"
 dependencies = [
  "ihn-core",
- "ihn-pdf",
  "ihn-sync",
 ]
 
@@ -268,9 +267,11 @@ dependencies = [
 name = "ihn-ui"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "ihn-app",
  "ihn-core",
  "rustybuzz",
+ "serde_json",
  "taffy",
  "ttf-parser",
 ]

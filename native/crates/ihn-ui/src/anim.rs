@@ -433,7 +433,7 @@ impl Anims {
     pub fn moving(&self) -> bool {
         !self.events.is_empty() || self.list.iter().any(|a| a.pending || (a.cancelled && a.what == What::Web && !a.handle) || (a.start.is_some() && a.hold.is_none() && !self.waiting(a)))
     }
-    fn waiting(&self, a: &Anim) -> bool { a.current(self.now).is_some_and(|t| a.rate > 0.0 && t < a.timing.delay) }
+    fn waiting(&self, a: &Anim) -> bool { a.current(self.now).is_some_and(|t| a.rate > 0.0 && t < a.timing.delay - 1e-6) }
     /// The earliest end of a delay (timeline time), when nothing else moves.
     pub fn deadline(&self) -> Option<f64> {
         self.list.iter().filter(|a| a.start.is_some() && a.hold.is_none() && self.waiting(a)).map(|a| a.start.unwrap() + a.timing.delay / a.rate).reduce(f64::min)

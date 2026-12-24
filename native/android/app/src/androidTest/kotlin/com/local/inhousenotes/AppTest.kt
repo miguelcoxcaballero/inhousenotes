@@ -1,0 +1,114 @@
+package com.local.inhousenotes
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.local.inhousenotes.core.NativeCore
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import java.io.File
+
+/** On a device: the real window, the real core when the APK has one, pictures for the report. */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class AppTest {
+    private val i: Instrumentation = InstrumentationRegistry.getInstrumentation()
+    private lateinit var activity: MainActivity
+    private val view get() = activity.view.core
+
+    @Before fun open() {
+        activity = i.startActivitySync(Intent(i.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+    }
+    @After fun close() { i.runOnMainSync { activity.finishAndRemoveTask() }; i.waitForIdleSync(); SystemClock.sleep(300) }
+
+    private fun until(what: String, ms: Long = 15_000, test: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + ms
+        while (true) {
+            var ok = false
+            i.runOnMainSync { ok = test() }
+            if (ok) return
+            if (SystemClock.uptimeMillis() > end) { shot("timeout"); fail("Timed out: $what") }
+            SystemClock.sleep(20)
+        }
+    }
+    private fun shot(name: String): Bitmap {
+        val b = i.uiAutomation.takeScreenshot()
+        File(i.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return b
+    }
+
+    private fun inject(action: Int, down: Long, tool: Int, x: Float, y: Float) {
+        val e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1, arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = tool }),
+            arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = .6f; size = 1f }), 0, 0, 1f, 1f, 0, 0, if (tool == MotionEvent.TOOL_TYPE_STYLUS) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN, 0)
+        i.uiAutomation.injectInputEvent(e, true)
+        e.recycle()
+    }
+    private fun drag(tool: Int, x0: Float, y0: Float, x1: Float, y1: Float, steps: Int = 40, up: Boolean = true) {
+        val t = SystemClock.uptimeMillis()
+        inject(MotionEvent.ACTION_DOWN, t, tool, x0, y0)
+        for (k in 1..steps) inject(MotionEvent.ACTION_MOVE, t, tool, x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps + if (tool == MotionEvent.TOOL_TYPE_STYLUS) (k % 6) * 6f else 0f)
+        if (up) inject(MotionEvent.ACTION_UP, t, tool, x1, y1)
+    }
+
+    @Test fun a_startsAndDraws() {
+        until("first content") { view.hasContent }
+        SystemClock.sleep(1500)
+        val b = shot("start")
+        // Something other than the launch colour is visible.
+        val w = b.width; val h = b.height
+        val seen = HashSet<Int>()
+        for (y in h / 10 until h * 9 / 10 step 7) for (x in 0 until w step 7) seen += b.getPixel(x, y)
+        assertTrue("only ${seen.size} colours on screen", seen.size > 8)
+        i.uiAutomation.executeShellCommand("log -t ihn-test core=${if (NativeCore.available) "rust" else "demo"} drift=${view.presenter.tree.worstDrift}").close()
+    }
+
+    @Test fun b_idleMakesNoFrames() {
+        until("first content") { view.hasContent }
+        SystemClock.sleep(6000)
+        var before = 0L; var after = 0L
+        i.runOnMainSync { before = view.engine.frames }
+        SystemClock.sleep(3000)
+        i.runOnMainSync { after = view.engine.frames }
+        assertTrue("${after - before} frames while idle", after - before <= 2)
+    }
+
+    @Test fun c_penAndFinger() {
+        until("first content") { view.hasContent }
+        SystemClock.sleep(1000)
+        val w = view.width.toFloat(); val h = view.height.toFloat()
+        drag(MotionEvent.TOOL_TYPE_STYLUS, w * .2f, h * .4f, w * .8f, h * .45f, 120, up = false)
+        shot("pen-down")
+        inject(MotionEvent.ACTION_UP, SystemClock.uptimeMillis(), MotionEvent.TOOL_TYPE_STYLUS, w * .8f, h * .45f)
+        shot("pen-up")
+        repeat(4) { drag(MotionEvent.TOOL_TYPE_FINGER, w * .5f, h * .8f, w * .5f, h * .2f, 30); drag(MotionEvent.TOOL_TYPE_FINGER, w * .5f, h * .2f, w * .5f, h * .8f, 30) }
+        SystemClock.sleep(500)
+        shot("scrolled")
+        until("still alive") { view.engine.core != null && view.hasContent }
+    }
+
+    @Test fun d_rotationAndBackground() {
+        until("first content") { view.hasContent }
+        i.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+        until("landscape") { view.width > view.height }
+        SystemClock.sleep(1200)
+        shot("landscape")
+        i.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0)
+        until("portrait") { view.width < view.height }
+        i.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+        SystemClock.sleep(1500)
+        i.targetContext.startActivity(Intent(i.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        SystemClock.sleep(1500)
+        shot("resumed")
+        until("content after the background") { view.hasContent && view.engine.visible }
+    }
+}

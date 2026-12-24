@@ -79,7 +79,8 @@ pub fn derive(i: &Inputs) -> (Phase, Option<(&'static str, &'static str)>) {
     if s.relay_writing && unsynced {
         return (Phase::Uploading, Some(("Uploading…", "uploading")));
     }
-    if i.catching_up {
+    // Drive has a revision nobody here has read yet: whatever it holds, "saved" cannot be claimed for it.
+    if i.catching_up || (s.head_unknown && s.online) {
         return (Phase::Syncing, Some(("Syncing…", "syncing")));
     }
     if unsynced {
@@ -170,7 +171,7 @@ pub fn present(i: &Inputs) -> View {
         _ if matches!(s.export, ExportPhase::Failed { .. }) => ("Upload failed", "active"),
         _ if unsynced && s.last_error.is_some() => ("Upload failed", "active"),
         _ if unsynced => ("Waiting", "active"),
-        _ if i.catching_up => ("Receiving changes", "syncing"),
+        _ if i.catching_up || (s.head_unknown && s.online) => ("Receiving changes", "syncing"),
         _ => ("Saved", ""),
     };
     let notice = match &s.last_error {

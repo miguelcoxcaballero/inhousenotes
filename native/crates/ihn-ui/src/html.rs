@@ -1,7 +1,7 @@
 //! HTML fragments: the markup of `index.html` and every string `ihn-app` inserts. Not a validating parser: it follows
 //! the HTML rules those strings rely on (void elements, raw text, implied end tags, entities, foreign SVG content).
 use crate::dom::Doc;
-use crate::tree::{Atom, Id, Kind};
+use crate::tree::{Id, Kind};
 use std::borrow::Cow;
 
 const VOID: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
@@ -151,17 +151,22 @@ pub fn serialize(t: &crate::tree::Tree, id: Id, out: &mut String) {
         _ => for c in t.children(id) { serialize(t, c, out) },
     }
 }
-/// The CSS text of the `<style>` elements of a page.
-pub fn styles(html: &str) -> Vec<&str> {
+/// The stylesheets of a page in document order: the text of `<style>` elements, `None` for each linked one.
+pub fn sheets(html: &str) -> Vec<Option<&str>> {
     let mut v = vec![];
-    let mut rest = html;
-    while let Some(i) = rest.find("<style") {
-        let Some(a) = rest[i..].find('>') else { break };
-        let from = i + a + 1;
-        let Some(e) = rest[from..].find("</style") else { break };
-        v.push(&rest[from..from + e]);
-        rest = &rest[from + e..];
+    let mut at = 0;
+    while let Some(i) = html[at..].find('<') {
+        let i = at + i;
+        let rest = &html[i..];
+        at = i + 1;
+        let Some(close) = rest.find('>') else { break };
+        if rest.starts_with("<style") {
+            let Some(e) = rest[close..].find("</style") else { break };
+            v.push(Some(&rest[close + 1..close + e]));
+            at = i + close + e;
+        } else if rest.starts_with("<script") { at = i + rest.find("</script").unwrap_or(close) }
+        else if rest.starts_with("<!--") { at = i + rest.find("-->").unwrap_or(close) }
+        else if rest.starts_with("<link") && rest[..close].contains("rel=\"stylesheet\"") { v.push(None) }
     }
     v
 }
-pub fn atom(s: &str) -> Atom { Atom::new(s) }

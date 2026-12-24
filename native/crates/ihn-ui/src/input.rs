@@ -5,7 +5,6 @@ use crate::dom::{n, Obj};
 use crate::event::{Event, Sample, TouchPoint};
 use crate::hit;
 use crate::scroll::{self, Curve, Motion, Tracker};
-use crate::style::need;
 use crate::tree::{dirty, Atom, Id, InputType};
 use crate::ui::{ptr, Request, Sink, Ui};
 use ihn_app::abi::{ety, ev as flag, ptr as pk, ret};
@@ -123,11 +122,11 @@ impl Ui {
         i.before.retain(|a, b| *a != id && *b != id);
         i.files.remove(&id);
         i.ending.retain(|x| *x != id);
-        if let Some(g) = &mut i.gesture { if g.target == id { g.target = Id::NONE; g.page = true } if g.caught.is_some_and(|c| c.0 == id) { g.caught = None } if g.scroll.as_ref().is_some_and(|s| s.x == id || s.y == id) { g.scroll = None; g.page = true } }
+        if let Some(g) = &mut i.gesture { if g.target == id { g.target = Id::NONE; g.page = true } if g.caught.is_some_and(|c| c.0 == id) { g.caught = None } if g.scroll.as_ref().is_some_and(|s| s.x == id || s.y == id) { g.scroll = None; g.page = true; self.motions.retain(|_, m| m.ms.is_finite()) } }
     }
     pub(crate) fn input_deadline(&self) -> Option<f64> {
         let g = self.input.gesture.as_ref().filter(|g| !g.moved && !g.long && g.scroll.is_none());
-        [g.filter(|g| !g.pressed).map(|g| g.t + SHOW_PRESS), g.map(|g| g.t + LONG_PRESS), self.input.release_at].into_iter().flatten().reduce(f64::min)
+        [g.filter(|g| !g.pressed).map(|g| g.t + SHOW_PRESS), g.filter(|g| g.caught.is_none()).map(|g| g.t + LONG_PRESS), self.input.release_at].into_iter().flatten().reduce(f64::min)
     }
     /// Show press, long press and the end of `:active`.
     pub(crate) fn timers(&mut self, sink: &mut dyn Sink) {
@@ -169,8 +168,8 @@ impl Ui {
             sample, ..Event::new(ptr(k), Obj::Node(target), s.t)
         }
     }
-    fn send(&mut self, sink: &mut dyn Sink, k: u8, target: Id, p: &PointerInput, s: &Sample, button: i32, buttons: u32) -> u32 {
-        if target.is_none() || !self.listeners.any(ptr(k)) { return 0 }
+    fn pointer_to(&mut self, sink: &mut dyn Sink, k: u8, target: Id, p: &PointerInput, s: &Sample, button: i32, buttons: u32) -> u32 {
+        if target.is_none() || !self.wants(ptr(k)) { return 0 }
         let e = self.pointer_event(k, target, p, s, button, buttons);
         self.fire(Some(sink), e)
     }
@@ -180,8 +179,8 @@ impl Ui {
         let (old, new, buttons) = (x.captured, x.pending, x.buttons);
         if old == new { return }
         x.captured = new;
-        if old.some() { self.send(sink, pk::LOST_CAPTURE, old, p, s, 0, buttons); }
-        if new.some() && self.doc.tree[new].live { self.send(sink, pk::GOT_CAPTURE, new, p, s, 0, buttons); }
+        if old.some() { self.pointer_to(sink, pk::LOST_CAPTURE, old, p, s, 0, buttons); }
+        if new.some() && self.doc.tree[new].live { self.pointer_to(sink, pk::GOT_CAPTURE, new, p, s, 0, buttons); }
     }
     /// `pointerout/leave/over/enter` (and the mouse ones) when the element under a pointer changes.
     fn cross(&mut self, sink: &mut dyn Sink, p: &PointerInput, s: &Sample, to: Id, mouse: bool) {
@@ -191,12 +190,12 @@ impl Ui {
         let (a, b) = (self.doc.chain(from), self.doc.chain(to));
         let button = if mouse { -1 } else { 0 };
         if from.some() {
-            self.send(sink, pk::OUT, from, p, s, button, buttons);
-            for n in &a { if !b.contains(n) && self.doc.tree[*n].live { self.send(sink, pk::LEAVE, *n, p, s, button, buttons); } }
+            self.pointer_to(sink, pk::OUT, from, p, s, button, buttons);
+            for n in &a { if !b.contains(n) && self.doc.tree[*n].live { self.pointer_to(sink, pk::LEAVE, *n, p, s, button, buttons); } }
         }
         if to.some() {
-            self.send(sink, pk::OVER, to, p, s, button, buttons);
-            for n in b.iter().rev() { if !a.contains(n) && self.doc.tree[*n].live { self.send(sink, pk::ENTER, *n, p, s, button, buttons); } }
+            self.pointer_to(sink, pk::OVER, to, p, s, button, buttons);
+            for n in b.iter().rev() { if !a.contains(n) && self.doc.tree[*n].live { self.pointer_to(sink, pk::ENTER, *n, p, s, button, buttons); } }
         }
         if mouse { self.mouse_cross(sink, p, s, &a, &b, buttons) }
     }
@@ -258,8 +257,8 @@ impl Ui {
             let b = self.input.pointers[&p.id].buttons;
             if p.action == Action::Move || p.action == Action::Hover {
                 let list: Rc<[Sample]> = p.samples.clone().into();
-                for k in [pk::RAW_UPDATE, pk::MOVE] { if self.listeners.any(ptr(k)) { let e = Event { coalesced: list.clone(), ..self.pointer_event(k, target, &p, &s, -1, b) }; self.fire(Some(sink), e); } }
-            } else { self.send(sink, pk::MOVE, target, &p, &s, -1, b); }
+                for k in [pk::RAW_UPDATE, pk::MOVE] { if self.wants(ptr(k)) { let e = Event { coalesced: list.clone(), ..self.pointer_event(k, target, &p, &s, -1, b) }; self.fire(Some(sink), e); } }
+            } else { self.pointer_to(sink, pk::MOVE, target, &p, &s, -1, b); }
             if !self.disabled(target) { self.mouse_event(sink, ety::MOUSEMOVE, target, &p, &s, 0, b, 0); }
             if let Some((r, id, _)) = self.input.slider.clone() { if id == p.id { self.slide(sink, r, at.0) } }
         }
@@ -270,8 +269,8 @@ impl Ui {
                 x.buttons = buttons;
                 x.down = target;
                 // A further button is a chord: it arrives as a move.
-                let quiet = if was == 0 { let r = self.send(sink, pk::DOWN, target, &p, &s, p.button, buttons); let q = r & ret::PREVENT_DEFAULT != 0; if let Some(x) = self.input.pointers.get_mut(&p.id) { x.quiet = q } q }
-                    else { self.send(sink, pk::MOVE, target, &p, &s, p.button, buttons); self.input.pointers.get(&p.id).is_some_and(|x| x.quiet) };
+                let quiet = if was == 0 { let r = self.pointer_to(sink, pk::DOWN, target, &p, &s, p.button, buttons); let q = r & ret::PREVENT_DEFAULT != 0; if let Some(x) = self.input.pointers.get_mut(&p.id) { x.quiet = q } q }
+                    else { self.pointer_to(sink, pk::MOVE, target, &p, &s, p.button, buttons); self.input.pointers.get(&p.id).is_some_and(|x| x.quiet) };
                 let count = self.click_count(s.t, at, true);
                 if p.button == 0 { self.input.mouse_down = target; self.input.release_at = None; self.set_active(target) }
                 let dead = self.disabled(target);
@@ -283,7 +282,7 @@ impl Ui {
             Action::Up => {
                 let quiet = self.input.pointers.get(&p.id).is_some_and(|x| x.quiet);
                 if let Some(x) = self.input.pointers.get_mut(&p.id) { x.buttons = buttons }
-                if buttons == 0 { self.send(sink, pk::UP, target, &p, &s, p.button, 0); } else { self.send(sink, pk::MOVE, target, &p, &s, p.button, buttons); }
+                if buttons == 0 { self.pointer_to(sink, pk::UP, target, &p, &s, p.button, 0); } else { self.pointer_to(sink, pk::MOVE, target, &p, &s, p.button, buttons); }
                 let count = self.input.clicks.2.max(1);
                 if !quiet && !self.disabled(target) { self.mouse_event(sink, ety::MOUSEUP, target, &p, &s, p.button, buttons, count); }
                 self.end_slide(sink, p.id);
@@ -354,7 +353,7 @@ impl Ui {
         (list.into(), Rc::new([TouchPoint { id: changed, x: at.0, y: at.1 }]))
     }
     fn touch_event(&mut self, sink: &mut dyn Sink, ty: u8, p: &PointerInput, s: &Sample, cancelable: bool) -> bool {
-        if !self.listeners.any(ty) { return false }
+        if !self.wants(ty) { return false }
         let target = self.input.pointers.get(&p.id).map_or(Id::NONE, |x| x.down);
         if target.is_none() || !self.doc.tree[target].live { return false }
         let (touches, changed) = self.touch_points(p.id, point(s));
@@ -373,7 +372,7 @@ impl Ui {
         self.input.pointers.insert(p.id, Pointer { ptype: p.ptype, primary: first, over: hovering, down: target, buttons, at, captured: Id::NONE, pending: Id::NONE, taken: false, quiet: false });
         self.input.touching.push(p.id);
         self.cross(sink, &p, &s, target, false);
-        let quiet = self.send(sink, pk::DOWN, target, &p, &s, p.button.max(0), buttons) & ret::PREVENT_DEFAULT != 0;
+        let quiet = self.pointer_to(sink, pk::DOWN, target, &p, &s, p.button.max(0), buttons) & ret::PREVENT_DEFAULT != 0;
         if let Some(x) = self.input.pointers.get_mut(&p.id) { x.quiet = quiet; if x.pending.is_none() { x.pending = x.down } }
         let mut stop = self.touch_event(sink, ety::TOUCHSTART, &p, &s, true);
         if self.input.touching.len() == 1 {
@@ -405,7 +404,7 @@ impl Ui {
             self.cross(sink, &p, &s, target, false);
             let list: Rc<[Sample]> = p.samples.iter().map(|q| Sample { buttons: if q.buttons != 0 { q.buttons } else { 1 }, ..*q }).collect();
             for k in [pk::RAW_UPDATE, pk::MOVE] {
-                if !self.listeners.any(ptr(k)) { continue }
+                if !self.wants(ptr(k)) { continue }
                 let e = Event { coalesced: list.clone(), ..self.pointer_event(k, target, &p, &s, if chord && k == pk::MOVE { p.button } else { -1 }, buttons) };
                 prevented |= self.fire(Some(sink), e) & ret::PREVENT_DEFAULT != 0;
             }
@@ -438,7 +437,7 @@ impl Ui {
         let horizontal = dx.abs() > dy.abs();
         if !(if horizontal { allow.0 } else { allow.1 }) || self.input.touching.len() > 1 { if let Some(g) = &mut self.input.gesture { g.page = true } return prevented }
         // The browser takes the pointer.
-        if let Some(x) = self.input.pointers.get_mut(&p.id) { x.taken = true; x.pending = Id::NONE; let over = x.over; let t = if x.captured.some() { x.captured } else { over }; self.send(sink, pk::CANCEL, t, &p, &s, 0, 0); }
+        if let Some(x) = self.input.pointers.get_mut(&p.id) { x.taken = true; x.pending = Id::NONE; let over = x.over; let t = if x.captured.some() { x.captured } else { over }; self.pointer_to(sink, pk::CANCEL, t, &p, &s, 0, 0); }
         self.leave(sink, &p, &s);
         let x = if allow.0 { self.scroller(target, -dx, false) } else { Id::NONE };
         let y = if allow.1 { self.scroller(target, -dy, true) } else { Id::NONE };
@@ -469,7 +468,7 @@ impl Ui {
         if !taken {
             self.settle_capture(sink, &p, &s);
             let target = self.target(p.id, at);
-            self.send(sink, if cancel { pk::CANCEL } else { pk::UP }, target, &p, &s, p.button.max(0), 0);
+            self.pointer_to(sink, if cancel { pk::CANCEL } else { pk::UP }, target, &p, &s, p.button.max(0), 0);
             self.leave(sink, &p, &s);
         }
         self.input.touching.retain(|i| *i != p.id);
@@ -964,11 +963,7 @@ impl Ui {
         if self.doc.tree.tag(id.some_or(Id::BODY)) != "dialog" || !self.doc.tree[id].connected || self.doc.tree.attr(id, "open").is_some() { return }
         self.doc.attr(id, "open", Some(""));
         if modal {
-            self.doc.attr(id, n().modal.as_str(), Some(""));
-            self.doc.tree.element_mut(id).unwrap().open_modal = true;
-            self.doc.tree.top_layer.push(id);
-            self.doc.tree.mark(id, dirty::STACK | dirty::LAYOUT);
-            self.doc.style.need(&mut self.doc.tree, id, need::SELF);
+            self.doc.show_modal(id);
         }
         let f = self.doc.tree.focus;
         self.input.before.insert(id, f);
@@ -983,11 +978,7 @@ impl Ui {
     pub(crate) fn close_dialog(&mut self, mut sink: Option<&mut dyn Sink>, id: Id) {
         if self.doc.tree.tag(id.some_or(Id::BODY)) != "dialog" || self.doc.tree.attr(id, "open").is_none() { return }
         self.doc.attr(id, "open", None);
-        self.doc.attr(id, n().modal.as_str(), None);
-        self.doc.tree.element_mut(id).unwrap().open_modal = false;
-        self.doc.tree.top_layer.retain(|x| *x != id);
-        self.doc.tree.mark(id, dirty::STACK | dirty::LAYOUT);
-        self.doc.style.need(&mut self.doc.tree, id, need::SELF);
+        self.doc.end_modal(id);
         let before = self.input.before.remove(&id).unwrap_or(Id::NONE);
         self.restyle();
         if before.some() && self.focusable(before) { let v = self.edit_kind(before).is_some() || !self.input.last_mouse || self.input.had_key; self.move_focus(sink.as_deref_mut().map(|s| s as &mut dyn Sink), before, v) }

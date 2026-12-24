@@ -13,7 +13,7 @@ pub mod import;
 pub mod key;
 pub mod locks;
 pub mod ls;
-mod salvage;
+pub mod salvage;
 pub mod value;
 
 #[cfg(test)]
@@ -95,14 +95,26 @@ impl Blobs {
             }
         }
     }
-    /// Removes the files a crash left behind.
-    fn collect(&self, known: &std::collections::HashSet<i64>) -> io::Result<()> {
-        for entry in std::fs::read_dir(&self.dir)? {
-            let entry = entry?;
-            let id = entry.file_name().to_str().and_then(|n| i64::from_str_radix(n, 16).ok());
-            if id.is_none_or(|id| !known.contains(&id)) {
-                let _ = std::fs::remove_file(entry.path());
+    /// Every file: its id (none: not a name of the store) and its path.
+    fn list(&self) -> io::Result<Vec<(Option<i64>, PathBuf)>> {
+        std::fs::read_dir(&self.dir)?.map(|e| e.map(|e| (e.file_name().to_str().and_then(|n| i64::from_str_radix(n, 16).ok()), e.path()))).collect()
+    }
+    /// Clears away files no record refers to: those of transactions a crash cut off. `keep`: records were lost here
+    /// once, and the files may be all that is left of them; they go to `blobs.orphans` instead.
+    fn collect(&self, known: &std::collections::HashSet<i64>, keep: bool) -> io::Result<()> {
+        let orphans = self.dir.with_file_name("blobs.orphans");
+        for (id, path) in self.list()? {
+            if id.is_some_and(|id| known.contains(&id)) {
+                continue;
             }
+            if !keep {
+                let _ = std::fs::remove_file(path);
+                continue;
+            }
+            std::fs::create_dir_all(&orphans)?;
+            // The id is free for another file after this.
+            let name = format!("{}-{}", path.file_name().unwrap_or_default().to_string_lossy(), crate::clock::wall_ms() as u64);
+            std::fs::rename(&path, orphans.join(name))?;
         }
         Ok(())
     }
@@ -165,6 +177,8 @@ pub struct Shared {
     pub temp: Arc<Temp>,
     pub locks: locks::Locks,
     pub channels: crate::inbox::Channels,
+    /// The database was damaged and this is what could be read of it.
+    pub salvaged: Option<salvage::Report>,
     core: Arc<Core>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// Holds the directory for this process.
@@ -214,8 +228,8 @@ impl Shared {
         let blobs = Blobs::open(dir.join("blobs"))?;
         let temp = Temp::open(cache.join("ihn"))?;
         let file = dir.join("store.db");
-        let mut db = salvage::open(&file, &blobs)?;
-        blobs.collect(&db.file_ids()?)?;
+        let (mut db, salvaged) = salvage::open(&file, &blobs)?;
+        blobs.collect(&db.file_ids()?, salvage::happened(&file))?;
         db.checkpoint(true);
         let reader = Db::open(&file, blobs.clone(), true)?;
         let core = Arc::new(Core {
@@ -236,6 +250,7 @@ impl Shared {
             temp: Arc::new(temp),
             locks: Default::default(),
             channels: Default::default(),
+            salvaged,
             core,
             threads: Mutex::new(threads),
             _process: process,

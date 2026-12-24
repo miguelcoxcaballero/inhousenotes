@@ -32,6 +32,12 @@ class Config(
 
 /** Starts an engine; the demo scene stands in when the APK was built without Rust (debug builds only). */
 object Cores {
+    /** Any thread but the UI's, before [create]. null, or what to tell the user. */
+    fun prepare(context: Context): String? {
+        if (!NativeCore.available) return null
+        return NativeCore.prepare(context.filesDir.apply { mkdirs() }.path, context.cacheDir.apply { mkdirs() }.path)
+    }
+
     fun create(context: Context, config: Config, platform: Platform): Core? {
         if (NativeCore.available) {
             val files = context.filesDir.apply { mkdirs() }; val cache = context.cacheDir.apply { mkdirs() }

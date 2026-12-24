@@ -151,11 +151,20 @@ pub(super) fn read(dir: &std::path::Path, issues: &mut Vec<Error>) -> Result<Ent
         if m.tables.keys().any(|id| !files.contains_key(&(true, *id))) {
             report(issues, Error::Invalid("missing live table"));
         }
-        if m.min_log != 0 && !files.contains_key(&(false, m.min_log)) {
+        // The initial Chromium manifest can say log 0 even after records
+        // have been flushed to 000003.log. No WAL and no table must not be
+        // mistaken for a fresh empty profile after a failed file copy.
+        if (m.min_log != 0 && !files.contains_key(&(false, m.min_log)))
+            || (m.min_log == 0 && m.tables.is_empty() && !files.keys().any(|(table, _)| !table))
+        {
             report(issues, Error::Invalid("missing active log"));
         }
     }
     let mut entries = Entries::default();
+    let newest_log = files
+        .keys()
+        .rev()
+        .find_map(|&(table, id)| (!table).then_some(id));
     for ((is_table, id), path) in files {
         if let Some(m) = &live {
             if is_table {
@@ -175,7 +184,12 @@ pub(super) fn read(dir: &std::path::Path, issues: &mut Vec<Error>) -> Result<Ent
                     issues,
                 )
             } else {
-                log::records(file, issues, |data| log::apply(data, &mut entries))
+                let tail = if newest_log == Some(id) {
+                    log::Tail::Writable
+                } else {
+                    log::Tail::Sealed
+                };
+                log::records(file, tail, issues, |data| log::apply(data, &mut entries))
             }
         });
         if let Err(e) = result {
@@ -297,6 +311,47 @@ mod file_tests {
             let entries = read(dir, &mut issues).unwrap();
             assert!(!issues.is_empty());
             assert_eq!(entries.rows.len(), 1);
+        });
+    }
+
+    #[test]
+    fn current_manifest_and_wal_keep_the_last_complete_record() {
+        test_dir("interrupted", |root| {
+            let dir = root.join("Local Storage/leveldb");
+            create(&dir);
+            let name = dir.join("MANIFEST-000002");
+            let mut manifest = fs::read(&name).unwrap();
+            let mut edit = physical(1, b"\x02\x09");
+            edit.pop();
+            manifest.extend(edit);
+            fs::write(&name, manifest).unwrap();
+            let mut data = item(5, APP, "key", Some("saved"));
+            let mut tail = item(6, APP, "key", Some("in progress"));
+            tail.pop();
+            data.extend(tail);
+            fs::write(dir.join("000004.log"), &data).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(p.is_complete(), "{:?}", p.issues);
+            assert_eq!(&p.local_storage[APP]["key"], "saved");
+            fs::write(dir.join("000005.log"), item(7, APP, "other", Some("safe"))).unwrap();
+            let p = read_profile(root).unwrap();
+            assert!(!p.is_complete());
+            assert_eq!(&p.local_storage[APP]["other"], "safe");
+        });
+    }
+
+    #[test]
+    fn lost_initial_log_never_looks_like_a_new_install() {
+        test_dir("initial-log", |dir| {
+            create(dir);
+            fs::write(
+                dir.join("MANIFEST-000002"),
+                physical(1, b"\x01\x08idb_cmp1\x02\x00\x03\x02\x04\x00"),
+            )
+            .unwrap();
+            let mut issues = vec![];
+            read(dir, &mut issues).unwrap();
+            assert!(issues.contains(&Error::Invalid("missing active log")));
         });
     }
 

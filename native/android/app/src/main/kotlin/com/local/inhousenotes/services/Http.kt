@@ -90,6 +90,8 @@ internal class Http(private val headers: (req: Int) -> Unit, private val done: (
                 w.f64(size.toDouble())
             }
             finish(req, r.code, w.build())
+        } catch (e: OutOfMemoryError) {
+            finish(req, -1, "The answer does not fit in memory".toByteArray())
         } catch (e: IOException) {
             file?.delete()
             finish(req, if (e is SocketTimeoutException) IDLE else -1, message(e))

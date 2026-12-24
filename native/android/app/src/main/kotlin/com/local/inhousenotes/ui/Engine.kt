@@ -20,6 +20,8 @@ class Engine(private val replay: (java.nio.ByteBuffer) -> Unit) : Choreographer.
     var visible = true
         set(v) { field = v; if (v && wanted) request() }
     private var wanted = false
+    private var replaying = false
+    private var more = false
     var core: Core? = null
         private set
     var frames = 0L
@@ -32,8 +34,15 @@ class Engine(private val replay: (java.nio.ByteBuffer) -> Unit) : Choreographer.
 
     /** Handles the result bits of a call into the core; true when the event was consumed. */
     fun settle(result: Int): Boolean {
-        if (result and Core.HAS_STREAM != 0) core?.stream()?.let(replay)
         if (result and Core.WANTS_FRAME != 0) request()
+        if (result and Core.HAS_STREAM != 0) {
+            more = true
+            // A replay can call back into the core; its records wait, because the buffer being read is still in use.
+            if (!replaying) {
+                replaying = true
+                try { while (more) { more = false; core?.stream()?.let(replay) } } finally { replaying = false }
+            }
+        }
         return result and Core.CONSUMED != 0
     }
 

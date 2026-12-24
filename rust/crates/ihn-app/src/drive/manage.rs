@@ -7,6 +7,7 @@ use crate::shell::fx::url_encode;
 use crate::shell::json::Json;
 use crate::testapi::json_str;
 use crate::{App, Event, Host, Mod};
+use ihn_core::outbox::LOCAL;
 
 pub const FILES: &str = "https://www.googleapis.com/drive/v3/files";
 pub const FOLDER: &str = "application/vnd.google-apps.folder";
@@ -34,10 +35,34 @@ fn parents_field(folder: &str) -> String {
     if folder.is_empty() || folder == "root" { String::new() } else { format!(",\"parents\":[{}]", json_str(folder)) }
 }
 
+/// `"id":"<reserved id>",`, or the mark by which [`find_marked`] recognises an item without one.
+fn id_field(id: &str) -> String {
+    if id.is_empty() {
+        String::new()
+    } else if id.starts_with(LOCAL) {
+        format!("\"appProperties\":{{\"ihn6Op\":{}}},", json_str(id))
+    } else {
+        format!("\"id\":{},", json_str(id))
+    }
+}
+
 // v5: app-v5.js:createDriveFolder
-pub fn create_folder(app: &mut App, host: &mut dyn Host, owner: Mod, parent: &str, name: &str) -> u32 {
-    let body = format!("{{\"name\":{},\"mimeType\":\"{FOLDER}\"{}}}", json_str(name), parents_field(parent));
-    client::request(app, host, owner, json_req("POST", format!("{FILES}?fields=id,name,mimeType,starred,ownedByMe,folderColorRgb"), body))
+pub fn create_folder(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str, parent: &str, name: &str, color: &str) -> u32 {
+    let color = if color.is_empty() { String::new() } else { format!(",\"folderColorRgb\":{}", json_str(color)) };
+    let body = format!("{{{}\"name\":{},\"mimeType\":\"{FOLDER}\"{}{color}}}", id_field(id), json_str(name), parents_field(parent));
+    let req = json_req("POST", format!("{FILES}?fields=id,name,mimeType,starred,ownedByMe,folderColorRgb"), body);
+    client::request(app, host, owner, Req { accept: &[409], ..req })
+}
+
+/// The item an earlier attempt created under the local id `id`, wherever it is now.
+pub fn find_marked(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str) -> u32 {
+    let q = url_encode(&format!("appProperties has {{ key='ihn6Op' and value='{id}' }}"));
+    client::request(app, host, owner, Req::get(&format!("{FILES}?q={q}&pageSize=1&fields=files(id)")))
+}
+
+// v5: app-v5.js:renameDriveFile
+pub fn rename(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str, name: &str) -> u32 {
+    client::request(app, host, owner, json_req("PATCH", format!("{FILES}/{id}"), format!("{{\"name\":{}}}", json_str(name))))
 }
 
 // v5: app-v5.js:updateDriveStarStatus
@@ -114,18 +139,18 @@ pub fn subfolders(app: &mut App, host: &mut dyn Host, owner: Mod, folder: &str) 
 
 /// The session request of a resumable device upload; the answer's `Location` is the session URL for [`upload_put`].
 // v5: app-v5.js:uploadDeviceFile → uploadDriveBlobResumable (start)
-pub fn upload_start(app: &mut App, host: &mut dyn Host, owner: Mod, name: &str, mime: &str, size: f64, folder: &str) -> u32 {
-    let body = format!("{{\"name\":{},\"mimeType\":{}{}}}", json_str(name), json_str(mime), parents_field(folder));
+pub fn upload_start(app: &mut App, host: &mut dyn Host, owner: Mod, id: &str, name: &str, mime: &str, size: f64, folder: &str) -> u32 {
+    let body = format!("{{{}\"name\":{},\"mimeType\":{}{}}}", id_field(id), json_str(name), json_str(mime), parents_field(folder));
     let headers = format!("X-Upload-Content-Type: {mime}\nX-Upload-Content-Length: {}\nContent-Type: application/json; charset=UTF-8\n", size as u64);
     let url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType,parents,modifiedTime,version".into();
-    client::request(app, host, owner, Req { method: "POST", url, headers, body: Body::Bytes(body.into_bytes()), timeout_ms: 30000.0, ..Default::default() })
+    client::request(app, host, owner, Req { method: "POST", url, headers, body: Body::Bytes(body.into_bytes()), timeout_ms: 30000.0, accept: if id.is_empty() { &[] } else { &[409] }, ..Default::default() })
 }
 
 /// The bytes of the blob in one `PUT` to the session (`Content-Range: bytes 0-<n-1>/<n>`).
 pub fn upload_put(app: &mut App, host: &mut dyn Host, owner: Mod, session: &str, blob: u32, size: f64) -> u32 {
     let n = size as u64;
     let headers = format!("Content-Range: bytes 0-{}/{n}\n", n.saturating_sub(1));
-    client::request(app, host, owner, Req { method: "PUT", url: session.into(), headers, body: Body::Blob { obj: blob, start: 0.0, end: -1.0 }, timeout_ms: 300000.0, ..Default::default() })
+    client::request(app, host, owner, Req { accept: &[409], method: "PUT", url: session.into(), headers, body: Body::Blob { obj: blob, start: 0.0, end: -1.0 }, timeout_ms: 300000.0, ..Default::default() })
 }
 
 /// This module's state, stored in `App::st`.

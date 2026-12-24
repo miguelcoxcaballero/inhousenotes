@@ -126,6 +126,7 @@ impl W {
 }
 
 impl Ui {
+    pub(crate) fn wants(&self, ty: u8) -> bool { self.listeners.any(ty) || self.trace.is_some() }
     /// Known handles from `o` upwards, nearest first.
     pub(crate) fn path(&self, o: Obj) -> Vec<u32> {
         let mut v = vec![];
@@ -196,6 +197,7 @@ impl Ui {
     /// Dispatches `e` and returns the union of the result bits. Without a sink (an op is being applied) the calls wait
     /// in the queue and cannot cancel anything, like events fired while Rust runs in the browser.
     pub(crate) fn fire(&mut self, sink: Option<&mut dyn Sink>, e: Event) -> u32 {
+        if let Some(t) = &mut self.trace { t.push(e.clone()) }
         let plan = self.plan(&e);
         if plan.is_empty() { return 0 }
         let event = Rc::new(e);
@@ -218,6 +220,8 @@ impl Ui {
         if e_is(&event, ptr::RAW_UPDATE) { self.raw = (raw, event.pointer, all) }
         all
     }
+    /// Dispatches an event made by the caller.
+    pub fn send(&mut self, sink: &mut dyn Sink, e: Event) -> u32 { self.fire(Some(sink), e) }
     fn call(&mut self, sink: &mut dyn Sink, c: &Call) -> u32 {
         let (e, l) = (&*c.event, &c.listener);
         if l.bits & bits::ONCE != 0 { self.listeners.remove(c.at, l.id, l.ty); if let Some(v) = self.listeners.ids.get_mut(&l.id) { v.retain(|x| *x != (c.at, l.ty)) } }

@@ -358,11 +358,13 @@ internal class Context2D(private val pool: TilePool, private val fonts: Fonts, p
 
     private fun imagePaint() = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply { alpha = (s.alpha * 255 + 0.5f).toInt(); mode(this) }
 
+    /** An image could not be decoded for the last drawing. */
+    var missing = false
     fun drawImage(image: CanvasImage, a: FloatArray) {
         val (src, dst) = place(a, image.width.toFloat(), image.height.toFloat()) ?: return
         if (!mark(dst.left, dst.top, dst.right, dst.bottom)) return
         val m = Matrix().apply { setRectToRect(src, dst, Matrix.ScaleToFit.FILL) }
-        val b = image.pixels(max(dst.width() / src.width(), dst.height() / src.height()) * s.m.mapRadius(1f)) ?: return
+        val b = image.pixels(max(dst.width() / src.width(), dst.height() / src.height()) * s.m.mapRadius(1f)) ?: run { missing = true; return }
         val out = canvas()
         val n = out.save()
         out.clipRect(dst)

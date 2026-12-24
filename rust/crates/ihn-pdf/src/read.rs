@@ -503,7 +503,8 @@ impl<'s> Pdf<'s> {
             return Ok(());
         }
         // Every value direct, down to `/CF /StdCF /CFM`.
-        let Obj::Dict(dict) = self.direct(&e, 3)? else { return Err(Error::Encrypted) };
+        // Anything but a dictionary is a damaged file, not a protected one (pdf.js agrees).
+        let Obj::Dict(dict) = self.direct(&e, 3)? else { return Ok(()) };
         let id = self.trailer.get("ID").clone();
         let id = self.resolve(&id)?.value;
         let id = match id.as_array().and_then(|a| a.first()) {

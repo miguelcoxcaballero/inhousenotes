@@ -563,6 +563,21 @@ impl Doc {
         for id in on { if self.tree[*id].state & bit == 0 { self.tree[*id].state |= bit; self.style.invalidate(&mut self.tree, *id, Feature::State(bit)) } }
     }
     pub fn chain(&self, id: Id) -> Vec<Id> { if id.is_none() { vec![] } else { std::iter::once(id).chain(self.tree.ancestors(id)).filter(|x| self.tree[*x].element().is_some()).collect() } }
+    /// Puts a dialog into the top layer with its backdrop.
+    pub fn show_modal(&mut self, id: Id) {
+        self.attr(id, "open", Some(""));
+        self.attr(id, n().modal.as_str(), Some(""));
+        self.modal(id, true)
+    }
+    pub fn end_modal(&mut self, id: Id) { self.attr(id, n().modal.as_str(), None); self.modal(id, false) }
+    fn modal(&mut self, id: Id, on: bool) {
+        let Some(e) = self.tree.element_mut(id) else { return };
+        e.open_modal = on;
+        self.tree.top_layer.retain(|x| *x != id);
+        if on { self.tree.top_layer.push(id) }
+        self.tree.mark(id, dirty::STACK | dirty::LAYOUT);
+        self.style.need(&mut self.tree, id, need::SELF)
+    }
     pub fn set_focus(&mut self, id: Id, visible: bool) {
         let old = std::mem::replace(&mut self.tree.focus, id);
         let one = |x: Id| if x.some() { vec![x] } else { vec![] };
