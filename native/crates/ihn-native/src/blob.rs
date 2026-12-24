@@ -301,7 +301,7 @@ mod tests {
         }
         assert!(reader.read_at(5, &mut [0; 3]).is_err());
         assert_eq!(std::fs::read(&joined.to_file(&temp).unwrap().path).unwrap(), b"ab234yz");
-        drop(file);
+        drop((file, reader));
         assert!(path.exists(), "a slice still uses it");
         drop(joined);
         assert!(!path.exists());
