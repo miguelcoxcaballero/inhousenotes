@@ -1,10 +1,10 @@
 {
-  "version": "2.0.2",
-  "versionCode": 34,
+  "version": "2.0.3",
+  "versionCode": 35,
   "required": true,
-  "apkSizeBytes": 32668870,
-  "apkSha256": "d60c0c247c2c35c68b22a15ddcd86d13bfc7f31fed225c72550b98b5e9f6e868",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.2/inhouse-notes-release-v2.0.2.apk",
-  "publishedAppVersion": "6.11.2",
-  "releaseNotes": "Ink stays the same when you lift the pen."
+  "apkSizeBytes": 32726214,
+  "apkSha256": "3f9d07c1d8822c9c3d495cd513bbd9814d8f1966364c33139a0a6b88bf1b4578",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.3/inhouse-notes-release-v2.0.3.apk",
+  "publishedAppVersion": "6.12.0",
+  "releaseNotes": "Sin barra de estado, carpetas fluidas y IA m\u00e1s r\u00e1pida"
 }

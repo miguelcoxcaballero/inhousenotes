@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.2",
-    "versionCode": 34,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.2/inhouse-notes-release-v2.0.2.apk",
-    "apkSha256": "d60c0c247c2c35c68b22a15ddcd86d13bfc7f31fed225c72550b98b5e9f6e868",
-    "apkSizeBytes": 32668870,
-    "changelog": "Ink stays the same when you lift the pen.",
-    "releasedAt": "2026-12-24T21:24:53+00:00"
+    "version": "2.0.3",
+    "versionCode": 35,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.3/inhouse-notes-release-v2.0.3.apk",
+    "apkSha256": "3f9d07c1d8822c9c3d495cd513bbd9814d8f1966364c33139a0a6b88bf1b4578",
+    "apkSizeBytes": 32726214,
+    "changelog": "Sin barra de estado, carpetas fluidas y IA más rápida",
+    "releasedAt": "2026-12-24T22:04:15+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.3",
+      "versionCode": 35,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.3/inhouse-notes-release-v2.0.3.apk",
+      "apkSha256": "3f9d07c1d8822c9c3d495cd513bbd9814d8f1966364c33139a0a6b88bf1b4578",
+      "apkSizeBytes": 32726214,
+      "changelog": "Sin barra de estado, carpetas fluidas y IA más rápida",
+      "releasedAt": "2026-12-24T22:04:15+00:00"
+    },
     {
       "version": "2.0.2",
       "versionCode": 34,
