@@ -159,6 +159,31 @@ fn a_start_with_a_connection_sends_what_was_left_without_opening_it() {
     assert!(!p.is("#editor-view:not(.hidden)"));
 }
 
+/// No room in Drive: the PDF is tried once, not all the time, and goes up after there is room.
+#[test]
+fn a_full_drive_does_not_get_the_same_pdf_again_and_again() {
+    let (net, a) = (Net::library(), Dir::new("full"));
+    let mut p = ready(&net, &a);
+    p.click(&card("#drive-recents", "lib-doc-ideas"));
+    p.opened("lib-doc-ideas");
+    p.edit_mode();
+    offline(&mut p, &net);
+    p.ink(280.0);
+    p.until("on the disk", |p| p.state("doc.session")["uncommitted"] == 0);
+    drop(p);
+    net.eval("mock.offline = false; mock.full = mock.inject({ method: 'PATCH', path: /\\/upload\\/drive\\/v3\\/files\\/lib-doc-ideas$/, status: 403, reason: 'storageQuotaExceeded', times: Infinity })");
+    let before = net.revisions("lib-doc-ideas");
+    let hits = || net.eval("return mock.full.hits");
+    let mut p = Phone::tablet(&net, &a);
+    p.until("Drive refuses it", |_| hits() == 1);
+    p.run(25_000);
+    assert_eq!((hits(), net.revisions("lib-doc-ideas")), (json!(1), before));
+    net.eval("mock.clearInjections()");
+    offline(&mut p, &net);
+    online(&mut p, &net);
+    p.until("it goes up", |_| net.revisions("lib-doc-ideas") > before);
+}
+
 #[test]
 fn a_document_opens_while_home_uploads_it() {
     let (net, a) = (Net::library(), Dir::new("take"));
@@ -210,7 +235,7 @@ fn the_background_engine_uploads_what_was_written_last() {
     let headless = Options { flags: mode::APP | mode::HEADLESS | mode::ONLINE | mode::E2E, url: "https://inhousenotes.com/?offline-worker=1".into(), ..Default::default() };
     let e = Engine::create(headless, &a.0.join("files"), &a.0.join("cache"), Arc::new(Shim(device.clone()))).unwrap();
     *device.remote.lock().unwrap() = Some(e.remote());
-    let mut w = Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0, painted: 0 };
+    let mut w = Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0, painted: 0, touched: 0.0, raster: None };
     w.until("it says that it is done", |w| w.asked(op::BACKGROUND_SYNC).iter().any(|a| a[0] == 2));
     let done = w.asked(op::BACKGROUND_SYNC).into_iter().find(|a| a[0] == 2).unwrap();
     let done = String::from_utf8_lossy(&done[5..]).to_string();
