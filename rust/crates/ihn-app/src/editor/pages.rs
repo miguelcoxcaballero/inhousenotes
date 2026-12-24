@@ -1739,7 +1739,13 @@ fn io(app: &mut App, host: &mut dyn Host, io: &abi::Io) -> u32 {
         let Some(r) = row_mut(app, id) else { return 0 };
         // An older JPEG (or an error encoding it) must never replace a
         // newer result or invalidate its reusable surface.
-        if r.gen != gen { return 0; }
+        if r.gen != gen {
+            // The page changed while this one was encoded. Handwriting asks for the next itself, other changes (a
+            // merge, a decoded background) may not: the same quiet-time refresh covers both.
+            let again = r.preview_dirty && !app.st.editor_pages.preview_reqs.iter().any(|p| p.1 == id);
+            if again { app.sched.defer(W_INK_PREVIEW, PREVIEW_QUIET_MS, true); }
+            return 0;
+        }
         if !ok || text.is_empty() {
             r.preview_failed_at = now;
             if app.st.editor_pages.ink_preview.as_ref().is_some_and(|j| j.page == id) {
@@ -2063,6 +2069,21 @@ mod tests {
         clear(&mut app, &mut host);
         assert!(!app.st.editor_pages.preview_armed);
         assert!(app.sched.defer(W_INK_PREVIEW, PREVIEW_QUIET_MS, true), "old session left a job behind");
+    }
+
+    #[test]
+    fn a_page_that_changes_while_its_preview_is_encoded_gets_another() {
+        let (mut app, mut host, _) = crate::store::fake::boot();
+        host.rects.insert(Ui::CANVAS_VIEWPORT, Rect { x: 0.0, y: 0.0, w: 800.0, h: 700.0 });
+        let row = make_row(&mut app, &mut host, Id(1), 0, false);
+        app.st.editor_pages.rows.push(row);
+        sync_layout(&mut app);
+        let req = app.req(Mod::EditorPages);
+        app.st.editor_pages.preview_reqs.push((req, Id(1), 0));
+        touch(&mut app, Id(1));
+        io(&mut app, &mut host, &abi::Io { req, status: 0, obj: 0, data: b"stale" });
+        assert!(app.st.editor_pages.rows[0].preview.is_none());
+        assert!(!app.sched.defer(W_INK_PREVIEW, PREVIEW_QUIET_MS, true), "nobody asks for the preview again");
     }
 
     #[test]
