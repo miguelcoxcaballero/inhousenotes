@@ -19,11 +19,15 @@ const exec = promisify(execFile);
 const adb = async (...args) => (await exec('adb', args, { timeout: software ? 480_000 : 90_000, maxBuffer: 8 << 20 })).stdout.trim();
 const shell = (...args) => adb('shell', ...args);
 
-function argumentsFor(seed) {
+function argumentsFor(seed, gestures = false) {
   assert.match(seed, /^[1-9]\d{0,8}$/);
   // Restrict activities to Notes and keep random keys away from global device controls.
-  return ['shell', 'monkey', '-p', pkg, '-s', seed, '-v', '--throttle', '5',
-    '--pct-syskeys', '0', '--pct-rotation', '1', '--pct-pinchzoom', '4',
+  // Separate pointer stress for software emulation. Never weaken the
+  // default mixed-input run or turn a partial result into a pass.
+  const input = gestures
+    ? ['--pct-touch', '15', '--pct-motion', '80', '--pct-pinchzoom', '5']
+    : ['--pct-syskeys', '0', '--pct-rotation', '1', '--pct-pinchzoom', '4'];
+  return ['shell', 'monkey', '-p', pkg, '-s', seed, '-v', '--throttle', '5', ...input,
     '--monitor-native-crashes', '--kill-process-after-error', String(events)];
 }
 
@@ -75,7 +79,7 @@ function selfTest() {
   assert.ok(!check({ out: ['Events injected: 100000'] }));
   assert.ok(!check({ out: ['// Monkey finished'] }));
   for (const msg of ['// NOT RESPONDING: ' + pkg, '// CRASH: ' + pkg, '** Monkey aborted due to error.',
-    '// Native crash', '** Security exception', 'System appears to have crashed at event 100']) {
+    '// Native crash', '// Injection Failed', '** Security exception', 'System appears to have crashed at event 100']) {
     assert.ok(!check({ out: [msg, ...finished] }), msg);
   }
   for (const msg of ['I/am_crash: [0,1234,' + pkg + ',0]', 'I/am_anr: [0,1234,' + pkg + ',0]',
@@ -85,6 +89,13 @@ function selfTest() {
   }
   assert.throws(() => argumentsFor('4 --ignore-crashes'));
   assert.equal(argumentsFor('42').at(-1), '100000');
+  const pointer = argumentsFor('42', true);
+  assert.equal(pointer.at(-1), '100000');
+  assert.deepEqual(pointer.slice(pointer.indexOf('--pct-touch'), -3),
+    ['--pct-touch', '15', '--pct-motion', '80', '--pct-pinchzoom', '5']);
+  assert.ok(argumentsFor('42').includes('--pct-rotation'));
+  assert.ok(pointer.includes('--monitor-native-crashes'));
+  assert.throws(() => argumentsFor('42 --ignore-timeouts', true));
   console.log('Monkey parser and seed checks passed');
 }
 
@@ -100,7 +111,9 @@ function watch(args, consume) {
 
 async function run() {
   const env = process.env;
-  const args = argumentsFor(env.IHN_MONKEY_SEED);
+  const gestures = env.IHN_MONKEY_GESTURES === '1';
+  if (gestures) assert.ok(software, 'the mixed-input run is mandatory on CI');
+  const args = argumentsFor(env.IHN_MONKEY_SEED, gestures);
   const returning = env.IHN_MONKEY_PROFILE === '1';
   if (returning) assert.ok(software, 'only a disposable software emulator may provision a mock session');
   assert.match(env.IHN_SOURCE_RUN, /^[1-9]\d{0,18}$/);
@@ -123,12 +136,13 @@ async function run() {
     return false;
   }), false, 'use a fresh evidence directory');
   const base = {
-    command: (returning ? 'IHN_MONKEY_PROFILE=1 ' : '') + (software ? 'IHN_SOFTWARE_AVD=1 ' : '') +
+    command: (gestures ? 'IHN_MONKEY_GESTURES=1 ' : '') + (returning ? 'IHN_MONKEY_PROFILE=1 ' : '') + (software ? 'IHN_SOFTWARE_AVD=1 ' : '') +
       (commit !== verifierCommit ? 'IHN_APK_COMMIT=' + commit + ' ' : '') + 'IHN_SOURCE_RUN=' + env.IHN_SOURCE_RUN + ' IHN_MONKEY_SEED=' + env.IHN_MONKEY_SEED +
       ' node native/stress/monkey.mjs',
     commit, verifierCommit, software, returning, date: new Date().toISOString(), dirty: false,
     device: 'Android emulator API ' + await shell('getprop', 'ro.build.version.sdk') + ' ' + await shell('getprop', 'ro.product.cpu.abi'),
-    scope: (returning ? 'Synthetic returning account via fresh offline local storage. Provider login excluded. ' : '') +
+    scope: (gestures ? 'Pointer-only Monkey. Taps, drags and pinch gestures. Excludes keys, rotation and activity switches. ' : '') +
+      (returning ? 'Synthetic returning account via fresh offline local storage. Provider login excluded. ' : '') +
       'Native Android benchmark artifact on a fresh emulator. Random events restricted to Notes, synthetic Google account. Full run and logcat required.',
     details: { artifactRun: env.IHN_SOURCE_RUN, sha256: createHash('sha256').update(await fs.readFile(apk)).digest('hex'),
       invocation: 'adb ' + args.join(' '), events, seed: Number(env.IHN_MONKEY_SEED) }
@@ -159,7 +173,9 @@ async function run() {
     monkey = watch(args, line => {
       observation.monkey(line);
       const event = /Sending event #(\d+)/.exec(line);
-      if (event && Number(event[1]) % 1000 === 0) console.log('Monkey event', event[1]);
+      if (event && Number(event[1]) % (software ? 100 : 1000) === 0) {
+        console.log('Monkey event', event[1], new Date().toISOString());
+      }
     });
     timer = setTimeout(() => monkey.child.kill(), (software ? 175 : 65) * 60_000);
     [code] = await monkey.done;
@@ -179,7 +195,9 @@ async function run() {
     // Keep diagnostics for partial or failed attempts. Only a confirmed full result can earn a zero.
     await write('outcome', { ...result, requests: mock.calls.length });
     if (result.ok) {
-      await write('native-monkey', { 'native.monkeyCrashes': { ...base, value: 0, details: { ...base.details, injected: result.injected } } });
+      const key = gestures ? 'stress.gestureMonkeyCrashes' : 'native.monkeyCrashes';
+      await write(gestures ? 'gesture-monkey' : 'native-monkey',
+        { [key]: { ...base, value: 0, details: { ...base.details, injected: result.injected } } });
     }
     console.log(JSON.stringify({ complete: result.complete, injected: result.injected, errors: result.errors }));
   }
