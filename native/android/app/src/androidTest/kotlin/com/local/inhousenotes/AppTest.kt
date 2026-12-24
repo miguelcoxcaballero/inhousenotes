@@ -2,6 +2,7 @@ package com.local.inhousenotes
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
@@ -9,6 +10,9 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import com.local.inhousenotes.core.NativeCore
 import org.junit.After
 import org.junit.Assert.*
@@ -18,6 +22,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.regex.Pattern
 
 /** On a device: the real window, the real core when the APK has one, pictures for the report. */
 @RunWith(AndroidJUnit4::class)
@@ -119,5 +125,26 @@ class AppTest {
         val b = shot("resumed")
         // Not only what the view believes: the button of the Welcome page is on the screen.
         assertTrue("the screen is not blank", (0 until b.width).count { x -> Color.luminance(b.getPixel(x, b.height * 909 / 1000)) < .05f } > b.width / 2)
+    }
+
+    /** The microphone of the companion: Android's own question, then the recogniser of the device (a fake one, `FakeEars`). */
+    @Test fun e_microphone() {
+        val device = UiDevice.getInstance(i)
+        device.executeShellCommand("settings put secure voice_recognition_service ${i.context.packageName}/com.local.inhousenotes.FakeEars")
+        val allowed = { i.targetContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
+        assertFalse("allowed before anybody was asked", allowed())
+        val told = CopyOnWriteArrayList<String>()
+        val listen = { language: String -> told.clear(); i.runOnMainSync { activity.listen(language) { what, text -> told.add("$what $text") } } }
+        listen("es-ES")
+        val yes = device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_allow_(foreground_only_)?button"))), 20_000)
+        assertNotNull("Android did not ask for the microphone", yes)
+        yes.click()
+        until("the words: $told") { told.toList() == listOf("0 ", "1 dos y", "1 dos y dos es-ES", "2 ") }
+        assertTrue(allowed())
+        // Again, as the companion does after each silence: no question, and nothing heard is said as the web says it.
+        listen("xx")
+        until("nothing heard: $told") { told.toList() == listOf("0 ", "2 no-speech") }
+        listen("en-US")
+        until("the words again: $told") { told.lastOrNull() == "2 " && "1 dos y dos en-US" in told }
     }
 }
