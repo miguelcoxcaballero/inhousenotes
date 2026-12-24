@@ -104,7 +104,7 @@ for (const damage of ['cut', 'missing']) {
     const tool = await a.newPage();
     await tool.goto('/icons/inhouse-notes-32.png');
     const left = await tool.evaluate(([damage, id]) => new Promise((resolve, reject) => {
-      const open = indexedDB.open('ihn6');
+      const open = indexedDB.open('inhouse-notes-v6');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result, tx = db.transaction(['chunks', 'ops'], 'readwrite'), out = {};

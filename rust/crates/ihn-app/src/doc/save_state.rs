@@ -408,6 +408,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             if view.action == "Reconnect Drive" {
                 auth::sign_in(app, host);
             } else {
+                super::session::store_again(app, host);
                 shell::signal(app, host, SIG_SAVE_NOW, "");
             }
             refresh(app, host);

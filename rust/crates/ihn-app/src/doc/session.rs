@@ -17,7 +17,7 @@ use crate::store::schema::{kv, DocRecord, Record};
 use crate::store::sv::{hex16, unhex16, Value};
 use crate::store::{self, locks, Reply, Tx as StoreTx};
 use crate::testapi::json_str;
-use crate::{auth, shell, App, Host};
+use crate::{auth, shell, App, Host, LsOp};
 use ihn_core::doc::{Author, BlobHandle, Changes, Compacted, Doc, PeerRef, ReceiveResult, Replica, SyncStatus, Tx};
 use ihn_core::id::{ActorId, DocId, Hash, Id, IdGen};
 use ihn_core::op::{Background, Batch, Body, Op};
@@ -58,6 +58,10 @@ pub const IDLE_BUDGET_MS: f64 = 4.0;
 const SLICE_OPS: usize = 256;
 /// Quiet time before compaction (5.18.0's burst gating of local checkpoints).
 const COMPACT_QUIET_MS: f64 = 1200.0;
+/// What a tab adds to its slot when it may not write as the actor of that slot. (Slots are taken from 0 up.)
+const SPARE_SLOTS: [u8; 4] = [0, 0x80, 0x40, 0xc0];
+/// How long after a refused write the next edit tries the store again.
+const AGAIN_MS: f64 = 30_000.0;
 /// Bound retained capacity, including spare allocation, on large scanned pages.
 const CHECKPOINT_LIMIT: usize = 2 << 20;
 
@@ -95,6 +99,8 @@ impl Journal {
         }
     }
 }
+
+fn issued_key(actor: ActorId, doc_id: &str) -> String { format!("ihn6-issued:{}:{doc_id}", hex16(actor.0)) }
 
 /// `actor → seq` pairs sorted by actor.
 type Through = Vec<(u64, u32)>;
@@ -148,6 +154,12 @@ pub struct Session {
     /// `doc.vv` without `unstored` (what the sync engine is told while `unstored` is not empty).
     wire_vv: VersionVector,
     failed: bool,
+    /// The journal in memory has batches the store refused; when they were last offered to it, and the request.
+    unsaved: bool,
+    again_at: f64,
+    again_req: u32,
+    /// The id high-water mark last sent to the store.
+    mark: u64,
     saved_at: f64,
     outbox: Vec<EncodedBatch>,
     queue: VecDeque<Vec<u8>>,
@@ -250,6 +262,10 @@ impl Session {
             unstored: Vec::new(),
             wire_vv: VersionVector::default(),
             failed: false,
+            unsaved: false,
+            again_at: 0.0,
+            again_req: 0,
+            mark: 0,
             saved_at: 0.0,
             outbox: Vec::new(),
             queue: VecDeque::new(),
@@ -292,6 +308,15 @@ impl Session {
     pub fn unsealed_local(&self) -> u32 {
         let inst = self.author.as_ref().map(|a| a.actor.inst());
         self.journal.e.iter().filter(|e| Some(ActorId(e.actor).inst()) == inst && self.record.relay.sealed.get(e.actor).is_none_or(|&sealed| e.seq > sealed)).count() as u32
+    }
+
+    /// The store refused a batch that others may get all the same: its number and ids are noted outside the database.
+    fn refused(&mut self, host: &mut dyn Host) {
+        self.unsaved = true;
+        if let Some(a) = self.author.as_ref().filter(|_| self.persistent) {
+            let seq = self.record.seq.get(a.actor.0).copied().unwrap_or(0);
+            host.ls(LsOp::Set, &issued_key(a.actor, &self.doc_id), Some(&format!("{seq}|{}", self.mark)));
+        }
     }
 
     fn journal_put(&mut self, actor: u64, seq: u32, clock: u64, bytes: Vec<u8>) { self.journal.put(actor, seq, clock, bytes) }
@@ -823,6 +848,7 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
         return None;
     }
     let batch = tx.commit();
+    let again = s.unsaved && host.now() - s.again_at >= AGAIN_MS;
     s.images_added += batch.ops.iter().any(|op| matches!(op, Op::ItemPut { body: Body::Image { .. }, .. } | Op::PageNew { background: Background::Custom { .. }, .. } | Op::PageSet { prop: ihn_core::op::PageProp::Background(Background::Custom { .. }), .. })) as u32;
     let inverse = s.doc.inverse(&batch);
     // Encode the intact operations once. The journal and the upload
@@ -836,6 +862,7 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
     s.journal_put(actor, seq, clock, encoded.0.clone());
     s.record.seq.insert(actor, seq);
     let mark = s.author.as_mut().and_then(|a| a.ids.persist_mark());
+    s.mark = mark.unwrap_or(s.mark);
     if s.persistent && !degraded {
         let mut t = StoreTx::new();
         let with_record = !std::mem::replace(&mut s.record_stored, true);
@@ -854,7 +881,11 @@ pub fn edit(app: &mut App, host: &mut dyn Host, f: impl FnOnce(&mut Tx)) -> Opti
         // Degraded storage: the in-memory journal holds the batch and the relay seal is the durability point.
         s.failed = true;
         s.outbox.push(encoded);
+        s.refused(host);
         shell::signal(app, host, sig::COMMITTED, "");
+        if again {
+            store_again(app, host);
+        }
     }
     app.sched.defer(W_COMPACT, COMPACT_QUIET_MS, true);
     shell::signal(app, host, sig::STATE, "");
@@ -881,11 +912,36 @@ fn appended(app: &mut App, host: &mut dyn Host, at: usize, io: &crate::abi::Io) 
         }
     } else {
         s.failed = true;
+        s.record_stored &= !with_record;
+        s.refused(host);
     }
     let Some(s) = get_mut(app) else { return };
     s.outbox.push(batch);
     shell::signal(app, host, sig::COMMITTED, "");
     shell::signal(app, host, sig::STATE, "");
+}
+
+/// Offers the store again what it refused: the whole journal, so that it has no gap. After a full disk was cleaned up,
+/// or when the user asks to retry.
+pub fn store_again(app: &mut App, host: &mut dyn Host) {
+    let now = host.now();
+    let Some(s) = get_mut(app).filter(|s| s.persistent && s.unsaved && s.again_req == 0) else { return };
+    s.again_at = now;
+    let mut t = StoreTx::new();
+    if !std::mem::replace(&mut s.record_stored, true) {
+        t.doc_put(&s.doc_id, &s.record);
+    }
+    for e in &s.journal.e {
+        t.ops_put(&s.doc_id, e.actor, e.seq, &e.bytes);
+    }
+    if let Some(actor) = s.author.as_ref().map(|a| a.actor.0) {
+        t.seq_put(&s.doc_id, actor, s.record.seq.get(actor).copied().unwrap_or(0));
+        t.kv_put(&s.account, &kv::ctr(actor), &Value::from(s.mark as f64));
+    }
+    let req = app.req(Mod::DocSession);
+    get_mut(app).unwrap().again_req = req;
+    store::reopen(app, host);
+    store::tx(app, host, req, t);
 }
 
 /// Stores an asset of the open document (image bytes, a source PDF) and keeps its blob handle.
@@ -1196,7 +1252,7 @@ fn read_store(app: &mut App, host: &mut dyn Host) {
 fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
     let Some(l) = app.st.doc_session.load.take() else { return };
     let (wall, mut s) = (host.time() as u64, Session::new(&l.account, &l.doc_id));
-    let (mut inst, mut mark, mut local) = (0u64, 0u64, false);
+    let (mut inst, mut marks, mut local) = (0u64, [0u64; 4], false);
     let mut reply = io.map(Reply::new).filter(Reply::ok);
     if let Some(reply) = &mut reply {
         s.persistent = true;
@@ -1205,7 +1261,7 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
         let find = |key: &str| kv_rows.iter().find(|(k, _)| k.items().get(1).and_then(Value::as_str) == Some(key)).map(|(_, v)| v);
         inst = find(kv::INST).and_then(Value::as_str).and_then(unhex16).unwrap_or(0);
         if let Some(slot) = l.slot {
-            mark = find(&kv::ctr(locks::actor(inst, slot))).and_then(Value::as_f64).unwrap_or(0.0) as u64;
+            marks = SPARE_SLOTS.map(|x| find(&kv::ctr(locks::actor(inst, slot | x))).and_then(Value::as_f64).unwrap_or(0.0) as u64);
         }
         if let Some(record) = reply.doc().filter(|r| r.account == l.account) {
             s.record = record;
@@ -1263,33 +1319,30 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
         host.random(&mut random);
         inst = ActorId::inst_from_random(u64::from_le_bytes(random));
     }
-    let mut fill = StoreTx::new();
     // Without the store the session cannot know its id high-water mark or seq: it takes a fresh install id, so
     // nothing it issues can collide with an earlier session.
     let slot = if s.persistent { l.slot } else { Some(0) };
     if let Some(slot) = slot {
-        let actor = ActorId::tab(inst, slot);
-        let seq = s.record.seq.get(actor.0).copied().unwrap_or(0).max(s.doc.vv.get(actor));
-        // A batch whose append failed (storage full) and that no relay file had when the tab died is gone. Its number
-        // would stay a gap that nothing can ever be sealed across: an empty batch takes its place. Only for this
-        // tab's own slot; the lost numbers of a damaged store come back from Drive.
-        let from = s.doc.vv.get(actor).max(s.record.relay.sealed.get(actor.0).copied().unwrap_or(0));
-        if s.persistent && s.lost.is_none() {
-            for n in from + 1..seq {
-                if !s.doc.vv.contains(actor, n) {
-                    let b = Batch { actor, seq: n, clock: wall, ops: Vec::new(), stamps: None };
-                    let bytes = snapshot::encode_batch(&b).0;
-                    fill.ops_put(&s.doc_id, actor.0, n, &bytes);
-                    s.journal_put(actor.0, n, wall, bytes);
-                    s.doc.apply_owned(b);
-                }
+        // Numbers this slot issued while the store refused writes, or whose rows are gone, may be with a peer or in the
+        // relay: they are never issued again. Skipping them would leave a hole, which version vectors cannot describe
+        // on the wire, so the tab writes as another actor of this installation until those batches are back.
+        // (After a damage the missing numbers come back from Drive.)
+        let spare = if slot < 0x40 { &SPARE_SLOTS[..] } else { &SPARE_SLOTS[..1] };
+        let issued = |i: usize, host: &mut dyn Host| {
+            let actor = ActorId::tab(inst, slot | spare[i]);
+            let key = issued_key(actor, &s.doc_id);
+            let noted = host.ls(LsOp::Get, &key, None).filter(|_| s.persistent);
+            let (seq, id) = noted.as_deref().and_then(|v| v.split_once('|')).map_or((0, 0), |(s, m)| (s.parse().unwrap_or(0), m.parse().unwrap_or(0)));
+            let seq = s.record.seq.get(actor.0).copied().unwrap_or(0).max(seq);
+            let whole = s.doc.vv.get(actor) >= seq;
+            if whole && noted.is_some() {
+                host.ls(LsOp::Remove, &key, None);
             }
-        }
+            (whole || s.lost.is_some(), actor, seq.max(s.doc.vv.get(actor)), marks[i].max(id))
+        };
+        let (_, actor, seq, mark) = (0..spare.len()).map(|i| issued(i, host)).find(|x| x.0).unwrap_or_else(|| issued(0, host));
+        s.mark = mark;
         s.author = Some(Author::resume(IdGen::new(actor, mark), seq, &s.doc, wall));
-    }
-    if !fill.is_empty() {
-        let req = app.req(Mod::DocSession);
-        store::tx(app, host, req, fill);
     }
     let wanted: Vec<Hash> = s.referenced_assets().into_iter().collect();
     let (persistent, stored) = (s.persistent, s.record_stored);
@@ -1382,6 +1435,15 @@ fn route_io(app: &mut App, host: &mut dyn Host, io: &crate::abi::Io) {
         }
     } else if let Some(at) = st.s.as_ref().and_then(|s| s.unstored.iter().position(|a| a.req == io.req)) {
         appended(app, host, at, io);
+    } else if let Some(s) = st.s.as_mut().filter(|s| s.again_req != 0 && s.again_req == io.req) {
+        s.again_req = 0;
+        if io.status >= 0 {
+            (s.unsaved, s.failed, s.saved_at) = (false, false, host.time());
+            if let Some(a) = &s.author {
+                host.ls(LsOp::Remove, &issued_key(a.actor, &s.doc_id), None);
+            }
+            shell::signal(app, host, sig::STATE, "");
+        }
     } else if let Some(s) = st.s.as_mut().filter(|s| s.compact_req == io.req) {
         s.compact_req = 0;
         if io.status < 0 {
@@ -1995,10 +2057,10 @@ mod tests {
         assert_eq!(snap(&app), before);
     }
 
-    /// The append of one batch failed, the next one worked, the tab died: the number in between must not block the
-    /// seal of everything after it for ever.
+    /// The append failed, but the batch had already gone to a peer. Its number belongs to it: the copy of the peer is
+    /// taken, not refused as a duplicate.
     #[test]
-    fn a_batch_lost_with_a_failed_append_leaves_no_gap() {
+    fn a_batch_that_a_peer_has_comes_back_after_its_append_failed() {
         let (mut app, mut host, mut db) = boot();
         open(&mut app, &mut host, &mut db);
         first_page(&mut app, &mut host);
@@ -2006,22 +2068,75 @@ mod tests {
             stroke(&mut app, &mut host, x as f64);
         }
         db.pump(&mut app, &mut host);
+        let sent = with_replica(&mut app, &mut host, |r| r.batches_since(&VersionVector::default(), 1 << 20)).unwrap().unwrap();
         close(&mut app, &mut host);
         db.pump(&mut app, &mut host);
-        let ops = &mut db.dbs.get_mut(store::DB_NAME).unwrap()[2];
-        assert_eq!(ops.len(), 4);
-        ops.remove(2);
-        for _ in 0..2 {
+        db.dbs.get_mut(store::DB_NAME).unwrap()[2].remove(2);
+        open(&mut app, &mut host, &mut db);
+        assert_eq!(get(&app).unwrap().doc.items.len(), 2);
+        with_replica(&mut app, &mut host, |r| r.receive(&sent, PeerRef::Peer(7))).unwrap();
+        db.pump(&mut app, &mut host);
+        assert_eq!(get(&app).unwrap().doc.items.len(), 3);
+    }
+
+    /// The disk is full for a while. What was written meanwhile is stored as soon as writes work again, all of it and
+    /// in order; and if the tab dies before that, the next session does not issue the same numbers and ids again.
+    #[test]
+    fn strokes_written_while_the_disk_was_full_are_stored_later() {
+        for dies in [false, true] {
+            let (mut app, mut host, mut db) = boot();
             open(&mut app, &mut host, &mut db);
-            let s = get(&app).unwrap();
-            let actor = s.author.as_ref().unwrap().actor;
-            assert_eq!((s.doc.vv.get(actor), s.author.as_ref().unwrap().seq, s.doc.items.len(), s.journal.e.len()), (4, 4, 2, 4));
-            let all = with_replica(&mut app, &mut host, |r| r.batches_since(&VersionVector::default(), 1 << 20)).unwrap().unwrap();
-            assert_eq!(all.len(), 4);
-            assert!(all.iter().all(|b| b.decode().is_ok()));
+            first_page(&mut app, &mut host);
             db.pump(&mut app, &mut host);
+            db.fail_writes.extend([status::QUOTA; 4]);
+            for x in 0..3 {
+                stroke(&mut app, &mut host, x as f64);
+                db.pump(&mut app, &mut host);
+            }
+            assert!(store::degraded(&app) && local(&app).failed);
+            let next = get(&app).unwrap().author.as_ref().unwrap().ids.clone();
+            if !dies {
+                // Another stroke, half a minute later.
+                host.now += AGAIN_MS;
+                stroke(&mut app, &mut host, 3.0);
+                for _ in 0..4 {
+                    db.pump(&mut app, &mut host);
+                }
+                assert!(!store::degraded(&app) && !local(&app).failed, "the error stays although everything is stored");
+            }
+            let whole = snap(&app);
+            let sent = with_replica(&mut app, &mut host, |r| r.batches_since(&VersionVector::default(), 1 << 20)).unwrap().unwrap();
             close(&mut app, &mut host);
             db.pump(&mut app, &mut host);
+            // The next page.
+            let local = std::mem::take(&mut host.local);
+            let (mut app, mut host, fresh) = boot();
+            host.local = local;
+            (db.fail_writes, db.held) = (fresh.fail_writes, fresh.held);
+            open(&mut app, &mut host, &mut db);
+            let s = get(&app).unwrap();
+            let author = s.author.as_ref().unwrap();
+            if dies {
+                assert_eq!((s.doc.items.len(), author.seq), (0, 0), "the numbers 2 to 4 may be with a peer");
+                assert!(author.actor != next.actor && author.actor.inst() == next.actor.inst());
+                stroke(&mut app, &mut host, 9.0);
+                with_replica(&mut app, &mut host, |r| r.receive(&sent, PeerRef::Peer(7))).unwrap();
+                db.pump(&mut app, &mut host);
+                assert_eq!(get(&app).unwrap().doc.items.len(), 4, "the peer's copies are taken");
+                // They are all here now: the tab is itself again.
+                for _ in 0..2 {
+                    close(&mut app, &mut host);
+                    db.pump(&mut app, &mut host);
+                    open(&mut app, &mut host, &mut db);
+                }
+                let s = get(&app).unwrap();
+                let author = s.author.as_ref().unwrap();
+                assert_eq!((s.doc.items.len(), author.actor, author.seq), (4, next.actor, 4));
+                assert!(author.ids.clone().take().0 >= next.clone().take().0, "an item id is issued twice");
+            } else {
+                assert_eq!((s.doc.items.len(), author.seq), (4, 5));
+                assert_eq!(snap(&app), whole);
+            }
         }
     }
 

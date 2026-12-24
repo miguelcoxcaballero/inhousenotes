@@ -387,6 +387,8 @@ impl Tx {
         self.put_with(Store::Ops, Put::Add, Key::Op(doc, actor, seq), |w| w.bytes(batch));
         self.patch_seq(doc, actor, seq, true);
     }
+    /// Raises the last issued seq of an actor.
+    pub fn seq_put(&mut self, doc: &str, actor: u64, seq: u32) { self.patch_seq(doc, actor, seq, true); }
     /// Stores a received batch (idempotent: a duplicate replaces identical bytes).
     pub fn ops_put(&mut self, doc: &str, actor: u64, seq: u32, batch: &[u8]) {
         self.put_with(Store::Ops, Put::Replace, Key::Op(doc, actor, seq), |w| w.bytes(batch));
