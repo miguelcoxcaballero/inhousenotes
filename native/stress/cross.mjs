@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { offlineRace, offlineModes } from './late-list.mjs';
 import { workerConfig, workerModes } from './worker.mjs';
 import { measureDrive, transport } from './relay.mjs';
 import { historical } from './historical.mjs';
@@ -24,6 +25,7 @@ import { startServer } from '../../tests/v6/server.mjs';
 const variant = process.argv[2] || '--export';
 const relay = ['--relay-latency', '--relay-burst', '--relay-active', '--first-ink', '--first-native'].includes(variant);
 const race = races.includes(variant);
+const delayedList = offlineModes.includes(variant);
 const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
@@ -32,7 +34,7 @@ const worker = workerModes.includes(variant);
 const workerOptions = worker ? await workerConfig(variant) : null;
 const signals = [];
 const fromUpgrade = worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
-assert.ok(relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
+assert.ok(delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -58,7 +60,8 @@ let responses = [], nativePdf, ready = false;
 const unsupported = new Set(), problems = [];
 let last;
 const copy = replacement ? interceptCopy(variant) : null;
-const gate = race || replacement ? intercept('--block-pdf', id, http)
+const gate = delayedList ? intercept('--late-list', id, http)
+  : race || replacement ? intercept('--block-pdf', id, http)
   : handoff || (worker && variant.includes('-resume')) ? intercept('--edit-in-flight', 'scene-inline-images', http)
   : faults.includes(variant) ? intercept(variant, id, http) : null;
 const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
@@ -92,7 +95,9 @@ async function http(request) {
     res = await fetch('http://127.0.0.1:' + drive.port + url.pathname + url.search, options);
   } catch (e) {
     if (!mock.offline) throw e;
-    return { id: request.id, status: -2 };
+    // Http.kt onFailure reports FAILED. TIMEOUT is a separate fault used
+    // when an accepted request receives no acknowledgement.
+    return { id: request.id, status: -1 };
   }
   const reply = { id: request.id, status: res.status, headers: Array.from(res.headers, ([k,v]) => k + ': ' + v).join('\n'),
     body: Buffer.from(await res.arrayBuffer()).toString('base64') };
@@ -338,6 +343,14 @@ async function pdfReader() {
   return reader;
 }
 
+// Complete replies that were already read before asking the OS to go
+// offline. The complementary --late-list case holds real successful
+// callbacks across this boundary on purpose.
+async function settle() {
+  for (let i = 0; i < 50 && responses.length; ++i) await native();
+  assert.equal(responses.length, 0, 'unexpected outstanding replies');
+}
+
 // An open browser can build the merged PDF on the native client's behalf.
 // In this test PDF.js starts only after the native client reports success.
 async function nativeOnly(original) {
@@ -346,6 +359,7 @@ async function nativeOnly(original) {
     const [s] = await native([['doc.session.state', []]]);
     return s?.docId === id && s.live === 2 && s.writable;
   });
+  await settle();
   mock.offline = true;
   await native([], false);
   await native([['editor.view.edit', []]]);
@@ -488,6 +502,18 @@ async function test() {
     assert.equal(nativePdf, undefined, 'the native app should upload automatically');
     assert.deepEqual(problems, []);
     console.log(JSON.stringify({ variant, commit, dirty, date, ...report }, null, 2));
+    return;
+  }
+  if (delayedList) {
+    const report = await offlineRace({ native, mock, startNative, wait, id, gate, original, variant,
+      enqueue: replies => responses.push(...replies),
+      settle,
+      verify: async (bytes, vv) => {
+        browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+        return verify(await pdfReader(), bytes, null, false, 1, vv);
+      } });
+    console.log(JSON.stringify({ variant, commit, dirty, date, ...report }, null, 2));
+    assert.ok(report.offlineThroughout, 'a successful listing delivered after disconnect restored online status');
     return;
   }
   if (gate) {

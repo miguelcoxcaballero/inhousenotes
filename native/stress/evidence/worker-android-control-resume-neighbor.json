@@ -1,0 +1,39 @@
+{
+  "variant": "--worker-control-resume-neighbor",
+  "commit": "0e306e02d83b5072ff70406553f642865b7d604b",
+  "dirty": false,
+  "config": {
+    "names": [
+      "APP",
+      "HEADLESS",
+      "ONLINE",
+      "HIDDEN"
+    ],
+    "mask": 83,
+    "control": true,
+    "flags": 19
+  },
+  "id": "scene-template",
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "report": [
+    {
+      "busy": false,
+      "pending": 1,
+      "errors": [
+        "scene-template: timed out"
+      ]
+    }
+  ],
+  "elapsed": 92966,
+  "openedMs": 126,
+  "confirmedMs": 4260,
+  "initialItems": 22,
+  "finalItems": 23,
+  "uploads": 1,
+  "scope": "Rust worker and foreground on one native store. Mock Drive, held worker response, a new durable foreground edit, cold native and web readers. OS scheduling excluded."
+}

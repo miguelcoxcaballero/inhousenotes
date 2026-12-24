@@ -7,7 +7,7 @@ export const faults = ['--edit-in-flight', '--lost-pdf-ack', '--lost-ink-ack', '
 
 // Io replies may finish in a later pump, exactly as with a delayed Android call.
 export function intercept(variant, fileId, http) {
-  const target = variant.includes('ink') ? 'ink' : 'pdf';
+  const target = variant === '--late-list' ? 'list' : variant.includes('ink') ? 'ink' : 'pdf';
   const deferred = [];
   let active = false;
   let released = false;
@@ -15,6 +15,7 @@ export function intercept(variant, fileId, http) {
   let withheldOk = false;
   const isMatch = request => {
     const url = new URL(request.url);
+    if (target === 'list') return request.method === 'GET' && url.pathname === '/drive/v3/files';
     if (target === 'pdf') return request.method === 'PATCH' && url.pathname === '/upload/drive/v3/files/' + fileId;
     if (request.method !== 'POST' || url.pathname !== '/upload/drive/v3/files') return false;
     return Buffer.from(request.body, 'base64').includes(Buffer.from('"ihn6Doc":"' + fileId + '"'));
@@ -30,9 +31,9 @@ export function intercept(variant, fileId, http) {
           deferred.push(() => http(request));
           return;
         }
-        // Model a successful write where the client has yet to see its ack.
+        // Model a successful request before the client sees its reply.
         const reply = await http(request);
-        assert.equal(reply.status, 200, 'the fault must follow a successful write');
+        assert.equal(reply.status, 200, 'the fault must follow a successful request');
         withheldOk = true;
         if (variant.startsWith('--lost-')) {
           released = true;
@@ -44,7 +45,7 @@ export function intercept(variant, fileId, http) {
     },
     async release() {
       released = true;
-      assert.ok(hits > 0, 'fault did not reach the expected write');
+      assert.ok(hits > 0, 'fault did not reach the expected request');
       if (!variant.startsWith('--block-')) assert.ok(withheldOk);
       return Promise.all(deferred.splice(0).map(f => f()));
     },

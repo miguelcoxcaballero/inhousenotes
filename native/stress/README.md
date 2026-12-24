@@ -393,3 +393,16 @@ done
 These cases hold a successful PDF response on the worker transport and start a second native engine on the same files, database, network locks and channels. The foreground engine can edit the same document, open the adjacent one, or write offline and close immediately. The cancellation variant disposes the worker before delivery. Only the returning foreground engine uses the test API. Each client owns its HTTP response queue.
 
 Check that the foreground edit commits locally, the PDF at the first saved state covers its vector and contains its exact pen path once, and any subsequent PDF still contains the edit. The close case requires the background worker alone to finish the upload, with a second cold scan. All modes also compare the cold offline native snapshot and an independent Chromium reopening. The worker's completion report is recorded separately since a background timeout can occur even after the visible editor saved successfully. These tests run on the host. They do not measure WorkManager scheduling.
+
+### A Drive response arriving after loss of connectivity
+
+```sh
+npm run build
+node native/stress/cross.mjs --early-list
+node native/stress/cross.mjs --late-list
+node native/stress/cross.mjs --late-list-repeat
+```
+
+All three commands start with actual successful listing responses from the local mock and a writable PDF. The early control returns the list before disconnect. The late case delivers those same replies after Android reports the network lost. The repeat case also supplies another loss callback after going Home. Calls made while disconnected return the same failure status as Kotlin's HTTP client. An already completed request must not be used to infer current connectivity.
+
+Each case writes a stroke offline, uses native Back, checks the pending count, keeps the mock unreachable, reconnects and verifies the automatic PDF and version vector. The CLI prints the checkpoints even if connectivity was falsely restored and the final upload worked. A failed offline assertion returns nonzero. `--native-home` and `--native` first finish already read replies so their network boundary is deterministic.
