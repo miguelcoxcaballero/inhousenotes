@@ -10,6 +10,10 @@ Updated 2026-12-24 21:05 UTC.
 - Way back from the native app: a WebView build with a higher versionCode.
 
 ## In flight
+- **Web 6.12.0, app 2.0.3 / 35** (`work/ink-611`): an answer that is cut off is asked again by itself (more room, a hint to be
+  brief, then what came complete); a draft for the document is shown at once and the model looks at its picture in the
+  background and corrects place and size, never in the way of a yes; shorter waits (pen 2.2 → 1.5 s, voice 1.5 → 0.9 s, writing
+  at most 1.4 s); no status bar over the app; a folder's cover waits for its back; the panel stays fast 12 s after a touch.
 - **Web 6.11.2, app 2.0.2 / 34** (`work/ink-611`): live ink and its repaint are the same pixels; the microphone goes on when
   the recogniser is refused for a moment. Browser suite 248 passed. Pen p95 against 5585979f, alternating on one runner
   (run 51664303725, 4 pairs): desktop 2.8-3.1 ms against 2.8-3.1, mobile 17.5-18.2 ms against 17.1-19.3.

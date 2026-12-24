@@ -39,6 +39,8 @@ class DisplayPerformance(private val activity: Activity, private val view: View)
             if (Build.VERSION.SDK_INT >= 33) activity.registerReceiver(power, f, Context.RECEIVER_NOT_EXPORTED) else activity.registerReceiver(power, f)
         }
         refresh()
+        // The first tap after coming back starts an animation too.
+        begin(); idleAfter(SETTLE_MS)
     }
 
     fun pause() {
@@ -122,5 +124,6 @@ class DisplayPerformance(private val activity: Activity, private val view: View)
     override fun onDisplayRemoved(id: Int) = refresh()
     override fun onDisplayChanged(id: Int) { if (view.display?.displayId == id) refresh() }
 
-    private companion object { const val SETTLE_MS = 1500L }
+    /** Long enough that the panel is still fast when the next tap starts an animation: switching in the middle of one drops frames. */
+    private companion object { const val SETTLE_MS = 12_000L }
 }

@@ -314,6 +314,25 @@ impl Ui {
             }
         }
     }
+    /// See [`Layout::stale`].
+    /// Boxes that a layout from nothing puts elsewhere than the one that followed every change: must be none (tests).
+    #[doc(hidden)]
+    pub fn misplaced(&mut self) -> Vec<(Id, crate::tree::Geom, crate::tree::Geom)> {
+        if self.doc.tree.has_dirty() || self.stats.layouts == 0 { return vec![] }
+        let mut fresh = Layout::new(std::mem::take(&mut self.layout.fonts));
+        self.doc.tree.mark(Id::HTML, dirty::LAYOUT | dirty::CHILDREN);
+        fresh.update(&mut self.doc.tree, &self.vp);
+        self.layout.fonts = std::mem::take(&mut fresh.fonts);
+        let n = |g: &crate::tree::Geom| [g.x, g.y, g.w, g.h];
+        (1..self.doc.tree.len() as u32).map(Id).filter(|id| self.doc.tree[*id].live && self.doc.tree[*id].connected).filter_map(|id| {
+            let (a, b) = (self.layout.geom(id).copied().unwrap_or_default(), fresh.geom(id).copied().unwrap_or_default());
+            (a.container != b.container || n(&a).iter().zip(n(&b)).any(|(x, y)| (x - y).abs() > 0.05)).then_some((id, a, b))
+        }).collect()
+    }
+    #[doc(hidden)]
+    pub fn checked(&self) -> bool { self.layout.paint_stats().recorded > 0 }
+    #[doc(hidden)]
+    pub fn stale(&mut self) -> Vec<u8> { let vp = self.vp; self.layout.stale(&mut self.doc.tree, &vp) }
     pub fn space(&self) -> Space<'_> { Space::new(&self.doc.tree, &self.layout, self.vp) }
 
     /// `getBoundingClientRect()`.

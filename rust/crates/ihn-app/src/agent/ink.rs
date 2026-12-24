@@ -159,6 +159,8 @@ pub struct Paper<'a> {
     pub seed: u64,
     /// For the document itself: it may go where they write.
     pub draft: bool,
+    /// The model saw how it looks and chose these places: nothing is moved off other ink.
+    pub exact: bool,
 }
 
 /// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
@@ -212,7 +214,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                     }
                     let written = hand::write(text, paper.size, max, seed);
                     // A narrower block costs its extra lines.
-                    let at = place(&taken, &next, (paper.w, paper.h), (x, y), (written.w, written.h));
+                    let at = if paper.exact { (x.min(paper.w - written.w - 4.0).max(4.0), y.min(paper.h - written.h - 4.0).max(4.0), 0.0) } else { place(&taken, &next, (paper.w, paper.h), (x, y), (written.w, written.h)) };
                     let cost = at.2 + (1.0 - share) * 40.0;
                     if best.as_ref().is_none_or(|b| cost < b.1 .2) {
                         best = Some((written, (at.0, at.1, cost)));
@@ -300,7 +302,7 @@ pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
 mod tests {
     use super::*;
 
-    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false } }
+    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false } }
 
     #[test]
     fn the_tone_is_lighter_than_the_pen() {
@@ -345,7 +347,7 @@ mod tests {
         let next = next(&doc, page, 794.0, 9.0);
         assert_eq!(next.len(), 2);
         assert!(next[0][0] > 195.0 && next[0][1] > 310.0 && next[0][3] < 360.0 && next[1][3] > 420.0, "{next:?}");
-        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false };
+        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false };
         // Right after the line and just below it, where a model likes to write.
         for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
             let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y }]).0);

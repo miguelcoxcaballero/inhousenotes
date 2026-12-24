@@ -81,12 +81,12 @@ const T_LEAF: u32 = tag(Mod::Agent, 41);
 /// `localStorage` key of the connection.
 const LS: &str = "inhouse_agent";
 /// How long the pen rests before the companion looks at the page.
-const PAUSE: f64 = 2200.0;
+const PAUSE: f64 = 1500.0;
 /// Longest side of the picture the model gets.
 const PICTURE: f64 = 1400.0;
 /// Units of ink per second, and the longest an answer takes to be written.
-const SPEED: f64 = 900.0;
-const LONGEST: f64 = 4.0;
+const SPEED: f64 = 2400.0;
+const LONGEST: f64 = 1.4;
 /// How long a drawing goes on moving before it waits for a touch, in milliseconds.
 const BY_ITSELF: f64 = 20_000.0;
 
@@ -130,7 +130,29 @@ struct Asking {
     cut: bool,
     leaves: Option<leaves::Leaves>,
     files: files::Files,
+    again: talk::Again,
+    /// It is looking at its draft, which they see already.
+    check: Option<Check>,
 }
+
+/// What becomes of a draft once the model has seen it on the page.
+#[derive(Clone)]
+struct Check {
+    how: How,
+    /// Drafts that it has seen.
+    seen: u8,
+    question: String,
+    every: bool,
+    /// They said yes before: it goes into the document when it is as it should be.
+    sure: bool,
+}
+
+/// How an answer is written: the same in the picture for the model and on the page.
+#[derive(Clone, Copy, Default)]
+struct How { seed: u64, draft: bool, exact: bool, size: f64 }
+
+/// Drafts that the model looks at.
+const CHECKS: u8 = 2;
 
 /// A pointer on a part of the answer.
 struct Held {
@@ -239,7 +261,7 @@ fn load(app: &mut App, host: &mut dyn Host) {
     if key.is_empty() || j.text("model").is_empty() {
         return;
     }
-    let model = Model { id: j.text("model").into(), name: j.text("name").into(), price: String::new(), effort: j.get("effort").is_some_and(Json::truthy) };
+    let model = Model { id: j.text("model").into(), name: j.text("name").into(), price: String::new(), effort: j.get("effort").is_some_and(Json::truthy), room: j.get("room").and_then(Json::as_f64).map_or(0, |v| v as u32) };
     app.st.agent.link = Some(Link { provider: Provider::parse(j.text("provider")), key, model, auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into(), drive: j.get("drive").is_some_and(Json::truthy) });
 }
 
@@ -247,8 +269,9 @@ fn save(app: &App, host: &mut dyn Host) {
     match &app.st.agent.link {
         Some(l) => {
             let text = format!(
-                "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}}}",
+                "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}}}",
                 l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
+                if l.model.room > 0 { format!(",\"room\":{}", l.model.room) } else { String::new() },
                 if l.mute { ",\"mute\":true" } else { "" },
                 if l.drive { ",\"drive\":true" } else { "" },
                 if l.voice.is_empty() { String::new() } else { format!(",\"voice\":{}", json_str(&l.voice)) }
@@ -344,10 +367,14 @@ fn rested(app: &mut App, host: &mut dyn Host) {
 }
 
 /// "Answer now".
+/// They wait for an answer; a look at a draft that they see already is none.
+fn thinks(app: &App) -> bool { app.st.agent.asking.as_ref().is_some_and(|a| a.check.is_none()) }
+
 fn answer_now(app: &mut App, host: &mut dyn Host) {
-    if view::read_only(app) || app.st.agent.asking.is_some() {
+    if view::read_only(app) || thinks(app) {
         return;
     }
+    stop_asking(app, host);
     app.st.agent.tapped = true;
     app.st.agent.halted = false;
     look(app, host);
@@ -496,7 +523,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         every,
         unsure: app.st.agent.on && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: 0.0, y: y0, scale, at: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, again: talk::Again::default(), check: None });
     show_state(app, host);
 }
 
@@ -518,10 +545,10 @@ fn think(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.agent;
     let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
     a.req = req;
-    let body = talk::body(l.provider, &l.model.id, l.model.effort, &a.ask, &a.image, &a.whole, &a.files.turns);
+    let body = talk::body(l.provider, &l.model, a.again, &a.ask, &a.image, &a.whole, &a.files.turns);
     let headers = l.provider.headers(&l.key);
     let url = l.provider.chat_url();
-    fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms: 120_000.0, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
+    fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms: if a.again.brief { 180_000.0 } else { 120_000.0 }, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
     show_state(app, host);
 }
 
@@ -535,15 +562,36 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
     let json = if status > 0 { Json::parse(Response::parse(data).text()) } else { None };
     let empty = Json::parse("{}").unwrap_or(Json::Null);
     let json = json.as_ref().unwrap_or(&empty);
-    let text = if (200..300).contains(&status) && json.get("error").is_none() {
-        talk::completion(provider, json).map_err(String::from)
+    let answer = (200..300).contains(&status) && json.get("error").is_none();
+    if app.st.agent.asking.as_ref().is_some_and(|a| a.check.is_some()) {
+        let text = if answer { talk::completion(provider, json).ok() } else { None };
+        return looked(app, host, text.as_deref());
+    }
+    // Cut off, empty or longer than the credit allows: it is asked once more before anybody hears of it.
+    let again = app.st.agent.asking.as_ref().map(|a| a.again).unwrap_or_default();
+    let next = if answer {
+        let nothing = talk::completion(provider, json).is_err_and(|e| e == talk::SHORT || e == talk::EMPTY);
+        (nothing && !again.brief).then_some(talk::Again { brief: true, ..again })
+    } else {
+        talk::afford(json).filter(|_| again.afford.is_none()).map(|n| talk::Again { afford: Some(n), ..again })
+    };
+    if let (Some(next), Some(a)) = (next, app.st.agent.asking.as_mut()) {
+        a.again = next;
+        return think(app, host);
+    }
+    let text = if answer {
+        talk::completion(provider, json).map_err(String::from).or_else(|e| talk::mend(provider, json).ok_or(e))
     } else {
         app.st.agent.halted = matches!(status, 401..=404);
         Err(talk::failure(status, json))
     };
     if let Ok(t) = &text {
         let (more, drive) = app.st.agent.asking.as_ref().map_or((false, false), |a| (a.files.turns.len() < files::STEPS, a.ask.drive));
-        match talk::errand(t).filter(|_| more) {
+        let errand = talk::errand(t).filter(|_| more);
+        if let (Some(_), Some(a)) = (&errand, app.st.agent.asking.as_mut()) {
+            a.again.brief = false;
+        }
+        match errand {
             Some(talk::Errand::Look(numbers)) => {
                 leaves::look(app, host, t, &numbers);
                 return show_state(app, host);
@@ -555,10 +603,85 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
             _ => {}
         }
     }
+    done(app, host, text);
+}
+
+/// The page that an answer is for, its place among the pages, the corner of its picture there and the pixels per unit.
+fn target(app: &App, a: &Asking, page: Option<u32>) -> (Id, Option<usize>, (f64, f64), f64) {
+    // On another page the places are those of the picture that it looked at.
+    let other = page.and_then(|n| (n as usize).checked_sub(1)).and_then(|i| app.st.editor_pages.rows.get(i).map(|r| (i, r.id, leaves::SIDE / r.w.max(r.h)))).filter(|o| o.1 != a.page);
+    other.map_or((a.page, None, (a.x, a.y), a.scale), |o| (o.1, Some(o.0), (0.0, 0.0), o.2))
+}
+
+/// Shows the model the draft that is on the page. They see it already and can say yes at any moment: nothing waits.
+#[inline(never)]
+fn check(app: &mut App, host: &mut dyn Host, mut a: Asking, text: &str, page: Id, scale: f64, items: &[Item], next: Check) {
+    let Some((w, h)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return };
+    let same = page == a.page;
+    let top = if same { a.y } else { 0.0 };
+    let st = &app.st.agent;
+    let mut ghosts = st.ghosts.clone();
+    ghosts.iter_mut().for_each(|g| shift(g, (-st.origin.0, -st.origin.1)));
+    let mut places = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let of: Vec<Ghost> = ghosts.iter().filter(|g| g.group == i).cloned().collect();
+        if let (Item::Text { text, .. }, false) = (item, of.is_empty()) {
+            let b = ink::bounds(&of);
+            places += &format!(" {} takes x {:.0} to {:.0}, y {:.0} to {:.0}.", json_str(&text.chars().take(40).collect::<String>()), b[0] * scale, b[2] * scale, (b[1] - top) * scale, (b[3] - top) * scale);
+        }
+    }
+    let (pw, ph) = if same { (a.ask.w as f64, a.ask.h as f64) } else { ((w * scale).floor(), (h * scale).floor()) };
+    let color = st.color.clone().unwrap_or(Color::Hex(0x8c97b8));
+    // Corrections come in the pixels of this picture.
+    (a.page, a.x, a.y, a.scale, a.leaves, a.picture) = (page, 0.0, top, scale, None, None);
+    (a.ask.w, a.ask.h, a.check, a.again) = (pw as u32, ph as u32, Some(next), talk::Again::default());
+    app.st.agent.asking = Some(a);
+    leaves::check(app, host, text, page, leaves::Trial { ghosts, color, y: top, scale, w: pw, h: ph, places });
+}
+
+/// It has looked at its draft: `None`, or anything but a corrected draft, leaves it as it is.
+fn looked(app: &mut App, host: &mut dyn Host, text: Option<&str>) {
+    let Some(mut a) = app.st.agent.asking.take() else { return };
+    let files = std::mem::take(&mut a.files);
+    let turns = files.turns.clone();
+    files::close(app, host, files);
+    a.files.turns = turns;
+    let Some(c) = a.check.take().filter(|_| draft::drafting(app)) else { return };
+    match text.and_then(|t| Some((t, talk::reply(t).filter(|r| !r.items.is_empty())?))) {
+        Some((t, r)) => {
+            let items = r.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
+            let c = Check { how: How { exact: true, size: r.size, ..c.how }, every: c.every || r.every, ..c };
+            offer(app, host, a, t, items, c);
+        }
+        None if c.sure => draft::yes(app, host),
+        None => {}
+    }
+}
+
+/// Shows a draft with its question, and then to the model.
+fn offer(app: &mut App, host: &mut dyn Host, a: Asking, text: &str, items: Vec<Item>, c: Check) {
+    let (page, scale) = (a.page, a.scale);
+    let Some(shown) = draft::propose(app, host, page, items, &c.question, c.every, c.how) else { return };
+    if c.seen < CHECKS {
+        check(app, host, a, text, page, scale, &shown, Check { seen: c.seen + 1, ..c });
+    } else if c.sure {
+        draft::yes(app, host);
+    }
+}
+
+type Composed = (Vec<Ghost>, Vec<live::Piece>, Vec<(f64, f64)>);
+fn composed(app: &App, page: Id, (w, h): (f64, f64), items: &[Item], how: How) -> Composed {
+    let Some(s) = session::get(app) else { return Composed::default() };
+    let size = ink::letter(&s.doc, page) * if how.size > 0.0 { how.size } else { 1.0 };
+    ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: pen(app).1, seed: how.seed, draft: how.draft, exact: how.exact }, items)
+}
+
+fn done(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     let Some(mut a) = app.st.agent.asking.take() else { return };
     let reply = text.as_deref().ok().and_then(talk::reply);
     // Before what it looked up is let go: the pane keeps the open PDF.
     let show = reply.as_ref().and_then(|r| r.show.as_ref()).and_then(|(id, page)| Some((a.files.take(id)?, *page)));
+    let turns = a.files.turns.clone();
     files::close(app, host, std::mem::take(&mut a.files));
     show_state(app, host);
     let tapped = std::mem::take(&mut app.st.agent.tapped);
@@ -566,7 +689,8 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         Ok(t) => t,
         Err(why) => {
             // An automatic question that fails says so once.
-            if tapped || app.st.agent.told != why {
+            let long = why == talk::SHORT || why == talk::EMPTY;
+            if tapped || !long && app.st.agent.told != why {
                 shell::toast(app, host, &why);
             }
             app.st.agent.told = why;
@@ -642,19 +766,25 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         }
         return;
     }
+    let mut seed = [0u8; 8];
+    host.random(&mut seed);
+    let how = How { seed: u64::from_le_bytes(seed), draft: write_it.is_some(), exact: false, size: reply.size };
     let Some(question) = write_it else {
         let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
-        write(app, host, a.page, &items, false);
+        write(app, host, a.page, &items, how);
         return;
     };
-    // On another page the places are those of the picture that it looked at.
-    let other = reply.page.map(|n| n as usize - 1).and_then(|i| app.st.editor_pages.rows.get(i).map(|r| (i, r.id, leaves::SIDE / r.w.max(r.h)))).filter(|o| o.1 != a.page);
-    let (page, at, scale) = other.map_or((a.page, (a.x, a.y), a.scale), |o| (o.1, (0.0, 0.0), o.2));
-    if let Some(o) = other {
-        viewport::go_to_page(app, host, o.0);
+    let (page, other, at, scale) = target(app, &a, reply.page);
+    if let Some(i) = other {
+        viewport::go_to_page(app, host, i);
     }
     let items = reply.items.into_iter().map(|i| i.moved(at, scale)).collect();
-    draft::propose(app, host, page, items, &question, reply.every, granted);
+    (a.page, a.x, a.y, a.scale) = (page, at.0, at.1, scale);
+    a.files.turns = turns;
+    if other.is_some() {
+        (a.ask.w, a.ask.h) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map_or((0, 0), |r| ((r.w * scale) as u32, (r.h * scale) as u32));
+    }
+    offer(app, host, a, &text, items, Check { how, seen: 0, question, every: reply.every, sure: granted });
 }
 
 /// An answer in words, whole, for the conversation: what it asked them must not be lost when it leaves the page.
@@ -680,19 +810,15 @@ fn pen(app: &App) -> (Color, f64) {
 }
 
 /// Writes an answer on `page` in place of the one before; returns the corners of its texts. `draft`: for the document.
-fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], draft: bool) -> Vec<(f64, f64)> {
+fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How) -> Vec<(f64, f64)> {
     clear(app, host);
-    let Some((w, h)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return Vec::new() };
-    let mut seed = [0u8; 8];
-    host.random(&mut seed);
-    let Some(s) = session::get(app) else { return Vec::new() };
-    let (color, pen) = pen(app);
-    let size = ink::letter(&s.doc, page);
-    let (mut ghosts, mut pieces, spots) = ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen, seed: u64::from_le_bytes(seed), draft }, items);
+    let Some(paper) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return Vec::new() };
+    let color = pen(app).0;
+    let (mut ghosts, mut pieces, spots) = composed(app, page, paper, items, how);
     if ghosts.is_empty() {
         return Vec::new();
     }
-    if draft {
+    if how.draft {
         pieces.clear(); // as it will stay on paper
     }
     let mut b = ink::bounds(&ghosts);
@@ -1083,7 +1209,7 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
 /// Shows what it is doing.
 fn show_state(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.agent;
-    let (thinking, listening) = (st.asking.is_some(), st.on && st.hearing);
+    let (thinking, listening) = (thinks(app), st.on && st.hearing);
     let out = host.out();
     out.class(Ui::BTN_AGENT, "thinking", thinking);
     out.attr(Ui::BTN_AGENT, "aria-busy", thinking.then_some("true"));
@@ -1095,7 +1221,7 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     out.class(Ui::AGENT_PANEL, "listening", listening);
     out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.on { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
-    let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
+    let doing = st.asking.as_ref().filter(|_| thinking).and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
     out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
     out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty() && !st.beside.as_ref().is_some_and(beside::Beside::noted)));
 }
@@ -1703,7 +1829,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> 
         format!(
             "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"pieces\":[{}]}}",
             st.ghosts.len(), st.ghosts.iter().map(|g| g.shown).sum::<usize>(), st.ghosts.iter().map(|g| g.p.len()).sum::<usize>(),
-            st.color.as_ref().map_or(String::new(), Color::css), st.asking.is_some(), st.wait.is_some(), st.answers,
+            st.color.as_ref().map_or(String::new(), Color::css), thinks(app), st.wait.is_some(), st.answers,
             b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1,
             st.pieces.iter().map(|p| {
                 let values: Vec<String> = match &p.kind { Kind::Live(l) => l.vars.iter().map(|v| num(v.value)).collect(), Kind::Cover(_) => Vec::new() };

@@ -69,6 +69,7 @@ export function createMock(options = {}) {
     // The notebook companion's providers: `answer(request)` returns the model's text; `fail` = {status, body}.
     ai: {
       key: 'sk-or-v1-good', claudeKey: 'sk-ant-good', calls: [], fail: null, delay: 0,
+      checks: [], verdict: () => '{"ok": true}',
       answer: () => '{"read":"","items":[]}',
       async handle(host, req) {
         const url = req.url, claude = host === 'api.anthropic.com', cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Content-Type': 'application/json' };
@@ -76,7 +77,9 @@ export function createMock(options = {}) {
         const send = (status, body) => ({ status, headers: cors, body: JSON.stringify(body) });
         const text = req.body ? Buffer.from(req.body).toString('utf8') : '';
         const call = { host, path: url.pathname, headers: req.headers, body: text ? JSON.parse(text) : null };
-        this.calls.push(call);
+        const last = call.body?.messages?.at(-1)?.content;
+        const check = Array.isArray(last) && /This is your draft on the page/.test(last.at(-1).text);
+        (check ? this.checks : this.calls).push(call);
         const good = claude ? req.headers['x-api-key'] === this.claudeKey : req.headers.authorization === `Bearer ${this.key}`;
         if (url.pathname === '/api/v1/models') return send(200, { data: [
           { id: 'acme/see-1', name: 'Acme: See 1', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: '0.0000003', completion: '0.0000025' }, supported_parameters: ['reasoning'] },
@@ -86,10 +89,15 @@ export function createMock(options = {}) {
         if (url.pathname === '/api/v1/key') return send(200, { data: this.keyInfo || { label: 'test' } });
         if (url.pathname === '/api/v1/credits') return this.credits ? send(200, { data: this.credits }) : send(403, { error: { message: 'Only management keys can fetch credits' } });
         if (url.pathname === '/v1/models') return send(200, { data: [{ id: 'claude-test', display_name: 'Claude Test', capabilities: { image_input: { supported: true }, effort: { supported: true } } }] });
+        if (check) {
+          const out = await this.verdict(call);
+          if (out === null) return send(500, {});
+          return send(200, claude ? { stop_reason: 'end_turn', content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: out } }] });
+        }
         if (this.delay) await new Promise(done => setTimeout(done, this.delay));
         if (this.fail) return send(this.fail.status, this.fail.body || {});
-        const out = this.answer(call);
-        return send(200, claude ? { stop_reason: 'end_turn', content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: out } }] });
+        const said = this.answer(call), cut = typeof said === 'object', out = cut ? said.cut : said;
+        return send(200, claude ? { stop_reason: cut ? 'max_tokens' : 'end_turn', content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: cut ? 'length' : 'stop', message: { role: 'assistant', content: out } }] });
       }
     },
     unexpected: [],        // requests to hosts the mock does not know (aborted)

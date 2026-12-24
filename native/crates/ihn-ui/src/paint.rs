@@ -203,6 +203,17 @@ impl Layout {
     pub fn snap_grid(&mut self, dpr: f32) { self.paint.grid = dpr }
     pub fn paint_stats(&self) -> Stats { self.paint.stats }
 
+    /// What a full repaint would send now although nothing changed since the last `paint`: must be nothing (tests).
+    #[doc(hidden)]
+    pub fn stale(&mut self, t: &mut Tree, vp: &Viewport) -> Vec<u8> {
+        let mut out = vec![];
+        self.paint.stats.recorded = 0;
+        if t.has_dirty() || !self.changes.is_empty() || self.paint.vp.is_none() { return out }
+        self.paint.vp = None;
+        self.paint(t, vp, &mut out);
+        out
+    }
+
     /// Appends the layers and properties that changed since the last call.
     pub fn paint(&mut self, t: &mut Tree, vp: &Viewport, out: &mut Vec<u8>) {
         let mut s = std::mem::take(&mut self.paint);

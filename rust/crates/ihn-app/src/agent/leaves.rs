@@ -1,21 +1,25 @@
 //! Pictures of whole pages of the notebook for the model, also of pages that are not on the screen: the page they
 //! are on goes with every question, any other when the model asks for it.
 
-use super::talk::Turn;
-use super::{files, think, T_LEAF};
+use super::ink::Ghost;
+use super::talk::{self, Turn};
+use super::{files, stroke, think, T_LEAF};
 use crate::doc::{backgrounds, session};
 use crate::editor::{input, pages};
 use crate::{App, Host, Io, Mod};
 use ihn_core::id::Id;
-use ihn_core::op::Background;
+use ihn_core::op::{Background, Color};
 use ihn_core::render::cmd::{Src as Pic, Surf};
 use ihn_core::render::page::{self, Bg};
+use ihn_core::render::pen;
 
 /// Longest side of the picture of a page, and pages shown at once.
 pub const SIDE: f64 = 1200.0;
+const CONTEXT: f64 = 900.0;
 const PAGES: usize = 4;
 /// How long a page waits for its images and its PDF, in milliseconds.
 const WAIT: f64 = 5000.0;
+const SOON: f64 = 1500.0;
 
 #[derive(Default)]
 pub struct Leaves {
@@ -27,6 +31,25 @@ pub struct Leaves {
     surf: Option<Surf>,
     req: u32,
     since: f64,
+    trial: Option<Trial>,
+}
+
+/// An answer that nobody has seen yet, as it would be on its page.
+pub struct Trial {
+    pub ghosts: Vec<Ghost>,
+    pub color: Color,
+    /// The part of the page in the picture: its top, its pixels per unit and its size in pixels.
+    pub y: f64,
+    pub scale: f64,
+    pub w: f64,
+    pub h: f64,
+    /// Where its texts are, for the model.
+    pub places: String,
+}
+
+/// Draws the page with the answer `asked` on it, for the model to look at.
+pub fn check(app: &mut App, host: &mut dyn Host, asked: &str, page: Id, trial: Trial) {
+    begin(app, host, asked.into(), vec![(page, 0)], Some(trial));
 }
 
 fn state(app: &mut App) -> Option<&mut Leaves> { app.st.agent.asking.as_mut()?.leaves.as_mut() }
@@ -54,7 +77,7 @@ fn ranges(numbers: impl Iterator<Item = usize>) -> String {
 
 /// Draws the page they are on, whole, for the question.
 pub fn whole(app: &mut App, host: &mut dyn Host, id: Id) {
-    begin(app, host, String::new(), vec![(id, 0)]);
+    begin(app, host, String::new(), vec![(id, 0)], None);
 }
 
 /// Draws the pages that the model asked for with `asked`.
@@ -67,14 +90,14 @@ pub fn look(app: &mut App, host: &mut dyn Host, asked: &str, numbers: &[u32]) {
             list.push((*id, n as usize));
         }
     }
-    begin(app, host, asked.trim().chars().take(2000).collect(), list);
+    begin(app, host, asked.trim().chars().take(2000).collect(), list, None);
 }
 
-fn begin(app: &mut App, host: &mut dyn Host, asked: String, list: Vec<(Id, usize)>) {
+fn begin(app: &mut App, host: &mut dyn Host, asked: String, list: Vec<(Id, usize)>, trial: Option<Trial>) {
     let since = host.now();
     let ids: Vec<Id> = list.iter().map(|p| p.0).collect();
     let Some(a) = app.st.agent.asking.as_mut() else { return };
-    a.leaves = Some(Leaves { asked, pages: list, since, ..Leaves::default() });
+    a.leaves = Some(Leaves { asked, pages: list, since, trial, ..Leaves::default() });
     backgrounds::want(app, host, &ids);
     step(app, host);
 }
@@ -85,29 +108,43 @@ pub fn step(app: &mut App, host: &mut dyn Host) {
     let writing = input::contact(app).is_some();
     let Some(l) = state(app).filter(|l| l.surf.is_none()) else { return };
     let Some(&(id, _)) = l.pages.get(l.pictures.len()) else { return finish(app, host) };
-    let late = now - l.since > WAIT;
+    let late = now - l.since > if l.asked.is_empty() { SOON } else { WAIT };
+    let first = l.asked.is_empty();
     let req = app.req(Mod::Agent);
     let st = &app.st.agent;
-    let sheet = st.sheet.as_ref().filter(|_| st.page == id).map(|s| (s.surf, s.px, s.scale, st.origin));
+    let trial = st.asking.as_ref().and_then(|a| a.leaves.as_ref()).and_then(|l| l.trial.as_ref()).map(|t| (t.ghosts.clone(), t.color.clone(), t.y, t.scale, t.w, t.h));
+    // What it wrote before goes when it writes again.
+    let sheet = st.sheet.as_ref().filter(|_| st.page == id && trial.is_none()).map(|s| (s.surf, s.px, s.scale, st.origin));
     let made = if writing && !late { Some(None) } else {
         pages::with_view(app, id, |g, view| {
             let ready = !matches!(view.bg, Bg::PdfPending | Bg::Image(None)) && view.items.images.iter().all(|i| i.img.is_some());
             if !ready && !late {
                 return None;
             }
-            let scale = SIDE / view.w.max(view.h);
+            // The one that goes with every question only gives the context.
+            let side = if first { CONTEXT } else { SIDE };
+            let scale = trial.as_ref().map_or(side / view.w.max(view.h), |t| t.3);
             let (pw, ph) = ((view.w * scale).floor().max(1.0), (view.h * scale).floor().max(1.0));
             let px = (pw as u32, ph as u32);
-            let c = &mut g.cmds;
+            let (c, paths) = (&mut g.cmds, &mut g.paths);
             let ink = c.processing(px.0, px.1);
-            page::repaint(c, &mut g.tpl, &mut g.paths, ink, px, view, scale);
+            page::repaint(c, &mut g.tpl, paths, ink, px, view, scale);
+            let (top, (sw, sh)) = trial.as_ref().map_or((0.0, (pw, ph)), |t| ((t.2 * scale).min(ph - 1.0), (t.4, t.5)));
+            if let Some((ghosts, color, ..)) = &trial {
+                c.ctx(ink, false);
+                c.set_transform(scale, 0.0, 0.0, scale, 0.0, 0.0);
+                for g in ghosts.iter().filter(|g| g.p.len() > 1) {
+                    pen::draw(c, paths, &stroke(g, color, g.p.len()));
+                }
+            }
             // An element's canvas: the other kind cannot be read as a data URL. White: a JPEG has no transparency.
             let s = c.canvas();
-            c.size(s, px.0, px.1);
+            c.size(s, sw as u32, sh as u32);
             c.ctx(s, false);
             c.fill_style("#ffffff");
-            c.fill_rect(0.0, 0.0, pw, ph);
-            c.draw_image(Pic::Surf(ink), &[0.0, 0.0, pw, ph, 0.0, 0.0, pw, ph]);
+            c.fill_rect(0.0, 0.0, sw, sh);
+            let seen = sh.min(ph - top);
+            c.draw_image(Pic::Surf(ink), &[0.0, top, pw, seen, 0.0, 0.0, pw, seen]);
             if let Some((surf, (gw, gh), k, at)) = sheet {
                 let (gw, gh) = (gw as f64, gh as f64);
                 c.draw_image(Pic::Surf(surf), &[0.0, 0.0, gw, gh, at.0 * scale, at.1 * scale, gw / k * scale, gh / k * scale]);
@@ -163,6 +200,13 @@ fn finish(app: &mut App, host: &mut dyn Host) {
     if l.asked.is_empty() {
         a.whole = l.pictures.into_iter().next().unwrap_or_default();
         a.ask.whole = !a.whole.is_empty();
+    } else if let Some(t) = l.trial {
+        // Without a picture there is nothing to look at: it goes as it is.
+        if l.pictures.is_empty() {
+            backgrounds::want(app, host, &[]);
+            return super::looked(app, host, None);
+        }
+        a.files.turns.push(Turn { asked: l.asked, text: talk::check(&t.places), pictures: l.pictures });
     } else {
         let mut text = match l.pages.is_empty() {
             true => "There are no such pages in the notebook.".to_string(),

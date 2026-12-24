@@ -6,6 +6,7 @@ mod driver;
 
 use driver::user::*;
 use driver::*;
+use ihn_native::engine::Options;
 use serde_json::json;
 
 
@@ -370,4 +371,117 @@ fn the_cards_of_this_device_come_before_drive_answers() {
     net.eval("mock.clearInjections(); mock.release()");
     p.quiet();
     assert_eq!(p.items("#drive-recents"), want);
+}
+
+thread_local!(static CHECKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+/// Runs for a while and after every turn compares what is on the screen with a repaint of everything.
+fn watch(p: &mut Phone, what: &str, ms: u64, found: &mut Vec<String>) {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < end {
+        p.turn();
+        let s = p.e.page().stale();
+        CHECKED.with(|c| c.set(c.get() + p.e.page().checked() as u32));
+        if !s.is_empty() && found.len() < 12 {
+            let ui = p.e.page();
+            let mut who = String::new();
+            let mut at = 0;
+            while at + 10 <= s.len() {
+                let n = u32::from_le_bytes(s[at + 2..at + 6].try_into().unwrap()) as usize;
+                let k = u32::from_le_bytes(s[at + 6..at + 10].try_into().unwrap());
+                let id = ihn_ui::tree::Id(k / 4);
+                let e = ui.doc.tree.element(id).map(|e| format!("{}.{:?}", e.tag.as_str(), e.classes.iter().map(|c| c.as_str()).collect::<Vec<_>>()));
+                let f: Vec<f32> = s[at + 10..(at + 6 + n).min(at + 100)].chunks_exact(4).take(3).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+                who += &format!("[op {} part {} {} {f:?}] ", s[at + 1], k % 4, e.unwrap_or_default());
+                at += 6 + n;
+            }
+            found.push(format!("{what}: {}", who.chars().take(900).collect::<String>()));
+        }
+    }
+    placed(p, what, found);
+}
+
+/// The same for the places of the boxes.
+fn placed(p: &mut Phone, what: &str, found: &mut Vec<String>) {
+    p.until("nothing waits", |p| !p.e.page().doc.tree.has_dirty());
+    for (id, a, b) in p.e.page().misplaced().into_iter().take(6) {
+        let t = &p.e.page().doc.tree;
+        let name = t.element(id).map(|e| format!("{}.{:?}", e.tag.as_str(), e.classes.iter().map(|c| c.as_str()).collect::<Vec<_>>()));
+        found.push(format!("{what}: {id:?} {} is at {:?} in {:?}, not {:?} in {:?}", name.unwrap_or_default(), [a.x, a.y, a.w, a.h], a.container, [b.x, b.y, b.w, b.h], b.container));
+    }
+}
+
+/// The cover of a folder is a layer of its own: whatever moves the folder has to move it too.
+#[test]
+fn folders_stay_in_one_piece() {
+    let (net, a) = (Net::library(), Dir::new("pieces"));
+    let mut found = vec![];
+    for (w, h, dpr) in [(1280.0, 800.0, 2.0), (412.0, 915.0, 2.625)] {
+        let like = Options { viewport: ihn_native::ui::Viewport { w, h, dpr, safe: [0.0; 4] }, ..Options::default() };
+        let mut p = Phone::of(&net, &a, like, ANA);
+        for tab_name in ["files", "shared", "home", "files"] { tab(&mut p, tab_name); watch(&mut p, tab_name, 500, &mut found); }
+        p.click(&card("#drive-folders", "lib-folder-school"));
+        watch(&mut p, "opens", 1500, &mut found);
+        p.click(&card("#drive-view-folders", "lib-folder-maths"));
+        watch(&mut p, "opens the second", 1500, &mut found);
+        p.e.back();
+        watch(&mut p, "back", 1500, &mut found);
+        p.e.back();
+        watch(&mut p, "back to the library", 1500, &mut found);
+        for tab_name in ["home", "files"] { tab(&mut p, tab_name); watch(&mut p, tab_name, 500, &mut found); }
+        // Turned while the folders are hidden, on both sides of a document, and slid over.
+        p.click(&card("#drive-folders", "lib-folder-school"));
+        watch(&mut p, "opens again", 700, &mut found);
+        p.e.viewport(ihn_native::ui::Viewport { w: h, h: w, dpr, safe: [0.0; 4] });
+        watch(&mut p, "turned", 500, &mut found);
+        p.e.back();
+        watch(&mut p, "back, turned", 1200, &mut found);
+        tab(&mut p, "home");
+        p.e.viewport(ihn_native::ui::Viewport { w, h, dpr, safe: [0.0; 4] });
+        watch(&mut p, "turned back", 300, &mut found);
+        p.open("lib-doc-ideas");
+        watch(&mut p, "document", 800, &mut found);
+        if !found.is_empty() { break }
+        p.e.back();
+        p.home();
+        watch(&mut p, "home after the document", 1200, &mut found);
+        let from = p.aim(r#"#home-nav [data-home-tab="home"]"#);
+        let to = p.aim(r#"#home-nav [data-home-tab="files"]"#);
+        p.press_at(TOUCH, from);
+        p.move_over(TOUCH, &[from, to], 12);
+        p.lift(TOUCH, to);
+        watch(&mut p, "slid", 700, &mut found);
+    }
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
+    let n = CHECKED.with(|c| c.get());
+    assert!(n > 300, "only {n} pictures were compared");
+}
+
+/// `cargo test --release … -- --ignored --nocapture the_cost`: what one frame of a folder's animation costs here.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_a_folder_animation() {
+    let (net, a) = (Net::library(), Dir::new("cost"));
+    let mut p = Phone::of(&net, &a, Options { viewport: ihn_native::ui::Viewport { w: 1280.0, h: 800.0, dpr: 2.0, safe: [0.0; 4] }, ..Options::default() }, ANA);
+    tab(&mut p, "files");
+    p.run(800);
+    for round in 0..3 {
+        for step in ["open", "close"] {
+            if step == "open" { p.click(&card("#drive-folders", "lib-folder-school")) } else { p.e.back(); }
+            let (mut all, mut bytes) = (vec![], vec![]);
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < 900 {
+                p.e.frame(-1.0);
+                let _ = p.e.stream();
+                let t = std::time::Instant::now();
+                p.e.frame(ihn_native::clock::monotonic_ms());
+                all.push(t.elapsed().as_secs_f64() * 1e3);
+                bytes.push(p.e.stream().len());
+                std::thread::sleep(std::time::Duration::from_secs_f64((8.33e-3 - t.elapsed().as_secs_f64()).max(0.0)));
+            }
+            let worst: Vec<String> = all.iter().enumerate().filter(|f| *f.1 > 3.0).map(|(i, v)| format!("#{i} {v:.1} ms {} B", bytes[i])).collect();
+            all.sort_by(f64::total_cmp);
+            println!("{round} {step}: {} frames, median {:.2} ms, p95 {:.2} ms, worst {:.2} ms; over 3 ms: {}", all.len(), all[all.len() / 2], all[all.len() * 95 / 100], all[all.len() - 1], worst.join(", "));
+            p.run(700);
+        }
+    }
 }

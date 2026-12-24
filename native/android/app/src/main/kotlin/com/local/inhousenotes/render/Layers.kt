@@ -170,6 +170,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         if (Build.VERSION.SDK_INT >= 29) { l.nodes?.outer?.discardDisplayList(); l.nodes?.content?.discardDisplayList(); (l.glass as? NodeGlass)?.node?.discardDisplayList() }
         version++
     }
+    fun parent(id: Int): Int? = parents[id]
     fun root(id: Int, argb: Int) { root = id; background = argb; version++ }
     fun image(id: Int, b: Bitmap?) {
         if (b == null) images.remove(id) else images[id] = b

@@ -73,7 +73,7 @@ class Presenter(
         seq += 1
         var structure = false
         var records = false
-        moves.clear()
+        moves.clear(); relaid.clear(); freed.clear()
         while (b.remaining() >= 6) {
             val family = b.get().toInt(); val op = b.get().toInt(); val n = b.int
             require(n in 0..b.remaining()) { "ihn: record $family/$op of $n bytes" }
@@ -85,7 +85,7 @@ class Presenter(
                 EDIT -> host.edit(edit(body(b, at, n)))
                 CURSOR -> host.cursor(b.get(at).toInt())
                 HAPTIC -> host.haptic(b.get(at).toInt())
-                else -> { records = true; structure = true }
+                else -> { records = true; structure = true; if (op == LAYER || op == FREE) relaid += b.getInt(at); if (op == FREE) freed += b.getInt(at) }
             }
             b.position(at + n)
         }
@@ -100,14 +100,18 @@ class Presenter(
         else {
             val copy = ByteBuffer.allocate(b.remaining()).put(b).order(ByteOrder.LITTLE_ENDIAN).apply { flip() }
             val h = Held(seq, copy, commits, SystemClock.uptimeMillis() + HOLD_MS, density)
+            // The next layer with the number of one that goes is another one: what comes for it waits too.
+            h.geometry += freed
             // Moving what is there never waits for paint: scrolling and gestures stay smooth. New scales and clips
-            // belong to the new content and wait with it.
+            // belong to the new content and wait with it, and so does a new place inside a layer that is painted anew:
+            // the cover of a folder is a layer, its back is in the picture of the layer below.
             for (at in moves) {
                 val r = body(b, at, b.limit() - at)
                 val id = r.i32()
                 val layer = tree.layers[id] ?: continue
                 val p = Props.decode(r, density)
-                if (held.any { id in it.geometry } || p.matrix != layer.props.matrix || p.clip?.rect != layer.props.clip?.rect) h.geometry += id
+                if (held.any { id in it.geometry } || p.matrix != layer.props.matrix || p.clip?.rect != layer.props.clip?.rect
+                    || ((p.x != layer.props.x || p.y != layer.props.y) && (id in relaid || tree.parent(id) in relaid))) h.geometry += id
                 else { tree.props(id, p, seq); changed = true }
             }
             held += h
@@ -117,6 +121,9 @@ class Presenter(
     }
     private fun moved() { val t = System.nanoTime(); ink?.moved(); Lab.part(Lab.FRONT, System.nanoTime() - t) }
     private val moves = ArrayList<Int>()
+    /** Layers whose content or existence changes in the stream. */
+    private val relaid = HashSet<Int?>()
+    private val freed = HashSet<Int>()
     private fun body(b: ByteBuffer, at: Int, n: Int) = Reader(b.duplicate().order(ByteOrder.LITTLE_ENDIAN).apply { limit(at + n); position(at) })
 
     /** Applies what is ready, in order. */

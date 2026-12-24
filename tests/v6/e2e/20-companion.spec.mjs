@@ -193,6 +193,76 @@ test('writing again calls the question off; a refused key or no credit is said o
   await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(2);
 });
 
+test('an answer that is cut off is asked again by itself, and what came complete is used', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  const half = { cut: '{"read":"2+2","items":[{"text":"cuatro","x":200,"y":500},{"text":"porque' };
+  mock.ai.answer = () => chats(mock).length === 1 ? { cut: '' } : '{"items":[{"text":"cuatro","x":200,"y":500}]}';
+  await sum(page, 560, 250);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(1);
+  const sent = chats(mock).map(c => c.body);
+  expect(sent.map(b => b.max_tokens)).toEqual([16000, 32000]);
+  expect(JSON.stringify(sent[1].messages)).toContain('was cut off');
+  // Cut off twice: the complete part is written, and nothing is said.
+  mock.ai.answer = () => half;
+  await sum(page, 560, 330);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(2);
+  expect(chats(mock)).toHaveLength(4);
+  // The credit pays a shorter answer only.
+  let poor = true;
+  Object.defineProperty(mock.ai, 'fail', { configurable: true, get: () => poor && chats(mock).at(-1).body.max_tokens > 3120 ? { status: 402, body: { error: { message: 'You requested up to 16000 tokens, but can only afford 3120.' } } } : null });
+  mock.ai.answer = () => '{"items":[{"text":"vale","x":200,"y":500}]}';
+  await sum(page, 560, 410);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(3);
+  expect(chats(mock).at(-1).body.max_tokens).toBe(3120);
+  await expect(page.locator('#soon-toast')).not.toBeVisible();
+  Object.defineProperty(mock.ai, 'fail', { configurable: true, writable: true, value: null });
+});
+
+test('it sees its draft on the page while they read the question, and corrects it; nothing waits for that', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  const say = async text => { await page.fill('#agent-say', text); await page.press('#agent-say', 'Enter'); };
+  let give; const slow = new Promise(done => give = done);
+  let seen = 0;
+  mock.ai.answer = () => '{"write":"¿Lo escribo?","items":[{"text":"cuatro","x":200,"y":500}]}';
+  mock.ai.verdict = async () => { if (++seen > 1) return '{"ok": true}'; await slow; return '{"items":[{"text":"son cuatro","x":300,"y":620}],"size":1.4}'; };
+  await say('escribe el resultado en mi cuaderno');
+  // The question is there although the model is still looking.
+  await expect(page.locator('#agent-ask-text')).toHaveText('¿Lo escribo?', { timeout: 8000 });
+  await expect.poll(() => mock.ai.checks.length, { timeout: 8000 }).toBe(1);
+  expect((await agent(page)).asking).toBe(false);
+  const before = (await agent(page)).box;
+  give();
+  await expect.poll(() => mock.ai.checks.length, { timeout: 8000 }).toBe(2);
+  const after = (await agent(page)).box;
+  expect(after[1]).toBeGreaterThan(before[1] + 30);
+  await expect(page.locator('#agent-ask-text')).toHaveText('¿Lo escribo?');
+  // The picture that it got shows its writing where the text says.
+  const last = mock.ai.checks[1].body.messages.at(-1).content;
+  const told = last.at(-1).text.match(/"son cuatro" takes x (\d+) to (\d+), y (\d+) to (\d+)/).slice(1).map(Number);
+  expect(Math.abs(told[0] - 300)).toBeLessThan(12);
+  expect(Math.abs(told[2] - 620)).toBeLessThan(25);
+  const ink = await page.evaluate(async ([url, [l, r, t, b]]) => {
+    const i = new Image(); i.src = url; await i.decode();
+    const c = document.createElement('canvas'); c.width = i.width; c.height = i.height;
+    const x = c.getContext('2d'); x.drawImage(i, 0, 0);
+    const d = x.getImageData(l, t, r - l, b - t).data; let n = 0;
+    for (let k = 0; k < d.length; k += 4) if (d[k] < 200 && d[k + 2] - d[k] > 25) n++;
+    return n;
+  }, [last[0].image_url.url, told]);
+  expect(ink).toBeGreaterThan(60);
+  expect(chats(mock)).toHaveLength(1);
+  await expect(page.locator('#soon-toast')).not.toBeVisible();
+});
+
+test('an answer on the page is there without a second question to the model', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  mock.ai.answer = () => '{"items":[{"text":"cuatro","x":200,"y":500}]}';
+  await sum(page, 560, 250);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(1);
+  await page.waitForTimeout(600);
+  expect([chats(mock).length, mock.ai.checks.length]).toEqual([1, 0]);
+});
+
 test('with the switch off it only answers when asked, and an unconnected companion never calls', async ({ page, context, mock }) => {
   await open(page, context, mock, { ...LINK, auto: false });
   mock.ai.answer = () => 'Plain words, no JSON';

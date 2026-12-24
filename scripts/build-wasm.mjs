@@ -38,7 +38,8 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.10.0: edits that were not sent have a second copy, which the boot reads (doc/unsent.rs, +10 KB).
 // 6.11.0: whole pages of the notebook for the companion, its full memory and the place it leaves free (+8 KB, +3.6 KB gzip).
 // Also drafts, orders without the model, the general memory, zoom beside and the last view (+10 KB, and +24 KB in `wasm2`).
-const LIMITS = { wasm: 719500, wasmGzip: 327800, wasm2: 1272000, wasm2Gzip: 571500, js: 127382 };
+// 6.12.0: longer answers, a cut one asked again, the companion looks at its drafts (+1 KB, second part +7 KB).
+const LIMITS = { wasm: 721500, wasmGzip: 328800, wasm2: 1284000, wasm2Gzip: 577500, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set

@@ -107,15 +107,29 @@ class MainActivity : ComponentActivity(), Services.Window {
         val c = WindowInsetsControllerCompat(window, window.decorView)
         c.isAppearanceLightStatusBars = light
         c.isAppearanceLightNavigationBars = light
-        if (Build.VERSION.SDK_INT < 35) WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
+        // The status bar never lies over the app: it comes down with a swipe from the edge and leaves by itself.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT in 28..34) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (fullscreen) c.hide(WindowInsetsCompat.Type.systemBars()) else c.show(WindowInsetsCompat.Type.systemBars())
+        c.hide(if (fullscreen) WindowInsetsCompat.Type.systemBars() else WindowInsetsCompat.Type.statusBars())
+        if (!fullscreen) c.show(WindowInsetsCompat.Type.navigationBars())
     }
 
+    /**
+     * Bars that a swipe brings lie over the app for a moment and move nothing. The camera keeps its own strip above the
+     * app; below Android 15 the app ends at the navigation bar, from there on it knows how much of it that bar covers.
+     */
     private fun insets(i: WindowInsetsCompat) {
-        // Below Android 15 the content already sits between the bars and shrinks with the keyboard.
-        if (Build.VERSION.SDK_INT < 35) return core.insets(if (fullscreen) i.getInsets(WindowInsetsCompat.Type.displayCutout()) else Insets.NONE, 0)
-        core.insets(i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()), i.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+        val nav = if (fullscreen) 0 else WindowInsetsCompat.Type.navigationBars()
+        val at = i.getInsets(nav or WindowInsetsCompat.Type.displayCutout())
+        val keyboard = i.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        val inside = Build.VERSION.SDK_INT < 35
+        findViewById<android.view.View>(android.R.id.content).run {
+            if (inside) setPadding(at.left, at.top, at.right, at.bottom) else setPadding(0, at.top, 0, 0)
+        }
+        if (inside) core.insets(Insets.NONE, maxOf(0, keyboard - at.bottom)) else core.insets(Insets.of(at.left, 0, at.right, at.bottom), keyboard)
     }
 
     // --------------------------------------------------------------------------------------------- engine
@@ -206,13 +220,13 @@ class MainActivity : ComponentActivity(), Services.Window {
     override fun onDestroy() { hush(); stopEngine(); super.onDestroy() }
     override fun onWindowFocusChanged(focus: Boolean) {
         super.onWindowFocusChanged(focus)
-        if (focus) display.refresh()
+        if (focus) { bars(fullscreen); display.refresh() }
         if (::updates.isInitialized) if (focus) updates.resume() else updates.pause()
         core.engine.core?.lifecycle(if (focus) Life.FOCUS else Life.BLUR)
     }
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
-        if (!fullscreen) bars(false)
+        bars(fullscreen)
         core.engine.core?.media(core.dark(), core.reducedMotion(), core.mouse(), core.mouse())
     }
     override fun onTrimMemory(level: Int) {

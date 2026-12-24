@@ -127,6 +127,22 @@ class AppTest {
         assertTrue("the screen is not blank", (0 until b.width).count { x -> Color.luminance(b.getPixel(x, b.height * 909 / 1000)) < .05f } > b.width / 2)
     }
 
+    /** The status bar is not there, nothing of the app lies under it, and it stays away after a dialog and a turn. */
+    @Test fun d_statusBarIsAway() {
+        until("first content") { view.hasContent }
+        fun away() = androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.statusBars()) == false
+        until("no status bar") { away() }
+        i.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_90)
+        until("landscape without it") { view.width > view.height && away() }
+        i.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0)
+        until("portrait without it") { view.width < view.height && away() }
+        until("the app from the edge or the camera's strip down") {
+            val cut = androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)!!.getInsets(androidx.core.view.WindowInsetsCompat.Type.displayCutout()).top
+            IntArray(2).also(view::getLocationInWindow)[1] == cut
+        }
+        shot("no-status-bar")
+    }
+
     /** The microphone of the companion: Android's own question, then the recogniser of the device (a fake one, `FakeEars`). */
     @Test fun e_microphone() {
         val device = UiDevice.getInstance(i)

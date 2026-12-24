@@ -6,7 +6,7 @@ use super::ink::{self, Ghost};
 use super::rules::{self, Rule, Stamp};
 use super::talk::Item;
 use super::words::Order;
-use super::{beside, clear, look, open_panel, page_shown, past, pen, shift, show_state, stop_asking, write};
+use super::{beside, clear, look, How, open_panel, page_shown, past, pen, shift, show_state, stop_asking, write};
 use crate::abi::mode;
 use crate::doc::session;
 use crate::editor::{history, pages, view};
@@ -19,7 +19,7 @@ use ihn_core::op::{Background, Body, Color, Tool};
 /// What the panel asks.
 pub enum Wait {
     /// Whether the draft goes into the document. `every`: also on every new page, with these texts at their places.
-    Draft { every: bool, texts: Vec<(String, f64, f64)> },
+    Draft { every: bool, size: f64, texts: Vec<(String, f64, f64)> },
     /// Whether to do what they always want.
     Greet(String),
 }
@@ -50,40 +50,57 @@ fn wait(app: &mut App, host: &mut dyn Host, question: &str, wait: Wait) {
 
 pub fn drafting(app: &App) -> bool { matches!(app.st.agent.wait, Some(Wait::Draft { .. })) }
 
+/// They have decided: what the model still thinks of its draft does not matter.
+fn stop_check(app: &mut App, host: &mut dyn Host) {
+    if app.st.agent.asking.as_ref().is_some_and(|a| a.check.is_some()) {
+        stop_asking(app, host);
+    }
+}
+
 /// Nothing is asked any more; a draft goes with its question.
 pub fn drop(app: &mut App, host: &mut dyn Host) {
+    stop_check(app, host);
     let draft = drafting(app);
     app.st.agent.wait = None;
     if draft { clear(app, host) } else { show_state(app, host) }
 }
 
-/// Shows on `page` what would go into the document. `sure`: they have said yes to exactly this already.
-#[inline(never)]
-pub fn propose(app: &mut App, host: &mut dyn Host, page: Id, items: Vec<Item>, question: &str, every: bool, sure: bool) {
-    let date = today(host);
-    let raw: Vec<Item> = items.into_iter().map(|i| match i {
+/// Nothing in a document reacts to touch.
+pub fn plain(items: Vec<Item>) -> Vec<Item> {
+    items.into_iter().map(|i| match i {
         Item::Cover { text, x, y, .. } => Item::Text { text, x, y },
         i => i,
-    }).collect();
-    let shown: Vec<Item> = raw.iter().map(|i| match i {
+    }).collect()
+}
+
+/// With today's date in the texts for every page.
+pub fn filled(host: &mut dyn Host, items: &[Item], every: bool) -> Vec<Item> {
+    let date = today(host);
+    items.iter().map(|i| match i {
         Item::Text { text, x, y } if every => Item::Text { text: rules::dated(text, date), x: *x, y: *y },
         i => i.clone(),
-    }).collect();
-    let spots = write(app, host, page, &shown, true);
+    }).collect()
+}
+
+/// Shows on `page` what would go into the document. The items as they are drawn.
+#[inline(never)]
+pub fn propose(app: &mut App, host: &mut dyn Host, page: Id, items: Vec<Item>, question: &str, every: bool, how: How) -> Option<Vec<Item>> {
+    let raw = plain(items);
+    let shown = filled(host, &raw, every);
+    let spots = write(app, host, page, &shown, how);
     if app.st.agent.ghosts.is_empty() {
-        return;
+        return None;
     }
     let texts = raw.into_iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text) } else { None }).zip(spots).map(|(t, at)| (t, at.0, at.1)).collect();
     let question = if question.trim().is_empty() { "Write it?" } else { question.trim() };
-    wait(app, host, question, Wait::Draft { every, texts });
-    if sure {
-        yes(app, host);
-    }
+    wait(app, host, question, Wait::Draft { every, size: how.size, texts });
+    Some(shown)
 }
 
 pub fn yes(app: &mut App, host: &mut dyn Host) {
+    stop_check(app, host);
     match app.st.agent.wait.take() {
-        Some(Wait::Draft { every, texts }) => {
+        Some(Wait::Draft { every, size: factor, texts }) => {
             let st = &mut app.st.agent;
             let (page, origin) = (st.page, st.origin);
             let mut ghosts = std::mem::take(&mut st.ghosts);
@@ -95,7 +112,7 @@ pub fn yes(app: &mut App, host: &mut dyn Host) {
             }
             let doc = session::doc_id(app).to_string();
             if every {
-                let size = session::get(app).map_or(9.0, |s| ink::letter(&s.doc, page));
+                let size = session::get(app).map_or(9.0, |s| ink::letter(&s.doc, page)) * factor;
                 rules::set_every(host, &doc, Some(Stamp { size, texts }));
                 app.st.agent.stamping = true;
             }
@@ -146,6 +163,7 @@ pub fn obey(app: &mut App, host: &mut dyn Host, order: Order) {
 
 /// Moves the draft, inside its page.
 fn nudge(app: &mut App, host: &mut dyn Host, dx: f64, dy: f64) {
+    stop_check(app, host);
     let page = app.st.agent.page;
     let Some((w, h)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return };
     let st = &mut app.st.agent;

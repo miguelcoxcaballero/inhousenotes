@@ -446,8 +446,9 @@ class UpdateSheet(private val activity: Activity, private val parent: ViewGroup)
             if (Build.VERSION.SDK_INT >= 28) isScreenReaderFocusable = false
             setOnClickListener { updater.dismiss() }
             ViewCompat.setOnApplyWindowInsetsListener(this) { _, i ->
-                val b = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                if (Build.VERSION.SDK_INT >= 35) { safe[0] = b.left; safe[1] = b.top; safe[2] = b.right; safe[3] = b.bottom }
+                // The window keeps the camera's strip above everything, and below Android 15 all of its edges.
+                val b = i.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout())
+                if (Build.VERSION.SDK_INT >= 35) { safe[0] = b.left; safe[2] = b.right; safe[3] = b.bottom }
                 requestLayout(); i
             }
         }
