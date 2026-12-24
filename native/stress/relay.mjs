@@ -95,7 +95,7 @@ async function visible(page, box, live) {
   }, { box, live });
 }
 
-export async function measureDrive({ page, cmd, native, wait, link, mock, id, commit, dirty, date }) {
+export async function measureDrive({ variant, page, cmd, native, wait, link, mock, id, commit, dirty, date }) {
   assert.ok(Number.isInteger(count) && count > 0 && count <= 48);
   await native([['editor.view.edit', []]]);
   await wait('active canvases', async () => {
@@ -110,18 +110,43 @@ export async function measureDrive({ page, cmd, native, wait, link, mock, id, co
   let prior = boxes(ink);
   assert.equal(prior.length, 2);
   await baseline(page);
+  const local = variant === '--first-ink';
+  const inspect = async () => {
+    const [pen, input, view, editor, surface] = await native([
+      ['editor.pen.state', []], ['editor.input.state', []], ['editor.view.state', []],
+      ['editor.pages.state', []], ['android.surface', []]
+    ]);
+    return { pen, input, view, page: editor.rows[0], surface };
+  };
+  if (local) {
+    const ms = Number(process.env.IHN_PEN_WAIT_MS || 0);
+    assert.ok(ms >= 0 && ms <= 2000);
+    const end = performance.now() + ms;
+    while (performance.now() < end) { await native(); await delay(8); }
+    // Querying geometry can itself force a layout. Inspect before contact
+    // only in the explicit control run. A missed first stroke must be visible.
+    if (process.env.IHN_PEN_LAYOUT === '1') debug('before pen ' + JSON.stringify(await inspect()));
+  }
   const fromDown = [], fromLift = [], paint = [], areas = [];
   for (let i = 0; i < count; ++i) {
     const start = performance.now();
     let lifted;
+    const consumed = [];
     for (let step = 0; step < 14; step++) {
       if (step === 13) lifted = performance.now();
-      const [up] = await native([['android.pen', [i, step]]]);
+      const [{ up, consumed: used }] = await native([['android.pen', [i, step]]]);
+      consumed.push(Number(used));
       assert.equal(up, step === 13);
       if (!up) await delay(Math.max(0, (step + 1) * 1000 / 120 - (performance.now() - start)));
     }
     const [s, ink] = await native([['doc.session.state', []], ['editor.pages.ink', []]]);
-    assert.equal(s.live, i + 3);
+    if (s.live !== i + 3) {
+      debug('after pen ' + JSON.stringify({ consumed, ...await inspect() }));
+      const until = performance.now() + 1500;
+      while (performance.now() < until) { await native(); await delay(8); }
+      debug('later ' + JSON.stringify({ live: (await native([['doc.session.state', []]]))[0].live, ...await inspect() }));
+    }
+    assert.equal(s.live, i + 3, 'native editor did not accept pen stroke ' + (i + 1));
     assert.equal(s.failed, false);
     const next = boxes(ink);
     assert.equal(next.length, prior.length + 1);
@@ -129,6 +154,16 @@ export async function measureDrive({ page, cmd, native, wait, link, mock, id, co
     assert.equal(fresh.length, 1);
     prior = next;
     if (i === 0) debug('first stroke box ' + fresh[0]);
+    if (local) {
+      const elapsedMs = Math.round(performance.now() - start);
+      debug('accepted ' + JSON.stringify({ consumed, ...await inspect() }));
+      await wait('first native stroke durable', async () => {
+        const [after] = await native([['doc.session.state', []]]);
+        return after.live === 3 && !after.failed && !after.uncommitted;
+      }, 5000);
+      return { variant, date, commit, dirty, elapsedMs, waitMs: Number(process.env.IHN_PEN_WAIT_MS || 0),
+        layoutProbe: process.env.IHN_PEN_LAYOUT === '1', scope: 'One local stroke after both editors report active first pages. No remote timing.' };
+    }
     let seen, failure;
     const arrival = visible(page, fresh[0], s.live).then(n => {
       seen = performance.now();

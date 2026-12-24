@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { measureDrive, transport } from './relay.mjs';
 import { historical } from './historical.mjs';
-import { driveRace, races, foreignModes, foreign, interceptCopy } from './race.mjs';
+import { freshAttachments, driveRace, races, foreignModes, foreign, interceptCopy } from './race.mjs';
 import { intercept, inFlight, faults } from './in-flight.mjs';
 import { upgraded, readPdf, scenes as upgradeScenes } from './upgrade-home.mjs';
 import { chromium } from 'playwright';
@@ -21,8 +21,9 @@ import { addAccounts, seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs'
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-const relay = variant === '--relay-latency';
+const relay = variant === '--relay-latency' || variant === '--first-ink';
 const race = races.includes(variant);
+const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
 const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
@@ -164,6 +165,14 @@ async function boot(webMock = mock) {
   page.on('pageerror', e => problems.push(e.message));
   await page.goto(web.url + '/?drive=' + id + '&e2e=1');
   await page.waitForFunction(() => window.__IHN_TEST_API__?.ready());
+  if (coldAsset) {
+    await page.waitForFunction(id => {
+      const s = window.__IHN_TEST_API__.cmd('doc.session.state');
+      return s?.docId === id && s.live === 2 && s.writable;
+    }, id);
+    if ((await cmd('editor.view.state')).readOnly) await page.click('#mode-toggle-btn');
+    return ctx;
+  }
   await startNative();
   await wait('both copies open', async () => (await state()).every(s => s?.docId === id && s.live === 2 && s.writable));
   assert.equal(last[0].snapshot, last[1].snapshot);
@@ -427,7 +436,8 @@ async function test() {
     addAccounts(webMock);
     webMock.drive.addFile({ id, name, owner: ANA, data: original, modifiedTime: '2026-10-29T09:00:00.000Z' });
     const ctx = await boot(webMock);
-    const report = await driveRace({ variant, id, name, ctx, page, browser, native, cmd, wait, gate, mock, webMock,
+    const load = coldAsset ? freshAttachments : driveRace;
+    const report = await load({ variant, startNative, id, name, ctx, page, browser, native, cmd, wait, gate, mock, webMock,
       url: web.url, pdfReader, original, enqueue: replies => responses.push(...replies) });
     assert.equal(nativePdf, undefined, 'the native app should upload automatically');
     assert.deepEqual(problems, []);
@@ -454,7 +464,7 @@ async function test() {
   if (variant.startsWith('--native')) return nativeOnly(original);
   const ctx = await boot();
   if (relay) {
-    const report = await measureDrive({ page, cmd, native, wait, link, mock, id, commit, dirty, date });
+    const report = await measureDrive({ variant, page, cmd, native, wait, link, mock, id, commit, dirty, date });
     assert.equal(nativePdf, undefined);
     assert.deepEqual(problems, []);
     console.log(JSON.stringify(report, null, 2));

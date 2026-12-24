@@ -124,6 +124,29 @@ fn boot(dir: &Path, entries: Option<&Value>, q: Arc<Queue>) -> Engine {
     Engine::create(opts, &files, &cache, q).unwrap()
 }
 
+// Inspect only live inline PNGs in the test store. Do not rely on the
+// in-memory attachment map or on MIME metadata from an untrusted PDF.
+fn png_hashes(dir: &Path) -> Vec<String> {
+    use ihn_core::v5::sha256::sha256;
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        dir.join("files/ihn/store.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut stmt = db.prepare(
+        "SELECT data FROM blobs WHERE refs > 0 AND length(data) = size AND size <= 1048576 AND substr(data,1,8) = X'89504E470D0A1A0A'",
+    ).unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    let mut hashes = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        let hash = sha256(row.get_ref(0).unwrap().as_blob().unwrap());
+        hashes.push(ihn_app::store::sv::hex(&hash));
+    }
+    hashes.sort();
+    hashes
+}
+
 pub fn run() {
     let d = Sandbox::new();
     let mut q = Arc::new(Queue::default());
@@ -195,12 +218,25 @@ pub fn run() {
             let name = cmd[0].as_str().unwrap();
             if name == "android.back" {
                 results.push(json!(e.back()));
+            } else if name == "store.png" {
+                assert!(e.flush(Duration::from_secs(10)));
+                results.push(json!(png_hashes(&d.0)));
+            } else if name == "android.surface" {
+                results.push(json!({
+                    "canvas":e.rect(".page-canvas"),
+                    "fade":e.rect("#loading-overlay.fading-out").is_some(),
+                    "loading":e.rect("#loading-overlay.visible").is_some(),
+                    "modal":e.rect(".modal-overlay.visible").is_some(),
+                }));
             } else if name == "android.pen" {
                 let stroke = usize::try_from(cmd[1][0].as_u64().unwrap()).unwrap();
                 let step = usize::try_from(cmd[1][1].as_u64().unwrap()).unwrap();
                 assert!(stroke < 100 && step <= crate::writing::MOVES + 1);
-                e.pointer(&crate::writing::pen(stroke, step));
-                results.push(json!(step == crate::writing::MOVES + 1));
+                let flags = e.pointer(&crate::writing::pen(stroke, step));
+                results.push(json!({
+                    "up":step == crate::writing::MOVES + 1,
+                    "consumed":flags & ihn_native::engine::ret::CONSUMED != 0,
+                }));
             } else if name == "read.snapshot" {
                 let bytes = b64_decode(cmd[1].as_str().unwrap().as_bytes()).unwrap();
                 let doc = snapshot::decode(&bytes).unwrap();

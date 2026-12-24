@@ -310,3 +310,25 @@ node native/stress/cross.mjs --relay-latency
 Open one private file on the native Rust engine and in Chromium. A local Drive mock delays every response by 150 ms. Android pointer batches use the same path as the writing probe, with HTTP completion pumped independently. Each stroke has a distinct location. The reader samples the real page canvas on animation frames, verifies an unobstructed viewport and at least 20 new blue pixels, checks the expected live count and compares document-space geometry. The first stroke includes cold discovery. After the last stroke, check convergence of both snapshot and version vector, no peers and confirmation of both saves.
 
 Only a clean run of 48 serial strokes emits `sync.relayP95`. Values are nearest-rank seconds from pen down to committed ink in Chromium, including scheduling, input and rendering. JSON also includes timings from lift and the first stroke separately. `IHN_RELAY_SAMPLES=4` is a short diagnostic run. Neither physical screen presentation nor real Google latency is measured.
+
+## Embedded images from another editor
+
+```sh
+npm run build
+node native/stress/cross.mjs --open-picture
+IHN_STRESS_DEBUG=1 node native/stress/cross.mjs --open-damage
+node native/stress/cross.mjs --race-both
+IHN_STRESS_DEBUG=1 node native/stress/cross.mjs --race-damage
+```
+
+A closed web producer supplies a PDF with an editable image. The damaged variants substitute another valid PNG of the same length for just the attachment. The filename, snapshot, PDF image drawn on the page and cross-reference offsets are unchanged. Chromium decodes the substitute, PDF.js verifies the original red preview. The open cases inspect live PNGs independently in a new native SQLite store and a new browser IndexedDB store. The race cases put this file on mock Drive just before a native PATCH. Refuse to certify or propagate wrong bytes. When the original asset comes back, require the independent edit and the original image to survive.
+
+## First stroke
+
+```sh
+IHN_STRESS_DEBUG=1 node native/stress/cross.mjs --first-ink
+IHN_STRESS_DEBUG=1 IHN_PEN_WAIT_MS=450 node native/stress/cross.mjs --first-ink
+IHN_STRESS_DEBUG=1 IHN_PEN_LAYOUT=1 node native/stress/cross.mjs --first-ink
+```
+
+Enter edit mode with the same environment as the Drive timing probe. Once both editors report an active and drawn first page, inject one stroke and check native event delivery, the exact new bounding box count and local durability. The second command pumps extra frames before contact. The third explicitly queries geometry before pen down, which can force layout. A missed stroke fails even if the document was still opening. This probe records the host editor state and does not measure a hardware digitizer.

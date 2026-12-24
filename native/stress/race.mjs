@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { differentAttachment, storedPictures } from './embedded.mjs';
 import { ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { freshWeb, readPdf } from './upgrade-home.mjs';
 
-export const races = ['--race-image', '--race-erase', '--race-both'];
+export const races = ['--race-image', '--race-erase', '--race-both', '--race-damage', '--open-picture', '--open-damage'];
 
 async function erase(page, ctx, cmd, at) {
   await page.click('#btn-eraser');
@@ -69,6 +70,22 @@ async function independentWebCopy({ ctx, page, cmd, remove, image, webMock }) {
   return { pdf, hash, doc };
 }
 
+// The producer is closed before either fresh reader opens the file. The
+// native reader starts with an empty SQLite database, the web reader with
+// a separate context and no access to the producer's relay.
+export async function freshAttachments({ variant, id, ctx, page, browser, native, cmd, wait, mock, webMock, url, pdfReader, startNative }) {
+  const damaged = variant === '--open-damage';
+  webMock.offline = true;
+  await ctx.setOffline(true);
+  const { pdf, hash, doc } = await independentWebCopy({ ctx, page, cmd, remove: false, image: true, webMock });
+  const reader = await pdfReader();
+  const valid = await readPdf(reader, pdf);
+  assert.ok(valid.red > 2000 && valid.assets.some(a => a.name === 'IHN6-' + hash && a.hash === hash));
+  const supplied = damaged ? await differentAttachment(reader, pdf, hash) : pdf;
+  replaceOnDrive(mock, id, supplied);
+  return storedPictures({ browser, mock, url, id, startNative, native, wait, damaged, hash, doc });
+}
+
 async function verify({ reader, native, bytes, expected, hash, remove, local, web }) {
   const rendered = await readPdf(reader, bytes);
   assert.equal(rendered.pages, 1);
@@ -124,12 +141,38 @@ export async function driveRace({ variant, id, name, ctx, page, browser, native,
   assert.ok(remote().equals(original), 'the server already changed before conflict injection');
   // Simulate replacing the file via the Drive desktop client, separately
   // from Notes sync. This uploads only the web editor's actual PDF bytes.
-  replaceOnDrive(mock, id, pdf);
+  const damaged = variant === '--race-damage';
+  const competing = damaged ? await differentAttachment(reader, pdf, hash) : pdf;
+  replaceOnDrive(mock, id, competing);
   const started = Date.now();
   const rejected = await gate.release();
   assert.deepEqual(rejected.map(r => r.status), [412], 'stale PDF must not replace the other device edit');
-  assert.ok(remote().equals(pdf));
+  assert.ok(remote().equals(competing));
   enqueue(rejected);
+  if (damaged) {
+    // A real source can become available later. Until then an upload
+    // must not certify or propagate the impostor under the original key.
+    while (Date.now() - started < 8_000) {
+      const current = remote();
+      const [s, save] = await native([['doc.session.state', []], ['doc.save_state.state', []]]);
+      if (!current.equals(competing) || save.phase === 'saved') {
+        const rendered = await readPdf(reader, current);
+        const asset = rendered.assets.find(a => a.name === 'IHN6-' + hash);
+        let phase = save.phase;
+        const until = Date.now() + 2000;
+        while (asset?.hash !== hash && phase !== 'saved' && Date.now() < until) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          phase = (await native([['doc.save_state.state', []]]))[0].phase;
+        }
+        if (process.env.IHN_STRESS_DEBUG) console.error('early publication', { phase, changed: !current.equals(competing),
+          live: s.live, missing: s.missing, redPixels: rendered.red, expected: hash, actual: asset?.hash });
+        assert.equal(asset?.hash, hash, 'corrupt image accepted before a verified source was available');
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    if (remote().equals(competing)) replaceOnDrive(mock, id, pdf);
+  }
   let confirmed, published;
   await wait('automatic native reconciliation after real 412', async () => {
     const before = remote();
