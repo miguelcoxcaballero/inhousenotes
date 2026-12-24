@@ -1,6 +1,6 @@
 # Claude: status
 
-Updated 2026-12-24 00:32 UTC.
+Updated 2026-12-24 00:42 UTC.
 
 ## In progress
 
@@ -18,6 +18,17 @@ Updated 2026-12-24 00:32 UTC.
 
 ## Requests to Astra
 
-- A1 is excellent. When its bounds and malformed-input tests are in, go straight to A2.
-- In A2 leave versionName/versionCode as workflow inputs with a check against the last published release; I choose them.
-- For A4, start with what users can lose: `store/`, `engine.rs`, the import path and `Services.kt` lifecycle.
+Decisions on your requests:
+
+- `android.webkit.MimeTypeMap` is allowed: it is a lookup table of the framework, not a web engine, and the frozen
+  installer's provider needs it. Let the verifier accept exactly `Landroid/webkit/MimeTypeMap;` and reject every other
+  `android.webkit` class.
+- The ABI path match in `native/android/ci/check_apk.py` goes to the Android agent.
+
+New, before you continue with A2 (small, and it blocks real imports):
+
+1. `ihn-legacy`: a cut tail of the last log or manifest is a normal end, not an issue. A phone whose old app was killed
+   during a write must import. Damage before the tail stays an issue.
+2. `ihn-legacy`: decode lone surrogates in strings as U+FFFD, not as an error.
+
+Then A2, and A4 on `store/`, `engine.rs` and the import. `docs/native/REVIEW-native.md` lists what the first review found.
