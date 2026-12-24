@@ -36,7 +36,24 @@ try {
   };
   const longest = async page => page.evaluate(() => { const l = window.__long.splice(0).map(x => x[1]); return { count: l.length, worst: Math.max(0, ...l) }; });
   const memory = async page => { const cdp = await context.newCDPSession(page); await cdp.send('HeapProfiler.collectGarbage'); const h = await cdp.send('Runtime.getHeapUsage'); await cdp.detach(); return { heapMb: Math.round((h.usedSize + (h.backingStorageSize || 0)) / 1048576), wasmMb: Math.round((await page.evaluate(() => self.__IHN_TEST_API__?.wasmMemoryBytes?.() || 0)) / 1048576) }; };
-  const items = page => page.evaluate(() => { const s = self.__IHN_TEST_API__?.cmd('doc.state'); return s?.items ?? s; });
+  const items = page => page.evaluate(() => self.__IHN_TEST_API__?.cmd('doc.session.state'));
+  // Trace of the save: which calls block the page and for how long.
+  const traced = async (page, drive) => {
+    const cdp = await context.newCDPSession(page), events = [], on = e => events.push(...e.value); cdp.on('Tracing.dataCollected', on);
+    await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-v8.cpu_profiler'] } });
+    await drive();
+    const done = new Promise(r => cdp.once('Tracing.tracingComplete', r)); await cdp.send('Tracing.end'); await done; await cdp.detach();
+    const main = new Set(events.filter(e => e.ph === 'M' && e.name === 'thread_name' && e.args.name === 'CrRendererMain').map(e => `${e.pid}:${e.tid}`));
+    const slow = events.filter(e => e.ph === 'X' && main.has(`${e.pid}:${e.tid}`) && e.dur > 20_000).map(e => [e.name, Math.round(e.dur / 1000), e.args?.data?.functionName || e.args?.data?.type || '']);
+    // CPU samples inside the slow tasks, by function.
+    const chunks = events.filter(e => e.name === 'ProfileChunk'), by = {};
+    for (const pid of new Set(chunks.map(c => c.pid + ':' + c.id))) {
+      const mine = chunks.filter(c => c.pid + ':' + c.id === pid), nodes = new Map(); let ts = events.find(e => e.name === 'Profile' && e.pid + ':' + e.id === pid)?.args.data.startTime || 0;
+      const long = events.filter(e => e.ph === 'X' && main.has(`${e.pid}:${e.tid}`) && /RunTask/.test(e.name) && e.dur > 40_000);
+      for (const c of mine) { for (const n of c.args.data.cpuProfile?.nodes || []) nodes.set(n.id, n); const s = c.args.data.cpuProfile?.samples || [], d = c.args.data.timeDeltas || []; s.forEach((id, i) => { ts += d[i] || 0; if (!long.some(l => ts >= l.ts && ts <= l.ts + l.dur)) return; let n = nodes.get(id), path = []; for (let k = 0; n && k < 3; k++) { path.push(n.callFrame.functionName || '?'); n = nodes.get(n.parent); } const key = path.join(' < '); by[key] = (by[key] || 0) + (d[i] || 0) / 1000; }); }
+    }
+    return { slow: slow.slice(0, 20), top: Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => [Math.round(v), k.slice(0, 260)]) };
+  };
 
   let [page, ms] = await open();
   log('openMs', ms);
@@ -58,6 +75,8 @@ try {
   const stroke = async (p, session, y) => { const s = (type, x, dy, buttons) => session.send('Input.dispatchMouseEvent', { type, x, y: y + dy, button: 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: 0.5 }); await s('mousePressed', 450, 0, 1); for (let k = 1; k < 40; k++) await s('mouseMoved', 450 + k * 6, Math.sin(k / 3) * 10, 1); await s('mouseReleased', 690, 0, 0); };
   for (let n = 0; n < 12; n++) await stroke(page, cdp, 200 + n * 30);
   log('writeLongTasks', await longest(page));
+  await sleep(6000); log('saveLongTasksPlain', await longest(page)); for (let n = 0; n < 4; n++) await stroke(page, cdp, 600 + n * 20);
+  log('saveTrace', await traced(page, () => sleep(9000)));
   const before = file.version ?? file.headRevisionId, start = Date.now();
   await page.waitForFunction(() => /saved|green/i.test(document.querySelector('#save-indicator, [data-save-state]')?.outerHTML || ''), null, { timeout: 5000 }).catch(() => {});
   while (Date.now() - start < 120_000 && (mock.drive.file(file.id).version ?? mock.drive.file(file.id).headRevisionId) === before) await sleep(100);
