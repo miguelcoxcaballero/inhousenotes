@@ -29,6 +29,8 @@ snap = "1.1"
 
 [dev-dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }
+# The flow tests draw the canvas commands with it.
+tiny-skia = "0.11"
 
 # The desktop driver: the real app with the Drive mock of the e2e suite (needs node).
 [[test]]
