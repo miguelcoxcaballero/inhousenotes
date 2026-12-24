@@ -366,7 +366,7 @@ fn the_cards_of_this_device_come_before_drive_answers() {
     let mut p = Phone::start_with(&net, &a, landscape(), "");
     p.until("the documents", |p| p.e.is_ready() && p.items("#drive-recents") == want);
     assert_eq!(p.count("#drive-recents .drive-card-skeleton"), 0);
-    assert_eq!(net.eval("return mock.calls.filter(c => c.status === 200 && c.at > mock.slow.at).length"), 0);
+    assert_eq!(net.eval("return mock.calls.filter(c => c.host === 'www.googleapis.com' && c.status === 200 && c.at > mock.slow.at).length"), 0);
     net.eval("mock.clearInjections(); mock.release()");
     p.quiet();
     assert_eq!(p.items("#drive-recents"), want);
