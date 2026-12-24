@@ -39,7 +39,7 @@ class Services(context: Context, private val window: Window?, private val onWake
         /** Options and whether each is disabled; answers the chosen index or null. */
         fun select(options: List<Pair<String, Boolean>>, selected: Int, done: (Int?) -> Unit)
         fun exit(recreate: Boolean, url: String)
-        /** Turns one utterance into text; `tell(1, text so far)`, then once `tell(2, why it ended)`. */
+        /** Turns one utterance into text; `tell(0, "")` when the microphone is open, `tell(1, text so far)`, then once `tell(2, why it ended)`. */
         fun listen(language: String, tell: (Int, String) -> Unit)
         fun hush()
     }

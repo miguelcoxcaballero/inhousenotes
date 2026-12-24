@@ -29,7 +29,7 @@ class Speech(private val context: Context) {
             override fun onPartialResults(b: Bundle?) { val w = words(b); if (own === it && w.isNotEmpty()) tell(1, w) }
             override fun onResults(b: Bundle?) { val w = words(b); if (own === it && w.isNotEmpty()) tell(1, w); end("") }
             override fun onError(code: Int) = end(reason(code))
-            override fun onReadyForSpeech(b: Bundle?) {}
+            override fun onReadyForSpeech(b: Bundle?) { if (own === it) tell(0, "") }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(v: Float) {}
             override fun onBufferReceived(b: ByteArray?) {}
