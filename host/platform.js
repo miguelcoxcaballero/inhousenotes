@@ -236,7 +236,8 @@ export default function install(host) {
       }
     },
     // listen(u32 req, str lang): one utterance, as text, from the browser's own recogniser → messages [u32 req][u8 what]:
-    // 0 the microphone is open, 1 [text so far] and, once, 2 [why it ended]. hush(): closes the microphone.
+    // 0 the microphone is open, 1 [text of this sentence so far], 3 the sentence ended and it goes on listening and, once,
+    // 2 [why it stopped listening]. hush(): closes the microphone.
     [FX | 0xba]: r => {
       const req = r.u32(), lang = r.str(), media = navigator.mediaDevices;
       // The WebView of the Android app has the interface, but nothing behind it: there the app listens (InhouseSpeech.java).
@@ -256,12 +257,19 @@ export default function install(host) {
       const start = () => {
         if (ear !== own) return;
         const it = new Recognition();
-        let why = '';
+        let why = '', done = 0;
         own.abort = () => { clearTimeout(opening); it.abort(); };
         it.lang = lang || navigator.language;
         it.interimResults = true;
+        // Without a pause between sentences, where that works: Chromium on Android repeats itself, and Safari never ends one.
+        it.continuous = !!navigator.userAgentData && navigator.userAgentData.platform !== 'Android';
         it.onaudiostart = opened;
-        it.onresult = event => { opened(); tell(1, Array.from(event.results, result => result[0].transcript).join('')); };
+        it.onresult = event => {
+          opened();
+          const all = [...event.results];
+          while (it.continuous && all[done]?.isFinal) { tell(1, all[done++][0].transcript); tell(3, ''); }
+          if (all.length > done) tell(1, all.slice(done).map(result => result[0].transcript).join(''));
+        };
         it.onerror = event => { why = event.error; };
         it.onend = () => end(why || (opening ? 'silent' : ''));
         // Some browsers never start, and never say so.

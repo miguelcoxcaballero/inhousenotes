@@ -65,6 +65,7 @@ const L_MORE: u32 = tag(Mod::Agent, 20);
 const L_VOICE: u32 = tag(Mod::Agent, 21);
 const L_DRIVE: u32 = tag(Mod::Agent, 22);
 const T_PAUSE: u32 = tag(Mod::Agent, 1);
+const T_EAR: u32 = tag(Mod::Agent, 40);
 
 /// `localStorage` key of the connection.
 const LS: &str = "inhouse_agent";
@@ -169,14 +170,22 @@ pub struct State {
     // ---- its panel
     panel: bool,
     more: bool,
-    /// The utterance being listened to, and what was understood so far.
+    /// The microphone is on: it opens again after every sentence, silence and answer, until they turn it off.
+    on: bool,
+    /// The recogniser that listens now, since when, and what it has understood of this sentence.
     ear: Option<u32>,
-    /// That microphone is really open.
-    hearing: bool,
+    since: f64,
     heard: String,
+    /// The microphone is really open.
+    hearing: bool,
+    /// It has been open since they turned it on.
+    opened: bool,
+    /// Times in a row that it closed at once.
+    tries: u32,
+    settings: bool,
     typed: String,
-    /// The last question was spoken: the microphone opens again after the answer.
-    talking: bool,
+    /// The question on its way was spoken.
+    spoken: bool,
     /// This device cannot turn speech into text.
     deaf: bool,
     credit_req: u32,
@@ -316,20 +325,23 @@ fn answer_now(app: &mut App, host: &mut dyn Host) {
 
 /// They asked something with words.
 fn ask(app: &mut App, host: &mut dyn Host, words: String, spoken: bool) {
-    hush(app, host);
     let words = words.trim();
     if view::read_only(app) || app.st.agent.link.is_none() {
         return;
     }
-    app.st.agent.typed.clear();
-    host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(""));
-    app.st.agent.talking = spoken;
+    if !spoken {
+        app.st.agent.typed.clear();
+    }
+    host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(&app.st.agent.typed));
+    app.st.agent.spoken = spoken;
     if words.is_empty() {
         return answer_now(app, host);
     }
     stop_asking(app, host);
     let st = &mut app.st.agent;
-    st.said = Some(words.chars().take(2000).collect());
+    // What they say while the last question is still on its way goes with it.
+    let before = st.said.take().filter(|_| spoken).map_or(String::new(), |s| s + " ");
+    st.said = Some((before + words).chars().take(2000).collect());
     (st.tapped, st.halted) = (true, false);
     if input::contact(app).is_some() { arm(app, host, 300.0) } else { look(app, host) }
 }
@@ -513,9 +525,6 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         arm(app, host, PAUSE); // they went on writing while it was thinking
     }
     let said = app.st.agent.said.take();
-    if app.st.agent.talking {
-        listen(app, host);
-    }
     credits(app, host);
     let reply = reply.unwrap_or_else(|| {
         // Plain words instead of the asked form: below the writing they answer.
@@ -549,7 +558,8 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         }
     }
     if reply.items.is_empty() {
-        if tapped && !there {
+        // The microphone also hears what is not for it.
+        if tapped && !there && !app.st.agent.spoken {
             shell::toast(app, host, "Nothing to add here.");
         }
         return;
@@ -929,7 +939,7 @@ fn open_panel(app: &mut App, host: &mut dyn Host) {
     out.attr(Ui::AGENT_PANEL, "aria-hidden", Some("false"));
     app.st.agent.panel = true;
     if !app.st.agent.link.as_ref().is_some_and(|l| l.mute) {
-        listen(app, host);
+        turn_on(app, host);
     }
     show_state(app, host);
     credits(app, host);
@@ -939,9 +949,9 @@ fn close_panel(app: &mut App, host: &mut dyn Host) {
     if !std::mem::take(&mut app.st.agent.panel) {
         return;
     }
+    app.st.agent.on = false;
     hush(app, host);
     show_more(app, host, false);
-    app.st.agent.talking = false;
     let out = host.out();
     out.blur(Ui::AGENT_SAY);
     out.class(Ui::AGENT_PANEL, "visible", false);
@@ -958,7 +968,7 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
 /// Shows what it is doing.
 fn show_state(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.agent;
-    let (thinking, listening) = (st.asking.is_some(), st.ear.is_some() && st.hearing);
+    let (thinking, listening) = (st.asking.is_some(), st.on && st.hearing);
     let out = host.out();
     out.class(Ui::BTN_AGENT, "thinking", thinking);
     out.attr(Ui::BTN_AGENT, "aria-busy", thinking.then_some("true"));
@@ -967,34 +977,56 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     }
     out.class(Ui::AGENT_PANEL, "thinking", thinking);
     out.class(Ui::AGENT_PANEL, "listening", listening);
-    out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.ear.is_some() { "true" } else { "false" }));
+    out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.on { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
     let doing = st.asking.as_ref().and_then(|a| files::doing(&a.files));
-    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if listening { "Listening…" } else if st.ear.is_some() { "Opening the microphone…" } else if thinking { "Thinking…" } else { "Ask anything" }));
+    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
     out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty()));
 }
 
-/// Opens the microphone for one utterance.
+fn turn_on(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.agent;
+    (st.on, st.opened, st.tries) = (!st.deaf, false, 0);
+    listen(app, host);
+}
+
+/// Opens the microphone, if it is on and nothing is in the way.
 fn listen(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.agent;
     let Some(l) = &st.link else { return };
-    if !st.panel || st.deaf || st.ear.is_some() || app.cfg.has(mode::HIDDEN) {
+    if !st.on || !st.panel || st.settings || st.ear.is_some() || app.cfg.has(mode::HIDDEN) {
         return;
     }
     let voice = l.voice.clone();
     let req = app.req(Mod::Agent);
     fx::listen(host.out(), req, &voice);
     app.st.agent.ear = Some(req);
-    app.st.agent.hearing = false;
+    app.st.agent.since = host.now();
     app.st.agent.heard.clear();
     show_state(app, host);
 }
 
-/// Closes the microphone; what it had heard is dropped.
+/// The recogniser has stopped, as they all do sooner or later: another one goes on, not too soon when that does not go well.
+fn go_on(app: &mut App, host: &mut dyn Host, well: bool) {
+    let st = &mut app.st.agent;
+    if well {
+        st.tries = 0;
+        listen(app, host);
+    } else {
+        st.tries += 1;
+        st.hearing = false;
+        let wait = (250u32 << st.tries.min(5)) as f64;
+        app.sched.timer(host.out(), T_EAR, wait);
+    }
+    show_state(app, host);
+}
+
+/// Closes the microphone, also for a while; the sentence that it was hearing is dropped.
 fn hush(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.agent;
+    st.hearing = false;
     if st.ear.take().is_none() {
-        return;
+        return show_state(app, host);
     }
     fx::hush(host.out());
     if !std::mem::take(&mut st.heard).is_empty() {
@@ -1010,20 +1042,43 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
         return;
     }
     let text = std::str::from_utf8(text).unwrap_or("");
-    if *what < 2 && !std::mem::replace(&mut app.st.agent.hearing, true) {
-        show_state(app, host);
+    if *what < 2 {
+        app.st.agent.opened = true;
+        if !std::mem::replace(&mut app.st.agent.hearing, true) {
+            show_state(app, host);
+        }
     }
     if *what == 0 {
         return;
     }
     if *what == 1 {
         app.st.agent.heard = text.into();
-        return host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(text));
+        if app.st.agent.typed.is_empty() {
+            host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(text));
+        }
+        return;
     }
-    app.st.agent.ear = None;
     let words = std::mem::take(&mut app.st.agent.heard);
-    if !words.trim().is_empty() {
-        return ask(app, host, words, true);
+    let some = !words.trim().is_empty();
+    if some {
+        ask(app, host, words, true);
+    }
+    if *what == 3 {
+        return; // The end of a sentence, not of the listening.
+    }
+    let st = &mut app.st.agent;
+    st.ear = None;
+    let well = some || st.hearing && host.now() - st.since > 1500.0;
+    match text {
+        "silent" if st.opened => return go_on(app, host, false),
+        "network" => {
+            if st.tries == 0 {
+                shell::toast(app, host, "Voice needs a connection.");
+            }
+            return go_on(app, host, false);
+        }
+        "unsupported" | "outdated" | "silent" | "not-allowed" | "service-not-allowed" | "audio-capture" | "language-not-supported" => (st.on, st.hearing) = (false, false),
+        _ => return go_on(app, host, well),
     }
     match text {
         "unsupported" => {
@@ -1034,29 +1089,26 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
         "silent" => shell::toast(app, host, "The microphone did not open. Try your keyboard's."),
         "not-allowed" | "service-not-allowed" => shell::toast(app, host, "Allow the microphone to talk."),
         "audio-capture" => shell::toast(app, host, "No microphone was found."),
-        "language-not-supported" => shell::toast(app, host, "This language cannot be spoken here."),
-        "network" => shell::toast(app, host, "Voice needs a connection."),
-        _ => {}
+        _ => shell::toast(app, host, "This language cannot be spoken here."),
     }
     show_state(app, host);
 }
 
-/// The microphone's button: opens it, sends what was said so far, or closes it for good.
+/// The microphone's button turns it on or off, also for the next time. What they were saying is sent.
 fn mic(app: &mut App, host: &mut dyn Host) {
-    let open = app.st.agent.ear.is_some();
-    if open && !app.st.agent.heard.trim().is_empty() {
-        let words = app.st.agent.heard.clone();
-        return ask(app, host, words, true);
-    }
-    if let Some(l) = app.st.agent.link.as_mut().filter(|l| l.mute != open) {
-        l.mute = open;
+    let on = app.st.agent.on;
+    if let Some(l) = app.st.agent.link.as_mut().filter(|l| l.mute != on) {
+        l.mute = on;
         save(app, host);
     }
-    if open {
-        app.st.agent.talking = false;
-        hush(app, host);
-    } else {
-        listen(app, host);
+    if !on {
+        return turn_on(app, host);
+    }
+    app.st.agent.on = false;
+    let words = app.st.agent.heard.clone();
+    hush(app, host);
+    if !words.trim().is_empty() {
+        ask(app, host, words, true);
     }
 }
 
@@ -1112,6 +1164,7 @@ fn show_credit(app: &mut App, host: &mut dyn Host) {
 // ---- settings ---------------------------------------------------------------------------------------------------
 
 fn open_settings(app: &mut App, host: &mut dyn Host) {
+    app.st.agent.settings = true;
     hush(app, host);
     let st = &mut app.st.agent;
     let link = st.link.clone();
@@ -1141,6 +1194,8 @@ fn close_settings(app: &mut App, host: &mut dyn Host) {
     out.prop(Ui::AGENT_KEY, "value", Prop::Str(""));
     out.blur(Ui::AGENT_KEY);
     out.class(Ui::MODAL_AGENT, "visible", false);
+    app.st.agent.settings = false;
+    listen(app, host);
 }
 
 fn say(host: &mut dyn Host, text: &str, bad: bool) {
@@ -1345,13 +1400,21 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
             }
         }
         L_SAY => {
-            app.st.agent.heard.clear();
             app.st.agent.typed = d.value.into();
-            hush(app, host);
+            // They correct what it heard: the rest of that sentence would come with it once more.
+            if !std::mem::take(&mut app.st.agent.heard).is_empty() {
+                hush(app, host);
+                listen(app, host);
+            }
         }
         L_SAY_KEY if d.key == "Enter" => {
+            let heard = std::mem::take(&mut app.st.agent.heard);
+            if !heard.is_empty() {
+                hush(app, host);
+                listen(app, host);
+            }
             let words = app.st.agent.typed.clone();
-            ask(app, host, words, false);
+            if words.is_empty() && !heard.is_empty() { ask(app, host, heard, true) } else { ask(app, host, words, false) }
         }
         L_SAY_KEY if d.key == "Escape" => close_panel(app, host),
         L_MIC => mic(app, host),
@@ -1452,6 +1515,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
             beside::frame(app, host, *t);
         }
         Event::Timer(T_PAUSE) => rested(app, host),
+        Event::Timer(T_EAR) => listen(app, host),
         Event::Io(io) => {
             if files::io(app, host, io) {
                 return show_state(app, host);
@@ -1487,7 +1551,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Msg(m) if m.chan == chan::SPEECH => heard(app, host, m.data),
         Event::Msg(m) if m.chan == view::sig::MODE && m.data == b"read" => close_panel(app, host),
         Event::Life(l) if l.code == life::RESIZE => beside::show(app, host),
-        Event::Life(l) if l.a != 0.0 => hush(app, host),
+        Event::Life(l) if matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) => if app.cfg.has(mode::HIDDEN) { hush(app, host) } else { listen(app, host) },
         Event::Msg(m) if m.chan == sig::SIGNED_OUT => disconnect(app, host),
         _ => {}
     }

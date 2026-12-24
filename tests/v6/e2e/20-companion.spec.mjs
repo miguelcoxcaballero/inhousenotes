@@ -230,7 +230,10 @@ const EARS = () => {
     start() { ears.starts++; ears.langs.push(this.lang); ears.on = this; if (!ears.mute) setTimeout(() => this.onaudiostart?.()); }
     abort() { if (ears.on === this) { ears.on = null; setTimeout(() => { this.onerror?.({ error: 'aborted' }); this.onend?.(); }); } }
   };
-  window.hear = text => ears.on.onresult({ results: [[{ transcript: text }]] });
+  // The sentences of one session stay in its results, as in a browser: `hear` changes the last one, `rest` ends it.
+  const said = (text, isFinal) => { const it = ears.on, all = it.all ||= []; if (!all.length || all.at(-1).isFinal) all.push(null); all[all.length - 1] = Object.assign([{ transcript: text ?? it.last }], { isFinal }); it.last = text ?? it.last; it.onresult({ results: all }); };
+  window.hear = text => said(text, false);
+  window.rest = () => said(null, true);
   window.quiet = error => { const it = ears.on; ears.on = null; if (error) it.onerror({ error }); it.onend(); };
 };
 // The scroll handle at the right edge stays free, wherever it is.
@@ -242,7 +245,7 @@ const clearOfHandle = async page => {
 };
 const question = mock => chats(mock).at(-1).body.messages[1].content[0].text;
 
-test('the panel at the top right listens, shows the words, answers on the page and listens again', async ({ page, context, mock }) => {
+test('the panel at the top right listens, shows the words, answers on the page and goes on listening', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   mock.ai.credits = { total_credits: 10, total_usage: 7.5 };
   mock.ai.delay = 400;
@@ -261,15 +264,16 @@ test('the panel at the top right listens, shows the words, answers on the page a
   await expect(page.locator('#agent-say')).toHaveValue('cuánto es dos más');
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/voice.png` });
   await sum(page, 560, 300); // the pen does not interrupt the voice
-  await page.evaluate(() => { hear('cuánto es dos más dos'); quiet(); });
+  await page.evaluate(() => { hear('cuánto es dos más dos'); rest(); });
   await expect(panel).toHaveClass(/thinking/);
+  await expect(panel).toHaveClass(/listening/);
   await expect(page.locator('#agent-say')).toHaveValue('');
   await sum(page, 760, 300); // nor the question on its way
   await written(page);
   expect(chats(mock)).toHaveLength(1);
   expect(question(mock)).toContain('They have just said to you: "cuánto es dos más dos"');
   await expect(panel).toHaveClass(/listening/);
-  expect(await page.evaluate(() => [ears.starts, ears.langs[0]])).toEqual([2, 'es-ES']);
+  expect(await page.evaluate(() => [ears.starts, ears.langs[0]])).toEqual([1, 'es-ES']); // the same session all along
   // The button closes the microphone, and it stays closed the next time.
   await page.click('#agent-mic');
   await expect(panel).not.toHaveClass(/listening/);
@@ -277,13 +281,74 @@ test('the panel at the top right listens, shows the words, answers on the page a
   await expect(panel).not.toHaveClass(/visible/);
   await page.click('#btn-agent');
   await page.waitForTimeout(200);
-  expect(await page.evaluate(() => ears.starts)).toBe(2);
+  expect(await page.evaluate(() => [ears.starts, ears.on])).toEqual([1, null]);
   // Read mode puts it away.
   await page.click('#agent-mic');
   await expect(panel).toHaveClass(/listening/);
   await page.click('#mode-toggle-btn');
   await expect(panel).not.toHaveClass(/visible/);
   expect(await page.evaluate(() => ears.on)).toBe(null);
+});
+
+test('the microphone stays on until they turn it off: silences, answers, typing, another tab, a lost connection', async ({ page, context, mock }) => {
+  await context.addInitScript(EARS);
+  mock.ai.answer = () => '{"read":"-","items":[]}';
+  await open(page, context, mock, { ...LINK, auto: false });
+  const panel = page.locator('#agent-panel'), say = page.locator('#agent-say'), toast = page.locator('#soon-toast');
+  const starts = () => page.evaluate(() => ears.on ? ears.starts : 0);
+  await page.click('#btn-agent');
+  await expect(panel).toHaveClass(/listening/);
+  // Browsers stop after a silence: it opens again, and nothing is asked.
+  await page.waitForTimeout(1600);
+  await page.evaluate(() => quiet('no-speech'));
+  await expect.poll(starts).toBe(2);
+  await expect(panel).toHaveClass(/listening/);
+  // One that stops at once is not started in a frenzy.
+  const calm = await page.evaluate(async () => { const from = ears.starts; for (let i = 0; i < 40; i++) { if (ears.on) quiet('aborted'); await new Promise(go => setTimeout(go, 50)); } return ears.starts - from; });
+  expect(calm).toBeLessThan(5);
+  await expect.poll(starts, { timeout: 12_000 }).toBeGreaterThan(2);
+  expect(chats(mock)).toHaveLength(0);
+  // A recogniser that ends with its sentence, and what they add before the answer comes.
+  mock.ai.delay = 700;
+  await page.evaluate(() => { hear('qué es'); quiet(); });
+  await expect(panel).toHaveClass(/thinking/);
+  await expect.poll(starts).toBeGreaterThan(0);
+  await page.evaluate(() => { hear('un átomo'); rest(); });
+  await expect.poll(() => chats(mock).length && question(mock)).toContain('"qué es un átomo"');
+  await idle(page);
+  await expect(toast).not.toHaveText('Nothing to add here.'); // it was not for the companion: not a word
+  await expect(panel).toHaveClass(/listening/);
+  // Typing leaves it on, and the words that it hears meanwhile do not mix with the typed ones.
+  await page.fill('#agent-say', 'dibuja');
+  await page.evaluate(() => { hear('ponlo en grande'); });
+  await expect(say).toHaveValue('dibuja');
+  await page.evaluate(() => rest());
+  await expect.poll(() => question(mock)).toContain('"ponlo en grande"');
+  await expect(say).toHaveValue('dibuja');
+  await idle(page);
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(() => question(mock)).toContain('"dibuja"');
+  await expect(say).toHaveValue('');
+  await idle(page);
+  await expect(panel).toHaveClass(/listening/);
+  // In another tab nobody listens; back here, it does.
+  const seen = hidden => page.evaluate(hidden => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await seen(true);
+  await expect.poll(() => page.evaluate(() => ears.on)).toBe(null);
+  await page.waitForTimeout(700);
+  expect(await starts()).toBe(0);
+  await seen(false);
+  await expect.poll(starts).toBeGreaterThan(0);
+  await page.evaluate(() => quiet('network'));
+  await expect(toast).toHaveText('Voice needs a connection.');
+  await expect.poll(starts).toBeGreaterThan(0);
+  await expect(panel).toHaveClass(/listening/);
+  // Off is off.
+  await page.click('#agent-mic');
+  await page.waitForTimeout(900);
+  expect(await starts()).toBe(0);
+  await expect(page.locator('#agent-mic')).toHaveAttribute('aria-pressed', 'false');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).mute)).toBe(true);
 });
 
 test('it says that it listens only when the microphone is open, and asks for it first', async ({ page, context, mock }) => {
@@ -384,7 +449,7 @@ test('in the Android app the device listens: permission, words, the question; an
   await page.evaluate(() => { device(1, 'cuánto son dos y dos'); device(2); });
   await written(page);
   expect(question(mock)).toContain('"cuánto son dos y dos"');
-  // It listens again after a spoken question. A refusal says what to do; an older app has no such microphone.
+  // It goes on listening. A refusal says what to do; an older app has no such microphone.
   await expect.poll(() => page.evaluate(() => window.asked.filter(it => it.startsWith('listen')).length)).toBe(2);
   await page.evaluate(() => device(2, 'not-allowed'));
   await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
