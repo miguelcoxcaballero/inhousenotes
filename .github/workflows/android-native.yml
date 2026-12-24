@@ -20,8 +20,8 @@ env:
 
 jobs:
   unit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -37,13 +37,30 @@ jobs:
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' > /dev/null || true
       - run: ./gradlew :app:testDebugUnitTest -Pihn.rust=false --console=plain --continue
         working-directory: native/android
+      # The same activity on the real core, built for this machine. Its library is kept: `gh` brings it to any Ubuntu 24.04.
+      - uses: actions/cache@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: host-core-${{ github.sha }}
+          restore-keys: host-core-
+      - name: Real core
+        if: always()
+        run: |
+          native/build-android.sh --host --testapi
+          cd native/android
+          ./gradlew :app:testDebugUnitTest --tests '*RealCoreTest' -Pihn.rust=false -Pihn.host=true --console=plain --info > ../../real.log 2>&1 || { tail -150 ../../real.log | cut -c1-400; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: unit
           path: |
+            real.log
             native/android/app/build/shots
             native/android/app/build/reports/tests
+            native/android/app/build/host
           retention-days: 7
 
   device:
