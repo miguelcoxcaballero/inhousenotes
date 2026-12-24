@@ -10,7 +10,10 @@ now() { date +%T.%1N; }
 "$ADB" logcat -c; "$ADB" logcat > "$OUT/logcat.txt" 2>/dev/null & LOG=$!
 ( while sleep 1; do echo "$(now) $(ps -eo rss,pcpu,comm | awk '/qemu/{r+=$1;c+=$2}END{printf "emulator %d MB, %d %% cpu", r/1024, c}') $(awk '/MemAvailable/{printf "free %d MB", $2/1024}' /proc/meminfo)"; done ) > "$OUT/host.txt" 2>/dev/null & HOST=$!
 node native/android/ci/cards.mjs "$N" 4461 > "$OUT/mock.txt" 2>&1 & MOCK=$!
-finish() { kill $LOG $HOST $MOCK 2>/dev/null; sudo -n dmesg -T 2>/dev/null | tail -60 > "$OUT/kernel.txt"; cp -r /tmp/android-runner/emu-crash* "$OUT/" 2>/dev/null; true; }
+# What the emulator waits for when it answers nobody any more: the stacks of its threads.
+( while sleep 2; do timeout 8 "$ADB" shell true 2>/dev/null && continue; Q=$(pgrep -f qemu-system | head -1); [ -n "$Q" ] || continue
+  sudo -n timeout 25 gdb -p "$Q" -batch -ex 'thread apply all bt 14' > "$OUT/stuck.txt" 2>&1; break; done ) & STUCK=$!
+finish() { kill $LOG $HOST $MOCK $STUCK 2>/dev/null; sudo -n dmesg -T 2>/dev/null | tail -60 > "$OUT/kernel.txt"; cp -r /tmp/android-runner/emu-crash* "$OUT/" 2>/dev/null; true; }
 trap finish EXIT
 adb shell settings put global hide_error_dialogs 1
 T=180 adb install -r "$APK" || exit 1

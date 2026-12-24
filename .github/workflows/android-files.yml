@@ -52,13 +52,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { documents: 12, off: '-' }
-          - { documents: 30, off: '-' }
-          - { documents: 60, off: '-' }
-          - { documents: 120, off: '-' }
-          - { documents: 120, off: 'blur' }
-          - { documents: 120, off: 'glass' }
-          - { documents: 120, off: 'blur,glass' }
+          # Run 51565851100: with 60 documents the emulator stood still 7 s after the tap (no CPU time any more, 14 GB free,
+          # 47 MB of graphics memory in Notes) and ended itself. Hence other emulators and another software GPU.
+          - { documents: 12, off: '-', gpu: swiftshader_indirect }
+          - { documents: 120, off: '-', gpu: swiftshader_indirect }
+          - { documents: 120, off: '-', gpu: swangle_indirect }
+          - { documents: 120, off: '-', gpu: swiftshader_indirect, emulator: '12414864' }
+          - { documents: 120, off: '-', gpu: swiftshader_indirect, emulator: '10696886' }
+          - { documents: 120, off: 'blur,glass', gpu: swiftshader_indirect }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -68,6 +69,7 @@ jobs:
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -qq gdb > /dev/null || true
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -77,11 +79,12 @@ jobs:
           cores: 4
           ram-size: 4096M
           disable-animations: false
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-build: ${{ matrix.emulator }}
+          emulator-options: -no-snapshot -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -camera-back none
           script: bash native/android/ci/files.sh "$GITHUB_WORKSPACE/out" "$(ls apk/*.apk | head -1)" "${{ matrix.documents }}" "${{ matrix.off }}"
       - if: always()
         run: |
-          { echo "### ${{ matrix.documents }} documents, off: ${{ matrix.off }}"; echo '```'; cat out/kept.txt; tail -5 out/host.txt; grep -iE 'oom|killed|segfault|qemu' out/kernel.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          { echo "### ${{ matrix.documents }} documents, off: ${{ matrix.off }}, ${{ matrix.gpu }}, emulator ${{ matrix.emulator || 'newest' }}"; echo '```'; cat out/kept.txt; tail -5 out/host.txt; grep -iE 'oom|killed|segfault|qemu' out/kernel.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "files-${{ strategy.job-index }}", path: out, retention-days: 5 }
