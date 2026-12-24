@@ -47,7 +47,7 @@ jobs:
           key: host-core-${{ github.sha }}
           restore-keys: host-core-
       - name: Real core
-        if: always()
+        if: ${{ !cancelled() }}
         timeout-minutes: 12
         run: |
           native/build-android.sh --host --testapi
