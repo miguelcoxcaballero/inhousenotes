@@ -13,7 +13,7 @@ static files from GitHub Pages and the Android APK loads it.
 | `host/main.js` | Wasm loader, ABI, out-buffer dispatcher, events, frames and timers |
 | `host/dom.js`, `host/canvas.js` | DOM operations and canvas command replay |
 | `host/idb.js`, `host/fetch.js` | IndexedDB transactions, Web Locks; fetch with deadlines, uploads, digests, compression |
-| `host/pdf.js`, `host/export-worker.js` | pdf.js adapter; export worker (pdf-lib + its own core instance), large 5.x imports |
+| `host/pdf.js`, `host/export-worker.js` | pdf.js adapter; export worker (its own core instance, PDF assembly by `ihn-pdf`), large 5.x imports |
 | `host/peer.js`, `host/platform.js` | WebRTC/BroadcastChannel transports; Google sign-in, Android bridges, updater, files, clipboard |
 | `service-worker.js` | Shell cache `inhouse-shell-6.0.0`; keeps `inhouse-shell-5.18.0` for open 5.18.0 tabs until 6.0.1 |
 | `rust/crates/ihn-core` | Document model, codecs, render geometry, exact maths, 5.x readers (no I/O) |

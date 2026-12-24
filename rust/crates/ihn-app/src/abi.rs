@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | 1 DOM | [`dom_op`] | `host/dom.js` |
 //! | 2 Canvas | owned by `ihn-core::render::cmd` (W2.3) | `host/canvas.js` |
-//! | 3 Effects | [`fx`]: `0x00..0x10` core, `0x10..0x20` timers/rAF/idle (3.1), `0x20..0x30` IndexedDB (3.2), `0x30..0x50` fetch/blob (3.3), `0x50..0x60` pdf (3.4), `0x60..0x70` peer (3.5), `0x70..0x78` worker (3.7), `0x78..0x80` crypto (3.8), `0x80..0x90` Web Locks (3.9), `0x90..0xa0` deflate (3.10), `0xa0..0xe0` platform (3.6) | `host/main.js` and the module of that range |
+//! | 3 Effects | [`fx`]: `0x00..0x10` core, `0x10..0x20` timers/rAF/idle (3.1), `0x20..0x30` IndexedDB (3.2), `0x30..0x50` fetch/blob (3.3), `0x50..0x60` pdf and Blob pieces (3.4), `0x60..0x70` peer (3.5), `0x70..0x78` worker (3.7), `0x78..0x80` crypto (3.8), `0x80..0x90` Web Locks (3.9), `0x90..0xa0` deflate (3.10), `0xa0..0xe0` platform (3.6) | `host/main.js` and the module of that range |
 //!
 //! Asynchronous effects carry a u32 request id made with [`tag`]; the completion arrives as an [`Event::Io`] routed
 //! to the module encoded in the id.
@@ -174,10 +174,20 @@ pub mod fx {
     pub const WORKER_POST: u8 = 0x71;
     /// `worker_stop()`: terminate the worker.
     pub const WORKER_STOP: u8 = 0x72;
+    /// `blob_read(u32 key, f64 at, u32 size_ptr, u32 ptr, u32 len)`: fills the module's memory at `ptr..ptr+len` with
+    /// the bytes of the Blob `key` from offset `at` and writes its size (f64; -1: not there or not readable) at
+    /// `size_ptr`. Applied at once ([`crate::Host::blob`]).
+    pub const BLOB_READ: u8 = 0x56;
+    /// Worker instance only: `worker_part(bytes…)` (the rest of the record) is the next piece of the Blob that the
+    /// next `worker_blob` posts.
+    pub const WORKER_PART: u8 = 0x57;
+    /// Worker instance only: `worker_copy(u32 key, f64 at, f64 len)`: a piece taken from the Blob `key`.
+    pub const WORKER_COPY: u8 = 0x58;
     /// Worker instance only (`host/export-worker.js`): `worker_blob(str type, bytes data, bytes msg)` posts
-    /// `{bytes: msg, obj: new Blob([data], {type})}` to the page, so the page's memory never holds the data.
+    /// `{bytes: msg, obj: new Blob([…parts, data], {type})}` to the page, so the page's memory never holds the data.
     pub const WORKER_BLOB: u8 = 0x75;
-    /// Worker instance only: `worker_local(bytes msg)`, the answer for the worker's own JS (assembly plan, metadata).
+    /// `worker_local(bytes msg)`: the answer of `ihn_worker` for the JS that called it (paper drawing, version check,
+    /// `host/pdf.js`).
     pub const WORKER_LOCAL: u8 = 0x76;
 }
 

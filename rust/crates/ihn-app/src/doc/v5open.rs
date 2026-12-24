@@ -5,7 +5,7 @@
 //! `v5::import::from_pdf` runs — in the export worker when the Keywords are large, so the main instance's memory never
 //! holds a legacy JSON document — and its batches go through `Replica::receive` with `supersede` (5.x deletes by
 //! leaving out). The source PDF the pages show is stored as an asset: the downloaded bytes, the
-//! `IH_CLEAN_ORIGINAL.pdf` attachment, or the bytes with the overlay XObjects stripped by pdf-lib in the worker.
+//! `IH_CLEAN_ORIGINAL.pdf` attachment, or the bytes with the overlay XObjects stripped in the worker.
 //! A plain PDF replacing an existing document keeps the v6 state and records the foreign revision for the recovered
 //! copy (`take_recovery`, written by the export of W5.4).
 // v5: app-v5.js:importPDFData / extractCleanOriginalAttachment / stripOverlaysFromPdfBytes / openDriveFile
@@ -14,6 +14,7 @@ use super::open::{self, pdf, Foreign, Kind};
 use super::session::{self, sig};
 use crate::abi::{chan, fam, fx, ret, Event, OutBuf};
 use crate::app::{worker_role, Mod};
+use crate::export::assemble;
 use crate::shell::fx::{self as sfx, Src};
 use crate::testapi::json_str;
 use crate::{App, Host};
@@ -30,8 +31,7 @@ use ihn_core::v5::{check_page_count, idb::iso_ms};
 /// `v5::WORKER_PARSE_THRESHOLD` at the usual 4–16× ratio of base64 zlib stroke JSON).
 const WORKER_KEYWORDS: usize = 256 << 10;
 const CLEAN_ORIGINAL: &str = "IH_CLEAN_ORIGINAL.pdf";
-/// Worker ops of the import role: parse runs `from_pdf` in the worker's instance; strip is pdf-lib in
-/// `host/export-worker.js`.
+/// Worker ops of the import role: parse runs `from_pdf` in the worker's instance, strip `export::assemble::strip`.
 const OP_PARSE: u8 = 1;
 const OP_STRIP: u8 = 2;
 
@@ -273,10 +273,29 @@ fn part_header(req: u32, kind: u8) -> Writer {
 /// worker's own instance of the module. One message per batch keeps the page's buffers at the size of one page.
 pub fn worker(host: &mut dyn Host, msg: &[u8]) {
     let mut r = Reader::new(msg);
-    if r.u8() != Some(OP_PARSE) {
+    let (Some(op), Some(req)) = (r.u8(), r.u32()) else { return };
+    if op == OP_STRIP {
+        let mut w = Writer::default();
+        w.u8(worker_role::IMPORT);
+        w.u8(OP_STRIP);
+        w.u32(req);
+        return match assemble::strip(host, r.buf) {
+            Ok(size) => {
+                w.u8(1);
+                w.f64(size as f64);
+                assemble::post_file(host, assemble::PDF, &w.buf);
+            }
+            Err(e) => {
+                host.log(2, &format!("stripOverlaysFromPdfBytes failed: {e}"));
+                w.u8(0);
+                w.f64(0.0);
+                assemble::post(host, &w);
+            }
+        };
+    }
+    if op != OP_PARSE {
         return;
     }
-    let Some(req) = r.u32() else { return };
     let parsed = (|| Some((get_facts(&mut r)?, ActorId(r.u64()?), r.u64()?, r.str()?)))();
     let send = |host: &mut dyn Host, w: Writer| {
         worker_post(host.out(), 0, &w.buf);

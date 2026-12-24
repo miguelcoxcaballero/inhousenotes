@@ -5,14 +5,17 @@ export async function profilePdfReceipt(page) {
   await page.context().route('**/host/export-worker.js*', async route => {
     const response = await route.fetch();
     const code = await response.text();
-    const save = 'const pdf = await out.save({';
+    // The file ends with its `startxref`, repeated after 12 MB of padding.
+    const save = 'const type = r.str(), obj = new Blob(';
     if (!code.includes(save)) throw Error('Cannot locate PDF serialization');
     const body = code.replace(save, `
-      const attachment = new Uint8Array(12 * 1024 * 1024);
-      for (let n = 0; n < attachment.length; n += 65536) {
-        crypto.getRandomValues(attachment.subarray(n, n + 65536));
+      if (pending.length) {
+        const padding = new Uint8Array(12 * 1024 * 1024);
+        for (let n = 0; n < padding.length; n += 65536) {
+          crypto.getRandomValues(padding.subarray(n, n + 65536));
+        }
+        pending.push(padding, pending.at(-1).slice(-40));
       }
-      await out.attach(attachment, 'test.bin');
       ${save}`);
     await route.fulfill({ response, body });
   });

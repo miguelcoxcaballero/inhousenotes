@@ -10,7 +10,7 @@
 //! the out-buffer.
 #![cfg(target_arch = "wasm32")]
 
-use ihn_app::abi::{mode, Config, Node, OutBuf, IHN_ABI, INTL_CAP};
+use ihn_app::abi::{fam, fx, mode, Config, Node, OutBuf, IHN_ABI, INTL_CAP};
 use ihn_app::{App, Ask, Host, IntlOp, LsOp, Metric, Rect};
 use std::ptr::addr_of_mut;
 
@@ -77,6 +77,21 @@ impl Host for Wasm {
     }
     fn intl(&mut self, op: IntlOp, input: &str) -> String { text(op as u32, input) }
     fn ask(&mut self, q: Ask, input: &str) -> String { text(q as u32, input) }
+    fn blob(&mut self, key: u32, at: f64, buf: &mut [u8]) -> f64 {
+        // A record like any other, applied at once: the host writes into this module's memory.
+        let mut size = -1f64;
+        let w = &mut out().w;
+        let m = w.rec(fam::FX, fx::BLOB_READ);
+        w.u32(key);
+        w.f64(at);
+        w.u32(addr_of_mut!(size) as u32);
+        w.u32(buf.as_mut_ptr() as u32);
+        w.u32(buf.len() as u32);
+        w.end(m);
+        unsafe { host_flush() }
+        // SAFETY: `size` is written by the host behind the compiler's back.
+        unsafe { addr_of_mut!(size).read_volatile() }
+    }
     fn log(&mut self, level: u32, msg: &str) { unsafe { host_log(level, msg.as_ptr(), msg.len()) } }
 }
 

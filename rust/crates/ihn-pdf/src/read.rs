@@ -4,6 +4,7 @@ use crate::crypt::{Cipher, Crypt};
 use crate::filter::{self, Params};
 use crate::input::{Input, Source};
 use crate::object::{is_space, Dict, Obj, ParseError, Parser, Ref};
+use crate::util::order;
 use crate::Error;
 use std::rc::Rc;
 
@@ -416,9 +417,7 @@ impl<'s> Pdf<'s> {
                 }
             }
         }
-        all.sort_by_key(|e| e.0);
-        all.dedup_by_key(|e| e.0);
-        self.xref = all;
+        self.xref = settle(all.len(), &|i| all[i], &mut |a, b| all[a].0.cmp(&all[b].0));
         Ok(())
     }
 
@@ -503,20 +502,8 @@ impl<'s> Pdf<'s> {
         if e == Obj::Null {
             return Ok(());
         }
-        let o = self.resolve(&e)?;
-        let Obj::Dict(mut dict) = o.value else { return Err(Error::Encrypted) };
-        // Every value direct, three levels deep (`/CF /StdCF /CFM`).
-        for e in dict.0.iter_mut() {
-            e.1 = self.resolve(&e.1)?.value;
-            let Obj::Dict(d) = &mut e.1 else { continue };
-            for e in d.0.iter_mut() {
-                e.1 = self.resolve(&e.1)?.value;
-                let Obj::Dict(d) = &mut e.1 else { continue };
-                for e in d.0.iter_mut() {
-                    e.1 = self.resolve(&e.1)?.value;
-                }
-            }
-        }
+        // Every value direct, down to `/CF /StdCF /CFM`.
+        let Obj::Dict(dict) = self.direct(&e, 3)? else { return Err(Error::Encrypted) };
         let id = self.trailer.get("ID").clone();
         let id = self.resolve(&id)?.value;
         let id = match id.as_array().and_then(|a| a.first()) {
@@ -527,6 +514,17 @@ impl<'s> Pdf<'s> {
         // Whatever was decoded before the key was known is stale.
         self.streams.clear();
         Ok(())
+    }
+
+    /// `o` with the references in it replaced by their values, `depth` dictionaries deep.
+    fn direct(&mut self, o: &Obj, depth: u32) -> Result<Obj, Error> {
+        let mut o = self.resolve(o)?.value;
+        if let (Obj::Dict(d), true) = (&mut o, depth > 0) {
+            for e in d.0.iter_mut() {
+                e.1 = self.direct(&e.1, depth - 1)?;
+            }
+        }
+        Ok(o)
     }
 
     fn catalog_ok(&mut self) -> Result<bool, Error> {
@@ -590,12 +588,9 @@ impl<'s> Pdf<'s> {
                 at = end + self.stream_len(end, d.get("Length").as_int())?;
             }
         }
-        let settle = |found: &mut Vec<(u32, u64, Entry)>| {
-            found.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-            found.dedup_by_key(|e| e.0);
-            found.iter().map(|e| (e.0, e.2)).collect::<Vec<_>>()
-        };
-        self.xref = settle(&mut found);
+        // The last definition of a number first.
+        let newest = |found: &[(u32, u64, Entry)]| settle(found.len(), &|i| (found[i].0, found[i].2), &mut |a, b| found[a].0.cmp(&found[b].0).then(found[b].1.cmp(&found[a].1)));
+        self.xref = newest(&found);
         self.trailer = trailer;
         self.set_crypt()?;
         for (num, at) in stms {
@@ -605,7 +600,7 @@ impl<'s> Pdf<'s> {
                 }
             }
         }
-        self.xref = settle(&mut found);
+        self.xref = newest(&found);
         if self.xref.is_empty() {
             return Err(Error::NotPdf);
         }
@@ -687,9 +682,21 @@ impl<'s> Pdf<'s> {
                 at.push((if let Entry::At(p) = e { p } else { u64::MAX }, num));
             }
         }
-        at.sort_unstable();
-        Ok(at.into_iter().map(|p| crate::page::Node::stray(Ref { num: p.1, gen: 0 })).collect())
+        let order = order(at.len(), &mut |a, b| at[a].cmp(&at[b]));
+        Ok(order.into_iter().map(|i| crate::page::Node::stray(Ref { num: at[i as usize].1, gen: 0 })).collect())
     }
+}
+
+/// The first entry of each number in the order given by `cmp`.
+fn settle(n: usize, entry: &dyn Fn(usize) -> (u32, Entry), cmp: &mut dyn FnMut(usize, usize) -> std::cmp::Ordering) -> Vec<(u32, Entry)> {
+    let mut out: Vec<(u32, Entry)> = Vec::with_capacity(n);
+    for i in order(n, cmp) {
+        let e = entry(i as usize);
+        if out.last().is_none_or(|l| l.0 != e.0) {
+            out.push(e);
+        }
+    }
+    out
 }
 
 /// Steps over the end of line after the `stream` keyword.

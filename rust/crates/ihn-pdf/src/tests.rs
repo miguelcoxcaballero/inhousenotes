@@ -688,3 +688,29 @@ fn the_visible_box_can_carry_the_ink() {
     // 270°: the crop box's top left corner.
     assert_eq!([corner(1, (0.0, 0.0)), corner(1, (100.0, 0.0)), corner(1, (0.0, 200.0))], [(20.0, 110.0), (20.0, 30.0), (210.0, 110.0)]);
 }
+
+#[test]
+fn hidden_layers_stay_hidden() {
+    for (state, hidden) in [("/OFF[5 0 R 6 0 R]", 1), ("/BaseState/OFF/ON[4 0 R]", 1), ("/BaseState/OFF", 2), ("/OFF[]", 0)] {
+        let mut h = Hand::new();
+        h.obj(1, &format!("<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[4 0 R 5 0 R 6 0 R]/D<<{state}/AS[<</Event/Print/Category[/Print]/OCGs[6 0 R 5 0 R]>>]>>>>>>"));
+        h.obj(2, "<</Type/Pages/Kids[3 0 R]>>");
+        h.obj(3, "<</Type/Page/Resources<</Properties<</A 4 0 R/B 5 0 R>>>>>>");
+        for i in 4..7 {
+            h.obj(i, &format!("<</Type/OCG/Name({i})>>"));
+        }
+        h.table("/Root 1 0 R", 0);
+        let mut out = Vec::new();
+        let mut b = Builder::new(&mut out, 1);
+        b.copy(&mut Pdf::open(&mut &h.out[..]).unwrap(), &[Use { slot: 0, page: 0, inked: false }], None).unwrap();
+        b.finish(&info("", b""));
+        let mut src = &out[..];
+        let mut pdf = Pdf::open(&mut src).unwrap();
+        let root = pdf.resolve(&pdf.trailer().get("Root").clone()).unwrap();
+        let all = root.dict().unwrap().get("OCProperties").as_dict().unwrap().clone();
+        let d = all.get("D").as_dict().unwrap();
+        // Layer 6 is not on the page.
+        assert_eq!((all.get("OCGs").as_array().unwrap().len(), d.get("OFF").as_array().unwrap().len()), (2, hidden), "{state}");
+        assert_eq!(d.get("AS").as_array().unwrap()[0].as_dict().unwrap().get("OCGs").as_array().unwrap().len(), 1);
+    }
+}

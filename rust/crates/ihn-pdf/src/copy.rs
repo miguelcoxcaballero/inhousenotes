@@ -5,34 +5,38 @@ use crate::object::{Dict, Obj, Ref};
 use crate::read::{Object, Pdf};
 use crate::write::Writer;
 use crate::Error;
-use std::collections::BTreeMap;
+use crate::util::NumMap;
 
 pub(crate) struct Copier {
     /// Source number → number in the file being written (0 = becomes `null`).
-    map: BTreeMap<u32, u32>,
+    map: NumMap,
     queue: Vec<(u32, u32)>,
     /// Page tree nodes and catalogs reached through references are left out: only the pages asked for are copied.
     pages_only: bool,
-    /// Objects written with another dictionary than the source's.
-    pub changed: BTreeMap<u32, Dict>,
+    /// Objects written with another dictionary than the source's, by number.
+    pub changed: Vec<(u32, Dict)>,
 }
 
 impl Copier {
-    pub fn new(pages_only: bool) -> Copier { Copier { map: BTreeMap::new(), queue: Vec::new(), pages_only, changed: BTreeMap::new() } }
+    pub fn new(pages_only: bool) -> Copier { Copier { map: NumMap::default(), queue: Vec::new(), pages_only, changed: Vec::new() } }
 
     /// References to `num` become references to `to` (0: `null`) instead of a copy.
-    pub fn assign(&mut self, num: u32, to: u32) { self.map.insert(num, to); }
-    pub fn is_assigned(&self, num: u32) -> bool { self.map.contains_key(&num) }
+    pub fn assign(&mut self, num: u32, to: u32) { self.map.set(num, to); }
+    pub fn is_assigned(&self, num: u32) -> bool { self.map.get(num).is_some() }
 
     /// Renumbers every reference in `o`; objects seen for the first time are queued.
     pub fn renumber(&mut self, w: &mut Writer, o: &mut Obj) {
         match o {
             Obj::Ref(r) => {
-                let to = *self.map.entry(r.num).or_insert_with(|| {
-                    let to = w.alloc();
-                    self.queue.push((r.num, to));
-                    to
-                });
+                let to = match self.map.get(r.num) {
+                    Some(to) => to,
+                    None => {
+                        let to = w.alloc();
+                        self.map.set(r.num, to);
+                        self.queue.push((r.num, to));
+                        to
+                    }
+                };
                 *o = if to == 0 { Obj::Null } else { Obj::reference(to) };
             }
             Obj::Array(a) => a.iter_mut().for_each(|v| self.renumber(w, v)),
@@ -44,9 +48,9 @@ impl Copier {
     /// Copies everything queued.
     pub fn drain(&mut self, pdf: &mut Pdf, w: &mut Writer) -> Result<(), Error> {
         while let Some((from, to)) = self.queue.pop() {
-            let o = match self.changed.remove(&from) {
-                Some(d) => Object { value: Obj::Dict(d), ..Object::default() },
-                None => pdf.load(Ref { num: from, gen: 0 })?,
+            let o = match self.changed.binary_search_by_key(&from, |c| c.0) {
+                Ok(i) => Object { value: Obj::Dict(std::mem::take(&mut self.changed[i].1)), ..Object::default() },
+                Err(_) => pdf.load(Ref { num: from, gen: 0 })?,
             };
             self.object(pdf, w, o, to)?;
         }

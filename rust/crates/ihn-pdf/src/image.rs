@@ -6,8 +6,8 @@ use crate::input::{Input, Source};
 use crate::object::{Dict, Obj, Ref};
 use crate::read::Pdf;
 use crate::write::Writer;
+use crate::util::NumMap;
 use crate::Error;
-use std::collections::BTreeSet;
 
 /// An image XObject in the file being written.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -386,7 +386,7 @@ impl Pdf<'_> {
     pub fn images(&mut self, index: usize) -> Result<Vec<ImageRef>, Error> {
         self.renew();
         let page = self.page(index)?;
-        let (mut out, mut seen, mut stack) = (Vec::new(), BTreeSet::new(), vec![page.get("Resources").clone()]);
+        let (mut out, mut seen, mut stack) = (Vec::new(), NumMap::default(), vec![page.get("Resources").clone()]);
         while let Some(res) = stack.pop() {
             let Obj::Dict(res) = self.resolve(&res)?.value else { continue };
             let Obj::Dict(x) = self.lookup(&res, "XObject")? else { continue };
