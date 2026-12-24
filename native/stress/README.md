@@ -282,3 +282,20 @@ cargo test --manifest-path native/stress/Cargo.toml --release --locked -- --exac
 ```
 
 This separate import regression creates a second disposable copy of the LevelDB profile. A single changed byte in one PNG must produce exactly one unread asset key. Check that the unrelated note can upload, that the affected one cannot enter the Home queue, and that the source has not changed further. A retry from the intact profile must restore both exact documents, both images and the complete settings set. The test only damages its own temporary copy. It does not repair or modify the original fixture.
+
+## Replacing the cloud file while a native upload is in flight
+
+```sh
+npm run build
+for m in race-image race-erase race-both foreign foreign-denied; do
+  node native/stress/cross.mjs --"$m" || exit 1
+done
+node native/stress/cross.mjs --foreign-ack
+node native/stress/cross.mjs --offline-export
+```
+
+The first three cases start independent web and native editors from the same PDF. The web client erases an original stroke, pastes a PNG, or does both offline. The native client adds its own offline ink. The web editor uploads to a separate mock so neither client can learn the other edit through Notes messaging. Insert its actual resulting PDF through the Drive media API after the native metadata check but before the pending PATCH. Drive itself rejects the stale write with 412. Check that the native client merges automatically, leaves no local stroke pending at green, retains both version vectors, renders the new picture and keeps its attachment byte-exact. Compare with a cold native offline restart and an empty web client with all other media blocked.
+
+The foreign cases instead replace the Drive revision with a non-Notes PDF. A byte-exact sibling must exist before overwriting it and end up in the same folder. One case denies the first copy. Another loses the reply after accepting it. The latter currently reproduces duplicate recovery files.
+
+The separate offline export check keeps both clients offline after different durable edits. It exercises the regular export dialog command and requires the two local PDFs with the appropriate strokes. Allow for the product's Drive confirmation timeout when reproducing a failure.

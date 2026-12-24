@@ -10,18 +10,22 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { historical } from './historical.mjs';
+import { driveRace, races, foreignModes, foreign, interceptCopy } from './race.mjs';
 import { intercept, inFlight, faults } from './in-flight.mjs';
 import { upgraded, readPdf, scenes as upgradeScenes } from './upgrade-home.mjs';
 import { chromium } from 'playwright';
+import { createMock } from '../../tests/v6/mock/google.mjs';
 import { startMock } from '../../tests/v6/mock/http.mjs';
-import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
+import { addAccounts, seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
+const race = races.includes(variant);
+const replacement = foreignModes.includes(variant);
 const handoff = ['--handoff-same', '--handoff-neighbor', '--handoff-close'].includes(variant);
 const damage = ['--corrupt-image', '--missing-image', '--orphan-image'].includes(variant) ? variant : undefined;
 const fromUpgrade = handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
-assert.ok(fromUpgrade || ['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
+assert.ok(race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -45,7 +49,9 @@ let browser, page;
 let responses = [], nativePdf, ready = false;
 const unsupported = new Set(), problems = [];
 let last;
-const gate = handoff ? intercept('--edit-in-flight', 'scene-inline-images', http)
+const copy = replacement ? interceptCopy(variant) : null;
+const gate = race || replacement ? intercept('--block-pdf', id, http)
+  : handoff ? intercept('--edit-in-flight', 'scene-inline-images', http)
   : faults.includes(variant) ? intercept(variant, id, http) : null;
 const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
 
@@ -80,8 +86,9 @@ async function http(request) {
     if (!mock.offline) throw e;
     return { id: request.id, status: -2 };
   }
-  return { id: request.id, status: res.status, headers: Array.from(res.headers, ([k,v]) => k + ': ' + v).join('\n'),
+  const reply = { id: request.id, status: res.status, headers: Array.from(res.headers, ([k,v]) => k + ': ' + v).join('\n'),
     body: Buffer.from(await res.arrayBuffer()).toString('base64') };
+  return copy ? copy.observe(request, reply) : reply;
 }
 
 async function native(commands = [], online, restart = false) {
@@ -118,7 +125,7 @@ function session() {
 }
 
 async function seed() {
-  const { seed } = await send({ entries: session() });
+  const { seed } = await send({ entries: session(), editRegion: race });
   const realm = vm.createContext({});
   vm.runInContext(await fs.readFile(path.join(root, 'vendor/pdf-lib/pdf-lib.min.js'), 'utf8'), realm);
   const pdf = await realm.PDFLib.PDFDocument.create();
@@ -128,7 +135,9 @@ async function seed() {
   keywords.push('STROKES_Z:!;IHN6:' + zlib.deflateSync(Buffer.from(seed, 'base64')).toString('base64'));
   pdf.setKeywords(keywords);
   const data = Buffer.from(await pdf.save({ useObjectStreams: false }));
-  mock.drive.addFile({ id, name, owner: ANA, data, modifiedTime: '2026-10-29T09:00:00.000Z' });
+  const parents = replacement ? [mock.drive.addFile({ owner: ANA, name: 'Course',
+    mimeType: 'application/vnd.google-apps.folder' }).id] : undefined;
+  mock.drive.addFile({ id, name, owner: ANA, data, parents, modifiedTime: '2026-10-29T09:00:00.000Z' });
   return data;
 }
 
@@ -138,11 +147,11 @@ async function startNative() {
   assert.equal((await native([['doc.open.open', { id, name }]]))[0], true);
 }
 
-async function boot() {
+async function boot(webMock = mock) {
   browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });
-  await mock.install(ctx);
-  await seedSession(ctx, mock);
+  await webMock.install(ctx);
+  await seedSession(ctx, webMock);
   await ctx.addInitScript(() => {
     const RTC = window.RTCPeerConnection;
     window.RTCPeerConnection = class extends RTC { constructor(c) { super({ ...c, iceTransportPolicy: 'relay' }); } };
@@ -190,6 +199,7 @@ async function editSeparately(ctx) {
   assert.equal(await page.evaluate(() => navigator.onLine), false);
   assert.notEqual((await cmd('doc.save_state.state')).phase, 'saved');
   assert.notEqual((await native([['doc.save_state.state', []]]))[0].phase, 'saved');
+  if (variant === '--offline-export') return;
   if (home) {
     await page.click('#btn-drive-home svg');
     assert.equal((await native([['android.back', []]]))[0], true);
@@ -328,6 +338,35 @@ async function nativeOnly(original) {
     revisions: mock.drive.file(id).revisions.length }, null, 2));
 }
 
+// A local export should not require an online copy to be written first.
+// Both clients have all of their content and a different durable edit.
+async function offlineExport(original) {
+  const started = Date.now();
+  const [android, webCopy] = last;
+  let received, failed;
+  page.waitForEvent('download', { timeout: 130_000 })
+    .then(async file => { received = await fs.readFile(await file.path()); })
+    .catch(e => { failed = e; });
+  await cmd('export.user.export', { name: webCopy.name });
+  await native([['export.user.export', { name: android.name }]]);
+  await wait('export each offline local revision', async () => {
+    const [a] = await native([['export.user.state', []]]);
+    const b = await cmd('export.user.state');
+    if (failed) throw failed;
+    if (a.running || b.running) return false;
+    const errors = [...a.log, ...b.log].filter(msg => msg.startsWith('error:'));
+    if (errors.length) throw Error('Offline PDF export after ' + (Date.now() - started) + ' ms. ' + errors.join(' / '));
+    return nativePdf && received;
+  }, 135_000);
+  const elapsed = Date.now() - started;
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  assert.ok(Buffer.from(mock.drive.content(id)).equals(original));
+  const reader = await pdfReader();
+  const localA = await verify(reader, nativePdf, android.snapshot, false, 1, android.vv);
+  const localB = await verify(reader, received, webCopy.snapshot, true, 0, webCopy.vv);
+  console.log(JSON.stringify({ variant, commit, dirty, elapsed, localA, localB }, null, 2));
+}
+
 async function test() {
   if (variant === '--historical') {
     browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
@@ -361,6 +400,36 @@ async function test() {
     });
   }
   const original = await seed();
+  if (replacement) {
+    await startNative();
+    await wait('native editor open', async () => {
+      const [s, c] = await native([['doc.session.state', []], ['collab.state', []]]);
+      return s?.docId === id && s.live === 2 && s.writable && c.active;
+    });
+    const report = await foreign({ variant, id, name, mock, native, wait, gate, copy, original,
+      enqueue: replies => responses.push(...replies),
+      finish: async (bytes, doc, vv) => {
+        assert.equal(nativePdf, undefined);
+        browser = await chromium.launch({ executablePath: process.env.IHN_CHROMIUM, headless: true });
+        return verify(await pdfReader(), bytes, doc.snapshot, false, 1, vv);
+      } });
+    console.log(JSON.stringify({ variant, commit, dirty, date, ...report }, null, 2));
+    return;
+  }
+  if (race) {
+    // Keep the other device's account store isolated until its complete
+    // PDF replaces the original. No relay messages can reconcile it first.
+    const webMock = createMock();
+    addAccounts(webMock);
+    webMock.drive.addFile({ id, name, owner: ANA, data: original, modifiedTime: '2026-10-29T09:00:00.000Z' });
+    const ctx = await boot(webMock);
+    const report = await driveRace({ variant, id, name, ctx, page, browser, native, cmd, wait, gate, mock, webMock,
+      url: web.url, pdfReader, original, enqueue: replies => responses.push(...replies) });
+    assert.equal(nativePdf, undefined, 'the native app should upload automatically');
+    assert.deepEqual(problems, []);
+    console.log(JSON.stringify({ variant, commit, dirty, date, ...report }, null, 2));
+    return;
+  }
   if (gate) {
     await startNative();
     await wait('native editor open', async () => {
@@ -381,6 +450,7 @@ async function test() {
   if (variant.startsWith('--native')) return nativeOnly(original);
   const ctx = await boot();
   const latency = await editSeparately(ctx);
+  if (variant === '--offline-export') return offlineExport(original);
   // Only the export test may accept a forced upload. The other modes require automatic publication.
   let expected = last[0].snapshot;
   let fromNative, fromBrowser;
@@ -439,7 +509,7 @@ try {
     if (child.exitCode === null && !pipeError && ready) {
       const names = ['auth.state','doc.open.state','doc.session.state','collab.state','export.user.state','export.upload.state','doc.save_state.state','export.headless.state'];
       console.error('native', JSON.stringify(await native(names.map(n=>[n,[]]))).slice(0,3200));
-      if (page) console.error('web', JSON.stringify(await Promise.all(names.map(n=>cmd(n)))).slice(0,3200));
+      if (page && !page.isClosed()) console.error('web', JSON.stringify(await Promise.all(names.map(n=>cmd(n)))).slice(0,3200));
     }
   }
   process.exitCode = 1;

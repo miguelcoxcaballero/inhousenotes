@@ -147,6 +147,18 @@ pub fn run() {
     let folder = (init["upgrade"] == true).then(|| crate::fixture::sync_folder(&d.0));
     let mut e = boot(&d.0, Some(&init["entries"]), q.clone());
     let mut original = generate::document(1, 2);
+    if init["editRegion"] == true {
+        // Put both originals well inside the editor's visible area so a
+        // real pen eraser on the web can remove just the first one.
+        for item in original.items.values_mut() {
+            if let Body::Stroke { xy, .. } = &mut item.body.v {
+                for p in xy.chunks_exact_mut(2) {
+                    p[0] += 180.;
+                    p[1] += 300.;
+                }
+            }
+        }
+    }
     // Document titles omit the file extension. Export confirmation strips it.
     original.name.v = generate::TITLE.trim_end_matches(".pdf").to_owned();
     print_json(json!({"folder":folder,"seed":b64_encode(&snapshot::encode(&original).0,false)}));
@@ -216,7 +228,13 @@ pub fn run() {
                         }
                     }
                 }
-                results.push(json!({"fingerprint":generate::fingerprint(&doc),"items":doc.items.len(),"pages":doc.order().len(),
+                let live = doc.items.values().filter(|item| item.is_live()).count();
+                let images = doc
+                    .items
+                    .values()
+                    .filter(|item| item.is_live() && matches!(item.body.v, Body::Image { .. }))
+                    .count();
+                results.push(json!({"fingerprint":generate::fingerprint(&doc),"items":doc.items.len(),"pages":doc.order().len(),"live":live,"images":images,
                     "strokes":[originals,native,browser]}));
             } else {
                 let result = e.test(name, &cmd[1].to_string());

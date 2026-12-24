@@ -56,9 +56,12 @@ export function readPdf(reader, data) {
       const context = canvas.getContext('2d');
       await page.render({ canvasContext: context, viewport }).promise;
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-      let dark = 0;
-      for (let i=0; i<pixels.length; i+=4) if (Math.max(pixels[i],pixels[i+1],pixels[i+2]) < 160) dark++;
-      return { pages: pdf.numPages, dark, keywords: (await pdf.getMetadata()).info.Keywords, assets };
+      let dark = 0, red = 0;
+      for (let i=0; i<pixels.length; i+=4) {
+        if (Math.max(pixels[i],pixels[i+1],pixels[i+2]) < 160) dark++;
+        if (pixels[i] > 220 && pixels[i+1] < 32 && pixels[i+2] < 32) red++;
+      }
+      return { pages: pdf.numPages, dark, red, keywords: (await pdf.getMetadata()).info.Keywords, assets };
     } finally { await pdf.destroy(); }
   }, data.toString('base64'));
 }
@@ -78,7 +81,7 @@ async function inspect(reader, data, doc, native, durable) {
 
 // A clean web client must be able to reopen the PDFs without using the
 // collaboration channel to fill in missing content from another file.
-async function freshWeb(browser, mock, url, doc) {
+export async function freshWeb(browser, mock, url, doc) {
   const ctx = await browser.newContext({ serviceWorkers: 'block' });
   try {
     await mock.install(ctx);
