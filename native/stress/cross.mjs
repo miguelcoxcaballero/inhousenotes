@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
+import { pairModes, verifyPair } from './pair.mjs';
 import { identityModes, identityScenario } from './identity.mjs';
 import { offlineRace, offlineModes } from './late-list.mjs';
 import { workerConfig, workerModes } from './worker.mjs';
@@ -26,6 +27,7 @@ import { startServer } from '../../tests/v6/server.mjs';
 const variant = process.argv[2] || '--export';
 const relay = ['--relay-latency', '--relay-burst', '--relay-active', '--first-ink', '--first-native'].includes(variant);
 const race = races.includes(variant);
+const pair = pairModes.includes(variant);
 const delayedList = offlineModes.includes(variant);
 const coldAsset = variant === '--open-picture' || variant === '--open-damage';
 const replacement = foreignModes.includes(variant);
@@ -37,8 +39,8 @@ const worker = (identity && !activityAccount) || workerModes.includes(variant);
 const workerOptions = worker ? await workerConfig(variant) : null;
 const signals = [];
 const fromUpgrade = identity || worker || handoff || !!damage || ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
-assert.ok(delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
-const home = ['--home', '--restart', '--native-home'].includes(variant);
+assert.ok(pair || delayedList || relay || race || replacement || fromUpgrade || ['--offline-export', '--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--historical', ...faults].includes(variant));
+const home = pair || ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const overlay = process.env.IHN_TEST_BUILD || path.join(root, 'build');
@@ -65,6 +67,7 @@ const unsupported = new Set(), problems = [];
 let last;
 const copy = replacement ? interceptCopy(variant) : null;
 const profileGate = activityAccount && variant.startsWith('--home-late-') ? intercept('--late-profile', id, http) : null;
+const pairGate = ['--pair-late', '--pair-quick'].includes(variant) ? intercept('--late-list', id, http) : null;
 const gate = delayedList ? intercept('--late-list', id, http)
   : race || replacement ? intercept('--block-pdf', id, http)
   : handoff || (worker && variant.includes('-resume')) ? intercept('--edit-in-flight', 'scene-inline-images', http)
@@ -134,6 +137,7 @@ async function native(commands = [], online, restart = false, owner) {
     signals.push(...reply.background);
   }
   if (link) link.dispatch(reply.http);
+  else if (pairGate) responses = await pairGate.deliver(reply.http);
   else if (profileGate) responses = await profileGate.deliver(reply.http);
   else responses = gate ? await gate.deliver(reply.http) : await Promise.all(reply.http.map(http));
   for (const op of reply.unsupported) unsupported.add(op);
@@ -240,9 +244,14 @@ async function boot(webMock = mock) {
 }
 
 async function editSeparately(ctx) {
+  if (pair && variant !== '--pair-raw') {
+    if (pairGate) assert.ok(pairGate.hit(), 'no listing to delay across disconnect');
+    await settle();
+  }
   mock.offline = true;
   await ctx.setOffline(true);
   await native([], false);
+  if (pairGate) responses.push(...await pairGate.release());
   await native([['editor.view.edit', []]]);
   assert.equal((await cmd('editor.view.state')).readOnly,false);
   assert.equal((await native([['doc.session.stroke', []]]))[0], true);
@@ -276,6 +285,8 @@ async function editSeparately(ctx) {
     });
     await page.locator('#drive-home .document-sync-status', { hasText: 'Saved offline' }).first().waitFor();
   }
+  if (pair) return verifyPair({ mock, id, ctx, variant, native, cmd, readPdf, pdfReader,
+    held: pairGate?.hits() || 0, durable: last.map(s => s.vv) });
   if (variant === '--restart') {
     await native([], undefined, true);
     await wait('native Home after offline restart', async () => {
@@ -556,6 +567,7 @@ async function test() {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
+  pairGate?.arm();
   const ctx = await boot();
   if (relay) {
     const report = await measureDrive({ variant, page, pdfReader, cmd, native, wait, link, mock, id, commit, dirty, date });
@@ -565,6 +577,16 @@ async function test() {
     return;
   }
   const latency = await editSeparately(ctx);
+  if (pair) {
+    console.log(JSON.stringify({ variant, commit, dirty, date, ...latency }, null, 2));
+    assert.deepEqual(problems, []);
+    assert.deepEqual(latency.final.strokes, [2, 1, 1]);
+    assert.deepEqual(latency.final.coverage, [true, true]);
+    assert.ok(latency.final.live === 4 && latency.final.dark > 5);
+    assert.deepEqual(latency.confirmed, [true, true], 'both Home badges must clear after their own PDF is current');
+    assert.ok(latency.finished, 'pending work left after reconnect');
+    return;
+  }
   if (variant === '--offline-export') return offlineExport(original);
   // Only the export test may accept a forced upload. The other modes require automatic publication.
   let expected = last[0].snapshot;

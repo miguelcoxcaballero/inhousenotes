@@ -1,0 +1,50 @@
+{
+  "variant": "--home-now-coeditor",
+  "commit": "06ab821673ace21b99b84838ac3df61feed3d7d8",
+  "dirty": false,
+  "elapsed": 2233,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "scope": "Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.",
+  "isolation": {
+    "shared": true,
+    "home": {
+      "observedOtherProfile": true,
+      "ranWithOldProfile": false,
+      "heldMs": 0,
+      "delivered": true,
+      "elapsedMs": 1278
+    },
+    "ms": 1388,
+    "first": [],
+    "intact": true,
+    "calls": 17,
+    "documentRequests": 3,
+    "writes": 0,
+    "firstWrite": null,
+    "firstUnexpected": null,
+    "revisions": []
+  },
+  "uploaded": {
+    "scene-template": {
+      "pages": 3,
+      "bytes": 44078,
+      "darkPixels": 797,
+      "assets": 2,
+      "added": 4,
+      "live": 22
+    },
+    "scene-inline-images": {
+      "pages": 2,
+      "bytes": 17566,
+      "darkPixels": 79,
+      "assets": 4,
+      "added": 4,
+      "live": 8
+    }
+  }
+}

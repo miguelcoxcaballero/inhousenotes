@@ -327,15 +327,23 @@ pub fn run() {
             } else if name == "read.snapshot" {
                 let bytes = b64_decode(cmd[1].as_str().unwrap().as_bytes()).unwrap();
                 let doc = snapshot::decode(&bytes).unwrap();
-                if let Some(vv) = cmd[2].as_str() {
+                let covers = |vv: &str| {
                     let bytes = b64_decode(vv.as_bytes()).unwrap();
                     let before =
                         ihn_core::stamp::VersionVector::decode(&mut Reader::new(&bytes)).unwrap();
-                    assert!(
-                        doc.vv.covers(&before),
-                        "uploaded PDF is behind the durable edit"
-                    );
+                    doc.vv.covers(&before)
+                };
+                if let Some(vv) = cmd[2].as_str() {
+                    assert!(covers(vv), "uploaded PDF is behind the durable edit");
                 }
+                // Independent checks also need to diagnose a partial PDF
+                // without aborting before observing the other writer.
+                let coverage: Vec<_> = cmd[2]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|v| covers(v.as_str().unwrap()))
+                    .collect();
                 let originals = original
                     .items
                     .iter()
@@ -364,7 +372,7 @@ pub fn run() {
                     .filter(|item| item.is_live() && matches!(item.body.v, Body::Image { .. }))
                     .count();
                 results.push(json!({"fingerprint":generate::fingerprint(&doc),"items":doc.items.len(),"pages":doc.order().len(),"live":live,"images":images,
-                    "strokes":[originals,native,browser]}));
+                    "strokes":[originals,native,browser],"coverage":coverage}));
             } else {
                 let result = e.test(name, &cmd[1].to_string());
                 results.push(serde_json::from_str(&result).unwrap_or(Value::Null));

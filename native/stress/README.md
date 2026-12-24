@@ -434,3 +434,16 @@ node native/stress/cross.mjs --home-late-old-profile
 ```
 
 These cases use the same isolated A5 data and accounts with the Rust foreground engine. The mode flags match an Android Activity with the debug test interface enabled. No background worker is launched. The late cases hold only the authenticated profile confirmation for up to 1.6 s or until an incorrect document write reaches the mock. The now cases use the normal response order. An ordinary list or thumbnail lookup is allowed. A request to a private document from a different account or an outgoing document write fails the test. The probe checks the actual mock revision before allowing the owner's cold session to retry.
+
+### Two clients leaving the editor before reconnecting
+
+```sh
+npm run build
+for m in pair-direct pair-idle pair-late pair-quick pair-raw; do
+  node native/stress/cross.mjs --$m || exit 1
+done
+```
+
+The native client and a Chromium tab write different pen strokes offline and both return to Home. Each Home must show pending work. At each first transition to zero pending documents, the PDF already in the mock must contain that writer's exact stroke and cover the locally committed version vector. A response that races the actual observation and cannot be verified is inconclusive, which also fails the command. The probe verifies the final editable and rendered PDF even if one queue stalls. The two original strokes and each independently added path must appear exactly once.
+
+`direct` reconnects as soon as both Home screens show pending edits. `idle` leaves them disconnected for a few seconds. `late` and `quick` do the same with a successful listing response held across the network change on the native side. `raw` keeps the ordinary uncoordinated order of all in-flight callbacks. See the separate `--late-list` case for the explicit offline indicator assertion.
