@@ -1,0 +1,48 @@
+/* Chromium's default styles for the tags the app uses (third_party/blink/renderer/core/html/resources/html.css). */
+html, body, div, p, h1, h2, h3, h4, ul, ol, section, nav, header, footer, main, article, aside, form, dialog, pre, hr, figure, details, summary, fieldset, legend { display: block; }
+head, script, style, meta, link, title, template, base, noscript, datalist, area, param, [hidden], dialog:not([open]), input[type="hidden"] { display: none; }
+html { color: #000; }
+body { margin: 8px; }
+p { margin: 1em 0; }
+h1 { font-size: 2em; margin: 0.67em 0; font-weight: bold; }
+h2 { font-size: 1.5em; margin: 0.83em 0; font-weight: bold; }
+h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold; }
+h4 { margin: 1.33em 0; font-weight: bold; }
+ul { margin: 1em 0; padding-left: 40px; list-style: disc; }
+ol { margin: 1em 0; padding-left: 40px; list-style: decimal; }
+li { display: list-item; }
+b, strong { font-weight: bolder; }
+i, em { font-style: italic; }
+u, ins { text-decoration: underline; }
+s, del { text-decoration: line-through; }
+small { font-size: smaller; }
+code, kbd, pre { font-family: monospace; font-size: 0.8125em; }
+pre { white-space: pre; margin: 1em 0; }
+hr { border: 1px solid; margin: 0.5em auto; color: gray; }
+label { cursor: default; }
+a[href] { color: #0000ee; text-decoration: underline; cursor: pointer; }
+img, canvas, video, iframe { overflow: clip; }
+iframe { border: 2px solid; }
+svg { overflow: hidden; }
+button, input, select, textarea {
+  display: inline-block; margin: 0; color: #000; font: 400 13.3333px sans-serif; letter-spacing: normal; text-align: start; text-transform: none; text-shadow: none; cursor: text;
+}
+button, select { box-sizing: border-box; cursor: default; }
+button, input[type="button"], input[type="submit"] { text-align: center; padding: 1px 6px; border: 2px solid #000; background-color: #efefef; box-sizing: border-box; cursor: default; }
+button:disabled { color: rgba(16, 16, 16, 0.3); border-color: rgba(118, 118, 118, 0.3); background-color: rgba(239, 239, 239, 0.3); }
+input { padding: 1px 2px; border: 2px solid #767676; background-color: #fff; }
+input:disabled { color: rgb(84, 84, 84); border-color: rgba(118, 118, 118, 0.3); background-color: rgba(239, 239, 239, 0.3); cursor: default; }
+input[type="search"] { box-sizing: border-box; }
+input[type="checkbox"], input[type="radio"] { margin: 3px 3px 3px 4px; padding: 0; border: 0; box-sizing: border-box; background-color: transparent; cursor: default; }
+input[type="radio"] { margin: 3px 3px 0 5px; }
+input[type="range"] { margin: 2px; padding: 0; border: 0; background-color: transparent; color: #101010; cursor: default; }
+input[type="file"] { padding: 0; border: 0; background-color: transparent; cursor: default; }
+select { border: 1px solid #767676; background-color: #fff; border-radius: 0; white-space: pre; align-items: center; }
+select:disabled { opacity: 0.7; color: rgb(84, 84, 84); border-color: rgba(118, 118, 118, 0.3); }
+option { display: block; white-space: nowrap; padding: 0 2px 1px; }
+textarea { border: 1px solid #767676; padding: 2px; background-color: #fff; white-space: pre-wrap; overflow-wrap: break-word; overflow: auto; font-family: monospace; }
+[contenteditable="true"] { overflow-wrap: break-word; -webkit-user-select: text; }
+dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid; padding: 1em; background-color: #fff; color: #000; }
+dialog[-ihn-modal] { position: fixed; top: 0; bottom: 0; overflow: auto; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); visibility: visible; }
+::backdrop { position: fixed; inset: 0; background-color: rgba(0, 0, 0, 0.1); }
+::placeholder { color: #757575; pointer-events: none; }
