@@ -1,5 +1,6 @@
 //! What a person does and sees: taps, pens, keys, the texts on the screen, and the answers of the platform.
 
+use super::raster::Raster;
 use super::*;
 use ihn_app::abi::ptr;
 use ihn_core::render::cmd::op as cmd;
@@ -15,6 +16,12 @@ pub const CANCEL: u8 = 4;
 pub const HOVER: u8 = 5;
 
 type P = (f64, f64);
+
+thread_local!(static WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// From here on this test also draws what the phones draw on their canvases ([`Phone::inked`]).
+pub fn watched() { WATCHED.set(true) }
+pub fn raster() -> Option<Box<Raster>> { WATCHED.get().then(Default::default) }
+fn dark(p: [u8; 4]) -> bool { p[0] < 160 && p[3] > 128 }
 
 /// The answer of the device to `op`; none: it cannot do that.
 pub fn answer(d: &Device, code: u8, args: &[u8]) -> Option<Vec<u8>> {
@@ -45,10 +52,6 @@ pub fn answer(d: &Device, code: u8, args: &[u8]) -> Option<Vec<u8>> {
         }
         op::SAVE_PDF => {
             let bytes = std::fs::read(r.str()?).ok()?;
-            let mut full = d.full.lock().unwrap();
-            if std::mem::take(&mut *full) {
-                return None;
-            }
             d.saved.lock().unwrap().push((r.str()?.into(), bytes));
             w.str("Saved in Downloads");
         }
@@ -80,74 +83,52 @@ fn image_size(b: &[u8]) -> [u32; 2] {
 }
 
 /// Answers what the canvas commands of a stream ask for, and counts the ones that draw.
-pub fn canvases(remote: &Remote, stream: &[u8]) -> u32 {
+pub fn canvases(remote: &Remote, stream: &[u8], raster: &mut Option<Box<Raster>>) -> u32 {
     let (mut at, mut drawn) = (0, 0);
     while at < stream.len() {
         let n = u32::from_le_bytes(stream[at + 2..at + 6].try_into().unwrap()) as usize;
         if stream[at..at + 2] == [2, 1] {
-            drawn += batch(remote, &stream[at + 6..at + 6 + n]).expect("a canvas batch");
+            drawn += batch(remote, &stream[at + 6..at + 6 + n], raster).expect("a canvas batch");
         }
         at += 6 + n;
     }
     drawn
 }
-fn batch(remote: &Remote, bytes: &[u8]) -> Option<u32> {
+fn batch(remote: &Remote, bytes: &[u8], raster: &mut Option<Box<Raster>>) -> Option<u32> {
     let (mut r, mut drawn) = (Reader::new(bytes), 0);
     let r = &mut r;
     while !r.is_empty() {
         let code = r.u8()?;
-        let floats = match code {
-            cmd::SAVE | cmd::RESTORE | cmd::BEGIN_PATH | cmd::CLIP | cmd::PATH_END | cmd::CLOSE_PATH => 0,
-            cmd::STROKE | cmd::FILL => {
-                drawn += 1;
-                0
-            }
+        let (mut ints, mut text, mut floats) = (vec![], "", 0);
+        match code {
+            cmd::SAVE | cmd::RESTORE | cmd::BEGIN_PATH | cmd::CLIP | cmd::PATH_END | cmd::CLOSE_PATH => {}
+            cmd::STROKE | cmd::FILL => drawn += 1,
             cmd::STROKE_PATH | cmd::FILL_PATH => {
                 drawn += 1;
-                r.u32()?;
-                0
+                ints.push(r.u32()?);
             }
-            cmd::DROP | cmd::SELECT | cmd::PATH_BEGIN | cmd::PATH_DROP | cmd::IMAGE_DROP => {
-                r.u32()?;
-                0
-            }
-            cmd::WIDTH | cmd::HEIGHT | cmd::BIND => {
-                r.take(8)?;
-                0
-            }
-            cmd::CTX => {
-                r.take(5)?;
-                0
-            }
+            cmd::DROP | cmd::SELECT | cmd::PATH_BEGIN | cmd::PATH_DROP | cmd::IMAGE_DROP => ints.push(r.u32()?),
+            cmd::WIDTH | cmd::HEIGHT | cmd::BIND => ints = vec![r.u32()?, r.u32()?],
+            cmd::CTX => ints = vec![r.u32()?, r.u8()? as u32],
             cmd::CREATE => {
-                r.u32()?;
+                ints.push(r.u32()?);
                 if r.u8()? != 0 {
-                    r.take(8)?;
+                    ints.extend([r.u32()?, r.u32()?]);
                 }
-                0
             }
-            cmd::SET_TRANSFORM | cmd::BEZIER_TO => 6,
-            cmd::SCALE | cmd::TRANSLATE | cmd::MOVE_TO | cmd::LINE_TO => 2,
-            cmd::ROTATE | cmd::LINE_WIDTH | cmd::GLOBAL_ALPHA | cmd::SHADOW_BLUR => 1,
-            cmd::QUAD_TO | cmd::RECT | cmd::CLEAR_RECT | cmd::FILL_RECT | cmd::STROKE_RECT | cmd::READ_PIXELS => 4,
-            cmd::ARC | cmd::ROUND_RECT => 5,
-            cmd::LINE_CAP | cmd::LINE_JOIN | cmd::COMPOSITE => {
-                r.u8()?;
-                0
-            }
-            cmd::FILL_STYLE | cmd::STROKE_STYLE | cmd::FILTER | cmd::SHADOW_COLOR | cmd::FONT | cmd::TEXT_ALIGN | cmd::TEXT_BASELINE => {
-                r.bytes()?;
-                0
-            }
-            cmd::FILL_TEXT => {
-                r.bytes()?;
-                2
-            }
-            cmd::LINE_DASH => r.u8()? as usize,
+            cmd::SET_TRANSFORM | cmd::BEZIER_TO => floats = 6,
+            cmd::SCALE | cmd::TRANSLATE | cmd::MOVE_TO | cmd::LINE_TO => floats = 2,
+            cmd::ROTATE | cmd::LINE_WIDTH | cmd::GLOBAL_ALPHA | cmd::SHADOW_BLUR => floats = 1,
+            cmd::QUAD_TO | cmd::RECT | cmd::CLEAR_RECT | cmd::FILL_RECT | cmd::STROKE_RECT | cmd::READ_PIXELS => floats = 4,
+            cmd::ARC | cmd::ROUND_RECT => floats = 5,
+            cmd::LINE_CAP | cmd::LINE_JOIN | cmd::COMPOSITE => ints.push(r.u8()? as u32),
+            cmd::FILL_STYLE | cmd::STROKE_STYLE | cmd::FILTER | cmd::SHADOW_COLOR | cmd::FONT | cmd::TEXT_ALIGN | cmd::TEXT_BASELINE => text = r.str()?,
+            cmd::FILL_TEXT => (text, floats) = (r.str()?, 2),
+            cmd::LINE_DASH => floats = r.u8()? as usize,
             cmd::DRAW_IMAGE => {
                 drawn += 1;
-                r.take(5)?;
-                r.u8()? as usize
+                ints = vec![r.u8()? as u32, r.u32()?];
+                floats = r.u8()? as usize;
             }
             cmd::RADIAL_FILL => {
                 r.take(48)?;
@@ -155,14 +136,13 @@ fn batch(remote: &Remote, bytes: &[u8]) -> Option<u32> {
                     r.take(8)?;
                     r.bytes()?;
                 }
-                0
             }
             cmd::TO_DATA_URL | cmd::ASYNC_DATA_URL | cmd::TO_BLOB => {
-                r.u32()?;
+                ints.push(r.u32()?);
                 let req = r.u32()?;
                 r.bytes()?;
                 remote.complete(req, 0, include_bytes!("../white.jpg").to_vec());
-                1
+                floats = 1;
             }
             cmd::IMAGE_URL => {
                 r.u32()?;
@@ -177,11 +157,13 @@ fn batch(remote: &Remote, bytes: &[u8]) -> Option<u32> {
                     w.f64(v as f64);
                 }
                 remote.complete(req, size.is_none() as i32, w.buf);
-                0
             }
             _ => return None,
-        };
-        r.take(8 * floats)?;
+        }
+        let floats: Vec<f64> = r.take(8 * floats)?.chunks(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect();
+        if let Some(raster) = raster {
+            raster.op(code, &ints, &floats, text);
+        }
     }
     Some(drawn)
 }
@@ -205,7 +187,16 @@ impl Phone {
         p
     }
     /// No list is being loaded.
-    pub fn quiet(&mut self) { self.until("Home is loaded", |p| p.state("home")["requests"] == 0 && p.cmd("drive.home.state", json!([]))["crawling"] == false); }
+pub fn quiet(&mut self) {
+        // Before the first request there is none either: it has to stay quiet for a moment.
+        let mut since = Instant::now();
+        self.until("Home is loaded", |p| {
+            if p.state("home")["requests"] != 0 || p.cmd("drive.home.state", json!([]))["crawling"] != false {
+                since = Instant::now();
+            }
+            since.elapsed() > Duration::from_millis(400)
+        });
+    }
     /// Opens `/?drive=id` as a link does, on a phone where the user is signed in.
     pub fn link(net: &Net, dir: &Dir, account: &str, id: &str) -> Phone {
         let like = Options { url: format!("https://inhousenotes.com/?drive={id}"), ..landscape() };
@@ -290,8 +281,15 @@ impl Phone {
 
     // ---- hands ----
 
-    pub fn send(&mut self, action: u8, ptype: u8, id: i32, button: i32, buttons: u32, at: &[(f64, f64, f32)]) {
+    pub fn send(&mut self, action: u8, ptype: u8, id: i32, button: i32, buttons: u32, at: &[(f64, f64, f32)]) { self.batch(action, ptype, id, button, buttons, at, 1.0); }
+    /// One event of Android: its history and then its own place, `step` ms apart.
+    #[allow(clippy::too_many_arguments)]
+    pub fn batch(&mut self, action: u8, ptype: u8, id: i32, button: i32, buttons: u32, at: &[(f64, f64, f32)], step: f64) {
+        // Android's times never go back, not even when this machine turns faster than a pen reports.
         let now = clock::monotonic_ms();
+        let n = at.len() as f64;
+        let step = if n > 1.0 { step.min((now - self.touched).max(0.0) / n) } else { step };
+        self.touched = now;
         let mut w = Writer::default();
         w.u8(action);
         w.u8(ptype);
@@ -302,7 +300,7 @@ impl Phone {
         for (i, (x, y, pressure)) in at.iter().enumerate() {
             w.u32((*x as f32).to_bits());
             w.u32((*y as f32).to_bits());
-            w.f64(now - (at.len() - 1 - i) as f64);
+            w.f64(now - (at.len() - 1 - i) as f64 * step);
             for v in [*pressure, 0.0, 0.0] {
                 w.u32(v.to_bits());
             }
@@ -350,7 +348,9 @@ impl Phone {
             }
             if Instant::now() > end {
                 let n = self.count(sel);
-                panic!("cannot tap {sel} ({n} matches): {why}");
+                let home = ["home", "drive.home", "auth", "shell"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]"))).concat();
+                let log = self.device.log.lock().unwrap().join("\n");
+                panic!("cannot tap {sel} ({n} matches): {why}{home}\n{log}");
             }
             self.run(20);
         }
@@ -366,13 +366,13 @@ impl Phone {
         self.send(UP, ptr::TOUCH, 7, 0, 0, &[(x, y, 0.0)]);
         self.turn();
     }
-    /// Presses at the first point and goes over the others in `steps` moves each, one per frame.
     /// A click with a mouse. (After a touch the app takes the focus off buttons, so that they do not stay lit.)
     #[track_caller]
     pub fn mouse(&mut self, sel: &str) {
         let at = self.aim(sel);
         self.drag(MOUSE, &[at], 1);
     }
+    /// Presses at the first point and goes over the others in `steps` moves each, one per frame.
     pub fn drag(&mut self, ptype: u8, points: &[P], steps: u32) {
         self.press_at(ptype, points[0]);
         self.move_over(ptype, points, steps);
@@ -433,10 +433,17 @@ impl Phone {
     }
     #[track_caller]
     pub fn fill(&mut self, sel: &str, text: &str) {
-        if !self.focused(sel) {
+        // A dialog can still move while its list arrives: whoever misses taps again.
+        for _ in 0..5 {
+            if self.focused(sel) {
+                break;
+            }
             self.click(sel);
+            self.run(300);
         }
-        self.until(&format!("{sel} has the focus"), |p| p.focused(sel));
+        let t = &self.e.page().doc.tree;
+        let has = format!("{:?} {:?}", t.tag(t.focus), t.attr(t.focus, "id"));
+        assert!(self.focused(sel), "{sel} has no focus: {has} has it");
         self.edit(text, 0);
     }
     /// Opens the list of a `<select>` and picks the line with `value`.
@@ -464,6 +471,43 @@ impl Phone {
         (l + x * w / 794.0, t + y * h / 1123.0)
     }
     pub fn on_page(&mut self, i: usize, points: &[P]) -> Vec<P> { points.iter().map(|(x, y)| self.at(i, *x, *y)).collect() }
+    /// The canvases drawn over page `i`, with the page itself first: key and box.
+    fn layers(&mut self, i: usize) -> Vec<(u32, [f64; 4])> {
+        let list = self.all(&format!(r#".page-wrapper[data-page="{i}"] canvas"#));
+        let shown: Vec<Id> = list.into_iter().filter(|n| self.shows(*n)).collect();
+        let ui = self.e.page();
+        shown.into_iter().map(|n| (ihn_ui::paint::canvas_key(&ui.doc.tree, n), ui.rect_of(n))).map(|(k, r)| (k, [r.x, r.y, r.w, r.h])).collect()
+    }
+    /// There is ink at a point of page `i`, on the page or on what lies over it while the pen writes.
+    pub fn inked(&mut self, i: usize, x: f64, y: f64) -> bool {
+        let (px, py) = self.at(i, x, y);
+        let list = self.layers(i);
+        let raster = self.raster.as_ref().expect("`watched` first");
+        list.iter().any(|(k, [l, t, w, h])| (0.0..1.0).contains(&((px - l) / w)) && (0.0..1.0).contains(&((py - t) / h)) && dark(raster.at(*k, (px - l) / w, (py - t) / h)))
+    }
+    /// The canvas `sel` alone has opaque ink at a point of page `i` (`livePixel` of the web tests).
+    pub fn ink_on(&mut self, sel: &str, i: usize, x: f64, y: f64) -> bool {
+        let (px, py) = self.at(i, x, y);
+        if !self.visible(sel) {
+            return false;
+        }
+        let n = self.all(sel)[0];
+        let ui = self.e.page();
+        let (key, r) = (ihn_ui::paint::canvas_key(&ui.doc.tree, n), ui.rect_of(n));
+        let (x, y) = ((px - r.x) / r.w, (py - r.y) / r.h);
+        (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y) && self.raster.as_ref().expect("`watched` first").at(key, x, y)[3] > 128
+    }
+    /// How high the ink of the page itself is between `y0` and `y1` at `x` (`inkHeight` of the web tests).
+    pub fn height(&mut self, i: usize, x: f64, y0: f64, y1: f64) -> f64 {
+        let key = self.canvas(&format!(r#"canvas.page-canvas[data-page="{i}"]"#));
+        let raster = self.raster.as_ref().expect("`watched` first");
+        let step = 794.0 / raster.size(key).0.max(1) as f64;
+        (0..((y1 - y0) / step) as usize).filter(|n| dark(raster.at(key, x / 794.0, (y0 + *n as f64 * step) / 1123.0))).count() as f64 * step
+    }
+    pub fn canvas(&mut self, sel: &str) -> u32 {
+        let n = self.all(sel)[0];
+        ihn_ui::paint::canvas_key(&self.e.page().doc.tree, n)
+    }
     /// The pen over points of page `i`.
     pub fn pen(&mut self, i: usize, points: &[P]) {
         let points = self.on_page(i, points);
@@ -558,8 +602,10 @@ impl Net {
     }
     pub fn library() -> Net { Net::with("lib.library(mock)") }
     /// The document `v6-doc` of three pages with two strokes and an image.
-    pub fn fixture(&self, p: &mut Phone, more: &str) {
-        let snapshot = p.cmd("doc.session.fixture", json!([]));
+    pub fn fixture(&self, p: &mut Phone, more: &str) { self.fixture_of(p, "fixture", more) }
+    /// `kind`: `fixture` or `dense-fixture` (800 lines more).
+    pub fn fixture_of(&self, p: &mut Phone, kind: &str, more: &str) {
+        let snapshot = p.cmd(&format!("doc.session.{kind}"), json!([]));
         self.eval(&format!("lib.container(mock, {snapshot}, {{ {more} }})"));
     }
     /// The bytes of a `Buffer` of the mock.

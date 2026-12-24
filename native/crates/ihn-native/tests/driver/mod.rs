@@ -2,6 +2,8 @@
 //! (`drive.mjs`, needs node) behind real HTTP.
 #![allow(dead_code, unused_imports)]
 
+pub mod live;
+pub mod raster;
 pub mod user;
 
 use ihn_app::abi::mode;
@@ -200,6 +202,8 @@ impl Platform for Shim {
             op::CANVAS_ENCODE => d.answer(req, 0, include_bytes!("../white.jpg").to_vec()),
             op::SECRET => d.answer(req, 0, d.secret(&args).unwrap()),
             op::CANCEL | op::PDF_CLOSE => {}
+            // The disk of the phone is full.
+            op::SAVE_PDF if std::mem::take(&mut *d.full.lock().unwrap()) => d.answer(req, -2, b"No space left on device".to_vec()),
             _ => match user::answer(&d, op, &args) {
                 Some(data) => d.answer(req, 0, data),
                 None => d.answer(req, -1, vec![]),
@@ -244,6 +248,10 @@ pub struct Phone {
     pub status: u32,
     /// Commands that put something on a canvas.
     pub painted: u32,
+    /// When the last event of a pointer was.
+    pub touched: f64,
+    /// What is on the canvases, when the test asked for it.
+    pub raster: Option<Box<raster::Raster>>,
 }
 
 impl Phone {
@@ -264,7 +272,7 @@ impl Phone {
         };
         let e = Engine::create(options, &dir.0.join("files"), &dir.0.join("cache"), Arc::new(Shim(device.clone()))).unwrap();
         *device.remote.lock().unwrap() = Some(e.remote());
-        Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0, painted: 0 }
+        Phone { e, device, pumps: 0, frames: 0, files: 0, last: 0.0, status: 0, painted: 0, touched: 0.0, raster: user::raster() }
     }
     pub fn new(net: &Net, dir: &Dir) -> Phone {
         let mut p = Phone::start(net, dir);
@@ -296,7 +304,7 @@ impl Phone {
     pub fn images(&mut self) {
         let remote = self.e.remote();
         let stream = self.e.stream();
-        self.painted += user::canvases(&remote, stream);
+        self.painted += user::canvases(&remote, stream, &mut self.raster);
         let mut at = 0;
         while at < stream.len() {
             let n = u32::from_le_bytes(stream[at + 2..at + 6].try_into().unwrap()) as usize;
@@ -317,7 +325,7 @@ impl Phone {
         let end = Instant::now() + Duration::from_secs(40);
         while !done(self) {
             if Instant::now() > end {
-                let states = ["shell", "doc.open", "doc.session", "doc.save_state", "collab", "export.pdf", "export.upload", "editor.input", "editor.toolbar", "editor.selection", "home.dialogs"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]")));
+                let states = ["shell", "auth", "home", "drive.home", "doc.open", "doc.session", "doc.save_state", "collab", "export.pdf", "export.upload", "editor.input", "editor.toolbar", "editor.selection", "home.dialogs"].map(|m| format!("\n{m}: {}", self.e.test(&format!("{m}.state"), "[]")));
                 let log = self.device.log.lock().unwrap().clone();
                 panic!("timeout: {what}{}\n{}", states.concat(), log[log.len().saturating_sub(30)..].join("\n"));
             }

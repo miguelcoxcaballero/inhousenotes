@@ -1,0 +1,158 @@
+//! The version history on the real app (tests/driver/): captures while writing, the panel, restore, a second device.
+//! Web tests: tests/v6/e2e 16-timeline (docs/native/FLOWS.md).
+#![cfg(all(feature = "ui", feature = "testapi"))]
+
+mod driver;
+
+use driver::user::*;
+use driver::*;
+use ihn_app::abi::ev;
+use serde_json::{json, Value};
+
+fn entries(p: &mut Phone) -> Vec<Value> { p.state("doc.versions")["entries"].as_array().unwrap().clone() }
+fn capture(p: &mut Phone, args: Value) -> Value { p.cmd("doc.versions.capture", args) }
+fn timeline(p: &mut Phone) {
+    if !p.is("#pages-panel.visible") {
+        p.click("#btn-edit-pages");
+        p.has("#pages-panel.visible");
+    }
+    p.click("#btn-open-timeline");
+    p.has("#timeline-panel.visible");
+    p.until("loaded", |p| p.state("panels.timeline")["loading"] == false);
+}
+fn entry(id: &Value) -> String { format!(r#".timeline-entry[data-version-id="{}"]"#, id.as_str().unwrap()) }
+fn strokes(p: &mut Phone) -> usize { p.cmd("doc.v5open.doc", json!([]))["pages"].as_array().unwrap().iter().map(|g| g["strokes"].as_array().unwrap().len()).sum() }
+
+#[test]
+fn versions_come_by_themselves_and_join_within_five_minutes() {
+    let (net, a) = (Net::with(""), Dir::new("versions"));
+    let mut p = Phone::scene(&net, &a, "template");
+    let n = entries(&mut p).len();
+    assert_eq!(n, 1);
+    p.ink(200.0);
+    p.until("the first version", |p| entries(p).len() == n + 1);
+    let first = entries(&mut p).last().unwrap().clone();
+    assert_eq!([&first["kind"], &first["summary"], &first["email"], &first["stored"]], [&json!("autosave"), &json!("+1 stroke"), &json!(ANA), &json!(true)]);
+    let ts = first["ts"].as_f64().unwrap();
+    p.ink(300.0);
+    p.run(600);
+    assert_eq!(entries(&mut p).len(), n + 1);
+    assert_eq!(p.state("doc.versions")["dirty"], true);
+    assert_eq!(capture(&mut p, json!({ "ts": ts + 60_000.0 }))["id"], first["id"]);
+    assert_eq!(entries(&mut p).len(), n + 1);
+    p.ink(400.0);
+    p.run(400);
+    let id = capture(&mut p, json!({ "ts": ts + 7.0 * 60_000.0 }))["id"].clone();
+    let l = entries(&mut p);
+    assert_eq!((l.len(), &l[n + 1]["id"], &l[n + 1]["delta"]), (n + 2, &id, &json!(true)));
+    assert!(capture(&mut p, json!({}))["id"].is_null(), "nothing changed");
+    // A milestone always is one, and ends the five minutes.
+    assert!(!capture(&mut p, json!({ "ts": ts + 9.0 * 60_000.0, "milestone": true, "kind": "manual", "summary": "Checkpoint" }))["id"].is_null());
+    // The app goes away: what is not in a version becomes one.
+    p.ink(450.0);
+    p.run(300);
+    assert_eq!(p.state("doc.versions")["dirty"], true);
+    p.e.lifecycle(1, 1.0, 0.0, 0.0, "");
+    p.e.lifecycle(2, 0.0, 0.0, 0.0, "");
+    p.until("a last version", |p| entries(p).len() == n + 4);
+}
+
+#[test]
+fn an_old_version_is_shown_with_its_changes_and_restored() {
+    let (net, a) = (Net::with(""), Dir::new("restore"));
+    let mut p = Phone::scene(&net, &a, "versions-30");
+    p.until("the history of the old app", |p| entries(p).len() == 31);
+    let list = entries(&mut p);
+    timeline(&mut p);
+    p.until("all entries", |p| p.count(".timeline-entry") == 32);
+    p.has(".timeline-entry:last-child.is-original, .timeline-entry.is-original");
+    p.has(".timeline-entry.is-current.is-selected");
+    p.reads(".timeline-entry.is-current .timeline-entry-current-tag", "Current");
+    p.reads(".timeline-group-count", "31 edits");
+    p.has("#btn-revert-to-version[disabled]");
+    p.until("the preview", |p| p.count(".timeline-preview-page") == 1);
+    let target = entry(&list[10]["id"]);
+    p.click(&target);
+    p.has(&format!("{target}.is-selected"));
+    p.has("#btn-revert-to-version:not([disabled])");
+    let r = p.e.rect("#timeline-preview-wrap").unwrap();
+    let middle = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    p.wheel(middle, 0.0, -100.0, ev::CTRL);
+    p.until("zoomed", |p| p.state("panels.timeline")["zoom"].as_f64() > Some(2.0));
+    // Restore.
+    p.click("#btn-revert-to-version");
+    p.reads("#confirm-slider-title", "Restore this version?");
+    slide(&mut p, "#confirm-slider-handle", "#confirm-slider");
+    p.has("#timeline-panel:not(.visible)");
+    p.until("it says so", |p| p.attr("#save-indicator", "aria-label") == "Document restored.");
+    let after = entries(&mut p);
+    let kinds: Vec<_> = after[31..].iter().map(|e| e["kind"].clone()).collect();
+    assert_eq!(kinds, ["pre-restore", "restore"]);
+    assert_eq!(strokes(&mut p), 11);
+    // The first state of the document.
+    timeline(&mut p);
+    p.reads(".timeline-entry.is-current .timeline-entry-milestone-tag", "Restored");
+    p.until("the list", |p| p.count(".timeline-entry") > 32);
+    p.click(".timeline-entry.is-original");
+    p.click("#btn-revert-to-version");
+    p.reads("#confirm-slider-title", "Revert to the original document?");
+    slide(&mut p, "#confirm-slider-handle", "#confirm-slider");
+    p.has("#timeline-panel:not(.visible)");
+    p.until("empty", |p| strokes(p) == 0);
+    assert_eq!(entries(&mut p).last().unwrap()["kind"], "revert-original");
+    p.saved();
+}
+
+#[test]
+fn another_device_has_the_same_versions() {
+    let (net, a, b) = (Net::with(""), Dir::new("one"), Dir::new("two"));
+    let mut p = Phone::scene(&net, &a, "template");
+    p.ink(200.0);
+    p.until("a version", |p| entries(p).len() == 2);
+    p.saved();
+    let key = |l: Vec<Value>| l.iter().map(|e| json!([e["id"], e["ts"], e["summary"], e["email"]])).collect::<Vec<_>>();
+    let mine = key(entries(&mut p));
+    let mut q = Phone::link(&net, &b, ANA, "scene-template");
+    q.with(&mut p, "the same versions", |q, _| key(entries(q)) == mine);
+    timeline(&mut q);
+    q.has(&format!("{}.is-current", entry(&mine[1][0])));
+}
+
+#[test]
+fn a_version_waits_for_a_pause_and_long_histories_are_read_once() {
+    let (net, a) = (Net::with(""), Dir::new("pause"));
+    let mut p = Phone::scene(&net, &a, "versions-30");
+    p.until("the history", |p| entries(p).len() == 31);
+    let scans = p.state("doc.versions")["scans"].as_u64().unwrap();
+    for i in 0..4 {
+        p.ink(200.0 + 60.0 * i as f64);
+        p.until("on the disk", |p| p.state("doc.session")["uncommitted"] == 0);
+        let v = p.state("doc.versions");
+        assert_eq!((&v["dirty"], &v["captures"], &v["scans"]), (&json!(true), &json!(0), &json!(scans)));
+    }
+    p.until("one version", |p| p.state("doc.versions")["captures"] == 1);
+    assert_eq!(p.state("doc.versions")["scans"], scans + 1);
+    assert_eq!(entries(&mut p).last().unwrap()["summary"], "+4 strokes");
+}
+
+#[test]
+fn a_dense_document_keeps_its_history_and_a_milestone_starts_a_new_one() {
+    let (net, a) = (Net::with(""), Dir::new("dense"));
+    let mut p = Phone::scene(&net, &a, "dense-page");
+    p.until("drawn", |p| p.state("editor.pages")["rows"][0]["drawn"] == true);
+    // A new line while the version is being made, and the app goes away in the middle of the next.
+    p.ink(200.0);
+    p.run(1550);
+    p.ink(300.0);
+    p.until("one version", |p| p.state("doc.versions")["captures"].as_u64() >= Some(1) && p.state("doc.versions")["dirty"] == false);
+    let last = entries(&mut p).last().unwrap().clone();
+    assert_eq!([&last["stored"], &last["cached"]], [&json!(true), &json!(true)]);
+    p.ink(400.0);
+    p.run(2000);
+    capture(&mut p, json!({ "kind": "manual", "milestone": true, "summary": "Checkpoint" }));
+    let n = p.state("doc.versions")["captures"].as_u64().unwrap();
+    p.ink(450.0);
+    p.until("its own version", |p| p.state("doc.versions")["captures"].as_u64() == Some(n + 1));
+    assert_eq!(entries(&mut p).last().unwrap()["summary"], "+1 stroke");
+    p.saved();
+}
