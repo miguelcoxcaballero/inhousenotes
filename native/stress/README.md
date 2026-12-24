@@ -379,3 +379,17 @@ The standard probe reads the flags from Android's `Headless.kt` and `Config.kt`,
 The `--worker-control` variants keep the headless engine and remove only the HIDDEN bit. They test an isolated change without modifying the shipped host. The suffixes `-stop-ack`, `-denied` and `-offline` also work without `-control`. They respectively stop after a successful PATCH but before delivery, refuse permission on one document and simulate a network failure. An interrupted or unsuccessful scan must leave uploads pending. Clear the fault and start a fresh worker to verify eventual recovery.
 
 For diagnosis only, `IHN_STRESS_DEBUG=1 IHN_WORKER_INSPECT=1 node native/stress/cross.mjs --worker` adds E2E introspection and shortens the wait. This is separate from the unmodified flag test. An unsuccessful completion exits nonzero and includes the worker's actual report on stdout. Timeouts without a completion fail with a diagnostic on stderr.
+
+### Foreground edit while the Android worker is saving
+
+Use the A5 fixture described above. All modes also accept the shipping flags by removing `-control`. A stalled worker cannot reach the first PATCH and will fail the handshake.
+
+```sh
+for m in resume resume-stop resume-neighbor resume-close; do
+  node native/stress/cross.mjs --worker-control-$m || exit 1
+done
+```
+
+These cases hold a successful PDF response on the worker transport and start a second native engine on the same files, database, network locks and channels. The foreground engine can edit the same document, open the adjacent one, or write offline and close immediately. The cancellation variant disposes the worker before delivery. Only the returning foreground engine uses the test API. Each client owns its HTTP response queue.
+
+Check that the foreground edit commits locally, the PDF at the first saved state covers its vector and contains its exact pen path once, and any subsequent PDF still contains the edit. The close case requires the background worker alone to finish the upload, with a second cold scan. All modes also compare the cold offline native snapshot and an independent Chromium reopening. The worker's completion report is recorded separately since a background timeout can occur even after the visible editor saved successfully. These tests run on the host. They do not measure WorkManager scheduling.

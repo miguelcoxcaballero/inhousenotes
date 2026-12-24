@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { resume } from './resume.mjs';
 import { workerProbe } from './worker.mjs';
 import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 
@@ -77,7 +78,8 @@ async function inspect(reader, data, doc, native, durable) {
   const [decoded] = await native([['read.snapshot', raw.toString('base64'), durable]]);
   assert.equal(decoded.pages, doc.pages);
   assert.equal(decoded.fingerprint, doc.snapshot, 'uploaded PDF differs from the original offline revision of ' + doc.docId);
-  return { bytes: data.length, darkPixels: result.dark, pages: result.pages, assets: result.assets };
+  return { bytes: data.length, darkPixels: result.dark, pages: result.pages, assets: result.assets,
+    strokes: decoded.strokes, live: decoded.live };
 }
 
 // A clean web client must be able to reopen the PDFs without using the
@@ -156,6 +158,10 @@ export async function upgraded({ background, mock, url, native, init, wait, rest
         mimeType: 'application/vnd.google-apps.folder', appProperties: { ihn6Kind: 'sync-folder' } });
     }
   } else assert.notEqual(variant, '--lost-folder', 'fixture has no cached sync folder');
+  if (background && gate) {
+    return resume({ background, mock, url, native, wait, openReader, commit, dirty, variant, gate, enqueue,
+      blockedId, healthyId, spec, original, started, inspect, freshWeb });
+  }
   if (background) {
     const { attempts, drained } = await workerProbe({ ...background, mock, variant, wait, native, original, ids, blockedId, started });
     const output = drained ? await verifyUploads({ spec, done: new Set(ids), refused: false, mock, openReader, native, url }) : null;

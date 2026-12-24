@@ -1,0 +1,45 @@
+{
+  "variant": "--worker",
+  "commit": "9308b83a974f9a19877e57dad688f49ea0b71524",
+  "dirty": false,
+  "android": {
+    "mode": "online",
+    "sourceRun": "51488761532",
+    "candidateSha256": "3f195f77232805bfd813929e5b6154ac77d49ba86c83fb28898716853785dc62",
+    "interrupted": false
+  },
+  "drained": false,
+  "attempts": [
+    {
+      "label": "worker completion",
+      "afterMs": 194282,
+      "report": {
+        "busy": false,
+        "pending": 2,
+        "errors": [
+          "scene-inline-images: timed out",
+          "scene-template: timed out"
+        ]
+      },
+      "requests": 0,
+      "uploads": {
+        "scene-template": 0,
+        "scene-inline-images": 0
+      }
+    }
+  ],
+  "uploaded": null,
+  "config": {
+    "names": [
+      "APP",
+      "HEADLESS",
+      "ONLINE",
+      "HIDDEN"
+    ],
+    "mask": 83,
+    "control": false,
+    "flags": 83
+  },
+  "inspection": false,
+  "scope": "Rust worker without a window. Private store, mock Drive, Android background service protocol, cold web reopen on success. WorkManager scheduling and Android graphics excluded."
+}

@@ -59,7 +59,7 @@ const unsupported = new Set(), problems = [];
 let last;
 const copy = replacement ? interceptCopy(variant) : null;
 const gate = race || replacement ? intercept('--block-pdf', id, http)
-  : handoff ? intercept('--edit-in-flight', 'scene-inline-images', http)
+  : handoff || (worker && variant.includes('-resume')) ? intercept('--edit-in-flight', 'scene-inline-images', http)
   : faults.includes(variant) ? intercept(variant, id, http) : null;
 const debug = msg => { if (process.env.IHN_STRESS_DEBUG) console.error(msg); };
 
@@ -129,6 +129,24 @@ async function native(commands = [], online, restart = false) {
   return reply.results;
 }
 const cmd = (name, args = []) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
+// A second Activity engine on exactly the worker's store. Its HTTP replies
+// are deliberately kept separate: request IDs are local to an engine.
+let activityResponses = [];
+async function foreground(commands = [], online, restart = false) {
+  const reply = await send({ foreground: true, commands, online, restart, responses: restart ? [] : activityResponses });
+  activityResponses = await Promise.all(reply.http.map(http));
+  assert.equal(reply.pdfs.length, 0, 'unexpected manual export from Activity');
+  assert.deepEqual(reply.unsupported.filter(op => ![11, 17].includes(op)), []);
+  return reply.results;
+}
+
+async function stop(foreground = false) {
+  if (foreground) activityResponses = [];
+  else responses = [];
+  const result = await send({ foreground, dispose: true, responses: [], commands: [] });
+  assert.equal(result.disposed, true);
+}
+
 async function wait(name, probe, ms = 30_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -418,7 +436,7 @@ async function test() {
   if (fromUpgrade) {
     gate?.arm();
     return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant, gate,
-      background: worker ? { signals, config: workerOptions, restart: async () => {
+      background: worker ? { signals, config: workerOptions, foreground, stop, restart: async () => {
         responses = [];
         await native([], undefined, true);
       } } : null,

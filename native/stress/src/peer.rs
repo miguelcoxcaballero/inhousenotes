@@ -160,9 +160,39 @@ fn png_hashes(dir: &Path) -> Vec<String> {
     hashes
 }
 
+// The WorkManager engine and a resumed Activity share one database,
+// BroadcastChannels and locks. Queues and request identifiers are per engine.
+struct Client {
+    e: Engine,
+    q: Arc<Queue>,
+    pending: Outputs,
+    display: Display,
+}
+
+impl Client {
+    fn new(dir: &Path, entries: Option<&Value>, flags: Option<u32>) -> Self {
+        let q = Arc::new(Queue::default());
+        let e = boot(dir, entries, q.clone(), flags);
+        Self {
+            e,
+            q,
+            pending: Outputs::new(),
+            display: Display::default(),
+        }
+    }
+
+    fn finish(mut self, worker: bool) {
+        if worker {
+            self.e.lifecycle(life::PAGEHIDE, 0., 0., 0., "");
+            self.e
+                .lifecycle(ihn_native::platform::life::FLUSH, 0., 0., 0., "");
+        }
+        assert!(self.e.flush(Duration::from_secs(10)));
+    }
+}
+
 pub fn run() {
     let d = Sandbox::new();
-    let mut q = Arc::new(Queue::default());
     let mut input = std::io::stdin()
         .lock()
         .lines()
@@ -186,7 +216,8 @@ pub fn run() {
         .map(|n| u32::try_from(n).unwrap());
     let worker = flags.is_some();
     assert_eq!(worker, init["worker"] == true);
-    let mut e = boot(&d.0, Some(&init["entries"]), q.clone(), flags);
+    let mut primary = Some(Client::new(&d.0, Some(&init["entries"]), flags));
+    let mut foreground: Option<Client> = None;
     let mut original = generate::document(1, 2);
     if init["editRegion"] == true {
         // Put both originals well inside the editor's visible area so a
@@ -203,29 +234,40 @@ pub fn run() {
     // Document titles omit the file extension. Export confirmation strips it.
     original.name.v = generate::TITLE.trim_end_matches(".pdf").to_owned();
     print_json(json!({"folder":folder,"seed":b64_encode(&snapshot::encode(&original).0,false)}));
-    let mut pending = Outputs::new();
-    let mut display = Display::default();
     for message in input {
         if message["stop"] == true {
             break;
         }
-        for r in message["responses"].as_array().unwrap() {
-            respond(&e, r, &mut pending);
-        }
-        if message["restart"] == true {
-            // Close all connections and caches. A worker restart creates
-            // another online worker. The editor restart always starts offline.
-            if worker {
-                e.lifecycle(life::PAGEHIDE, 0., 0., 0., "");
-                e.lifecycle(ihn_native::platform::life::FLUSH, 0., 0., 0., "");
+        let editor = message["foreground"] == true;
+        let worker = flags.is_some() && !editor;
+        let slot = if editor {
+            assert!(flags.is_some(), "a second editor requires a worker");
+            &mut foreground
+        } else {
+            &mut primary
+        };
+        if let Some(client) = slot {
+            for r in message["responses"].as_array().unwrap() {
+                respond(&client.e, r, &mut client.pending);
             }
-            assert!(e.flush(Duration::from_secs(10)));
-            drop(e);
-            pending.clear();
-            q = Arc::new(Queue::default());
-            display = Display::default();
-            e = boot(&d.0, None, q.clone(), flags);
+        } else {
+            assert!(message["responses"].as_array().unwrap().is_empty());
         }
+        if message["restart"] == true || message["dispose"] == true {
+            slot.take()
+                .expect("closing an absent engine")
+                .finish(worker);
+            if message["dispose"] == true {
+                print_json(json!({"disposed":true}));
+                continue;
+            }
+        }
+        let Client {
+            e,
+            q,
+            pending,
+            display,
+        } = slot.get_or_insert_with(|| Client::new(&d.0, None, if worker { flags } else { None }));
         if let Some(online) = message["online"].as_bool() {
             e.lifecycle(
                 if online { life::ONLINE } else { life::OFFLINE },
@@ -323,7 +365,7 @@ pub fn run() {
         let tasks = std::mem::take(&mut *q.0.lock().unwrap());
         for Ask(id, kind, args) in tasks {
             match kind {
-                op::HTTP => outgoing.push(http(id, &args, &d.0, &mut pending)),
+                op::HTTP => outgoing.push(http(id, &args, &d.0, pending)),
                 op::SECRET => remote.complete(id, 0, vec![]),
                 op::SAVE_PDF | op::SHARE => {
                     let mut r = Reader::new(&args);
@@ -353,5 +395,10 @@ pub fn run() {
             "unsupported":unsupported,"imageRequests":display.requests,"background":background}),
         );
     }
-    assert!(e.flush(Duration::from_secs(15)));
+    if let Some(editor) = foreground {
+        editor.finish(false);
+    }
+    if let Some(app) = primary {
+        app.finish(worker);
+    }
 }

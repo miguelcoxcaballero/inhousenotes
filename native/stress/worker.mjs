@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 
 export const workerModes = ['--worker', '--worker-control'].flatMap(prefix =>
-  ['', '-stop-ack', '-denied', '-offline'].map(suffix => prefix + suffix));
+  ['', '-stop-ack', '-denied', '-offline', '-resume', '-resume-stop', '-resume-neighbor', '-resume-close'].map(suffix => prefix + suffix));
 
 // Read the actual APK configuration. A future Kotlin flag change must
 // change this probe as well. Unknown flag expressions fail explicitly.
