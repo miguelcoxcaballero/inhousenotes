@@ -76,7 +76,7 @@ impl<T: Copy> Sides<T> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Display { None, Block, Inline, InlineBlock, Flex, InlineFlex, Grid, Contents, /** `-webkit-box` with line clamp. */ WebkitBox }
+pub enum Display { None, Block, Inline, InlineBlock, Flex, InlineFlex, Grid, InlineGrid, Contents, /** `-webkit-box` with line clamp. */ WebkitBox }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Position { Static, Relative, Absolute, Fixed, Sticky }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -242,6 +242,33 @@ pub struct Computed {
     pub overscroll_contain: (bool, bool),
     pub scroll_snap: u8, // container: 0 none, 1 x proximity, 2 x mandatory, 3 y proximity, 4 y mandatory
     pub scroll_snap_align: u8, // 0 none, 1 start, 2 center, 3 end
+    // N2 additions (layout and paint read them)
+    /// `grid-auto-flow: column`.
+    pub grid_auto_column: bool,
+    /// `overflow-wrap: break-word` / `word-break: break-word` (no effect on min-content; `anywhere` is `break_anywhere`).
+    pub break_word: bool,
+    /// `word-break: break-all`.
+    pub break_all: bool,
+    /// `vertical-align: <length>`: raise above the baseline, on top of `vertical_align` (Baseline).
+    pub raise: f32,
+    /// `appearance: none` (inputs, selects, ranges, checkboxes lose their UA look and padding).
+    pub appearance_none: bool,
+    /// `contain: layout paint` (any of them): containing block for fixed boxes, stacking context, clips.
+    pub contain: bool,
+    /// `container-type: inline-size`: its intrinsic inline size is 0; `cqi` units of descendants use its content width
+    /// (`Layout::content_width`), so the cascade re-runs for the subtree when that changes.
+    pub container: bool,
+    pub perspective_origin: (Len, Len),
+    pub backface_hidden: bool,
+    pub text_shadows: Vec<Shadow>,
+    pub object_position: (Len, Len),
+    pub underline_offset: Option<f32>,
+    pub line_through: bool,
+    // SVG presentation attributes (`fill="none"`, `stroke-width="2"`…) are declarations of specificity 0: the cascade
+    // writes them into fill/stroke/stroke_width/stroke_cap/stroke_join like CSS. The two below too when present.
+    pub stroke_dash: Vec<f32>,
+    pub stroke_dash_offset: f32,
+    pub fill_rule_evenodd: bool,
 }
 
 impl Default for Computed {
@@ -266,6 +293,9 @@ impl Default for Computed {
             isolate: false, will_change: false, content: Content::None,
             fill: Some(Rgba::BLACK), stroke: None, stroke_width: 1.0, stroke_cap: 0, stroke_join: 0,
             pointer_events: true, cursor: 0, touch_action: 7, user_select: true, overscroll_contain: (false, false), scroll_snap: 0, scroll_snap_align: 0,
+            grid_auto_column: false, break_word: false, break_all: false, raise: 0.0, appearance_none: false, contain: false, container: false,
+            perspective_origin: (Len::Pct(0.5), Len::Pct(0.5)), backface_hidden: false, text_shadows: vec![], object_position: (Len::Pct(0.5), Len::Pct(0.5)),
+            underline_offset: None, line_through: false, stroke_dash: vec![], stroke_dash_offset: 0.0, fill_rule_evenodd: false,
         }
     }
 }

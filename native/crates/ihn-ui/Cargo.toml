@@ -9,6 +9,11 @@ description = "Native UI runtime: executes ihn-app's DOM ops with its own cascad
 [dependencies]
 ihn-app = { path = "../../../rust/crates/ihn-app" }
 ihn-core = { path = "../../../rust/crates/ihn-core" }
-taffy = { version = "0.9", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size", "calc"] }
+taffy = { version = "0.9", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size", "calc", "detailed_layout_info"] }
 ttf-parser = "0.25"
 rustybuzz = "0.20"
+
+[dev-dependencies]
+ihn-app = { path = "../../../rust/crates/ihn-app", features = ["testapi"] }
+flate2 = "1"
+serde_json = "1"

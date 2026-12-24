@@ -2,6 +2,7 @@
 //! Home's views (ARCHITECTURE §13). Sync files never leave this module. Implemented by W2.5 (BUILD-PLAN.md).
 // v5: offline-library-v5.js (compareEntries, folder, combine, home, recentItems, observed), offline-store-v5.js:cacheEntries
 
+use crate::outbox::Edit;
 use std::cmp::Ordering;
 
 pub const FOLDER: &str = "application/vnd.google-apps.folder";
@@ -63,7 +64,7 @@ impl Entry {
             resource_key: pick(&new.resource_key, &old.resource_key),
             folder_color: pick(&new.folder_color, &old.folder_color),
             trashed: new.trashed,
-            pending: new.pending || old.pending,
+            pending: new.pending,
             local_preview: if newer { String::new() } else { pick(&new.local_preview, &old.local_preview) },
             kind: pick(&new.kind, &old.kind),
         }
@@ -249,6 +250,10 @@ pub struct Catalog {
     sync_folder: String,
     /// The Drive id of "My Drive" (`kv.drive-root`), shown as `root`.
     root_id: String,
+    /// What the operation queue changes on top of `stored`, sorted by id ([`crate::outbox::edits`]).
+    edits: Vec<(String, Edit)>,
+    /// Created or restored during this session: an enumeration that began earlier may not have them.
+    fresh: Vec<String>,
     pub loaded: bool,
 }
 
@@ -305,9 +310,109 @@ impl Catalog {
         list
     }
 
+    // ---- the operation queue on top of Drive's state ----
+
+    /// The queue changed: the library shows `edits` until Drive has them.
+    pub fn set_edits(&mut self, mut edits: Vec<(String, Edit)>) {
+        crate::sort::by(&mut edits, |a, b| a.0.cmp(&b.0));
+        if self.edits != edits {
+            self.edits = edits;
+            self.index();
+        }
+    }
+    pub fn edit(&self, id: &str) -> Option<&Edit> { self.edits.binary_search_by(|e| e.0.as_str().cmp(id)).ok().map(|i| &self.edits[i].1) }
+    /// Changes of this item still wait to be sent.
+    pub fn queued(&self, id: &str) -> bool { self.edit(id).is_some_and(|e| !e.settled) }
+    /// Drive does not have this folder yet.
+    pub fn unsent(&self, id: &str) -> bool { id.starts_with(crate::outbox::LOCAL) || self.edit(id).is_some_and(|e| !e.settled && e.create.is_some()) }
+    /// Items with queued changes, without the documents [`Catalog::pending_count`] counts.
+    pub fn queued_count(&self) -> usize { self.edits.iter().filter(|e| !e.1.settled && !self.doc(&e.0).is_some_and(|d| d.pending)).count() }
+    /// An entry as the user left it.
+    pub fn edited(&self, mut e: Entry) -> Entry {
+        if let Some(edit) = self.edit(&e.id) {
+            edit.apply(&mut e);
+        }
+        e
+    }
+    /// Drive has `edit`: it becomes part of the stored entry, which is returned to be written.
+    pub fn commit(&mut self, id: &str, edit: &Edit) -> Option<Entry> {
+        let mut e = match self.stored_at(id) {
+            Ok(i) => self.stored[i].clone(),
+            Err(_) => Entry { id: id.into(), pending: false, ..edit.create.clone()? },
+        };
+        edit.apply(&mut e);
+        if edit.create.is_some() || edit.trashed == Some(false) {
+            self.keep(id);
+        }
+        self.store(e.clone());
+        self.index();
+        Some(e)
+    }
+    fn keep(&mut self, id: &str) {
+        if !self.fresh.iter().any(|f| f == id) {
+            self.fresh.push(id.into());
+        }
+    }
+    /// A document of this device is in Drive now: its entry (returned to be written) no longer waits.
+    pub fn uploaded(&mut self, id: &str) -> Option<Entry> {
+        let i = self.stored_at(id).ok().filter(|i| self.stored[*i].pending)?;
+        self.stored[i].pending = false;
+        self.keep(id);
+        self.index();
+        self.stored_at(id).ok().map(|i| self.stored[i].clone())
+    }
+    /// Entries of the bin the queue decides: `(put there on this device, taken out on this device)`.
+    pub fn binned(&self) -> (Vec<Entry>, Vec<String>) {
+        let mut into = Vec::new();
+        let mut out = Vec::new();
+        for (id, edit) in &self.edits {
+            match edit.trashed {
+                Some(true) => into.extend(self.stored_at(id).ok().map(|i| self.stored[i].clone()).or_else(|| edit.create.clone()).map(|e| self.edited(e))),
+                Some(false) => out.push(id.clone()),
+                None => {}
+            }
+        }
+        (into, out)
+    }
+    /// Entries known to be in the bin, for when Drive cannot be asked.
+    pub fn trash(&self) -> Vec<Entry> {
+        let mut list: Vec<Entry> = self.stored.iter().filter(|e| e.trashed && e.owned_by_me != Some(false) && !self.hidden(e) && self.edit(&e.id).is_none()).cloned().collect();
+        list.extend(self.binned().0);
+        list
+    }
+    /// `(item, its parent)` of every known folder and unsent document; empty until the stored library is read.
+    pub fn tree(&self) -> Vec<(String, String)> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        self.stored.iter().filter(|e| e.is_folder() || e.pending).map(|e| (e.id.clone(), e.parents.as_ref().and_then(|p| p.first().cloned()).unwrap_or_default())).collect()
+    }
+    /// `folder` is `id` or lies inside it.
+    pub fn inside(&self, folder: &str, id: &str) -> bool {
+        let (mut at, mut hops) = (folder.to_string(), 0);
+        while at != id {
+            let Some(up) = self.entry(&at).and_then(|e| e.parents.as_ref()?.first().cloned()).filter(|_| hops < 64) else { return false };
+            at = up;
+            hops += 1;
+        }
+        true
+    }
+    /// The names from below My Drive down to `folder`, as far as they are known.
+    pub fn path(&self, folder: &str) -> Vec<String> {
+        let (mut names, mut at) = (Vec::new(), folder.to_string());
+        while let Some(e) = self.entry(&at).filter(|_| names.len() < 20) {
+            names.push(e.name.clone());
+            at = e.parents.as_ref().and_then(|p| p.first().cloned()).unwrap_or_default();
+        }
+        names.reverse();
+        names
+    }
+
     // v5: offline-library-v5.js:indexCatalogue
     fn index(&mut self) {
-        let mut active: Vec<Entry> = self.stored.iter().filter(|e| !e.trashed && !self.hidden(e)).cloned().collect();
+        let created = self.edits.iter().filter(|e| self.stored_at(&e.0).is_err()).filter_map(|e| e.1.create.clone());
+        let mut active: Vec<Entry> = self.stored.iter().cloned().chain(created).map(|e| self.edited(e)).filter(|e| !e.trashed && !self.hidden(e)).collect();
+        sort_entries(&mut active, &mut by_id);
         self.by_parent.clear();
         for (i, e) in active.iter_mut().enumerate() {
             let mut parents: Vec<String> = e.parents.take().unwrap_or_else(|| vec!["root".into()]);
@@ -340,7 +445,9 @@ impl Catalog {
     }
     /// Documents with changes Drive does not have (the queue line of the Offline documents dialog).
     pub fn pending_count(&self) -> usize { self.docs.iter().filter(|d| d.1.pending).count() }
-    pub fn is_folder(&self, id: &str) -> bool { self.stored_at(id).is_ok_and(|i| self.stored[i].is_folder()) }
+    pub fn is_folder(&self, id: &str) -> bool {
+        self.stored_at(id).is_ok_and(|i| self.stored[i].is_folder()) || self.edit(id).and_then(|e| e.create.as_ref()).is_some_and(Entry::is_folder)
+    }
 
     /// Folders first by name, then files newest first; ties by id.
     // v5: offline-library-v5.js:compareEntries
@@ -381,11 +488,13 @@ impl Catalog {
     // v5: offline-library-v5.js:combine
     pub fn combine(&self, remote: Vec<Entry>, parent: &str, filter: NameFilter, names: NameOrder) -> Vec<Entry> {
         let mut list = self.folder(parent, filter, names);
-        list.retain(|e| e.pending);
+        // Items the queue put here, or back here, are not in a listing yet.
+        list.retain(|e| e.pending || self.edit(&e.id).is_some_and(|q| q.create.is_some() || q.parent.is_some() || q.trashed.is_some()));
         let local = list.len();
         for e in self.visible(remote) {
-            if !list[..local].iter().any(|l| l.id == e.id) {
-                list.push(e);
+            let left = self.edit(&e.id).is_some_and(|q| q.trashed == Some(true) || q.parent.as_ref().is_some_and(|p| p != parent && !(p == "root" && parent == self.root_id)));
+            if !left && !list[..local].iter().any(|l| l.id == e.id) {
+                list.push(self.edited(e));
             }
         }
         sort_entries(&mut list, &mut |a, b| Self::compare_entries(a, b, names));
@@ -396,8 +505,9 @@ impl Catalog {
     // v5: offline-library-v5.js:recentItems
     pub fn recent_items(&self, remote: Vec<Entry>) -> Vec<Entry> {
         let mut list: Vec<Entry> = Vec::new();
-        let pending = self.active.iter().filter(|e| e.mime == PDF && e.pending).cloned();
-        for e in self.visible(remote).into_iter().chain(pending) {
+        // Also a document whose changes wait here, wherever Drive has put it meanwhile.
+        let pending = self.active.iter().filter(|e| e.mime == PDF && (e.pending || self.doc(&e.id).is_some_and(|d| d.pending))).cloned();
+        for e in self.visible(remote).into_iter().map(|e| self.edited(e)).filter(|e| !e.trashed).chain(pending) {
             // `byId.set(id, entry)`: a later entry replaces an earlier one in its place.
             match list.iter().position(|l| l.id == e.id) {
                 Some(i) => list[i] = e,
@@ -423,12 +533,22 @@ impl Catalog {
         }
     }
 
+    /// A Drive listing of favorites or shared files with the queue's changes.
+    pub fn listed(&self, view: View, remote: Vec<Entry>) -> Vec<Entry> {
+        let mut list: Vec<Entry> = self.visible(remote).into_iter().map(|e| self.edited(e)).filter(|e| !e.trashed && (view != View::Starred || e.starred)).collect();
+        if view == View::Starred {
+            let added: Vec<Entry> = self.edits.iter().filter(|q| q.1.starred == Some(true) && !list.iter().any(|e| e.id == q.0)).filter_map(|q| self.entry(&q.0).cloned()).collect();
+            list.splice(0..0, added);
+        }
+        list
+    }
+
     /// Home's three rows from the cache: the saved Drive order when there is one, else what the entries say.
     // v5: offline-library-v5.js:home
     pub fn home(&self) -> Home {
         Home {
             recents: self.recent_items(self.view(View::Recents, &|e| e.mime == PDF, 12)),
-            starred: self.view(View::Starred, &|e| e.starred, 12),
+            starred: self.listed(View::Starred, self.view(View::Starred, &|e| e.starred, 12)),
             shared: self.view(View::Shared, &Entry::shared, 24),
         }
     }
@@ -476,8 +596,10 @@ impl Catalog {
     // v5: offline-library-v5.js:catalogue
     pub fn mark_missing(&mut self, found: &[String]) -> Vec<Entry> {
         let mut changed = Vec::new();
+        // Not what this session created meanwhile, nor a document with changes that only this device has.
+        let keep: Vec<String> = self.docs.iter().filter(|d| d.1.pending).map(|d| d.0.clone()).chain(self.fresh.iter().cloned()).collect();
         for e in self.stored.iter_mut() {
-            if !e.pending && !e.trashed && found.binary_search(&e.id).is_err() {
+            if !e.pending && !e.trashed && found.binary_search(&e.id).is_err() && !keep.contains(&e.id) {
                 e.trashed = true;
                 changed.push(e.clone());
             }
@@ -657,5 +779,50 @@ mod tests {
         assert_eq!(a.fingerprint(), file("a", "A.pdf", 25).fingerprint());
         assert_ne!(a.fingerprint(), Entry { starred: true, ..a.clone() }.fingerprint());
         assert_eq!(Catalog::compare_entries(&file("a", "x", 1), &file("b", "x", 1), &mut names), Ordering::Less);
+    }
+
+    fn q(op: crate::outbox::Op, id: &str) -> crate::outbox::Row { crate::outbox::Row { key: format!("{id}{op:?}"), id: id.into(), op, offline: true } }
+
+    #[test]
+    fn queued_changes_show_at_once_and_survive_older_listings() {
+        use crate::outbox::{edits, Op};
+        let folder = |id: &str| Entry { mime: FOLDER.into(), ..file(id, id, 1) };
+        let mut c = loaded(vec![file("a", "A.pdf", 20), file("b", "B.pdf", 21), file("c", "C.pdf", 22), folder("d")]);
+        let names = |l: Vec<Entry>| l.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let mut order = |a: &str, b: &str| a.cmp(b);
+        let rows = [
+            q(Op::Name("Renamed.pdf".into()), "a"), q(Op::Star(true), "a"), q(Op::Parent("d".into()), "b"), q(Op::Bin, "c"),
+            q(Op::Create { name: "New".into(), parent: "d".into(), mime: FOLDER.into(), size: 0.0, at: "2026-12-24T00:00:00.000Z".into() }, "n"),
+        ];
+        c.set_edits(edits(&rows));
+        // Drive still lists everything as it was.
+        let remote = || vec![file("a", "A.pdf", 20), file("b", "B.pdf", 21), file("c", "C.pdf", 22), folder("d")];
+        for _ in 0..2 {
+            assert_eq!(names(c.combine(remote(), "root", None, &mut order)), ["d", "Renamed.pdf"]);
+            assert_eq!(names(c.folder("root", None, &mut order)), ["d", "Renamed.pdf"]);
+            assert_eq!(names(c.combine(vec![], "d", None, &mut order)), ["New", "B.pdf"]);
+            assert_eq!(names(c.listed(View::Starred, vec![])), ["Renamed.pdf"]);
+            assert!(!names(c.recent_items(remote())).contains(&"C.pdf".to_string()));
+            assert!(c.observe(&remote(), Some("root"), None).is_none(), "what Drive said is not a change");
+        }
+        assert_eq!((names(c.trash()), c.queued_count()), (vec!["C.pdf".to_string()], 4));
+        assert!(c.inside("n", "d") && !c.inside("d", "n"));
+        assert_eq!(c.path("n"), ["d", "New"]);
+        // Drive took them: the entries carry the change, and an enumeration that began earlier does not remove the folder.
+        for (id, e) in edits(&rows) {
+            assert!(c.commit(&id, &e).is_some_and(|e| !e.pending));
+        }
+        c.set_edits(vec![]);
+        c.mark_missing(&["a".to_string(), "b".into(), "c".into(), "d".into()]);
+        assert_eq!(names(c.folder("d", None, &mut order)), ["New", "B.pdf"]);
+        assert_eq!(names(c.folder("root", None, &mut order)), ["d", "Renamed.pdf"]);
+    }
+
+    #[test]
+    fn a_document_with_changes_only_here_stays_reachable_when_drive_lost_it() {
+        let mut c = loaded(vec![file("a", "A.pdf", 20), file("b", "B.pdf", 21)]);
+        c.set_doc("a", Some(DocInfo { pending: true, available: true, ..Default::default() }));
+        c.mark_missing(&[]);
+        assert_eq!(c.recent_items(vec![]).into_iter().map(|e| e.id).collect::<Vec<_>>(), ["a"]);
     }
 }

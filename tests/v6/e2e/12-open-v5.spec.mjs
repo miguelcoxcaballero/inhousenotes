@@ -57,7 +57,7 @@ test('every 5.x fixture opens with the document 5.18.0 imported', async ({ page,
     await expectDocument(page, expected, { exactIds: !['legacy-no-norm', 'plain'].includes(name), label: name });
     const kind = (await cmd(page, 'doc.v5open.state')).log.filter(e => e[0] === sceneId(name)).map(e => e[1]);
     expect(kind.find(k => /^(v5|plain):/.test(k))).toBe(`${name === 'plain' ? 'plain' : 'v5'}:${expected.pageCount}`);
-    // The pages show the clean original: overlays stripped by pdf-lib in the worker, or the attachment.
+    // The pages show the clean original: overlays stripped in the worker, or the attachment.
     const source = { 'imported-overlays': 'source:Stripped', 'photo-page': 'source:Stripped', 'structure-changed': 'source:Saved', 'raster-cover': 'source:Saved', plain: 'source:Saved' }[name];
     if (source) expect(kind.at(-1), name).toBe(source);
   }

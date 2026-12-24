@@ -6,8 +6,23 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Native host of ihn-app: effect executors, SQLite store, worker thread and the Ui bridge"
 
+[features]
+# The real `ihn-ui`; without it the engine has a UI that shows nothing.
+ui = ["dep:ihn-ui"]
+# `Engine::test` answers `__IHN_TEST_API__.cmd` (e2e builds and the desktop driver only).
+testapi = ["ihn-app/testapi"]
+
 [dependencies]
 ihn-app = { path = "../../../rust/crates/ihn-app" }
 ihn-core = { path = "../../../rust/crates/ihn-core" }
-ihn-ui = { path = "../ihn-ui" }
+ihn-pdf = { path = "../../../rust/crates/ihn-pdf" }
+ihn-legacy = { path = "../ihn-legacy" }
+ihn-ui = { path = "../ihn-ui", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
+flate2 = "1.1"
+sha2 = "0.10"
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+snap = "1.1"
+# WebRTC data channels, sans-IO (algesten/str0m; the crates.io crate named `str0` is something else).
+#str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }

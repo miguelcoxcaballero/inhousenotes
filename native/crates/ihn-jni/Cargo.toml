@@ -10,6 +10,12 @@ description = "JNI surface of the native engine (docs/native/CONTRACTS.md §3)"
 name = "ihn"
 crate-type = ["cdylib"]
 
+[features]
+default = ["ui"]
+ui = ["ihn-native/ui"]
+# `NativeCore.test` (e2e builds only).
+testapi = ["ihn-native/testapi"]
+
 [dependencies]
 ihn-native = { path = "../ihn-native" }
 jni = { version = "0.21", default-features = false }

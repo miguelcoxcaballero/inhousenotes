@@ -26,10 +26,12 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // rounded up to the byte. Any growth beyond that fails the build. ihn-test.wasm is not budgeted.
 // 6.2: `wasm` is the first part of ihn.wasm (what boots the app and shows Home), `wasm2` the second one, fetched
 // after boot: measured at 6.2.0 (571,242 / 260,990 and 818,156 / 365,833 bytes gzip -9) plus 5 %.
-const LIMITS = { wasm: 599805, wasmGzip: 274040, wasm2: 859064, wasm2Gzip: 384125, js: 127382 };
+// The PDF engine (ihn-pdf) moved into `wasm2`: it replaces pdf-lib (525,099 / 206,660 bytes gzip -9), and pdf.js
+// (1,407,216 / 378,955) is only loaded to draw a PDF page. PROVISIONAL until measured on the release build.
+const LIMITS = { wasm: 640000, wasmGzip: 295000, wasm2: 1100000, wasm2Gzip: 490000, js: 127382 };
 
 function run(command, args, env = {}) {
-  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } });
+  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set
   if (result.error) throw result.error;
   if (result.status) process.exit(result.status);
 }

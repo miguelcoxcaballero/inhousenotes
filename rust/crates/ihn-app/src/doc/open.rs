@@ -24,7 +24,8 @@ use ihn_core::id::Hash;
 use ihn_core::snapshot::EncodedSnapshot;
 use ihn_core::stamp::VersionVector;
 
-/// Effect family 3.4 (executed by `host/pdf.js`).
+/// Effect family 3.4 (executed by `host/pdf.js`: `doc::pdfread` in a worker, pdf.js to draw pages and for the files
+/// that reader leaves to it).
 pub mod pdf {
     use super::*;
     pub const LOAD: u8 = 0x50;
@@ -43,8 +44,9 @@ pub mod pdf {
         out.w.u32(b);
         m
     }
-    /// Loads pdf.js ahead of the first open.
-    pub fn load(out: &mut OutBuf, req: u32) { out.fx_id(LOAD, req); }
+    /// Gets ready while a file is still on its way: the reader worker that answers opens, or pdf.js, which only
+    /// [`render`] needs.
+    pub fn prepare(out: &mut OutBuf, render: bool) { out.fx_id(LOAD, render as u32); }
     /// security-core-v5.js `assertSafePdfBlob` (size 1..=64 MiB, the type when there is one) and
     /// `hardenPdfDocumentParams` / `loadPdfDocument` (pdf.js `maxImageSize`, 1..=2000 pages), with the refusals.
     const TYPES: &str = r"^(application/pdf|application/octet-stream)(?:\s*;.*)?$";
@@ -114,6 +116,9 @@ const META_TIMEOUT_MS: f64 = 7000.0;
 const META_FIELDS: &str = "capabilities(canEdit),ownedByMe,owners(displayName,emailAddress,photoLink),resourceKey,headRevisionId,modifiedTime,version,md5Checksum,size,parents";
 /// Downloads tried while Drive keeps changing under the open (5.18.0: three).
 const ATTEMPTS: u32 = 3;
+const T_ACCOUNT: u32 = crate::tag(Mod::DocOpen, 1);
+/// Between two questions for the account of a first sign-in, [`ATTEMPTS`] times.
+const ACCOUNT_WAIT_MS: f64 = 4000.0;
 const OPEN_ERROR: &str = "Could not open this document. Try again.";
 
 /// What kind of PDF a Keywords string announces.
@@ -219,6 +224,8 @@ struct Job {
     file: File,
     notify: u32,
     load_req: u32,
+    /// Questions for the account while it is unknown ([`await_account`]); 0 = it was known.
+    account_asked: u32,
     meta_req: u32,
     media_req: u32,
     check_req: u32,
@@ -338,6 +345,7 @@ pub fn open_file(app: &mut App, host: &mut dyn Host, file: File, notify: u32) ->
     }
     abort(app, host);
     let account = auth::known_account(host);
+    let unknown = account.is_empty() && !auth::signed_out(app) && (auth::token(app).is_some() || auth::has_stored_session(app, host));
     let mut job = Job { file, notify, load_req: app.req(Mod::DocOpen), ..Job::default() };
     job.meta_req = request_meta(app, host, &job.file, META_FIELDS);
     let (id, load_req) = (job.file.id.clone(), job.load_req);
@@ -346,8 +354,31 @@ pub fn open_file(app: &mut App, host: &mut dyn Host, file: File, notify: u32) ->
     // name from the job for the title).
     shell::show_view(app, host, View::Editor);
     shell::loading(app, host, "Opening PDF...");
-    session::load(app, host, &account, &id, load_req);
+    if unknown {
+        await_account(app, host);
+    } else {
+        session::load(app, host, &account, &id, load_req);
+    }
     true
+}
+
+/// Right after a first sign-in Drive has not said yet whose account it is. A session without one lives in memory
+/// only, so what is written in it would be lost: the open waits for the answer, and fails without one.
+fn await_account(app: &mut App, host: &mut dyn Host) {
+    let account = auth::known_account(host);
+    let Some(j) = job(app).filter(|j| j.local.is_none() && !j.public) else { return };
+    let (id, load_req) = (j.file.id.clone(), j.load_req);
+    if !account.is_empty() {
+        j.account_asked = 0;
+        app.sched.clear(host.out(), T_ACCOUNT);
+        return session::load(app, host, &account, &id, load_req);
+    }
+    if j.account_asked == ATTEMPTS {
+        return fail(app, host);
+    }
+    j.account_asked += 1;
+    auth::load_profile(app, host);
+    app.sched.timer(host.out(), T_ACCOUNT, ACCOUNT_WAIT_MS);
 }
 
 /// Opens a PDF that `doc::public` downloaded signed out (5.18.0 `openSharedFileWithoutSignIn`): read-only, memory
@@ -504,6 +535,7 @@ fn download(app: &mut App, host: &mut dyn Host) {
         url.push_str(&format!("&resourceKey={}", fx::url_encode(key)));
     }
     let req = client::request(app, host, Mod::DocOpen, Req { blob: true, timeout_ms: 120_000.0, ..Req::get(&url) });
+    pdf::prepare(host.out(), false);
     if let Some(j) = job(app) {
         j.media_req = req;
     }
@@ -753,6 +785,8 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 host.out().obj_release(io.obj);
             }
         }
+        Event::Timer(T_ACCOUNT) => await_account(app, host),
+        Event::Msg(m) if m.chan == shell::sig::ACCOUNT && job(app).is_some_and(|j| j.account_asked != 0 && j.local.is_none()) => await_account(app, host),
         Event::Msg(m) if m.chan == shell::sig::SIGNED_OUT => abort(app, host),
         Event::Frame(_) => import_frame(app, host),
         _ => {}
@@ -787,6 +821,27 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_right_after_the_first_sign_in_waits_for_the_account() {
+        let start = || {
+            let (mut app, mut host, _) = crate::store::fake::boot();
+            host.local.remove("drive-hint-email");
+            auth::set_token_for_test(&mut app, "t");
+            assert!(open_file(&mut app, &mut host, File { id: "d".into(), name: "d.pdf".into(), ..File::default() }, 0));
+            assert!(!session::loading(&app), "a session without an account keeps nothing");
+            (app, host)
+        };
+        let (mut app, mut host) = start();
+        host.local.insert("drive-hint-email".into(), "Ana@Example.com".into());
+        event(&mut app, &mut host, &Event::Msg(crate::abi::Msg { chan: shell::sig::ACCOUNT, obj: 0, data: b"Ana@Example.com" }));
+        assert!(session::loading(&app));
+        event(&mut app, &mut host, &Event::Msg(crate::abi::Msg { chan: shell::sig::ACCOUNT, obj: 0, data: b"Ana@Example.com" }));
+        // Without an answer it gives up and says so.
+        let (mut app, mut host) = start();
+        for _ in 0..ATTEMPTS { event(&mut app, &mut host, &Event::Timer(T_ACCOUNT)); }
+        assert!(app.st.doc_open.job.is_none() && !session::loading(&app));
+    }
 
     #[test]
     fn keywords_classify_the_container() {

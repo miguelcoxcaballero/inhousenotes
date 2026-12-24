@@ -87,9 +87,9 @@ test('doc.selftest: a v6 container opens through the shared link, and a reload r
   await expect(page.locator('#doc-stats')).toHaveText(`3 pages · 2 strokes · ${kb} KB`);
   await page.keyboard.press('Escape');
 
-  // The executor's remaining ops against the real pdf.js: page sizes, a page raster, the attachment bytes.
+  // What was stored, the attachment bytes included; the document needed no pdf.js.
   const probe = await page.evaluate(async png => {
-    const host = await new Promise(resolve => { const t = setInterval(() => { if (window.pdfjsLib) { clearInterval(t); resolve(true); } }, 10); });
+    const host = typeof window.pdfjsLib;
     const stored = await new Promise((resolve, reject) => {
       const request = indexedDB.open('inhouse-notes-v6');
       request.onerror = () => reject(request.error);
@@ -107,6 +107,7 @@ test('doc.selftest: a v6 container opens through the shared link, and a reload r
     const bytes = Array.from(new Uint8Array(await asset.blob.arrayBuffer()));
     return { host, bytes, expected: Array.from(atob(png), c => c.charCodeAt(0)), refs: asset.refs, chunks: stored.chunks, doc: stored.docs[0], ops: stored.ops };
   }, PNG.toString('base64'));
+  expect(probe.host).toBe('undefined');
   expect(probe.bytes).toEqual(probe.expected);
   expect(probe.refs).toBe(1);
   expect(probe.chunks.map(key => key[1])).toEqual([0, 1, 2]);   // header + the two pages that have items
@@ -149,7 +150,7 @@ test('doc.selftest: a v6 container opens through the shared link, and a reload r
   expect(problems).toEqual([]);
 });
 
-test('host/pdf.js: every op against the real pdf.js, and the limits', async ({ page, context, mock, problems }) => {
+test('host/pdf.js: every op, and the limits', async ({ page, context, mock, problems }) => {
   await seedSession(context, mock);
   await seedContainer(page, mock);
   const probe = async id => {

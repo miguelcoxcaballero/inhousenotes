@@ -1,7 +1,7 @@
 # Native runtime and Android library (docs/native/CONTRACTS.md). Separate from rust/, which stays dependency-free.
 [workspace]
 resolver = "2"
-members = ["crates/ihn-ui", "crates/ihn-native", "crates/ihn-jni"]
+members = ["crates/ihn-ui", "crates/ihn-native", "crates/ihn-jni", "crates/ihn-legacy"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,7 +14,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 debug = 1
-panic = "abort"
+panic = "unwind" # ihn-jni turns a panic into an error the app can show and recover from
 strip = "none"
 
 [profile.dev]

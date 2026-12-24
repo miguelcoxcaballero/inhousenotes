@@ -105,7 +105,9 @@ pub fn deco(app: &App, id: &str) -> Deco {
     let active = st.sync.phase != "idle" && st.sync.id == id;
     let error = st.sync.errors.iter().find(|e| e.id.is_empty() || e.id == id);
     let mut out = Deco { available: doc.available, pinned: doc.pinned, unavailable, badge: None, active, error: false };
-    if !doc.pending && !active {
+    // A queued change of the item is sent at once while Drive answers: only a waiting one shows.
+    let queued = st.catalog.queued(id) && (offline || crate::drive::queue::failing(app, id));
+    if !doc.pending && !active && !queued {
         return out;
     }
     let (phase, text) = if active {
@@ -130,6 +132,15 @@ pub fn deco(app: &App, id: &str) -> Deco {
     };
     out.badge = Some((phase, text.to_string(), title));
     out
+}
+
+/// The decoration of a card: a folder only shows changes that wait.
+pub fn deco_of(app: &App, e: &ihn_core::catalog::Entry) -> Deco {
+    let deco = deco(app, &e.id);
+    if e.is_folder() || app.st.home.catalog.is_folder(&e.id) {
+        return Deco { available: false, pinned: false, unavailable: false, error: false, badge: deco.badge.filter(|_| !deco.active && app.st.home.catalog.queued(&e.id)), active: true };
+    }
+    deco
 }
 
 /// Brings a card from decoration `old` to `new`; returns the badge's node (`Node::NONE` without a badge).
@@ -175,10 +186,7 @@ pub fn refresh(app: &mut App, host: &mut dyn Host) {
     for slot in Slot::ALL {
         for i in 0..app.st.home.slots[slot as usize].cards.len() {
             let card = &app.st.home.slots[slot as usize].cards[i];
-            if card.entry.is_folder() || app.st.home.catalog.is_folder(&card.id) {
-                continue;
-            }
-            let (node, badge, old, new) = (card.node, card.badge, card.deco.clone(), deco(app, &card.id));
+            let (node, badge, old, new) = (card.node, card.badge, card.deco.clone(), deco_of(app, &card.entry));
             if old != new {
                 let badge = apply(host, node, badge, &old, &new);
                 let card = &mut app.st.home.slots[slot as usize].cards[i];

@@ -143,6 +143,13 @@ pub struct State {
     frames: u32,
     pull: pull::State,
     scroll: scroll::State,
+    /// A message about a queued change, and until when it stays in the status line.
+    notice: Option<(String, f64)>,
+}
+
+impl State {
+    #[cfg(test)]
+    pub(crate) fn notice_text(&self) -> Option<&str> { self.notice.as_ref().map(|n| &n.0[..]) }
 }
 
 impl Default for State {
@@ -155,7 +162,7 @@ impl Default for State {
             decodes: Vec::new(), motion_waiters: Vec::new(), next_dyn: 0,
             tab: 0, stack: vec![folders::Crumb::root()], shown_stack: None, current: "root".into(), origin_id: None, nav_id: 0, crumb_nodes: Vec::new(), view_open: false, view_top: -1.0,
             view_color: String::new(), anim: None, settle: None, settling_labels: 0, plans: [None, None], observing: false, frames: 0,
-            pull: pull::State::default(), scroll: scroll::State::default(),
+            pull: pull::State::default(), scroll: scroll::State::default(), notice: None,
         }
     }
 }
@@ -214,6 +221,7 @@ pub fn refresh_quiet(app: &mut App, host: &mut dyn Host) { lists::refresh_quiet(
 /// The account whose catalogue Home shows (lower-case e-mail; empty when none is known).
 pub fn account(app: &App) -> &str { &app.st.home.account }
 pub fn catalog(app: &App) -> &Catalog { &app.st.home.catalog }
+pub(crate) fn catalog_mut(app: &mut App) -> &mut Catalog { &mut app.st.home.catalog }
 /// `(id, name)` of the folder Home is in (`root`, `My Drive` at the top).
 pub fn current_folder(app: &App) -> (&str, &str) {
     let crumb = app.st.home.stack.last();
@@ -244,7 +252,51 @@ pub fn pending_except(app: &App, current: &str) -> bool {
 /// A document's local state changed (opened, pinned, flags written, deleted): its cards follow.
 pub fn doc_changed(app: &mut App, host: &mut dyn Host, id: &str, info: Option<DocInfo>) {
     app.st.home.catalog.set_doc(id, info);
+    if info.is_some_and(|i| !i.pending) {
+        if let Some(entry) = app.st.home.catalog.uploaded(id) {
+            persist(app, host, &[entry], false);
+        }
+    }
     badges::refresh(app, host);
+    crate::drive::queue::doc_changed(app, host, id);
+}
+
+/// A document that Drive does not have yet was renamed.
+pub(crate) fn made_here_named(app: &mut App, host: &mut dyn Host, id: &str, name: &str) {
+    // Its creation in Drive may be another session's.
+    let mut tx = Tx::new();
+    tx.doc_patch(id, &[(&["name"], Value::from(name))]);
+    let req = app.req(Mod::Home);
+    store::tx(app, host, req, tx);
+    if let Some(entry) = app.st.home.catalog.entry(id).cloned() {
+        entry_changed(app, host, &Entry { name: name.into(), ..entry });
+    }
+}
+
+/// The operation queue changed: `edits` is what the library shows on top of Drive's state.
+pub(crate) fn queue_changed(app: &mut App, host: &mut dyn Host, edits: Vec<(String, ihn_core::outbox::Edit)>, draw: bool) {
+    app.st.home.catalog.set_edits(edits);
+    if draw && app.st.home.on {
+        lists::redraw(app, host);
+    }
+}
+
+/// A folder made on this device has its Drive id now: the open path follows.
+pub(crate) fn folder_renamed(app: &mut App, old: &str, new: &str) {
+    let st = &mut app.st.home;
+    if st.current == old {
+        st.current = new.into();
+    }
+    for crumb in st.stack.iter_mut().filter(|c| c.id == old) {
+        crumb.id = new.into();
+        crumb.entry.id = new.into();
+    }
+}
+
+/// A short message in Home's status line (5.18.0 shows it for a finished upload).
+pub(crate) fn notice(app: &mut App, host: &mut dyn Host, text: &str) {
+    app.st.home.notice = Some((text.into(), host.now() + 15_000.0));
+    lists::show_notice(app, host);
 }
 
 /// A catalogue entry written by this device (a document created offline, a new local preview).
@@ -264,6 +316,13 @@ fn load(app: &mut App, host: &mut dyn Host) {
     if account.is_empty() || !app.st.home.on {
         return;
     }
+    // Its queued changes are read first, so that the first paint has them.
+    crate::drive::queue::load(app, host, &account);
+    read_library(app, host);
+}
+
+fn read_library(app: &mut App, host: &mut dyn Host) {
+    let account = app.st.home.account.clone();
     let req = app.req(Mod::Home);
     app.st.home.load_req = req;
     let mut tx = Tx::new();
@@ -274,6 +333,23 @@ fn load(app: &mut App, host: &mut dyn Host) {
     tx.docs_status_scan();
     tx.scan(Store::Chunks, store::Range::All, 0, true);
     store::tx(app, host, req, tx);
+}
+
+/// The library entry of a document made on this device follows its record: there from the start (6.2 wrote none until
+/// Drive listed it), waiting until Drive has the file.
+fn made_here(entries: &mut Vec<Entry>, id: &str, record: &DocRecord) {
+    let waiting = !record.flags.created;
+    match entries.iter_mut().find(|e| e.id == id) {
+        Some(e) => e.pending = waiting,
+        None if waiting => {
+            let at = crate::drive::queue::iso(record.last_opened_at);
+            entries.push(Entry {
+                id: id.into(), name: record.name.clone(), mime: ihn_core::catalog::PDF.into(), modified: at.clone(), created: at,
+                parents: strings(record.drive_meta.get("parents")).filter(|p| !p.is_empty()).or_else(|| Some(vec!["root".into()])), owned_by_me: Some(true), pending: true, ..Entry::default()
+            });
+        }
+        None => {}
+    }
 }
 
 fn strings(v: &Value) -> Option<Vec<String>> {
@@ -293,7 +369,7 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
     let rows = reply.rows();
     let mut handles = Vec::new();
     rows.iter().for_each(|(_, v)| v.handles(&mut handles));
-    let entries: Vec<Entry> = rows.iter().map(|(_, v)| crate::drive::home::entry_from_value(v)).filter(|e| !e.id.is_empty()).collect();
+    let mut entries: Vec<Entry> = rows.iter().map(|(_, v)| crate::drive::home::entry_from_value(v)).filter(|e| !e.id.is_empty()).collect();
     let views = reply.value();
     let views = Views { recents: strings(views.get("recents")), starred: strings(views.get("starred")), shared: strings(views.get("shared")) };
     let sync_folder = reply.value().text();
@@ -308,6 +384,7 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
         if record.account == account {
             let id = key.text();
             let info = DocInfo { last_opened_at: record.last_opened_at, pinned: record.pinned, available: with_chunks.binary_search(&id).is_ok(), pending: record.upload_pending() };
+            made_here(&mut entries, &id, &record);
             infos.push((id, info));
         }
     }
@@ -328,6 +405,23 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: &Io) {
     }
 }
 
+/// One entry of the catalogue, field by field.
+pub(crate) fn entry_patch(tx: &mut Tx, account: &str, entry: &Entry) {
+    let Value::Obj(mut fields) = crate::drive::home::entry_value(entry) else { return };
+    if entry.local_preview.is_empty() {
+        fields.push(("localPreview".into(), Value::Null));
+    }
+    // These two are stored only while they are true.
+    for (key, on) in [("trashed", entry.trashed), ("pending", entry.pending)] {
+        if !on {
+            fields.push((key.into(), Value::Undef));
+        }
+    }
+    let patch: Vec<(Vec<&str>, Value)> = fields.iter().map(|(k, v)| (vec![k.as_str()], v.clone())).collect();
+    let patch: Vec<(&[&str], Value)> = patch.iter().map(|(k, v)| (k.as_slice(), v.clone())).collect();
+    tx.catalog_patch(account, &entry.id, &patch);
+}
+
 /// Writes observed entries (field by field, so fields other units own survive) and the saved views.
 fn persist(app: &mut App, host: &mut dyn Host, entries: &[Entry], views: bool) {
     let account = app.st.home.account.clone();
@@ -336,13 +430,7 @@ fn persist(app: &mut App, host: &mut dyn Host, entries: &[Entry], views: bool) {
     }
     let mut tx = Tx::new();
     for entry in entries {
-        let Value::Obj(mut fields) = crate::drive::home::entry_value(entry) else { continue };
-        if entry.local_preview.is_empty() {
-            fields.push(("localPreview".into(), Value::Null));
-        }
-        let patch: Vec<(Vec<&str>, Value)> = fields.iter().map(|(k, v)| (vec![k.as_str()], v.clone())).collect();
-        let patch: Vec<(&[&str], Value)> = patch.iter().map(|(k, v)| (k.as_slice(), v.clone())).collect();
-        tx.catalog_patch(&account, &entry.id, &patch);
+        entry_patch(&mut tx, &account, entry);
     }
     if views {
         let v = &app.st.home.catalog.views;
@@ -383,6 +471,7 @@ pub(crate) fn crawled(app: &mut App, host: &mut dyn Host, page: Vec<Entry>, foun
 // v5: app-v5.js:signOutDrive (Home's part) / offline-library-v5.js:logout
 fn signed_out(app: &mut App, host: &mut dyn Host) {
     folders::reset(app, host);
+    crate::drive::queue::reset(app, host);
     let st = &mut app.st.home;
     st.catalog.clear();
     st.account.clear();
@@ -408,6 +497,9 @@ fn use_account(app: &mut App, host: &mut dyn Host, email: &str) {
     app.st.home.catalog.clear();
     app.st.home.account = next;
     app.st.home.crawled = false;
+    if app.st.home.account.is_empty() {
+        crate::drive::queue::reset(app, host);
+    }
     load(app, host);
 }
 
@@ -709,7 +801,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
             }
             let req = app.req(Mod::Home);
             store::tx(app, host, req, tx);
-            load(app, host);
+            read_library(app, host);
             "true".into()
         }
         "reload" => {

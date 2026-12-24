@@ -30,7 +30,7 @@ use crate::stamp::Stamp;
 pub enum Source {
     /// The downloaded revision as is (plain PDFs, legacy-baked 5.x files, or no clean original recoverable).
     Saved = 0,
-    /// The revision with the `IH_OVERLAY_REFS` XObjects removed (export worker, pdf-lib).
+    /// The revision with the `IH_OVERLAY_REFS` XObjects removed (export worker, ihn-pdf).
     Stripped = 1,
     /// The `IH_CLEAN_ORIGINAL.pdf` attachment.
     Attachment = 2,

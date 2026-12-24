@@ -1,7 +1,7 @@
 //! Home's lists: the Drive refreshes (full, quiet, periodic), the cached first paint, keyed rendering of the card
 //! grids, skeletons and thumbnails.
 
-use super::badges::{self, Deco};
+use super::badges;
 use super::cards::{self, Sheet, Today};
 use super::{folders, pull, Card, Slot, State};
 use crate::abi::{ety, DomEvent};
@@ -360,6 +360,7 @@ pub(super) fn update_status_counts(app: &mut App, host: &mut dyn Host) {
     let text = format!("Recents: {} | Starred: {} | Shared: {} | This folder: {n} PDF{}.", st.recents.len(), st.starred.len(), st.shared.len(), if n != 1 { "s" } else { "" });
     host.out().attr(Ui::DRIVE_STATUS, "aria-label", None);
     host.out().text(Ui::DRIVE_STATUS, &text);
+    show_notice(app, host);
 }
 
 // ---- rendering --------------------------------------------------------------------------------------------------
@@ -410,18 +411,21 @@ pub(super) fn show_skeletons(app: &mut App, host: &mut dyn Host) {
 
 // v5: app-v5.js:renderDriveRecents
 pub(super) fn render_recents(app: &mut App, host: &mut dyn Host, files: Vec<Entry>) {
-    let list = if library_ready(app) { app.st.home.catalog.recent_items(files) } else { files };
+    let c = &app.st.home.catalog;
+    let list = if library_ready(app) { c.recent_items(files) } else { c.listed(View::Recents, files) };
     diff_render(app, host, Slot::Recents, &list, false);
 }
 
 // v5: app-v5.js:renderDriveStarred
 pub(super) fn render_starred(app: &mut App, host: &mut dyn Host, files: Vec<Entry>) {
+    let files = app.st.home.catalog.listed(View::Starred, files);
     diff_render(app, host, Slot::Starred, &files, false);
     host.out().class(Ui::DRIVE_STARRED_EMPTY, "hidden", !files.is_empty());
 }
 
 // v5: app-v5.js:renderDriveShared
 pub(super) fn render_shared(app: &mut App, host: &mut dyn Host, files: Vec<Entry>) {
+    let files = app.st.home.catalog.listed(View::Shared, files);
     diff_render(app, host, Slot::Shared, &files, false);
     host.out().class(Ui::DRIVE_SHARED_EMPTY, "hidden", !files.is_empty());
 }
@@ -472,6 +476,34 @@ pub fn render_home(app: &mut App, host: &mut dyn Host) {
     render_folder(app, host);
     shell::home_status(host, if shell::offline(app) { "Offline · changes stay on this device" } else { "Connecting to Drive…" });
     auth::update_ui(app, host);
+    show_notice(app, host);
+}
+
+/// The lists on screen again, after a change made here (Drive's last answers stay the base).
+pub(super) fn redraw(app: &mut App, host: &mut dyn Host) {
+    if !library_ready(app) {
+        return;
+    }
+    let st = &app.st.home;
+    let (recents, starred, shared) = (st.recents.clone(), st.starred.clone(), st.shared.clone());
+    render_recents(app, host, recents);
+    render_starred(app, host, starred);
+    render_shared(app, host, shared);
+    render_folder(app, host);
+    badges::refresh(app, host);
+}
+
+/// Keeps a message readable while the lists behind it are refreshed.
+pub(super) fn show_notice(app: &mut App, host: &mut dyn Host) {
+    let Some((text, until)) = &app.st.home.notice else { return };
+    let show = host.now() < *until;
+    if show {
+        shell::home_status(host, text);
+    }
+    host.out().style(Ui::DRIVE_STATUS, "display", show.then_some("block"));
+    if !show {
+        app.st.home.notice = None;
+    }
 }
 
 // v5: offline-app-v5.js:renderFolder
@@ -501,7 +533,7 @@ fn decoded_sheet(url: String, width: f64, height: f64) -> Sheet {
 
 fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: &mut Today, deferred: bool, landed: bool) -> (Card, String) {
     let folder = item.is_folder();
-    let deco = if folder { Deco::default() } else { badges::deco(app, &item.id) };
+    let deco = badges::deco_of(app, item);
     let reduced = app.cfg.has(crate::abi::mode::REDUCED_MOTION);
     // Deferred cards have only an accessible name. Format dates when the
     // card comes into view, using the local day at that point.
@@ -522,7 +554,7 @@ fn card_markup(app: &App, host: &mut dyn Host, slot: Slot, item: &Entry, today: 
     } else {
         // v5: diffRenderDriveList — cards built straight into the folder view fade in.
         let arrive = slot.in_view() && app.st.home.anim.is_none() && !reduced;
-        (if folder { cards::folder_card(item, night, arrive) } else { cards::file_card(item, &sub, &sheet, &deco, arrive) }, arrive)
+        (if folder { cards::folder_card(item, night, arrive, &deco) } else { cards::file_card(item, &sub, &sheet, &deco, arrive) }, arrive)
     };
     let card = Card {
         id: item.id.clone(), fp: item.fingerprint(), node: Node::NONE, menu: Node::NONE, badge: Node::NONE,
@@ -628,7 +660,7 @@ pub(super) fn diff_render(app: &mut App, host: &mut dyn Host, slot: Slot, items:
                     }
                 }
                 if !item.is_folder() {
-                    let deco = badges::deco(app, &item.id);
+                    let deco = badges::deco_of(app, item);
                     if deco != card.deco {
                         card.badge = badges::apply(host, card.node, card.badge, &card.deco, &deco);
                         card.deco = deco;

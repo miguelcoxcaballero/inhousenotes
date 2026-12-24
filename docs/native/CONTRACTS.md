@@ -123,14 +123,136 @@ interface Platform {                                        // called from Rust;
 button, u32 modifiers, u32 n, n × (f32 x, f32 y, f64 t_ms, f32 pressure, f32 tiltX, f32 tiltY, u32 buttons)`, CSS px,
 oldest first; the last sample is the event itself, the others are its history (unbuffered dispatch on Android).
 
-3.2 `Platform.request` ops: `1 HTTP` (method, url, headers, body or file path, response to memory or file, progress),
-`2 OPEN_URL`, `3 OAUTH`, `4 SHARE`, `5 PICK_FILES`, `6 SAVE_PDF`, `7 CLIPBOARD_WRITE`, `8 CLIPBOARD_READ`, `9 PDF_RENDER`
-(file, page, scale → surface), `10 IMAGE_DECODE`, `11 UPDATE_SETTINGS`, `12 NOTIFY`, `13 FULLSCREEN`, `14 BACKGROUND_SYNC`,
-`15 SECRET_GET/SET` (Android Keystore). N4 owns the exact argument layouts and documents them here.
+### 3.2 `Platform.request` (owned by N4; the source of truth is `native/crates/ihn-native/src/platform.rs`)
+
+**Encoding.** Little-endian, unpadded. `str` / `bytes` = `u32 length` + UTF-8 / raw bytes, `f64` sizes and offsets,
+`u8` booleans. Paths are absolute. Request ids are never 0 and have the high byte `0xfe`; canvas requests (§3.3) carry
+the app's own ids and never use it.
+
+**Answering.** Every request gets exactly one `complete(core, req, status, obj, data)` from any thread, except the ones
+marked *no answer*. `obj` is always 0. Unless stated otherwise `status` is `0` done, `-1` not available on this device,
+`-2` failed (`data` = message, UTF-8), `-3` cancelled by the user. `request()` itself must return at once: do the work on
+your own thread. The engine writes `CANCEL` when it no longer wants a result; a late `complete` for it is ignored.
+
+**Files.** Paths the engine gives as output are in directories that exist; the file does not. Write it completely before
+completing with success; on failure delete it. Files the engine reads (`path`, `offset`, `length`) stay unchanged until
+the request completes. Files Kotlin hands over (`PICK_FILES`, `CLIPBOARD_READ`) must be written below the `dir` given in
+the request; the engine owns and deletes them.
+
+| Op | Arguments | Success data |
+|---|---|---|
+| 1 `HTTP` | below | below |
+| 2 `OPEN_URL` | `str url` | – (ACTION_VIEW) |
+| 3 `OAUTH` | `str url, str redirect_uri` | – once the custom tab / browser was launched. The redirect comes back as `message(core, 1, payload)`: `payload` = the encoded query of the callback URI (else its fragment), without `?`/`#` |
+| 4 `SHARE` | `str path, str name, str mime, str title` | – (`-3` when dismissed is optional) |
+| 5 `PICK_FILES` | `str accept, u8 multiple, str dir` | `u32 n, n × (str path, str name, str mime, f64 size, f64 last_modified_ms)`; `-3` cancelled |
+| 6 `SAVE_PDF` | `str path, str name` | `str message`. Publishes the file as `name` in Downloads (pending → visible only when complete, like `InhousePdfExport`), then shows the open/share chooser and the toast |
+| 7 `CLIPBOARD_WRITE` | `str text` | – |
+| 8 `CLIPBOARD_READ` | `u8 images_only, str dir` | `str text, u32 n, n × (as PICK_FILES)` |
+| 9 `PDF_RENDER` | `str path, u32 page (0-based), f64 scale (1 = 1 px per point), u32 background ARGB, str mime, f64 quality 0..1, str out_path` | `u32 w, u32 h, f64 size`: width/height = `floor(points × scale)`, background filled first, page drawn for display, encoded into `out_path`. Keep the last `PdfRenderer` open per `path` |
+| 10 `IMAGE_DECODE` | `str path` | `u32 w, u32 h` (EXIF orientation applied); bounds only, no pixels kept |
+| 11 `UPDATE_SETTINGS` | `u8 action (0 start the updater: automatic check, 1 open its settings)` | –; `-1` when this build has no updater |
+| 12 `NOTIFY` | `str text, u8 long` | – (toast) |
+| 13 `FULLSCREEN` | `u8 on` | –; then `lifecycle(FULLSCREEN = 7, a = 0/1)` |
+| 14 `BACKGROUND_SYNC` | `u8 action (0 schedule, 1 cancel, 2 complete), str json` | –. `complete` only comes from a headless engine: `json` = `{"busy","pending","errors"}`, success iff `!busy && pending == 0 && errors == []` (else WorkManager retries) |
+| 15 `SECRET` | `u8 action (0 get, 1 set, 2 delete), str key, str value` | get: the value (empty = none). Key `google-session` is the shared Inhouse grant: get = `GoogleSessionProvider.discover`, set = `write`, delete = `write(null)`. Other keys: an app-private Keystore-encrypted value |
+| 16 `PDF_CLOSE` | `str path` | *no answer.* The engine will delete `path`: close its renderer |
+| 17 `CANVAS_ENCODE` | `bytes batch` | the encoded image. `batch` is a self-contained family-2 command batch that ends in one `TO_BLOB`; replay it on private software surfaces (its own handle tables) off the UI thread, ignore the request id inside |
+| 18 `CANCEL` | `u32 req` | *no answer.* Abort that request |
+| 19 `EXIT` | `u8 action (0 finish / move the task to the back, 1 recreate the engine)` | *no answer* |
+
+`HTTP` arguments: `str method, str url, str headers ("Name: value\n" lines), u32 flags (1 no-store, 2 head only: complete
+after the headers and close the connection), f64 idle_ms (0 none), u32 n_parts, n × part, str out_path`. A part is
+`u8 kind`: 1 `bytes` or 2 `str path, f64 offset, f64 length`; the body is their concatenation (send `Content-Length`,
+never chunked; no parts = no body). Rules:
+
+- **Do not follow redirects** (`instanceFollowRedirects = false`) and do not retry: return every 3xx, including Drive's
+  `308` without `Location`. The engine follows them (credentials are dropped across origins).
+- When the response headers arrive send `message(core, 0x80, u32 req)` once, before reading the body.
+- `idle_ms` = longest wait for the next body bytes (`readTimeout` after the headers). The total deadline and aborts are
+  the engine's: it sends `CANCEL`.
+- Transparent gzip is fine; then drop `content-encoding` and `content-length` from the reported headers.
+- `complete` status = the HTTP status (≥ 100), data = `str headers` (lower-case names, `"name: value\n"`, repeated headers
+  as repeated lines) followed by the body bytes when `out_path` is empty, else by `f64 size` after streaming the body into
+  `out_path` (never buffer it in memory; unlink on failure). Failures: `-1` + message (DNS, TLS, reset, offline),
+  `-5` idle timeout.
+- Connect timeout 15 s. Use one shared keep-alive pool for the foreground and the headless engine; at least 6
+  connections per host; HTTP/2 when available.
+
+`message(core, chan, data)` channels: `1` OAuth redirect (above), `2` PDF export result (unused: `SAVE_PDF` answers),
+`0x80` HTTP headers received, `0x81` files dropped or pasted into the window: `f32 x, f32 y, u8 kind (0 paste, 1 drop),
+str text, u32 n, n × (as PICK_FILES)`, `0x82` memory pressure `u8 level` (`onTrimMemory`).
+
+### 3.3 Calls into the core, exact meaning
+
+- **Threads.** `create`, `destroy`, `frame`, `stream`, `pointer`, `key`, `textEdit`, `wheel`, `lifecycle`, `viewport`,
+  `media`, `back` and `test` run on one thread per engine (the UI thread; the headless engine may use any single thread).
+  `complete`, `message` and `imageLoaded` may come from any thread: they queue and call `wake()`. After `destroy` they are
+  ignored. `wake()` may be called from any thread, also from inside a call into the core.
+- **Clock.** Every time is `CLOCK_MONOTONIC` in ms as f64: `MotionEvent.getEventTimeNanos()/1e6` (or `eventTime`),
+  `Choreographer` frame time, `System.nanoTime()/1e6`.
+- **`frame(core, timeMs)`**: `timeMs >= 0` = a vsync (animations, `requestAnimationFrame`, paint, idle work in what is
+  left of the frame). `timeMs < 0` = *pump*: deliver what is queued (completions, due timers) without a frame. `wake()` ⇒
+  post one `frame(core, -1.0)` to the engine's thread (coalesce; not on the next vsync, which would delay every
+  completion by a frame). The engine keeps its own single timer, so nothing has to poll.
+- **Results** of `frame`, `pointer`, `key`, `textEdit`, `wheel`: bit 0 schedule a vsync `frame`, bit 1 `stream()` has
+  records to replay now, bit 2 the event was consumed (`preventDefault`). `lifecycle`, `viewport`, `media`, `back`
+  report through `wake()`.
+- **`stream`** returns the records written since the last call; the buffer is valid until the next call into the core.
+  Replay all of it, in order, before the next `stream`.
+- **`create` config**: `str user_agent, str language (BCP 47), str platform ("Android"), str time_zone, str region,
+  u32 flags, f32 w, f32 h, f32 dpr, f32 safe top, right, bottom, left, u32 max_touch_points, u8 media (1 dark,
+  2 reduced motion, 4 hover, 8 fine pointer), str url, str legacy_dir, str app_version, u32 version_code`.
+  `flags` = `abi::mode` bits: `1` app (always set), `2` headless, `4` e2e (test builds), `16` online, `64` hidden. `url`:
+  empty, or the deep link that started the activity (`https://inhousenotes.com/?drive=…`). `legacy_dir` = the previous
+  WebView profile root `<dataDir>/app_webview` (empty: nothing to import; the headless engine passes it too).
+  Returns 0 when the engine could not start (the reason went to `log(3, …)`).
+- **`filesDir`** holds the durable store in `<filesDir>/ihn/`, **`cacheDir`** temporary blobs in `<cacheDir>/ihn/`. All
+  engines of the app must live in one process (declare no `android:process`): Web Locks, BroadcastChannel and the writer
+  are shared in-process. A second process still opens the store safely, but only sees locks through files.
+- **`lifecycle(core, code, a, b, c, s)`**: `abi::life` codes: `1` visibility (`a` = 1 hidden: `onStop`; 0: `onStart`),
+  `2` pagehide (`onDestroy` and before the process may be killed), `4` online, `5` offline, `7` fullscreen, `9` blur,
+  `10` focus, `13` resume. Send visibility *after* cancelling the active pointer. Native codes: `64` a new deep link
+  (`s` = url), `65` flush: block until everything written so far is on disk (≤ 2 s; call it last in `onStop`).
+- **`back`**: true when a dialog, menu, folder or document consumed it (`host/platform.js bindAndroidBack` rules).
+- **`test(name, args)`**: `__IHN_TEST_API__.cmd` (JSON in, JSON out, `"undefined"` for an unknown command); empty string
+  in builds without the `testapi` feature.
+- **Canvas requests in the stream** (family 2; ids are the app's). Answer with `complete(core, req, …)`:
+  `TO_DATA_URL`, `ASYNC_DATA_URL`, `TO_BLOB` → status 0, data = the **encoded image bytes** (the engine makes the data URL
+  or the Blob), or status 1 without data; the pixels are those at that point of the stream. `IMAGE_URL` → status 0, data =
+  `f64 width, f64 height`, or status 1. The engine rewrites the stream so that Kotlin never sees a Blob handle:
+  `IMAGE_BLOB` arrives as `IMAGE_URL` with a `file://` URL, `icons/*.svg` never arrives (drawn as paths), so `IMAGE_URL`
+  urls are `file://`, `data:` or `https://`. `BIND`'s second field is the `key` of the `CANVAS` items.
+- **`IMAGE_REQ`** urls are `file://` (blob URLs are files here), `data:`, `https://` or a path relative to the site root
+  (`icons/…`: read the APK asset of that name). `file://` images may disappear after `IMAGE_FREE`.
+- **Headless engine**: no layers and no input, but `stream()` can carry family-2 records (page rasters for the export):
+  replay them on software surfaces on the calling thread and answer their requests.
 
 ## 4. `ihn-pdf` (`rust/crates/ihn-pdf`, no dependencies, wasm-safe)
 
-`Pdf::parse(bytes)` (xref tables and streams, object streams, incremental updates, broken-xref recovery, encrypted →
-error), page tree with inherited attributes, `Info`, embedded files, page copy with renumbering, content stream append,
-image XObjects (JPEG, PNG with alpha), deterministic writer with object streams. It replaces every use of pdf-lib in
-`host/export-worker.js`; output must open in pdf.js, PDFium and Android PdfRenderer and keep the `IHN6` container readable.
+Reading: `Pdf::open(&mut dyn Source)` (xref tables and streams, object streams, hybrid files, incremental updates,
+recovery by scanning, encryption with an empty user password; a file that needs one is `Error::Encrypted`), page tree
+with inherited attributes, sizes as pdf.js gives them (`page_info(i)?.size()`), `info(key)`, `attachments()`,
+`images(page)`. Writing: `Builder` over a `Sink` (page copies without decoding their streams, blank/white/picture pages,
+ink as `/IHN6Ink`, attachments, `Keywords::Packed`), `strip` (5.x overlays), rebuild through `StripInk`. The output opens
+in pdf.js, PDFium, MuPDF and qpdf, and in every released client (`tests/v6/pdf/`: `check.py`, `corpus.py`, `old-new.py`,
+`exports.*.mjs`).
+
+### 4.1 The app's side: one implementation for web and native
+
+`ihn_app::app::worker(host, message)` does all PDF work of the export worker itself (`export/assemble.rs`,
+`doc/pdfread.rs`); there is no plan for the host to execute any more. A host gives it Blobs and takes the results:
+
+| Piece | Meaning |
+|---|---|
+| `Host::blob(key, at, buf) -> f64` | Fill `buf` from offset `at` of the Blob `key`; returns its size, negative if there is none. An empty `buf` only asks for the size. Blocking. Keys: for export messages the ones the page sent with `[EXPORT][1][u32 job][u32 key]` (plus the papers drawn for `[EXPORT][9]`) for the job of the message; for messages that carry one Blob (strip, rebuild, role PDF) it is key 0. |
+| `fx::WORKER_PART` (`bytes…`) | The next piece of the file being written; append it. |
+| `fx::WORKER_COPY` (`u32 key, f64 at, f64 len`) | The next piece is this range of a Blob; append it. |
+| `fx::WORKER_BLOB` (`str type, bytes data, bytes msg`) | The file is complete: pieces + `data`; post it with `msg`. |
+| `fx::WORKER_POST` (`u32 0, bytes msg`) | Post `msg` without a file. Pieces collected before it belong to a failed file: drop them. |
+| `fx::WORKER_LOCAL` (`bytes msg`) | Answer for the caller: the drawing of a paper (op 9), `[1]` for op 11. |
+
+Messages: `[IMPORT 0][1]` parse 5.x, `[0][2]` strip; `[EXPORT 1][2]` build → `[1][4]`, `[1][5]` rebuild → `[1][6]`,
+`[1][9]` paper; `[HISTORY 2]…`; `[PDF 3][op][u32 req]…` → `[3][op][u32 req][u8 ok]…`, op 1 open, 2 page sizes, 3
+embedded file, with the payloads of the pdf effects 0x51–0x53 (`ok` 0: ask pdf.js / the platform instead). Effect 0x50 is
+now `pdf_prepare(u32 render)`, without an answer.

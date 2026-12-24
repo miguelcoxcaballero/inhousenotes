@@ -6,4 +6,26 @@
 //!
 //! Module owners: tree/HTML/CSS/animation/input = N1; layout/text/SVG/paint = N2; `computed` and `render` are shared.
 pub mod computed;
+pub mod css;
+pub mod json;
+pub mod dom;
+pub mod html;
+pub mod style;
+pub mod anim;
+pub mod event;
+pub mod hit;
+pub mod input;
+pub mod scroll;
+pub mod serialize;
+pub mod ui;
 pub mod render;
+pub mod matrix;
+pub mod tree;
+pub mod text;
+pub mod svg;
+pub mod layout;
+pub mod paint;
+pub use event::Sample;
+pub use input::{Action, PointerInput};
+pub use text::Fonts;
+pub use ui::{Media, Request, Sink, Ui, Viewport};

@@ -7,11 +7,16 @@ name = "ihn-app"
 version = "6.0.0"
 dependencies = [
  "ihn-core",
+ "ihn-pdf",
  "ihn-sync",
 ]
 
 [[package]]
 name = "ihn-core"
+version = "6.0.0"
+
+[[package]]
+name = "ihn-pdf"
 version = "6.0.0"
 
 [[package]]

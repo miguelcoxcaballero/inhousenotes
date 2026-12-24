@@ -56,6 +56,9 @@ export function parity(name, options, script) {
   registry.set(name, { name, ...options, script, file: parity.currentFile || '' });
 }
 
+/** The states registered by the state files imported so far (native/tools/record-boxes.mjs runs them too). */
+export const states = () => [...registry.values()];
+
 /** The 5.19.0 reference tree, extracted once from git. */
 export function ensureV5Ref(target = path.join(REPO, 'test-results', `v5-ref-${V5_COMMIT}`)) {
   if (!fs.existsSync(path.join(target, 'app-v5.js'))) {
@@ -365,7 +368,9 @@ export class Driver {
       }
       return out;
     }) : [];
-    this.captures.push({ label, png, dom, trace, regions, ink });
+    // BEHAVIOUR-CHANGES W8-1 (every state): the label of a portrait card on narrow screens is 12 px wider than in 5.19.0.
+    const labels = await this.page.evaluate(() => matchMedia('(max-width: 720px)').matches ? [...document.querySelectorAll('#drive-home .drive-card-preview:not(.is-landscape) .drive-card-info')].map(n => n.getBoundingClientRect()).filter(r => r.width && r.bottom > 0 && r.top < innerHeight).map(r => ({ x: r.x, y: r.y, width: r.width, height: r.height })) : []);
+    this.captures.push({ label, png, dom, trace, regions, ink, labels });
   }
 }
 
@@ -395,15 +400,16 @@ function judge(state, a, b, dpr) {
   if (comparison.pixelsEqual) return { status: comparison.dom || comparison.trace ? 'warn' : 'pass', comparison };
   // The rule's rectangles in both apps: the same element can be larger in 5.19.0 than in v6 (a line that wraps).
   // (`editor.pages.ink` already covers the scroll preview's JPEG blocks that hold pen ink.)
-  const ink = b.ink || [];
-  const regions = a.regions || b.regions || ink.length ? [...(a.regions || []), ...(b.regions || []), ...ink] : null;
-  if ((state.tags?.length || ink.length) && regions && comparison.pixels.box) {
+  const ink = b.ink || [], labels = [...(a.labels || []), ...(b.labels || [])];
+  const always = [...(ink.length ? ['W7-1'] : []), ...(labels.length ? ['W8-1'] : [])];
+  const regions = a.regions || b.regions || always.length ? [...(a.regions || []), ...(b.regions || []), ...ink, ...labels] : null;
+  if ((state.tags?.length || always.length) && regions && comparison.pixels.box) {
     // Expected difference: every differing pixel must lie inside the rule's rectangles (TESTING §3.5).
     // (Several rules may each allow their own rectangles, so pixels are tested one by one, not their bounding box.)
     const rects = regions.map(r => [Math.floor(r.x * dpr), Math.floor(r.y * dpr), Math.ceil((r.x + r.width) * dpr), Math.ceil((r.y + r.height) * dpr)]);
     const { width, marks } = comparison.pixels;
     const inside = marks.every(i => { const p = i / 4, x = p % width, y = (p / width) | 0; return rects.some(([x0, y0, x1, y1]) => x >= x0 && y >= y0 && x < x1 && y < y1); });
-    if (inside) return { status: 'expected', comparison, ...(ink.length ? { tags: [...new Set([...(state.tags || []), 'W7-1'])] } : {}) };
+    if (inside) return { status: 'expected', comparison, ...(always.length ? { tags: [...new Set([...(state.tags || []), ...always])] } : {}) };
   }
   return { status: 'fail', comparison };
 }
