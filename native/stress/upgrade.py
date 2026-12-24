@@ -277,6 +277,8 @@ def capture(spec, mode):
         require(screenshot.startswith(b"\x89PNG\r\n\x1a\n") and screenshot.endswith(b"IEND\xaeB\x60\x82"),
                 "invalid or truncated display capture")
         require(pid == shell("pidof -s " + PACKAGE), "process changed after its first frame")
+        # The dialogs are hidden (verify): a hang of Notes itself has to fail here instead.
+        require("ANR in " + PACKAGE not in adb("logcat", "-d", "-b", "all", "-s", "ActivityManager:E"), "Notes stopped responding")
         (spec.output / (mode + ".png")).write_bytes(screenshot)
         if not spec.check_home or visible_documents(screenshot):
             return
@@ -291,6 +293,8 @@ def verify(spec, proof):
     require(proof["interrupted"] == spec.kill, "trial does not match the installation")
     initial = tuple(proof["source"])
     require(initial == profile_manifest(), "the provisioned profile changed")
+    # "Pixel Launcher isn't responding" covers the documents on a busy runner.
+    shell("settings put global hide_error_dialogs 1")
     pieces = interrupt(spec, proof["owner"]) if spec.kill else None
     if spec.kill:
         require(initial == profile_manifest(), "the interrupted importer changed the origin")
