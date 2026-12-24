@@ -1,0 +1,87 @@
+name: Android Files tab
+
+# How much the Files tab with many documents asks of the display system, case by case, each on an emulator of its own.
+# Never signs and never publishes.
+on:
+  push:
+    branches: [work/unified]
+    paths: ['.github/workflows/android-files.yml', 'native/android/ci/files.sh', 'native/android/ci/cards.mjs']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-files-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.cargo/registry
+            native/android/app/build/cargo
+          key: device-${{ hashFiles('native/android/**/*.kts', 'native/Cargo.lock', 'rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            device-${{ hashFiles('native/android/**/*.kts', 'native/Cargo.lock', 'rust/Cargo.lock') }}-
+            device-
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' > /dev/null || true
+          rustup toolchain install 1.90.0 --profile minimal --target x86_64-linux-android
+          rustup default 1.90.0
+      - run: ./gradlew :app:assembleBenchmark -Pihn.abis=x86_64 --console=plain
+        working-directory: native/android
+        env: { GRADLE_OPTS: -Dorg.gradle.daemon=false }
+      - uses: actions/upload-artifact@v4
+        with: { name: benchmark, path: native/android/app/build/outputs/apk/benchmark, retention-days: 3 }
+
+  files:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { documents: 12, off: '-' }
+          - { documents: 30, off: '-' }
+          - { documents: 60, off: '-' }
+          - { documents: 120, off: '-' }
+          - { documents: 120, off: 'blur' }
+          - { documents: 120, off: 'glass' }
+          - { documents: 120, off: 'blur,glass' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: benchmark, path: apk }
+      - run: npm ci --no-audit --no-fund
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 4
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash native/android/ci/files.sh "$GITHUB_WORKSPACE/out" "$(ls apk/*.apk | head -1)" "${{ matrix.documents }}" "${{ matrix.off }}"
+      - if: always()
+        run: |
+          { echo "### ${{ matrix.documents }} documents, off: ${{ matrix.off }}"; echo '```'; cat out/kept.txt; tail -5 out/host.txt; grep -iE 'oom|killed|segfault|qemu' out/kernel.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "files-${{ strategy.job-index }}", path: out, retention-days: 5 }

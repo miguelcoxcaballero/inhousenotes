@@ -24,6 +24,9 @@ trap finish EXIT; trap 'exit 1' TERM
 step instrumentation
 adb shell settings put global window_animation_scale 1
 adb shell settings put secure immersive_mode_confirmations confirmed
+# "Pixel Launcher isn't responding" would take the next tap. An app of ours that hangs fails by name instead.
+adb shell settings put global hide_error_dialogs 1
+hung() { adb logcat -d -b all -s ActivityManager:E | grep -A6 "ANR in $P" && { echo "Notes stopped responding ($1)"; status=1; }; }
 status=0
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk || exit 1
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
@@ -62,6 +65,9 @@ if [ -n "$APK" ]; then
     sleep 3
   done
   cat "$OUT/start.txt"
+  # Where the main thread is while the app starts.
+  for n in 1 2 3; do adb shell am force-stop $P; sleep 1; adb shell am start -W -n $P/.MainActivity --ez ihn.watch true >/dev/null; sleep 4; done
+  adb logcat -d -s ihn-watch ihn-start | tail -48 | cut -c1-900 > "$OUT/start-watch.txt"
   sleep 5
   adb exec-out screencap -p > "$OUT/benchmark-start.png"
   # Frames are measured signed in, on Home and on a page of 20 dense pages.
@@ -98,6 +104,7 @@ if [ -n "$APK" ]; then
   adb logcat -d -s ihn-frames ihn-start | grep -oE "ihn-(frames|start).*" | tee -a "$OUT/frames.txt"
   grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Graphics' "$OUT/meminfo.txt" | head -6 | tee -a "$OUT/frames.txt"
   adb logcat -d > "$OUT/logcat-benchmark.txt"
+  hung "benchmark build"
   grep -q "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" && { echo "crash in the benchmark build"; grep -A25 "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" | head -60; status=1; }
 fi
 
@@ -116,6 +123,7 @@ if [ -n "$APK" ]; then
   adb shell input tap $((W/2)) $((H*909/1000)); sleep 2; shot sheet
   adb shell input keyevent BACK; sleep 1; adb shell am force-stop $P; adb shell am start -W -n $P/.MainActivity; sleep 5; shot again
   adb logcat -d > "$OUT/logcat-release.txt"
+  hung "release build"
   grep -E 'ihn|AndroidRuntime' "$OUT/logcat-release.txt" | tail -40
   adb shell pidof $P >/dev/null || { echo "the release app is not running"; status=1; }
   grep -A25 "FATAL EXCEPTION\|Fatal signal\|UnsatisfiedLinkError\|NoSuchMethodError" "$OUT/logcat-release.txt" | grep -q "$P" && { echo "the release app crashed"; status=1; }
@@ -144,6 +152,7 @@ if [ -n "$APK" ]; then
   adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
   kill $LONG 2>/dev/null; LONG=
   n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
+  hung "long library"
   [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
   { echo "== long"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-long.txt" | head -8; adb logcat -d -s ihn-frames | grep -oE "ihn-frames.*"; cat "$OUT/meminfo-long.txt"; } | tee -a "$OUT/frames.txt"
 fi
