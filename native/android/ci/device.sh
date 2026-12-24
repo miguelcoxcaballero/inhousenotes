@@ -2,7 +2,7 @@
 # Runs on the emulator: instrumentation suite, then start-up time and frame statistics of the optimised APK.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OUT=${1:-build/device}
+OUT=${1:-$PWD/build/device}
 P=com.local.inhousenotes
 mkdir -p "$OUT"
 adb logcat -c
