@@ -133,6 +133,8 @@ The driver requires a fresh emulator with no prior Notes install, waits for a su
 
 For a local software AVD, `IHN_SOFTWARE_AVD=1` extends the installation, mock startup and injection deadlines. Event count, throttle, distribution and success requirements stay the same. `IHN_APK_COMMIT` may select the full source SHA of an existing APK when only the stress driver has changed. The driver checks the engine and platform source trees and records both commits. Use a fresh `RUNNER_TEMP` and an emulator with a working route to the host mock. CI defaults are unchanged.
 
+`IHN_MONKEY_PROFILE=1` is an optional additional setting for a disposable software-only userdebug emulator. It seeds a returning session for the local mock before first launch, using Chromium to create synthetic local storage and `adb root` to provision the newly installed package. The driver requires empty app data, switches back to the shell user before launch, and still requires a successful Drive list on the mock. The resulting evidence covers returning users and excludes cold shared-provider discovery.
+
 ```sh
 cargo test --manifest-path native/stress/Cargo.toml --release --locked -- restart:: --nocapture
 ```
@@ -214,6 +216,17 @@ done
 The native engine and asynchronous store stay active while a selected network request or response is held. The two block cases delay one required write, checking that the dot stays pending. The edit case changes the document while a successful PDF response for the older state is still withheld. The lost-response cases let Drive accept the write and return a network failure to the app. No manual save or second editor is present.
 
 Once the engine reports saved, the verifier uses the PDF that was already on the mock at the beginning of that pump. It checks every original and new pen path, coverage of the version vector from the latest local commit, the exact confirmed snapshot including automatic history, no unsealed strokes, and rendering through PDF.js. These are individual fault regressions, separate from the randomized sync scorer.
+
+## Automatic Home uploads during interruptions
+
+Using the same synthetic `IHN_DEVICE_FIXTURE` as the install-over tests, run the following from the root after the web build. Optionally point `IHN_DEVICE_COPY` at the matching `offline` or `online` proof directory.
+
+```sh
+node native/stress/cross.mjs --home-restart-ack
+node native/stress/cross.mjs --denied-pdf
+```
+
+The first probe restarts the engine offline after Drive applies the first PDF but before the engine receives its acknowledgement. The second keeps returning 403 on one PDF until the other document is safely stored. It reports the time to save the unaffected document and the number of failed requests, then restores permission at restart. Neither opens the editor to advance the queue. Both require the final editable snapshots, attachment bytes and cold reopen in a separate Chromium client.
 
 ## Installed origin and historical PDF coverage
 

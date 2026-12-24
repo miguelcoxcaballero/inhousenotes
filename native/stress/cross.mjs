@@ -18,8 +18,8 @@ import { seedSession, ANA } from '../../tests/v6/mock/fixtures.mjs';
 import { startServer } from '../../tests/v6/server.mjs';
 
 const variant = process.argv[2] || '--export';
-assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder', '--historical', ...faults].includes(variant));
-const fromUpgrade = variant === '--upgrade-home' || variant === '--lost-folder';
+assert.ok(['--export', '--auto', '--home', '--restart', '--conflict', '--native', '--native-home', '--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack', '--historical', ...faults].includes(variant));
+const fromUpgrade = ['--upgrade-home', '--lost-folder', '--denied-pdf', '--home-restart-ack'].includes(variant);
 const home = ['--home', '--restart', '--native-home'].includes(variant);
 let conflict;
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -338,6 +338,12 @@ async function test() {
   }
   if (fromUpgrade) {
     return upgraded({ mock, url: web.url, native, wait, commit, dirty, variant,
+      restartOffline: async () => {
+        // Drop replies still in transit before the engine sees them. Its
+        // private SQLite store survives. No editor or browser is opened.
+        responses = [];
+        await native([], false, true);
+      },
       init: async () => {
         const { folder } = await send({ entries: session(), upgrade: true });
         return folder;

@@ -103,10 +103,16 @@ async function freshWeb(browser, mock, url, doc) {
   } finally { await ctx.close(); }
 }
 
-export async function upgraded({ mock, url, native, init, wait, openReader, commit, dirty, variant }) {
+export async function upgraded({ mock, url, native, init, wait, restartOffline, openReader, commit, dirty, variant }) {
   const spec = await fixture();
   const ids = spec.documents.map(d => d.docId);
   const original = new Map(ids.map(id => [id, Buffer.from(mock.drive.content(id))]));
+  const blockedId = 'scene-inline-images';
+  const healthyId = 'scene-template';
+  const denial = variant === '--denied-pdf' ? mock.inject({
+    method: 'PATCH', path: '/upload/drive/v3/files/' + blockedId, status: 403,
+    reason: 'insufficientFilePermissions', message: 'File is temporarily read-only', times: Infinity
+  }) : null;
   const started = Date.now();
   const folder = await init();
   if (folder) {
@@ -121,10 +127,51 @@ export async function upgraded({ mock, url, native, init, wait, openReader, comm
     return account?.signedIn && shell?.view === 'home';
   });
   const done = new Set();
+  const observations = {};
+  let restarted = false;
+  const restart = async () => {
+    assert.equal(restarted, false);
+    restarted = true;
+    mock.offline = true;
+    await restartOffline();
+    await wait('restored Home offline', async () => {
+      const [shell] = await native([['shell.state', []]]);
+      return shell?.view === 'home' && shell?.offline;
+    });
+    mock.offline = false;
+    await native([], true);
+  };
+  if (denial) {
+    await wait('healthy Home PDF while neighbor is denied', async () => {
+      const [jobs, shell] = await native([['export.headless.state', []], ['shell.state', []]]);
+      assert.equal(shell.view, 'home');
+      assert.ok(Buffer.from(mock.drive.content(blockedId)).equals(original.get(blockedId)), 'denied PDF was modified');
+      assert.ok(!jobs.done.includes(blockedId), 'denied PDF falsely marked complete');
+      if (!jobs.done.includes(healthyId)) return false;
+      assert.ok(denial.hits, 'test did not reject any PDF');
+      assert.ok(!Buffer.from(mock.drive.content(healthyId)).equals(original.get(healthyId)));
+      done.add(healthyId);
+      observations.healthyMs = Date.now() - started;
+      observations.denials = denial.hits;
+      observations.firstErrors = jobs.errors;
+      return true;
+    }, 105_000);
+    mock.clearInjections();
+    await restart();
+  }
   let previous;
   await wait('automatic native Home uploads after migration', async () => {
     const [jobs, shell] = await native([['export.headless.state', []], ['shell.state', []]]);
     assert.equal(shell.view, 'home');
+    if (variant === '--home-restart-ack' && !restarted) {
+      const saved = mock.calls.find(c => c.method === 'PATCH' && c.path === '/upload/drive/v3/files/' + blockedId && c.status === 200);
+      if (saved) {
+        assert.ok(!jobs.done.includes(blockedId), 'premature completion before acknowledgement');
+        observations.interruptedAfterMs = Date.now() - started;
+        await restart();
+        return false;
+      }
+    }
     if (process.env.IHN_STRESS_DEBUG) {
       const current = [jobs.running, jobs.checks, jobs.queue, jobs.done, shell.offline].join('/');
       if (current !== previous) {
@@ -151,6 +198,7 @@ export async function upgraded({ mock, url, native, init, wait, openReader, comm
     }
     return done.size === ids.length && !jobs.running;
   }, 105_000);
+  if (variant === '--home-restart-ack' || denial) assert.equal(restarted, true);
   const elapsed = Date.now() - started;
   const published = new Map();
   for (const id of ids) {
@@ -176,5 +224,5 @@ export async function upgraded({ mock, url, native, init, wait, openReader, comm
   for (const doc of spec.documents) await freshWeb(browser, mock, url, doc);
   console.log(JSON.stringify({ variant, commit, dirty, elapsed, android: spec.android || null,
     scope: 'Rust engine on a private copy, mock Drive, fresh Chromium clients after upload. No real account or Android renderer.',
-    uploaded: output }, null, 2));
+    ...(restarted ? { observations } : {}), uploaded: output }, null, 2));
 }
