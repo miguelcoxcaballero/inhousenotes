@@ -1,0 +1,39 @@
+<canvas id=c style="left:0;top:0;width:400px;height:600px"></canvas>
+<script>
+window.ready = document.fonts.ready.then(() => Promise.all([...document.fonts].map(f => f.load()))).then(() => {
+  const big = document.createElement('canvas'); big.width = 1200; big.height = 1100;
+  const c = document.getElementById('c'); c.width = 800; c.height = 1200;
+  const g = c.getContext('2d'), b = big.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 800, 1200);
+  g.save(); g.scale(2, 2);
+  g.strokeStyle = '#1a73e8'; g.lineWidth = 3.5; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(20, 30);
+  for (let i = 1; i < 60; i++) g.quadraticCurveTo(20 + i * 6 - 3, 30 + Math.sin(i / 3) * 18, 20 + i * 6, 30 + Math.sin(i / 3 + .15) * 18);
+  g.stroke();
+  g.globalCompositeOperation = 'multiply'; g.strokeStyle = 'rgba(255,235,59,.5)'; g.lineWidth = 16; g.lineCap = 'butt';
+  g.beginPath(); g.moveTo(30, 40); g.lineTo(300, 34); g.stroke();
+  g.globalCompositeOperation = 'source-over';
+  g.setLineDash([8, 5]); g.lineWidth = 1.5; g.strokeStyle = 'hsl(280 60% 40%)'; g.strokeRect(20, 70, 90, 50); g.setLineDash([]);
+  g.fillStyle = 'rgba(0,150,90,.35)'; g.beginPath(); g.roundRect(130, 70, 90, 50, 12); g.fill();
+  g.beginPath(); g.arc(280, 95, 25, 0, Math.PI * 2); g.fillStyle = '#f80'; g.fill();
+  g.beginPath(); g.moveTo(350, 95); g.arc(350, 95, 25, -.4, 1.9); g.closePath(); g.fillStyle = '#80f'; g.fill();
+  g.fillStyle = '#222'; g.font = '600 18px Comfortaa'; g.textBaseline = 'alphabetic'; g.fillText('Canvas text ñ 123', 20, 150);
+  g.font = 'bold 13px DM Sans'; g.textAlign = 'center'; g.fillText('centred', 280, 150);
+  g.save(); g.beginPath(); g.arc(60, 200, 30, 0, 7); g.clip(); g.fillStyle = '#0aa'; g.fillRect(20, 160, 60, 80); g.restore();
+  g.save(); g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 12; g.fillStyle = '#fff'; g.fillRect(120, 180, 60, 40); g.restore();
+  g.save(); g.filter = 'invert(1) hue-rotate(180deg)'; g.fillStyle = '#d33'; g.fillRect(210, 180, 60, 40); g.filter = 'brightness(0.6)'; g.fillRect(290, 180, 60, 40); g.restore();
+  const grad = g.createRadialGradient(340, 260, 0, 340, 260, 40); grad.addColorStop(0, '#ff0'); grad.addColorStop(1, 'rgba(255,0,0,0)'); g.fillStyle = grad; g.fillRect(300, 220, 80, 80);
+  const p = new Path2D(); p.moveTo(20, 260); p.bezierCurveTo(60, 220, 100, 300, 140, 260); p.lineTo(140, 290); p.lineTo(20, 290); p.closePath();
+  g.fillStyle = '#cde'; g.fill(p); g.lineWidth = 2; g.strokeStyle = '#036'; g.stroke(p);
+  g.globalAlpha = .4; g.lineWidth = 10; g.lineJoin = 'miter'; g.beginPath(); g.moveTo(170, 290); g.lineTo(210, 250); g.lineTo(250, 290); g.stroke();
+  g.restore();
+  b.fillStyle = '#fafafa'; b.fillRect(0, 0, 1200, 1100); b.lineWidth = 6; b.strokeStyle = '#333';
+  for (let i = 0; i < 12; i++) { b.beginPath(); b.moveTo(20 + i * 100, 10); b.lineTo(1180 - i * 90, 1090); b.stroke(); }
+  b.globalCompositeOperation = 'destination-out'; b.beginPath(); b.arc(600, 550, 160, 0, 7); b.fill(); b.globalCompositeOperation = 'source-over';
+  b.clearRect(900, 100, 200, 200);
+  g.fillStyle = '#9cf'; g.fillRect(20, 620, 760, 560);
+  g.drawImage(big, 40, 640, 360, 330);
+  g.drawImage(big, 400, 400, 400, 300, 420, 640, 340, 255);
+  g.drawImage(big, 40, 990);
+});
+</script>
