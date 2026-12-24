@@ -25,8 +25,8 @@ class Presenter(
         /** `imageLoaded()`; any thread. */
         fun imageLoaded(image: Int, w: Int, h: Int)
         /** Runs on the UI thread as soon as possible. */
-        fun post(r: Runnable)
-        fun postDelayed(r: Runnable, ms: Long)
+        fun later(r: Runnable)
+        fun later(r: Runnable, ms: Long)
         /** The picture changed: draw a frame. */
         fun invalidate()
         fun edit(e: Edit)
@@ -57,7 +57,7 @@ class Presenter(
     private val late = ArrayList<CanvasEngine.Commit>()
     private val check = Runnable { settle() }
 
-    internal val engine = CanvasEngine(fonts, loader, sync = false, pool, { req, status, data -> host.complete(req, status, data) }, { host.post(check) })
+    internal val engine = CanvasEngine(fonts, loader, sync = false, pool, { req, status, data -> host.complete(req, status, data) }, { host.later(check) })
 
     /** Shows ink before the next frame of the window; null where the device cannot. */
     internal var ink: InkSink? = null
@@ -110,7 +110,7 @@ class Presenter(
                 else { tree.props(id, p, seq); changed = true }
             }
             held += h
-            host.postDelayed(check, HOLD_MS + 1)
+            host.later(check, HOLD_MS + 1)
         }
         if (changed) { host.invalidate(); ink?.moved() }
     }
@@ -186,6 +186,7 @@ class Presenter(
     private class CanvasNode {
         private val node = RenderNode("canvas").apply { setPivotX(0f); setPivotY(0f) }
         private var w = 0f; private var h = 0f
+        val alive: Boolean get() = node.hasDisplayList()
         fun record(t: TileSet) {
             node.setPosition(0, 0, maxOf(1, t.w), maxOf(1, t.h))
             val c = node.beginRecording()
@@ -199,7 +200,10 @@ class Presenter(
     /** Where canvas `key` is on the view, px; null when it is not on a visible, unrotated path. */
     internal fun locate(key: Int): RectF? = tree.locate(key)
 
-    fun draw(c: Canvas) { tree.draw(c); if (tree.glassStale) host.postDelayed(redraw, LayerTree.GLASS_MS) }
+    fun draw(c: Canvas) {
+        if (Build.VERSION.SDK_INT >= 29) for ((s, n) in nodes) if (!(n as CanvasNode).alive) n.record(s.front)
+        tree.draw(c); if (tree.glassStale) host.later(redraw, LayerTree.GLASS_MS)
+    }
     private val redraw = Runnable { host.invalidate() }
     /** One frame reached the screen; tiles it replaced may be reused. */
     fun frameDrawn() = pool.frameDrawn()
@@ -213,7 +217,7 @@ class Presenter(
             val data = loader.load(url)
             val b: Bitmap? = data?.let { try { loader.screen(it, imageBudget) } catch (_: OutOfMemoryError) { null } }
             if (b != null && Build.VERSION.SDK_INT >= 26) b.prepareToDraw()
-            host.post {
+            host.later {
                 if (synchronized(wantedImages) { id in wantedImages }) {
                     if (b != null) { tree.image(id, b); host.invalidate() }
                     host.imageLoaded(id, data?.info?.width?.takeIf { b != null } ?: -1, data?.info?.height?.takeIf { b != null } ?: -1)

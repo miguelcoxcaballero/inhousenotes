@@ -165,7 +165,8 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
     private fun record() {
         for (l in layers.values) {
             val n = l.nodes!!
-            if (l.contentDirty) {
+            // The system drops display lists when it destroys the renderer of a hidden window.
+            if (l.contentDirty || !n.content.hasDisplayList()) {
                 l.contentDirty = false
                 val b = bounds(l)
                 n.content.setPosition(0, 0, max(1, ceil(b.right).toInt()), max(1, ceil(b.bottom).toInt()))
@@ -175,7 +176,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
                 try { for (i in l.list.items) i.draw(c, this) } finally { n.content.endRecording() }
                 n.outerDirty = true
             }
-            if (n.outerDirty) {
+            if (n.outerDirty || !n.outer.hasDisplayList()) {
                 n.outerDirty = false
                 n.outer.setPosition(0, 0, max(1, ceil(l.w).toInt()), max(1, ceil(l.h).toInt()))
                 n.outer.setClipToBounds(false)
@@ -377,7 +378,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
                 key += background; key += imageVersion
                 for (a in chain) { key += a.list; key += a.props.x; key += a.props.y; key += a.props.scrollX; key += a.props.scrollY; key += a.props.matrix; key += a.props.clip?.rect }
                 key += l.props.backdropBlur; key += l.props.backdropSaturate; key += l.w; key += l.h
-                if (key != g.key) {
+                if (key != g.key || !g.node.hasDisplayList()) {
                     g.key = key
                     val back = Matrix()
                     if (!place(chain).invert(back)) continue

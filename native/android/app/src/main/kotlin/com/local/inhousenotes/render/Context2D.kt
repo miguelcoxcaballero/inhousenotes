@@ -197,6 +197,7 @@ internal class Context2D(private val pool: TilePool, private val fonts: Fonts, p
             }
         }
         c?.setMatrix(s.m)
+        if (s.blur > 0) stale = true
     }
     private val nine = FloatArray(9).also { it[8] = 1f }
     fun setTransform(a: Double, b: Double, cc: Double, d: Double, e: Double, f: Double) = transform {
@@ -222,7 +223,8 @@ internal class Context2D(private val pool: TilePool, private val fonts: Fonts, p
     fun textAlign(v: String) { s.align = when (v) { "center" -> Paint.Align.CENTER; "right", "end" -> Paint.Align.RIGHT; else -> Paint.Align.LEFT } }
     fun textBaseline(v: String) { s.baseline = v }
 
-    fun radialFill(x0: Float, y0: Float, r0: Float, x1: Float, y1: Float, r1: Float, at: FloatArray, colors: IntArray) {
+    fun radialFill(x0: Float, y0: Float, r0: Float, x1: Float, y1: Float, r1: Float, stops: FloatArray, stopColors: IntArray) {
+        val (at, colors) = straight(stops, stopColors)
         stale = true
         s.fill = if (colors.isEmpty()) 0 else colors.last()
         s.fillShader = when {
@@ -231,6 +233,20 @@ internal class Context2D(private val pool: TilePool, private val fonts: Fonts, p
             r1 > 0 -> RadialGradient(x1, y1, r1, colors, at, Shader.TileMode.CLAMP)
             else -> null
         }
+    }
+
+    /** Canvas gradients blend colours that are not premultiplied, Android's are: more stops hide the difference. */
+    private fun straight(at: FloatArray, c: IntArray): Pair<FloatArray, IntArray> {
+        if (c.size < 2 || c.all { it ushr 24 == c[0] ushr 24 }) return at to c
+        val a = ArrayList<Float>(); val k = ArrayList<Int>()
+        for (i in 0 until c.size - 1) for (j in 0 until 16) {
+            val t = j / 16f
+            a += at[i] + (at[i + 1] - at[i]) * t
+            fun mix(shift: Int) = ((c[i] ushr shift and 255) * (1 - t) + (c[i + 1] ushr shift and 255) * t + 0.5f).toInt() shl shift
+            k += mix(24) or mix(16) or mix(8) or mix(0)
+        }
+        a += at.last(); k += c.last()
+        return a.toFloatArray() to k.toIntArray()
     }
 
     private fun paints() {
@@ -263,7 +279,8 @@ internal class Context2D(private val pool: TilePool, private val fonts: Fonts, p
             DESTINATION_OUT -> p.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
         }
         s.filter?.let { p.colorFilter = ColorMatrixColorFilter(it) }
-        if (s.shadow ushr 24 != 0 && s.blur > 0) ShadowItem.sigmaRadius(s.blur / 2)?.let { p.setShadowLayer(it, 0f, 0f, s.shadow) }
+        // Canvas shadows blur in canvas px, whatever the transform.
+        if (s.shadow ushr 24 != 0 && s.blur > 0) ShadowItem.sigmaRadius(s.blur / 2 / max(1e-3f, s.m.mapRadius(1f)))?.let { p.setShadowLayer(it, 0f, 0f, s.shadow) }
     }
 
     // --------------------------------------------------------------------------------------------- paths
