@@ -22,7 +22,7 @@ use crate::shell::json::Json;
 use crate::store::schema::{self, Record};
 use crate::store::sv::hex;
 use crate::{auth, collab, shell, tag, App, Host};
-use ihn_core::codec::{b64_decode, Reader, Writer};
+use ihn_core::codec::{b64_decode, Reader};
 use ihn_core::doc::{ExportPhase, PeerRef, SyncStatus};
 use ihn_core::id::Hash;
 use ihn_core::snapshot::EncodedSnapshot;
@@ -98,11 +98,7 @@ pub struct State {
 }
 
 fn gen(app: &App) -> u32 { app.st.collab.run.as_ref().map_or(0, |r| r.gen) }
-fn vv_bytes(vv: &VersionVector) -> Vec<u8> {
-    let mut w = Writer::default();
-    vv.encode(&mut w);
-    w.buf
-}
+fn vv_bytes(vv: &VersionVector) -> Vec<u8> { vv.to_bytes() }
 
 /// A creation or the recovered copy is running (the indicator shows it as an export phase).
 pub fn overlay(app: &App, status: &mut SyncStatus) {

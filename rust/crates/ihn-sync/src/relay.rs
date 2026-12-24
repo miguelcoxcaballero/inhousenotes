@@ -382,6 +382,9 @@ pub struct Relay {
     legacy_done: bool,
     /// Records whose relay file names another document (a Drive copy, §8.4): nulled by the next write.
     foreign: VecSet<u64>,
+    /// Batches above a gap that the relay file has. The seal cannot name them, and a number that never comes back
+    /// must not keep us writing.
+    carried: Vec<(ActorId, u32)>,
     reads: VecMap<u64, Read>,
     /// Record values given up on (digest never matched, file gone, foreign).
     stale: VecMap<u64, String>,
@@ -412,6 +415,7 @@ impl Default for Relay {
             rotate_next: false,
             legacy_done: false,
             foreign: VecSet::new(),
+            carried: Vec::new(),
             reads: VecMap::new(),
             stale: VecMap::new(),
             seen: VecMap::new(),
@@ -487,11 +491,11 @@ impl Relay {
         Some(out)
     }
 
-    fn unsealed(cx: &Core, r: &dyn Replica) -> bool {
+    fn unsealed(&self, cx: &Core, r: &dyn Replica) -> bool {
         let rv = r.version_vector();
         rv.actors().into_iter().filter(|&a| cx.relays(a)).any(|a| {
             let sealed = cx.stored.sealed.get(&a).copied().unwrap_or(0);
-            rv.get(a) > sealed || rv.extras().any(|(x, s)| x == a && s > sealed)
+            rv.get(a) > sealed || rv.extras().any(|x| x.0 == a && x.1 > sealed && !self.carried.contains(&x))
         })
     }
 
@@ -590,7 +594,7 @@ impl Relay {
             cadence.flush_max = mode::FIRST_FLUSH_MS;
         }
         let mut due = f64::INFINITY;
-        if Self::unsealed(cx, r) {
+        if self.unsealed(cx, r) {
             let first = self.pending_since.unwrap_or(cx.now);
             due = if keepalive { cx.now } else { cadence.flush_at(first, self.last_batch_at.max(first), self.wrote_at) };
         }
@@ -626,7 +630,8 @@ impl Relay {
             }
             f
         };
-        let from = [floor.clone(), raised(pdf.as_ref(), false), raised(None, true)];
+        let any = cx.stored.exports.iter().fold(VersionVector::default(), |mut all, x| { all.merge(&x.1); all });
+        let from = [floor.clone(), raised(pdf.as_ref(), false), raised(Some(&any), false), raised(None, true)];
         let Some((tail, from)) = from.into_iter().find_map(|f| Some((Self::own_batches(cx, r, &f)?, f))) else { return };
         // Archives an export covers are dropped from the header and deleted after the seal (§8.7).
         let (mut archives, mut leftovers) = (Vec::new(), false);
@@ -690,7 +695,7 @@ impl Relay {
             written_at: cx.record_time(),
             profile: cx.profile.clone(),
             mail: cx.mail_out.clone(),
-            export: cx.stored.exports.last().cloned(),
+            export: cx.stored.exports.last().filter(|x| x.1.whole()).cloned(),
             assets: cx.stored.assets.clone(),
             archives: w.archives.clone(),
             ranges: ranges_of(&w.tail),
@@ -829,13 +834,16 @@ impl Relay {
         cx.status.relay_writing = false;
         self.legacy_done = true;
         self.foreign.clear();
+        let below = |a: &ActorId, s: u32| w.floor.get(a).is_some_and(|f| s <= *f) || w.tail.iter().any(|b| b.header().is_some_and(|h| (h.0, h.1) == (*a, s)))
+            || w.archives.iter().flat_map(|x| &x.ranges).any(|g| g.actor == *a && (g.first..=g.last).contains(&s));
+        self.carried = r.version_vector().extras().filter(|(a, s)| cx.relays(*a) && below(a, *s)).collect();
         self.fails = 0;
         if w.leftovers {
             // Readers may still be fetching the previous file.
             let at = *self.sweep_at.get_or_insert(cx.now + OLD_FILE_DELETE_MS);
             cx.wake(at);
         }
-        if Self::unsealed(cx, r) {
+        if self.unsealed(cx, r) {
             cx.persist(SyncRecord::Flags { relay_pending: Some(true), export_pending: None, created: None });
             self.pending_since = Some(self.last_batch_at.min(cx.now));
         } else {
@@ -996,11 +1004,11 @@ impl Relay {
             return;
         }
         // Batches of another tab do not pass `local_batch`: their wait starts here.
-        if self.pending_since.is_none() && Self::unsealed(cx, r) {
+        if self.pending_since.is_none() && self.unsealed(cx, r) {
             self.pending_since = Some(cx.now);
         }
         let Some(due) = self.due(cx, r) else {
-            if cx.flush != Flush::None && !Self::unsealed(cx, r) && !cx.mail_changed {
+            if cx.flush != Flush::None && !self.unsealed(cx, r) && !cx.mail_changed {
                 cx.flush = Flush::None;
             }
             return;

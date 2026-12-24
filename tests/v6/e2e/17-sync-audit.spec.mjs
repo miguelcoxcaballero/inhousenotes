@@ -12,7 +12,13 @@ test.describe.configure({ timeout: 180_000 });
 const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
 const session = page => cmd(page, 'doc.session.state');
 const saved = page => page.evaluate(() => document.getElementById('save-indicator').classList.contains('saved'));
-const green = (page, timeout = 60_000) => expect.poll(() => saved(page), { timeout }).toBe(true);
+async function green(page, timeout = 60_000) {
+  const end = Date.now() + timeout;
+  while (!await saved(page)) {
+    if (Date.now() > end) throw new Error(`not green: ${JSON.stringify([await page.locator('#save-indicator').getAttribute('class'), await cmd(page, 'collab.state')]).slice(0, 3000)}`);
+    await page.waitForTimeout(100);
+  }
+}
 
 async function device(browser, mock) {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } });

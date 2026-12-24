@@ -460,7 +460,7 @@ impl DocRecord {
     pub fn upload_pending(&self) -> bool {
         if !self.flags.created || self.flags.relay_pending || self.flags.export_pending { return true; }
         if self.seq.is_empty() { return false; }
-        let vv = self.exports.last().and_then(|(_, bytes)| ihn_core::stamp::VersionVector::decode(&mut ihn_core::codec::Reader::new(bytes)));
+        let vv = self.exports.last().and_then(|(_, bytes)| ihn_core::stamp::VersionVector::from_bytes(bytes));
         self.seq.iter().any(|(actor, &seq)| self.relay.sealed.get(actor).is_none_or(|&sealed| sealed < seq)
             || vv.as_ref().is_none_or(|v| v.get(ihn_core::id::ActorId(actor)) < seq))
     }

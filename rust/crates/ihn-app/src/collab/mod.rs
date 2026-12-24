@@ -161,12 +161,8 @@ pub fn created(app: &mut App, host: &mut dyn Host) { io(app, host, SyncIo::Lifec
 
 // ---- conversions --------------------------------------------------------------------------------------------------
 
-fn vv_bytes(vv: &VersionVector) -> Vec<u8> {
-    let mut w = Writer::default();
-    vv.encode(&mut w);
-    w.buf
-}
-fn vv_of(bytes: &[u8]) -> VersionVector { VersionVector::decode(&mut Reader::new(bytes)).unwrap_or_default() }
+fn vv_bytes(vv: &VersionVector) -> Vec<u8> { vv.to_bytes() }
+fn vv_of(bytes: &[u8]) -> VersionVector { VersionVector::from_bytes(bytes).unwrap_or_default() }
 
 fn ranges_bytes(ranges: &[Range]) -> Vec<u8> {
     let mut w = Writer::default();

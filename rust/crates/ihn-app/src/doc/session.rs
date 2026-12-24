@@ -21,7 +21,7 @@ use crate::{auth, shell, App, Host, LsOp};
 use ihn_core::doc::{Author, BlobHandle, Changes, Compacted, Doc, PeerRef, ReceiveResult, Replica, SyncStatus, Tx};
 use ihn_core::id::{ActorId, DocId, Hash, Id, IdGen};
 use ihn_core::op::{Background, Batch, Body, Op};
-use ihn_core::codec::Reader;
+
 use ihn_core::snapshot::{self, BatchDecoder, EncodedBatch, EncodedSnapshot, Loader};
 use ihn_core::stamp::VersionVector;
 use std::collections::VecDeque;
@@ -294,7 +294,7 @@ impl Session {
     pub fn incomplete(&mut self) -> bool {
         let Some(lost) = &self.lost else { return false };
         let back = self.doc.vv.covers(lost)
-            || self.record.exports.last().and_then(|(_, vv)| VersionVector::decode(&mut Reader::new(vv))).is_some_and(|vv| self.doc.vv.covers(&vv));
+            || self.record.exports.last().and_then(|(_, vv)| VersionVector::from_bytes(vv)).is_some_and(|vv| self.doc.vv.covers(&vv));
         if back {
             self.lost = None;
         }
@@ -1293,7 +1293,7 @@ fn loaded(app: &mut App, host: &mut dyn Host, io: Option<&crate::abi::Io>) {
             // whole document: only the journal's batches count as held. Drive's revision counts as unknown and this
             // installation's relay state as lost, so both are read again and merged before anything is written.
             let mut all = std::mem::take(&mut s.doc.vv);
-            if let Some(vv) = VersionVector::decode(&mut Reader::new(&s.record.vv)) {
+            if let Some(vv) = VersionVector::from_bytes(&s.record.vv) {
                 all.merge(&vv);
             }
             s.full_compact = true;

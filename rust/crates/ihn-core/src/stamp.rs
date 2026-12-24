@@ -154,6 +154,25 @@ impl VersionVector {
         }
         Some(vv)
     }
+    /// Whether it has no batches above a gap: only then can the wire form say all of it.
+    pub fn whole(&self) -> bool { self.extras().next().is_none() }
+    /// For the store: the wire form, then the extras if there are any (6.2.132 reads the first part and stops).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        self.encode(&mut w);
+        if !self.whole() {
+            self.encode_extras(&mut w);
+        }
+        w.buf
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Option<VersionVector> {
+        let mut r = Reader::new(bytes);
+        let mut vv = VersionVector::decode(&mut r)?;
+        if !r.is_empty() {
+            vv.decode_extras(&mut r)?;
+        }
+        Some(vv)
+    }
     /// `uv n` + n × (`u64 actor`, `uv seq`), strictly ascending pairs, each above the actor's contiguous seq.
     pub fn encode_extras(&self, w: &mut Writer) {
         w.leb(self.extras().count() as u64);
@@ -274,6 +293,7 @@ mod tests {
             x.encode(&mut w);
             x.encode_extras(&mut w);
             let mut r = Reader::new(&w.buf);
+            assert_eq!(VersionVector::from_bytes(&x.to_bytes()).as_ref(), Some(&x));
             let mut back = VersionVector::decode(&mut r).unwrap();
             back.decode_extras(&mut r).unwrap();
             assert!(r.is_empty());

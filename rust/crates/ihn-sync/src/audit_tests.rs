@@ -610,3 +610,82 @@ fn b31_batches_only_the_pdf_has_are_sealed() {
     go(&mut sim, 600_000.0);
     assert_eq!(sim.drive.log.iter().filter(|l| l.at >= t && matches!(l.kind, "update" | "create" | "props")).count(), 0, "the relay file is written for nothing");
 }
+
+/// B25: a number of this installation is gone for good (its row was lost, or its tab died before a sibling had it).
+/// What follows it is relayed once, not for as long as the document is open. (In company the file is refreshed every
+/// half minute anyway. Found by review R2.)
+#[test]
+fn b25_a_lost_number_does_not_keep_the_relay_writing() {
+    for two in [false, true] {
+        let (mut sim, doc) = world(11, true);
+        sim.open(0, &doc);
+        if two {
+            sim.open(1, &doc);
+        }
+        sim.edit(0);
+        assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+        let mut other = SimReplica::new(&doc, ActorId::tab(0x1000, 7));
+        other.load_snapshot(&sim.devs[0].replica.snapshot().unwrap(), PeerRef::Tab);
+        let mut rng = Rng::new(1);
+        let (_lost, kept) = (other.edit(sim.now as u64, &mut rng), other.edit(sim.now as u64, &mut rng));
+        sim.io(0, SyncIo::Tab(Frame::Batches(vec![kept]).encode()));
+        go(&mut sim, 120_000.0);
+        let at = sim.now - T0;
+        go(&mut sim, 600_000.0);
+        let writes: usize = ["update", "create", "put"].iter().map(|k| sim.drive.count(0, k, at, f64::MAX)).sum();
+        assert!(green(&sim, 0) && writes <= 20, "two {two}: {writes} writes in 10 quiet minutes");
+        assert!(!two || sim.converged(&[0, 1]));
+    }
+}
+
+/// B33: a reader gets the content of a lagging replica for the newest revision. It is read again: readers have no other
+/// way to notice that strokes are missing.
+#[test]
+fn b33_a_reader_is_not_left_with_an_older_revision() {
+    let (mut sim, doc) = world(25, false);
+    sim.drive.share(&doc, "eve@x", false);
+    let eve = sim.add_dev("eve@x", 0x9000, 0.0, crate::parts);
+    sim.open(0, &doc);
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let old: &'static [u8] = Box::leak(sim.drive.files[&doc].bytes.clone().into_boxed_slice());
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    // The writer's relay file is gone, only the PDF is left.
+    sim.crash(0);
+    sim.drive.files.get_mut(&doc).unwrap().props.clear();
+    sim.drive.lagging = Some(old);
+    sim.open(eve, &doc);
+    go(&mut sim, 5_000.0);
+    sim.drive.lagging = None;
+    assert!(until(&mut sim, 120_000.0, |s| s.converged(&[0, eve])), "the reader keeps the old state for ever");
+}
+
+/// B32: the PDF has batches above a gap, which a description on the wire cannot say. Nobody may replace it believing to
+/// have everything.
+#[test]
+fn b32_a_revision_with_a_gap_is_read_before_it_is_replaced() {
+    let (mut sim, doc) = world(26, true);
+    sim.block_all_p2p();
+    sim.open(0, &doc);
+    sim.open(1, &doc);
+    sim.edit(1);
+    assert!(until(&mut sim, 60_000.0, |s| s.converged(&[0, 1]) && green(s, 0) && green(s, 1)));
+    sim.crash(1);
+    // Device 0 has the third batch of device 1 but not its second (which waits on that device).
+    let batches: Vec<EncodedBatch> = (0..2).map(|_| { let mut rng = Rng::new(3); sim.devs[1].replica.edit(T0 as u64 + 90_000, &mut rng) }).collect();
+    sim.devs[0].replica.receive(&batches[1..], PeerRef::Relay(9));
+    let actor = batches[1].header().unwrap().0;
+    sim.edit(0);
+    assert!(until(&mut sim, 60_000.0, |s| green(s, 0)));
+    let holds = |s: &Sim| pdf_parts(&s.drive.files[&doc].bytes).unwrap().1.version_vector().unwrap();
+    assert!(holds(&sim).contains(actor, 3) && !holds(&sim).contains(actor, 2));
+    // Another device has neither and writes while device 0 is there to describe that revision.
+    let other = sim.add_dev("bob@x", 0x7000, 0.0, crate::parts);
+    sim.open(other, &doc);
+    sim.edit(other);
+    assert!(until(&mut sim, 120_000.0, |s| {
+        assert!(holds(s).contains(actor, 3), "the PDF lost a stroke");
+        green(s, other)
+    }));
+}

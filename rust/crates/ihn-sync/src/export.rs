@@ -119,7 +119,7 @@ enum St {
     Build(u32),
     Check(u32),
     Fetch { req: u32, head: String, modified: u64, exact: bool },
-    Merge { job: u32, head: String },
+    Merge { job: u32, head: String, exact: bool },
     Put(u32),
     /// After a 412: the head and etag again.
     Recheck(u32),
@@ -314,6 +314,21 @@ impl Export {
         cx.status.export = ExportPhase::Merging;
     }
 
+    /// Drive answered with an older state of the file than its metadata describes: ask again in a moment.
+    fn read_again(&mut self, cx: &mut Core) {
+        self.unlisted += 1;
+        self.retry_at = cx.now + 500.0 * (1u32 << self.unlisted) as f64;
+        cx.wake(self.retry_at);
+        self.idle(cx);
+    }
+
+    /// The current content was read (readers may not open revisions), and it is one of our PDFs, but not the one
+    /// whose writer described itself in the properties of `head`.
+    fn another(cx: &Core, head: &str, vv: &VersionVector) -> bool {
+        let tag = cx.meta.as_ref().filter(|(m, _)| m.head == head).and_then(|(m, _)| m.app.iter().find(|x| x.0 == "ihn6_vv"));
+        !vv.is_empty() && tag.is_some_and(|t| t.1 != vv_tag(vv))
+    }
+
     fn put(&mut self, cx: &mut Core, etag: &str) {
         let app = vec![("ihn6".into(), "1".into()), ("ihn6_vv".into(), vv_tag(&self.vv)), (LACK_KEY.into(), format!("{}:{}", &vv_tag(&self.vv)[..8], self.lack))];
         let Some(pdf) = cx.export.upload.clone() else { return self.fail(cx, "build") };
@@ -363,7 +378,11 @@ impl Export {
         cx.persist(SyncRecord::KnownExport { head: head.clone(), vv: vv.clone() });
         cx.persist(SyncRecord::LastExport { head: head.clone(), vv: vv.clone(), etag: etag.into(), at: cx.record_time() });
         cx.persist(SyncRecord::Flags { relay_pending: None, export_pending: Some(!vv.covers(r.version_vector())), created: None });
-        cx.send_all(&Frame::ExportDone { head: head.clone(), vv });
+        // The wire form leaves out batches above a gap. A description without them would let another device replace
+        // this revision although it lacks those batches: undescribed, it is read first.
+        if vv.whole() {
+            cx.send_all(&Frame::ExportDone { head: head.clone(), vv });
+        }
         // The descriptor goes into our next relay write (§14.2 Done), so relay-only readers need no download.
         cx.flush = cx.flush.max(Flush::Soon);
         cx.export.done = Some(head);
@@ -552,10 +571,7 @@ impl Part for Export {
                 if exact && status == 404 && self.unlisted < UNLISTED_MAX {
                     // A Drive replica that does not know this revision yet would answer with the content of an older
                     // one, and that would be recorded as this one. Ask again instead.
-                    self.unlisted += 1;
-                    self.retry_at = cx.now + 500.0 * (1u32 << self.unlisted) as f64;
-                    cx.wake(self.retry_at);
-                    return self.idle(cx);
+                    return self.read_again(cx);
                 }
                 if exact && matches!(status, 400 | 403 | 404) && !rate_limited(status, body) {
                     return self.fetch_as(cx, head, modified, false);
@@ -563,11 +579,10 @@ impl Part for Export {
                 if status != 200 {
                     return self.fail(cx, &status.to_string());
                 }
-                self.unlisted = 0;
                 self.job += 1;
                 cx.export.merge = Some((self.job, head.clone(), modified, body.to_vec()));
                 cx.export.merged = None;
-                self.st = St::Merge { job: self.job, head };
+                self.st = St::Merge { job: self.job, head, exact };
             }
             St::Put(req) if req == id => match status {
                 s if (200..300).contains(&s) => {
@@ -675,14 +690,18 @@ impl Part for Export {
                     }
                 }
             }
-            St::Merge { job, head } => {
+            St::Merge { job, head, exact } => {
                 if let Some((j, vv)) = cx.export.merged.take() {
                     if j != job {
                         return;
                     }
                     cx.export.merge = None;
                     match vv {
+                        Some(vv) if !exact && self.unlisted < UNLISTED_MAX && Self::another(cx, &head, &vv) => {
+                            self.read_again(cx); // merged, but it is not what this revision holds
+                        }
                         Some(vv) => {
+                            self.unlisted = 0;
                             let complete = vv.covers(r.version_vector());
                             cx.persist(SyncRecord::KnownExport { head: head.clone(), vv });
                             cx.need_export = false;

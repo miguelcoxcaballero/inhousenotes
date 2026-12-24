@@ -1184,7 +1184,7 @@ impl Sync {
         c.status.export_pending = c.stored.export_pending || (c.can_edit && !r.version_vector().is_empty() && !c.drive_vv().is_some_and(|vv| vv.covers(r.version_vector())));
         if c.leader && std::mem::take(&mut c.saved_dirty) {
             let sealed = c.stored.sealed.iter().map(|(&a, &s)| (a, s)).collect();
-            let frame = Frame::Saved { sealed, head: c.head.clone().unwrap_or_default(), vv: c.drive_vv().cloned() };
+            let frame = Frame::Saved { sealed, head: c.head.clone().unwrap_or_default(), vv: c.drive_vv().filter(|vv| vv.whole()).cloned() };
             c.send(Dest::Tabs, &frame);
         }
         c.status.peers_connected = self.views.iter().filter(|v| v.link == ihn_core::doc::PeerLink::Connected).count() as u32;

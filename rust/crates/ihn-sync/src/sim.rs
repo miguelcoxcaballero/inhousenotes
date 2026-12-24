@@ -829,6 +829,7 @@ impl Sim {
         let seed = self.rng.next();
         let now = self.now;
         let dev = &mut self.devs[d];
+        dev.boot += 1; // answers to an earlier session of this tab reach nobody
         dev.booted = now;
         if dev.doc != doc {
             dev.replica = SimReplica::new(doc, dev.replica.author.actor);
