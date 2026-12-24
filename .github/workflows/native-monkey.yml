@@ -1,0 +1,97 @@
+name: Native Android monkey
+
+# Test an existing debug-key benchmark build from Native Android. No build, signing or publishing.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Native Android workflow run ID on work/unified (after the monkey driver was merged)
+        type: string
+        required: true
+      seed:
+        description: Reproducible positive Android Monkey seed
+        type: string
+        required: true
+        default: '24122026'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: native-monkey-${{ inputs.run_id }}-${{ inputs.seed }}
+  cancel-in-progress: false
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IHN_SOURCE_RUN: ${{ inputs.run_id }}
+      IHN_MONKEY_SEED: ${{ inputs.seed }}
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - name: Check APK provenance and select the exact source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $IHN_SOURCE_RUN =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ $IHN_MONKEY_SEED =~ ^[1-9][0-9]{0,8}$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IHN_SOURCE_RUN")
+          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.head_repository.full_name == $repo and .head_branch == "work/unified"
+                   and .path == ".github/workflows/android-native.yml" and .status == "completed"
+                   and (.event == "push" or .event == "workflow_dispatch"))
+            | .head_sha | select(test("^[a-f0-9]{40}$"))' <<<"$run")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-x86_64
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/native-apk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify the benchmark artifact and test the result parser
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apk=("$RUNNER_TEMP"/native-apk/benchmark/*.apk)
+          [[ ${#apk[@]} == 1 ]]
+          unzip -Z1 "${apk[0]}" | grep -Fx 'lib/x86_64/libihn.so'
+          python3 native/android/ci/check_apk.py "${apk[0]}" --sdk "$ANDROID_HOME"
+          echo "IHN_BENCHMARK_APK=${apk[0]}" >> "$GITHUB_ENV"
+          npm ci --no-fund --no-audit
+          node native/stress/monkey.mjs --self-test
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise the signed-in native app with the local Drive mock
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          cores: 4
+          ram-size: 4096M
+          disable-animations: false
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: node native/stress/monkey.mjs
+      - name: Keep the outcome, never the APK or credentials
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monkey-${{ steps.source.outputs.sha }}-${{ inputs.seed }}
+          path: ${{ runner.temp }}/ihn-monkey
+          if-no-files-found: warn
+          retention-days: 7

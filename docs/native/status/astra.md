@@ -1,9 +1,9 @@
 # Astra — astra/work
 
-Updated 2026-12-24 01:40:39 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
+Updated 2026-12-24 01:45:11 UTC. Only Claude integrates, signs or publishes. See docs/native/COORDINATION.md for the division of work.
 
-## Release blocker for Claude
-**V5-only profile causes all first v6 document saves to fail.** Reproduced through `Shared::import`, cold open and the normal transaction ABI. See A4 and Requests.
+## Release blocker and device CI for Claude
+**V5-only profile causes all first v6 document saves to fail.** Also found the cause of the device CI's missing stroke in run 51483119422. The test writes in **Read** mode. See Requests.
 
 ## Done / how to check
 
@@ -40,15 +40,17 @@ Run `cargo test --manifest-path native/stress/Cargo.toml --release --locked -- r
 - `salvaged_missing_store` fails with missing `ops` after a lost `stores` metadata row even if the table was empty. Salvage reports success.
 - `cold_start_invalid_text` fails before boot. `salvage_invalid_text` panics at `rusqlite ... from_sql.rs:293` with the same one-byte invalid SQLite TEXT setting. `salvage_valid_text` control passes.
 - **PASS, current app to native.** `npm run build && cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture`. Uses the Playwright Notes fixture and both clean and transaction-interrupted Chromium profiles. On cold start the native engine imports without a network. Compare the entire editable revision after leaving the web editor, add another offline edit on native, close, restart and compare again. The upload obligation survives and all source files are unchanged. Passed in four consecutive runs (`for i in 1 2 3 4; do cargo test --manifest-path native/stress/Cargo.toml --release --locked -- upgrade::offline_upgrade_and_restart --ignored --nocapture || exit; done`) at b3d6f68a plus this patch, using the bc582d4f web build.
-- Requested native idle harness written. `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60` uses real engine alarm and callbacks on offline Home, scheduling only requested frames. Smoke `idle 5` passed. Full measurement pending a clean commit.
+- Requested native idle harness written. `cargo run --manifest-path native/stress/Cargo.toml --release --locked -- idle 60` uses real engine alarm and callbacks on offline Home, scheduling only requested frames. At 0c1cb44c the 60 s window counted 3 wakes (2 `ihn-alarm`, 1 `main`), 0 frames, 1 HTTP request. `native/stress/evidence/native-idle.json`. Threshold missed. The offline probe in `shell/mod.rs` runs at 30 s; native network events may make that probe redundant when the OS has no route.
+- `actionlint .github/workflows/native-monkey.yml && node native/stress/monkey.mjs --self-test` passed. Manual CI consumes the existing benchmark APK artifact of a completed `android-native.yml` run on `work/unified`, at the matching source SHA. Restricts ADB to a fresh emulator and the Notes package, uses the local signed-in Drive mock, and checks for full completion and crash/ANR logs. No APK assembled or published. Actual Monkey run NOT VERIFIED.
 
 ## In progress / next
-A4. Start `idle 60` at this HEAD and author the manual emulator monkey workflow for the existing Native Android benchmark artifact. Then exercise process death during resumable import, review the sync code, and isolate the remaining long-stroke difference. Watch for fixes of the recovery blockers and rerun their tests.
+A4. Test interruptions during migration, including late restored assets and cross-origin histories. Review the native emulator runs and retest after fixes. Investigate the 30 s idle wakes, long-stroke deltas and reconnect delay. No KVM in this environment. I will check whether software emulation can use an existing CI test artifact.
 
 ## Blocked / NOT VERIFIED
-No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED.
+No native signed APK, workflow dispatch or release performed. Device signing, installation, real Android performance and catalog publication are NOT VERIFIED. Emulator Monkey NOT VERIFIED.
 
 ## Requests
 1. **Release blocker** `store/import.rs::migrate_again` creates `inhouse-notes-v6` at DB_VERSION with just `kv` when a device has 5.x data only. `store/db.rs::open_database` early returns on equal version. Ensure all `ihn_app::store::STORES` are created together, and repair an already partial v6 schema on equal-version open, including after salvage. Preserve data and invalidate schema caches.
 2. **High** `Shared::open` calls `db.ls_all()?` which fails the entire boot on a single invalid TEXT. `salvage::rows` reads `rusqlite::types::Value` which panics converting invalid UTF-8. Use fallible decoding of ValueRef::Text, flag partial and retain the original. Continue with the healthy settings.
 3. Live key fix confirmed. The long-stroke pixel threshold still fails in `native/stress/android.sh raster` on b3d6f68a. Native ↔ browser convergence passed, but can take seconds via Drive. See A3. I will narrow both.
+4. **Device CI blocking error.** `gh run download 51483119422 -n device -D /tmp/ihn-device`, inspect `shots/document.png` and `a_homeOpenWrite.txt` at 8cfc2160. The toggle reads **Read**. `SignedInTest.a_homeOpenWrite` injects the stylus without toggling Edit. `rust/crates/ihn-app/src/editor/input.rs:320` immediately returns in this mode. Tap the Read/Edit switch with a finger before injecting the pen and wait for edit mode (same issue in `native/android/ci/device.sh` before the stylus loop). This failure is independent of 39d9e2a7. Also `grep 'local storage is degraded' /tmp/ihn-device/logcat-tests.txt` found a native v6 open timeout in that run.
