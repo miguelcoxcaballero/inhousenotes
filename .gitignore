@@ -29,3 +29,4 @@ Thumbs.db
 /rust/target/
 /wasm/ihn-test.wasm
 /node_modules
+wasm/ihn-test-2.wasm
