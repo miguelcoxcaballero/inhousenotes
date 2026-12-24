@@ -15,8 +15,11 @@ step() { echo "[$(date +%T)] == $*" | tee -a "$OUT/steps.txt"; }
 LOG=$!
 ( sleep 1500; echo "device.sh took longer than 25 minutes" >> "$OUT/steps.txt"; kill $$ ) > /dev/null 2>&1 &
 DOG=$!
+# What the machine around the emulator had left, and why the emulator ended if it did.
+( while sleep 3; do echo "$(date +%T) $(ps -eo rss,comm | awk '/qemu/{s+=$1}END{printf "emulator %d MB", s/1024}') $(awk '/MemAvailable/{printf "free %d MB", $2/1024}' /proc/meminfo)"; done ) > "$OUT/host.txt" 2>/dev/null &
+HOST=$!
 MOCK=; LONG=
-finish() { kill $LOG $DOG $MOCK $LONG 2>/dev/null; gzip -f "$OUT/logcat-all.txt" 2>/dev/null; }
+finish() { kill $LOG $DOG $HOST $MOCK $LONG 2>/dev/null; sudo -n dmesg -T 2>/dev/null | tail -30 > "$OUT/host-kernel.txt"; gzip -f "$OUT/logcat-all.txt" 2>/dev/null; }
 trap finish EXIT; trap 'exit 1' TERM
 step instrumentation
 adb shell settings put global window_animation_scale 1
@@ -90,30 +93,9 @@ if [ -n "$APK" ]; then
   report scroll-document; sleep 3; report idle-document
   adb exec-out screencap -p > "$OUT/benchmark-pen.png"
   adb shell dumpsys meminfo $P > "$OUT/meminfo.txt"
-  step long library
-  # A library of 120 documents: every card has a blurred label.
-  ( cd ../.. && exec node tests/v6/mock/http.mjs --port 4461 --scene long ) > "$OUT/mock-long.txt" 2>&1 &
-  LONG=$!
-  adb shell pm clear $P >/dev/null; M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4461"
-  adb shell am start $M >/dev/null; sleep 3; adb shell am force-stop $P; adb shell am start $M >/dev/null; sleep 15
-  adb exec-out screencap -p > "$OUT/benchmark-long.png"
-  # Files, the last tab, shows all of them.
-  adb shell input tap $((W*851/1000)) $((H*930/1000)); sleep 5
-  adb exec-out screencap -p > "$OUT/benchmark-long-files.png"
-  report before-long
-  adb shell dumpsys gfxinfo $P reset >/dev/null
-  for n in $(seq 1 8); do adb shell input swipe $((W/2)) $((H*8/10)) $((W/2)) $((H*2/10)) 250; done
-  adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-long.txt"
-  report scroll-long
-  adb exec-out screencap -p > "$OUT/benchmark-long-end.png"
-  adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
-  kill $LONG 2>/dev/null; LONG=
   step frames
-  n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
-  [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
-  for f in scroll pen long; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
+  for f in scroll pen; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
   adb logcat -d -s ihn-frames ihn-start | grep -oE "ihn-(frames|start).*" | tee -a "$OUT/frames.txt"
-  cat "$OUT/meminfo-long.txt" >> "$OUT/frames.txt"
   grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Graphics' "$OUT/meminfo.txt" | head -6 | tee -a "$OUT/frames.txt"
   adb logcat -d > "$OUT/logcat-benchmark.txt"
   grep -q "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" && { echo "crash in the benchmark build"; grep -A25 "FATAL EXCEPTION\|Fatal signal" "$OUT/logcat-benchmark.txt" | head -60; status=1; }
@@ -139,5 +121,30 @@ if [ -n "$APK" ]; then
   grep -A25 "FATAL EXCEPTION\|Fatal signal\|UnsatisfiedLinkError\|NoSuchMethodError" "$OUT/logcat-release.txt" | grep -q "$P" && { echo "the release app crashed"; status=1; }
   cmp -s "$OUT/release-start.png" "$OUT/release-sheet.png" && { echo "the release app ignored a tap"; status=1; }
   [ "$(adb logcat -d -s ihn-start | grep -c drawn)" -ge 2 ] || { echo "the release app did not draw"; status=1; }
+fi
+# Last, because it has ended the emulator before: a library of 120 documents in the benchmark build.
+APK=$(ls app/build/outputs/apk/benchmark/*.apk 2>/dev/null | head -1)
+if [ -n "$APK" ]; then
+  step long library
+  # A library of 120 documents: every card has a blurred label.
+  ( cd ../.. && exec node tests/v6/mock/http.mjs --port 4461 --scene long ) > "$OUT/mock-long.txt" 2>&1 &
+  LONG=$!
+  adb uninstall $P >/dev/null; adb logcat -c; adb install -r "$APK" || exit 1; M="-n $P/.MainActivity --es ihn.mock http://10.0.2.2:4461"
+  adb shell am start $M >/dev/null; sleep 3; adb shell am force-stop $P; adb shell am start $M >/dev/null; sleep 15
+  adb exec-out screencap -p > "$OUT/benchmark-long.png"
+  # Files, the last tab, shows all of them.
+  adb shell input tap $((W*851/1000)) $((H*930/1000)); sleep 5
+  adb exec-out screencap -p > "$OUT/benchmark-long-files.png"
+  report before-long
+  adb shell dumpsys gfxinfo $P reset >/dev/null
+  for n in $(seq 1 8); do adb shell input swipe $((W/2)) $((H*8/10)) $((W/2)) $((H*2/10)) 250; done
+  adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-long.txt"
+  report scroll-long
+  adb exec-out screencap -p > "$OUT/benchmark-long-end.png"
+  adb shell dumpsys meminfo $P | grep 'TOTAL PSS' | sed 's/^/long library: /' | tee "$OUT/meminfo-long.txt"
+  kill $LONG 2>/dev/null; LONG=
+  n=$(adb logcat -d -s ihn-frames | grep '"scroll-long"' | grep -oE '"ui":\{"n":[0-9]+' | grep -oE '[0-9]+$')
+  [ "${n:-0}" -ge 20 ] || { echo "the long library does not scroll: ${n:-no} frames"; status=1; }
+  { echo "== long"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-long.txt" | head -8; adb logcat -d -s ihn-frames | grep -oE "ihn-frames.*"; cat "$OUT/meminfo-long.txt"; } | tee -a "$OUT/frames.txt"
 fi
 exit $status
