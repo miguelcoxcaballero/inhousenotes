@@ -1,0 +1,65 @@
+{
+  "native.leakPct": {
+    "value": 80.76795212765957,
+    "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- cycles 100",
+    "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
+    "date": "2026-12-24T01:08:44Z",
+    "scope": "Linux host native engine and Rust UI, same process and editor lifecycle, offline. PSS after Back relative to first warmed Home. Android display and platform excluded.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "cycles": 100,
+      "closedSessions": 100,
+      "pages": 20,
+      "strokes": 16000,
+      "firstOpenPssKiB": 48128,
+      "initialAllocator": {
+        "inUseBytes": 30157888,
+        "arenaBytes": 46919680,
+        "mmappedBytes": 2973696,
+        "freeInArenaBytes": 19735488
+      },
+      "finalAllocator": {
+        "inUseBytes": 37388752,
+        "arenaBytes": 90640384,
+        "mmappedBytes": 2973696,
+        "freeInArenaBytes": 56225328
+      },
+      "baselineHomePssKiB": 48128,
+      "finalHomePssKiB": 87000,
+      "homePssKiB": {
+        "samples": 100,
+        "p50": 86924.0,
+        "p95": 87000.0,
+        "p99": 87000.0,
+        "max": 87000.0
+      },
+      "pssAfterEveryTenCyclesKiB": [
+        72028.0,
+        75920.0,
+        79408.0,
+        85644.0,
+        86924.0,
+        86924.0,
+        86924.0,
+        86924.0,
+        87000.0,
+        87000.0
+      ],
+      "openMs": {
+        "samples": 100,
+        "p50": 37.256678,
+        "p95": 70.58591,
+        "p99": 145.309399,
+        "max": 186.434808
+      },
+      "backMs": {
+        "samples": 100,
+        "p50": 3.127662,
+        "p95": 6.148508,
+        "p99": 7.254563,
+        "max": 7.2988
+      }
+    }
+  }
+}

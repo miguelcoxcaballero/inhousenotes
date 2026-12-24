@@ -1,0 +1,56 @@
+{
+  "native.commitP95": {
+    "value": 9.000638,
+    "command": "cargo run --manifest-path native/stress/Cargo.toml --release --locked -- write 120",
+    "commit": "e7a81f119639b18be4d5a2a37df85bc45e98f72a",
+    "date": "2026-12-24T01:09:26Z",
+    "scope": "Native Rust host, real editor, offline, continuous stylus. Lift to FIFO barrier after the SQLite commit. Input and display-list CPU costs exclude the Android digitizer, GPU and compositor.",
+    "dirty": false,
+    "arch": "x86_64",
+    "details": {
+      "pageCount": 20,
+      "initialStrokes": 16000,
+      "verifiedNewStrokes": 120,
+      "targetHz": 120,
+      "moveBatchesPerStroke": 12,
+      "historicalSamplesPerMove": 1,
+      "durationMs": 14572.608586999999,
+      "liveFrames": 1560,
+      "firstLiveCommandMs": {
+        "samples": 120,
+        "p50": 0.697206,
+        "p95": 3.400602,
+        "p99": 9.422395999999999,
+        "max": 10.657721
+      },
+      "liftToWriterMs": {
+        "samples": 120,
+        "p50": 1.3643990000000001,
+        "p95": 9.000638,
+        "p99": 19.950201,
+        "max": 31.575895
+      },
+      "pointerMs": {
+        "samples": 1680,
+        "p50": 0.043796,
+        "p95": 0.46435699999999996,
+        "p99": 3.296846,
+        "max": 28.813358
+      },
+      "inputAndFrameMs": {
+        "samples": 1680,
+        "p50": 0.130005,
+        "p95": 1.222828,
+        "p99": 11.691421,
+        "max": 47.665911
+      },
+      "pssKiB": {
+        "samples": 8,
+        "p50": 48368.0,
+        "p95": 50484.0,
+        "p99": 50484.0,
+        "max": 50484.0
+      }
+    }
+  }
+}
