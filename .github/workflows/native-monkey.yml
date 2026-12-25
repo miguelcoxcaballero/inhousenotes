@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Native Android workflow run ID on work/unified (after the monkey driver was merged)
+        description: Native Android workflow run ID on work/unified or work/polish
         type: string
         required: true
       seed:
@@ -41,7 +41,7 @@ jobs:
           [[ $IHN_MONKEY_SEED =~ ^[1-9][0-9]{0,8}$ ]]
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$IHN_SOURCE_RUN")
           sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
-            select(.head_repository.full_name == $repo and .head_branch == "work/unified"
+            select(.head_repository.full_name == $repo and (.head_branch == "work/unified" or .head_branch == "work/polish")
                    and .path == ".github/workflows/android-native.yml" and .status == "completed"
                    and (.event == "push" or .event == "workflow_dispatch"))
             | .head_sha | select(test("^[a-f0-9]{40}$"))' <<<"$run")
