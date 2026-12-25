@@ -1,0 +1,801 @@
+//! Somebody's own handwriting: cuts lines of their ink whose text is known into letters, keeps the ones that look like
+//! what they should be, and gives them as glyphs of the same kind as `hand.txt`, so that [`super::write`] can use them.
+//!
+//! A line becomes small pieces (its strokes, cut where only one thread of ink goes on to the right). The text is laid
+//! over them by dynamic programming: each letter takes a run of pieces, and costs how unlike it is to the known forms
+//! of that letter, compared as a coarse picture of directions. What fits badly is left out: only a few good examples
+//! of each letter are needed, not all of them.
+
+use super::{alphabet, Glyph, X_HEIGHT};
+use std::collections::BTreeMap;
+
+type P = (f64, f64);
+
+/// One line of writing in page units (y downwards), its strokes in the order they were made.
+#[derive(Clone, Debug, Default)]
+pub struct Line {
+    pub strokes: Vec<Vec<f64>>,
+}
+
+fn bounds(s: &[f64]) -> [f64; 4] {
+    s.chunks_exact(2).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+}
+
+/// The lines of text in the pen strokes of a page, in their order. What is too large, or alone, is not text.
+pub fn lines(strokes: &[&[f64]]) -> Vec<Line> {
+    let boxes: Vec<[f64; 4]> = strokes.iter().map(|s| bounds(s)).collect();
+    let mut heights: Vec<f64> = boxes.iter().map(|b| b[3] - b[1]).filter(|h| (4.0..80.0).contains(h)).collect();
+    if heights.len() < 4 {
+        return Vec::new();
+    }
+    heights.sort_by(f64::total_cmp);
+    let tall = heights[heights.len() * 3 / 4];
+    let mut out: Vec<(Line, [f64; 4], bool)> = Vec::new();
+    for (s, b) in strokes.iter().zip(&boxes) {
+        if s.len() < 2 {
+            continue;
+        }
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        let large = h > tall * 3.2 || (w > tall * 9.0 && h < tall * 0.8);
+        // The line they are on, or the one where a dot was forgotten.
+        let at = out.iter().rev().take(3).position(|(_, l, _)| {
+            let (middle, core) = ((b[1] + b[3]) / 2.0, (l[1] + l[3]) / 2.0);
+            let near = b[0] < l[2] + tall * 4.0 && b[2] > l[0] - tall * 1.5;
+            near && (middle - core).abs() < ((l[3] - l[1]) / 2.0).max(tall * 0.5) + tall * 0.12 && l[3].max(b[3]) - l[1].min(b[1]) < tall * 3.6
+        });
+        match at.map(|i| out.len() - 1 - i) {
+            Some(_) if large => {}
+            Some(i) => {
+                let (line, l, _) = &mut out[i];
+                line.strokes.push(s.to_vec());
+                *l = [l[0].min(b[0]), l[1].min(b[1]), l[2].max(b[2]), l[3].max(b[3])];
+            }
+            None => out.push((Line { strokes: vec![s.to_vec()] }, *b, large)),
+        }
+    }
+    out.into_iter().filter(|(l, b, large)| !large && l.strokes.len() > 1 && b[2] - b[0] > tall * 1.2).map(|l| l.0).collect()
+}
+
+// ---- pieces -----------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Piece {
+    /// The part of a stroke, and the marks (dots, accents, bars) that go with it.
+    ink: Vec<Vec<P>>,
+    x: (f64, f64),
+    stroke: usize,
+    /// It was cut from what comes before and after it.
+    cut: (bool, bool),
+}
+
+/// How a line lies: height of the baseline at x = 0 and its slope, height of an x, lean of the letters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    base: f64,
+    slope: f64,
+    x: f64,
+    slant: f64,
+}
+
+impl Frame {
+    /// To units of the height of an x: upright, the baseline at 0, y upwards.
+    fn at(&self, p: P) -> P {
+        let y = (self.base + self.slope * p.0 - p.1) / self.x;
+        (p.0 / self.x - self.slant * y, y)
+    }
+}
+
+/// Points at most `step` apart.
+fn even(s: &[P], step: f64) -> Vec<P> {
+    let mut out = vec![s[0]];
+    for q in s.windows(2) {
+        let d = crate::jsmath::hypot(q[1].0 - q[0].0, q[1].1 - q[0].1);
+        let n = (d / step).ceil().clamp(1.0, 400.0) as usize;
+        if d > 0.0 {
+            out.extend((1..=n).map(|i| { let t = i as f64 / n as f64; (q[0].0 + (q[1].0 - q[0].0) * t, q[0].1 + (q[1].1 - q[0].1) * t) }));
+        }
+    }
+    out
+}
+
+fn span(s: &[P]) -> [f64; 4] { s.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]) }
+
+/// The strokes of a line in the units of `f`, cut into pieces, from left to right.
+fn pieces(line: &Line, f: &Frame) -> Vec<Piece> {
+    const STEP: f64 = 0.07;
+    let strokes: Vec<Vec<P>> = line.strokes.iter().map(|s| even(&s.chunks_exact(2).map(|p| f.at((p[0], p[1]))).collect::<Vec<_>>(), STEP)).collect();
+    let boxes: Vec<[f64; 4]> = strokes.iter().map(|s| span(s)).collect();
+    // Marks belong to the letter under, over or behind them.
+    let mark = |i: usize| {
+        let b = boxes[i];
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        let over = boxes.iter().enumerate().any(|(j, o)| j != i && (o[3] - o[1] > h * 1.3 || o[2] - o[0] > w * 1.3) && b[0] < o[2] + 0.12 && b[2] > o[0] - 0.12);
+        let dot = w < 0.45 && h < 0.45;
+        let above = b[1] > 1.02 && h < 0.8 && w < 1.0;
+        let bar = h < 0.4 && w > h * 2.0 && w < 1.8 && boxes.iter().enumerate().any(|(j, o)| j != i && o[3] - o[1] > 0.75 && o[0] < b[2] && o[2] > b[0] && o[1] < b[1] && o[3] > b[3] - 0.25);
+        over && (dot && b[1] > 0.9 || above || bar)
+    };
+    let marks: Vec<bool> = (0..strokes.len()).map(mark).collect();
+    let mut out: Vec<Piece> = Vec::new();
+    for (i, s) in strokes.iter().enumerate().filter(|(i, _)| !marks[*i]) {
+        // How often the ink of this stroke passes each column.
+        let b = boxes[i];
+        let n = ((b[2] - b[0]) / STEP).ceil() as usize + 1;
+        let column = |x: f64| (((x - b[0]) / STEP) as usize).min(n - 1);
+        let mut passes = vec![0u8; n];
+        let mut last = usize::MAX;
+        for p in s {
+            let c = column(p.0);
+            if c != last {
+                let (from, to) = if last == usize::MAX { (c, c) } else { (last.min(c), last.max(c)) };
+                for k in from..=to {
+                    if k != last {
+                        passes[k] = passes[k].saturating_add(1);
+                    }
+                }
+                last = c;
+            }
+        }
+        // The middle of every run to the right where there is only this thread.
+        let mut cuts = Vec::new();
+        let mut run: Option<usize> = None;
+        for k in 0..s.len() {
+            let free = k + 1 < s.len() && s[k + 1].0 > s[k].0 && passes[column(s[k].0)] == 1 && s[k].0 > b[0] + 0.12 && s[k].0 < b[2] - 0.12;
+            match (free, run) {
+                (true, None) => run = Some(k),
+                (false, Some(from)) => {
+                    if s[k].0 - s[from].0 > 0.1 {
+                        cuts.push((from + k) / 2);
+                        // A long thread may hold a letter by itself, such as an r or an i.
+                        if s[k].0 - s[from].0 > 0.7 {
+                            let at = |x: f64| (from..k).find(|&q| s[q].0 >= x).unwrap_or(from);
+                            let w = s[k].0 - s[from].0;
+                            cuts.pop();
+                            cuts.extend([at(s[from].0 + w * 0.2), at(s[from].0 + w * 0.5), at(s[from].0 + w * 0.8)]);
+                        }
+                    }
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        cuts.dedup();
+        let mut from = 0;
+        for (n, &to) in cuts.iter().chain([&(s.len() - 1)]).enumerate() {
+            if to > from || s.len() == 1 {
+                let ink = s[from..=to].to_vec();
+                let b = span(&ink);
+                out.push(Piece { ink: vec![ink], x: (b[0], b[2]), stroke: i, cut: (from > 0, n < cuts.len()) });
+            }
+            from = to;
+        }
+    }
+    for (i, s) in strokes.iter().enumerate().filter(|(i, _)| marks[*i]) {
+        let b = boxes[i];
+        let middle = (b[0] + b[2]) / 2.0;
+        let far = |p: &Piece| {
+            let own = span(&p.ink[0]);
+            // A bar goes with the stem that it crosses; a dot with what is under it.
+            let bar = b[2] - b[0] > 2.0 * (b[3] - b[1]) && b[1] < 1.6;
+            let tall = if bar && own[3] > b[3] { 0.0 } else if bar { 0.8 } else { 0.0 };
+            (middle - (own[0] + own[2]) / 2.0).abs() * 0.5 + (own[0] - middle).max(middle - own[2]).max(0.0) + tall
+        };
+        if let Some(p) = out.iter_mut().min_by(|a, b| far(a).total_cmp(&far(b))) {
+            p.ink.push(s.clone());
+        }
+    }
+    out.sort_by(|a, b| (a.x.0 + a.x.1).total_cmp(&(b.x.0 + b.x.1)));
+    out
+}
+
+// ---- likeness ---------------------------------------------------------------------------------------------------
+
+const COLS: usize = 9;
+const ROWS: usize = 11;
+const DIRS: usize = 4;
+const CELLS: usize = COLS * ROWS * DIRS;
+
+/// A coarse picture of the directions of the ink around the middle of a letter, of length 1, and its box.
+#[derive(Clone)]
+struct Look {
+    cells: Vec<f32>,
+    b: [f64; 4],
+}
+
+fn look<'a>(ink: impl Iterator<Item = &'a [P]> + Clone) -> Look {
+    let b = ink.clone().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, s| { let o = span(s); [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])] });
+    let middle = (b[0] + b[2]) / 2.0;
+    let mut cells = vec![0f32; CELLS];
+    let mut put = |x: f64, y: f64, dir: f64, len: f64| {
+        // Columns of 0.27 around the middle, rows of 0.3 from -1.
+        let (u, v) = (((x - middle) / 0.27 + 4.0).clamp(0.0, COLS as f64 - 1.001), ((y + 1.0) / 0.3).clamp(0.0, ROWS as f64 - 1.001));
+        let d = dir.rem_euclid(DIRS as f64);
+        let (ui, vi, di) = (u as usize, v as usize, d as usize % DIRS);
+        let (uf, vf, df) = (u - ui as f64, v - vi as f64, d - d.floor());
+        for (cu, wu) in [(ui, 1.0 - uf), (ui + 1, uf)] {
+            for (cv, wv) in [(vi, 1.0 - vf), (vi + 1, vf)] {
+                for (cd, wd) in [(di, 1.0 - df), ((di + 1) % DIRS, df)] {
+                    cells[(cv * COLS + cu) * DIRS + cd] += (len * wu * wv * wd) as f32;
+                }
+            }
+        }
+    };
+    for s in ink {
+        if s.len() < 2 || (span(s)[2] - span(s)[0]).max(span(s)[3] - span(s)[1]) < 0.12 {
+            for d in 0..DIRS {
+                put(s[0].0, s[0].1, d as f64, 0.05);
+            }
+            continue;
+        }
+        for q in s.windows(2) {
+            let (dx, dy) = (q[1].0 - q[0].0, q[1].1 - q[0].1);
+            put((q[0].0 + q[1].0) / 2.0, (q[0].1 + q[1].1) / 2.0, crate::jsmath::atan2(dy, dx) / std::f64::consts::PI * DIRS as f64, crate::jsmath::hypot(dx, dy));
+        }
+    }
+    let n = cells.iter().sum::<f32>().max(1e-6);
+    cells.iter_mut().for_each(|c| *c = (*c / n).sqrt()); // of length 1, as its squares add up to 1
+    Look { cells, b }
+}
+
+impl Look {
+    /// 0: the same; towards 1: nothing in common.
+    fn unlike(&self, o: &Look) -> f64 {
+        let same: f32 = self.cells.iter().zip(&o.cells).map(|(a, b)| a * b).sum();
+        let (a, b) = (self.b[2] - self.b[0] + 0.25, o.b[2] - o.b[0] + 0.25);
+        (1.0 - same as f64) + 0.1 * (a.max(b) / a.min(b) - 1.28).max(0.0)
+    }
+}
+
+/// The known forms of every character.
+#[derive(Clone, Default)]
+struct Forms(BTreeMap<char, Vec<Look>>);
+
+fn ink_of(g: &Glyph) -> Vec<Vec<P>> {
+    g.strokes.iter().filter(|s| !s.is_empty()).map(|s| {
+        let xy = super::curve(s, 7.0);
+        xy.chunks_exact(2).map(|q| (q[0] / X_HEIGHT, q[1] / X_HEIGHT)).collect()
+    }).collect()
+}
+
+fn drawn() -> Forms {
+    let mut map: BTreeMap<char, Vec<Look>> = BTreeMap::new();
+    for (c, glyphs) in alphabet() {
+        map.insert(*c, glyphs.iter().map(|g| { let ink = ink_of(g); look(ink.iter().map(Vec::as_slice)) }).collect());
+    }
+    for (c, of, kind) in super::ACCENTED.chars().zip(super::ACCENT_OF.chars()).zip(super::ACCENT.chars()).map(|((c, of), a)| (c, of, a)) {
+        let looks = alphabet().get(&of).map_or(Vec::new(), |gs| gs.iter().map(|g| {
+            let mut ink = ink_of(g);
+            let top = if of.is_uppercase() { 172.0 } else { 96.0 };
+            ink.extend(super::accent(kind, g.advance / 2.0, top).iter().map(|s| s.iter().map(|p| (p.0 / X_HEIGHT, p.1 / X_HEIGHT)).collect::<Vec<P>>()));
+            look(ink.iter().map(Vec::as_slice))
+        }).collect());
+        map.entry(c).or_insert(looks);
+    }
+    Forms(map)
+}
+
+// ---- laying the text over the ink -------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    /// Index in the text without spaces, and the pieces it takes.
+    c: usize,
+    from: usize,
+    to: usize,
+    cost: f64,
+}
+
+const LONGEST: usize = 7;
+/// What it costs to leave a letter or a piece out.
+const SKIP: f64 = 0.62;
+
+/// The best way to give each letter of `text` a run of `pieces`, with its mean cost.
+fn lay(text: &[(char, bool)], pieces: &[Piece], forms: &Forms) -> (Vec<Hit>, f64) {
+    let (n, m) = (pieces.len(), text.len());
+    if n == 0 || m == 0 {
+        return (Vec::new(), f64::MAX);
+    }
+    // The looks of all runs, made once.
+    let runs: Vec<Vec<Look>> = (0..n).map(|i| {
+        let mut all = Vec::new();
+        let (mut l, mut r) = (f64::MAX, f64::MIN);
+        for p in &pieces[i..(i + LONGEST).min(n)] {
+            (l, r) = (l.min(p.x.0), r.max(p.x.1));
+            if r - l > 2.9 && !all.is_empty() {
+                break;
+            }
+            all.push(look(pieces[i..=i + all.len()].iter().flat_map(|p| p.ink.iter().map(Vec::as_slice))));
+        }
+        all
+    }).collect();
+    // Between two pieces: the price of ending a letter there, without and with a space after it.
+    let border = |i: usize| -> (f64, f64) {
+        if i == 0 || i >= n {
+            return (0.0, 0.0);
+        }
+        let (a, b) = (&pieces[i - 1], &pieces[i]);
+        let joined = a.stroke == b.stroke && a.cut.1 && b.cut.0;
+        let gap = b.x.0 - a.x.1;
+        if joined { (0.05, 0.6) } else { ((gap - 0.55).clamp(0.0, 1.0) * 0.5, (0.35 - gap).clamp(0.0, 0.6) * 0.8) }
+    };
+    let borders: Vec<(f64, f64)> = (0..=n).map(border).collect();
+    let mut best = vec![f64::MAX; (n + 1) * (m + 1)];
+    let mut from: Vec<(u8, u8)> = vec![(0, 0); (n + 1) * (m + 1)];
+    let mut costs: BTreeMap<(usize, usize, char), f64> = BTreeMap::new();
+    best[0] = 0.0;
+    for c in 0..=m {
+        for i in 0..=n {
+            let now = best[c * (n + 1) + i];
+            if now == f64::MAX || (i as f64 / n as f64 - c as f64 / m as f64).abs() > 0.3 + 3.0 / m as f64 {
+                continue;
+            }
+            let mut to = |c2: usize, i2: usize, cost: f64, how: (u8, u8)| {
+                let k = c2 * (n + 1) + i2;
+                if cost < best[k] {
+                    (best[k], from[k]) = (cost, how);
+                }
+            };
+            if i < n {
+                to(c, i + 1, now + SKIP * 0.7, (0, 1));
+            }
+            if c < m {
+                to(c + 1, i, now + SKIP, (1, 0));
+                let (letter, space) = text[c];
+                let Some(known) = forms.0.get(&letter) else { continue };
+                for (len, run) in runs.get(i).map_or(&[][..], |r| r).iter().enumerate() {
+                    let end = i + len + 1;
+                    let cost = *costs.entry((i, len, letter)).or_insert_with(|| known.iter().map(|f| run.unlike(f)).fold(f64::MAX, f64::min));
+                    let b = borders[end];
+                    to(c + 1, end, now + cost + if space { b.1 } else { b.0 }, (1, len as u8 + 1));
+                }
+            }
+        }
+    }
+    let total = best[m * (n + 1) + n];
+    let (mut c, mut i, mut hits) = (m, n, Vec::new());
+    while c > 0 || i > 0 {
+        let (dc, di) = from[c * (n + 1) + i];
+        if (dc, di) == (0, 0) {
+            return (Vec::new(), f64::MAX);
+        }
+        (c, i) = (c - dc as usize, i - di as usize);
+        if dc == 1 && di > 0 {
+            hits.push(Hit { c, from: i, to: i + di as usize, cost: costs[&(i, di as usize - 1, text[c].0)] });
+        }
+    }
+    hits.reverse();
+    (hits, total / m as f64)
+}
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// A first guess at how the line lies, from its strokes alone.
+fn guess(line: &Line) -> Frame {
+    let (mut lean, mut down) = (0.0, 1e-6);
+    let (mut tops, mut feet) = (Vec::new(), Vec::new());
+    for s in &line.strokes {
+        for q in s.windows(4).step_by(2) {
+            let (dx, dy) = (q[2] - q[0], q[3] - q[1]);
+            if dy.abs() > dx.abs() * 1.1 {
+                lean += dx * -dy.signum();
+                down += dy.abs();
+            }
+        }
+        // Every turn of the pen from up to down is a top, and the other way round a foot.
+        let mut way = 0.0;
+        let ys: Vec<f64> = s.chunks_exact(2).map(|p| p[1]).collect();
+        let (mut hi, mut lo) = (ys[0], ys[0]);
+        for &y in &ys {
+            (hi, lo) = (hi.max(y), lo.min(y));
+            if way >= 0.0 && y < hi - 2.0 { feet.push(hi); way = -1.0; lo = y; }
+            else if way <= 0.0 && y > lo + 2.0 { tops.push(lo); way = 1.0; hi = y; }
+        }
+        if way >= 0.0 { feet.push(hi) } else { tops.push(lo) }
+    }
+    let (top, foot) = (median(&mut tops), median(&mut feet));
+    Frame { base: foot, slope: 0.0, x: (foot - top).max(3.0), slant: (lean / down).clamp(-0.5, 0.9) }
+}
+
+/// The same line, corrected by where the letters found should begin and end.
+fn settle(f: &Frame, hits: &[Hit], text: &[(char, bool)], pieces: &[Piece], forms: &Forms) -> Frame {
+    // (x and y in the frame, y where it should be)
+    let mut pairs: Vec<(f64, f64, f64)> = Vec::new();
+    for h in hits.iter().filter(|h| h.cost < 0.42) {
+        let run = look(pieces[h.from..h.to].iter().flat_map(|p| p.ink.iter().map(Vec::as_slice)));
+        let Some(form) = forms.0.get(&text[h.c].0).and_then(|k| k.iter().min_by(|a, b| run.unlike(a).total_cmp(&run.unlike(b)))) else { continue };
+        let x = (run.b[0] + run.b[2]) / 2.0;
+        pairs.extend([(x, run.b[1], form.b[1]), (x, run.b[3], form.b[3])]);
+    }
+    if pairs.len() < 6 {
+        return *f;
+    }
+    // y = a + s·should + k·x, twice, without the worst the second time.
+    let mut fit = (0.0, 1.0, 0.0);
+    for round in 0..3 {
+        let mut off: Vec<f64> = pairs.iter().map(|p| (p.1 - fit.0 - fit.1 * p.2 - fit.2 * p.0).abs()).collect();
+        let limit = if round == 0 { f64::MAX } else { median(&mut off.clone()).max(0.03) * 2.5 };
+        let (mut m, mut v) = ([[0.0; 3]; 3], [0.0; 3]);
+        for (p, o) in pairs.iter().zip(off.drain(..)) {
+            if o <= limit {
+                let row = [1.0, p.2, p.0];
+                for a in 0..3 {
+                    v[a] += row[a] * p.1;
+                    for b in 0..3 {
+                        m[a][b] += row[a] * row[b];
+                    }
+                }
+            }
+        }
+        // It keeps to a level line and the same size unless there is reason enough.
+        (m[0][0], m[1][1], m[2][2]) = (m[0][0] + 0.01, m[1][1] + 0.5, m[2][2] + 40.0);
+        v[1] += 0.5;
+        let det = |m: &[[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        let d = det(&m);
+        if d.abs() < 1e-9 {
+            return *f;
+        }
+        let with = |i: usize| { let mut q = m; (0..3).for_each(|r| q[r][i] = v[r]); det(&q) / d };
+        fit = (with(0), with(1), with(2));
+    }
+    let (a, s, k) = (fit.0, fit.1.clamp(0.6, 1.6), fit.2.clamp(-0.06, 0.06));
+    // In page units: the frame's y is (base + slope·X − Y)/x; the new one is (that − a − k·X/x)/s.
+    Frame { base: f.base - a * f.x, slope: f.slope - k, x: f.x * s, slant: f.slant }
+}
+
+/// A letter cut from the ink.
+#[derive(Clone)]
+struct Sample {
+    /// Its line, and its place there.
+    id: (usize, usize),
+    c: char,
+    look: Look,
+    /// Strokes in units of the height of an x; the parts of one stroke are one again.
+    ink: Vec<Vec<P>>,
+    /// It was joined to the letters beside it: the strokes that come in and go out.
+    joins: (Option<usize>, Option<usize>),
+    /// Space to the next letter of the word, when there was one.
+    gap: Option<f64>,
+}
+
+/// The text of a line without its spaces: each character, and whether a space follows.
+fn letters(text: &str) -> Vec<(char, bool)> {
+    let mut out: Vec<(char, bool)> = Vec::new();
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if let Some(l) = out.last_mut() {
+                l.1 = true;
+            }
+        } else {
+            out.push((super::SAME.chars().position(|x| x == c).and_then(|i| super::SAME_AS.chars().nth(i)).unwrap_or(c), false));
+        }
+    }
+    out
+}
+
+struct Read {
+    line: usize,
+    frame: Frame,
+    samples: Vec<Sample>,
+    /// Space between words.
+    spaces: Vec<f64>,
+}
+
+/// `known`: how the line lies, from an earlier time.
+fn read(line: &Line, text: &str, forms: &Forms, known: Option<Frame>) -> Option<Read> {
+    let text = letters(text);
+    let first = known.unwrap_or_else(|| guess(line));
+    // The first guess may be off by a good deal: the text that fits best tells.
+    let mut best: Option<(f64, Frame, Vec<Hit>, Vec<Piece>)> = None;
+    let (sizes, lows) = if known.is_some() { (&[1.0][..], &[0.0][..]) } else { (&[1.0, 0.75, 1.35][..], &[0.0, 0.25][..]) };
+    for size in sizes {
+        for low in lows {
+            let mut f = Frame { x: first.x * size, base: first.base - first.x * low, ..first };
+            for _ in 0..2 {
+                let p = pieces(line, &f);
+                let (hits, cost) = lay(&text, &p, forms);
+                let next = settle(&f, &hits, &text, &p, forms);
+                if best.as_ref().is_none_or(|b| cost < b.0) {
+                    best = Some((cost, f, hits, p));
+                }
+                f = next;
+            }
+        }
+        // It fits already.
+        if best.as_ref().is_some_and(|b| b.0 < 0.3) {
+            break;
+        }
+    }
+    let (_, mut frame, mut hits, mut p) = best?;
+    let next = settle(&frame, &hits, &text, &p, forms);
+    let again = pieces(line, &next);
+    let (better, cost) = lay(&text, &again, forms);
+    if cost < f64::MAX && !better.is_empty() {
+        (frame, hits, p) = (next, better, again);
+    }
+    let mut spaces = Vec::new();
+    let samples = hits.iter().enumerate().map(|(i, h)| {
+        let run = &p[h.from..h.to];
+        let mut ink: Vec<Vec<P>> = Vec::new();
+        let mut last: Option<(usize, usize)> = None; // (stroke, index in ink)
+        let mut joins = (None, None);
+        for q in run {
+            match last {
+                Some((s, at)) if s == q.stroke && q.cut.0 && ink[at].last() == q.ink[0].first() => ink[at].extend_from_slice(&q.ink[0][1..]),
+                _ => {
+                    ink.push(q.ink[0].clone());
+                    last = Some((q.stroke, ink.len() - 1));
+                    if q.cut.0 {
+                        joins.0 = Some(ink.len() - 1);
+                    }
+                }
+            }
+            if let Some((_, at)) = last {
+                joins.1 = q.cut.1.then_some(at);
+            }
+        }
+        let own = ink.len();
+        ink.extend(run.iter().flat_map(|q| q.ink[1..].iter().cloned()));
+        debug_assert!(joins.0.is_none_or(|j| j < own));
+        let look = look(ink.iter().map(Vec::as_slice));
+        let next = hits.get(i + 1).filter(|n| n.from == h.to && n.c == h.c + 1).map(|n| p[n.from].x.0 - look.b[2]);
+        if text[h.c].1 {
+            spaces.extend(next);
+        }
+        Sample { id: (0, i), c: text[h.c].0, look, ink, joins, gap: next.filter(|_| !text[h.c].1) }
+    }).collect();
+    Some(Read { line: 0, frame, samples, spaces })
+}
+
+// ---- the alphabet -----------------------------------------------------------------------------------------------
+
+/// Forms kept of a letter.
+const KEPT: usize = 4;
+/// How unlike to the drawn alphabet a letter may be when there is only one of it.
+const ALONE: f64 = 0.36;
+/// The same when several of theirs are alike.
+const TOGETHER: f64 = 0.5;
+
+/// Their handwriting. [`Hand::text`] keeps it in the format of `hand.txt`, after a line with its measures.
+#[derive(Default)]
+pub struct Hand {
+    pub(super) glyphs: BTreeMap<char, Vec<Glyph>>,
+    /// Lean of the letters, space between letters and between words, in glyph units.
+    pub(super) slant: f64,
+    pub(super) gap: f64,
+    pub(super) space: f64,
+}
+
+/// Fewer points that give the same curve.
+fn thin(s: &[P]) -> Vec<(f64, f64, bool)> {
+    // The farthest point from the chord, again and again.
+    fn go(s: &[P], keep: &mut [bool], a: usize, b: usize) {
+        if b <= a + 1 {
+            return;
+        }
+        let (p, q) = (s[a], s[b]);
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        let n = crate::jsmath::hypot(dx, dy);
+        let (mut far, mut at) = (0.0, a);
+        for (i, r) in s.iter().enumerate().take(b).skip(a + 1) {
+            let d = if n > 1e-6 { ((r.0 - p.0) * dy - (r.1 - p.1) * dx).abs() / n } else { crate::jsmath::hypot(r.0 - p.0, r.1 - p.1) };
+            if d > far {
+                (far, at) = (d, i);
+            }
+        }
+        if far > 0.022 {
+            keep[at] = true;
+            go(s, keep, a, at);
+            go(s, keep, at, b);
+        }
+    }
+    if s.len() < 3 {
+        return s.iter().map(|p| (p.0, p.1, false)).collect();
+    }
+    let mut keep = vec![false; s.len()];
+    (keep[0], keep[s.len() - 1]) = (true, true);
+    go(s, &mut keep, 0, s.len() - 1);
+    let at: Vec<usize> = (0..s.len()).filter(|&i| keep[i]).collect();
+    at.iter().enumerate().map(|(k, &i)| {
+        // A corner turns sharply also when seen from near.
+        let sharp = k > 0 && k + 1 < at.len() && {
+            let (a, b) = (s[i.saturating_sub(2)], s[(i + 2).min(s.len() - 1)]);
+            let (u, v) = ((s[i].0 - a.0, s[i].1 - a.1), (b.0 - s[i].0, b.1 - s[i].1));
+            let n = crate::jsmath::hypot(u.0, u.1) * crate::jsmath::hypot(v.0, v.1);
+            n > 1e-9 && (u.0 * v.0 + u.1 * v.1) / n < 0.1
+        };
+        (s[i].0, s[i].1, sharp)
+    }).collect()
+}
+
+/// The tremble of a hand and of the digitiser, evened out.
+fn calm(s: &[P]) -> Vec<P> {
+    if s.len() < 5 {
+        return s.to_vec();
+    }
+    let mut v = s.to_vec();
+    for i in 1..s.len() - 1 {
+        v[i] = ((s[i - 1].0 + 2.0 * s[i].0 + s[i + 1].0) / 4.0, (s[i - 1].1 + 2.0 * s[i].1 + s[i + 1].1) / 4.0);
+    }
+    v
+}
+
+/// A letter that was found: its line, what it is, from where to where, and whether it is one of the kept.
+pub type Found = (usize, char, f64, f64, bool);
+
+/// Learns the letters of `lines`, each with its text.
+pub fn learn(lines: &[(Line, String)]) -> Hand { learn_with(lines).0 }
+
+/// The same, and what was found where.
+pub fn learn_with(lines: &[(Line, String)]) -> (Hand, Vec<Found>) {
+    let mut l = Learner::new(lines.to_vec());
+    while l.step() {}
+    l.done()
+}
+
+/// Learns line by line: one takes from some to a hundred milliseconds.
+pub struct Learner {
+    lines: Vec<(Line, String)>,
+    drawn: Forms,
+    forms: Forms,
+    reads: Vec<Read>,
+    frames: Vec<Option<Frame>>,
+    at: usize,
+}
+
+impl Learner {
+    pub fn new(lines: Vec<(Line, String)>) -> Learner {
+        let drawn = drawn();
+        Learner { forms: drawn.clone(), drawn, reads: Vec::new(), frames: vec![None; lines.len()], lines, at: 0 }
+    }
+    /// How much is done, of 1.
+    pub fn part(&self) -> f64 { self.at as f64 / (self.lines.len() * 2).max(1) as f64 }
+    /// Reads the next line; false when there is none left. Everything is read twice: the second time what they really
+    /// write counts as well.
+    pub fn step(&mut self) -> bool {
+        let n = self.lines.len();
+        if self.at >= n * 2 {
+            return false;
+        }
+        if self.at == n {
+            for (c, own) in group(&self.reads, &self.drawn) {
+                self.forms.0.entry(c).or_default().extend(own.into_iter().map(|s| s.look));
+            }
+            self.reads.clear();
+        }
+        let i = self.at % n;
+        self.at += 1;
+        let (line, text) = &self.lines[i];
+        if let Some(mut r) = read(line, text, &self.forms, self.frames[i]) {
+            r.line = i;
+            r.samples.iter_mut().for_each(|s| s.id.0 = i);
+            self.frames[i] = Some(r.frame);
+            self.reads.push(r);
+        }
+        true
+    }
+    pub fn done(self) -> (Hand, Vec<Found>) { finish(self.reads, &self.drawn) }
+}
+
+fn finish(reads: Vec<Read>, drawn: &Forms) -> (Hand, Vec<Found>) {
+    let mut slants: Vec<f64> = reads.iter().map(|r| r.frame.slant).collect();
+    let mut gaps: Vec<f64> = reads.iter().flat_map(|r| r.samples.iter().filter(|s| s.joins.1.is_none()).filter_map(|s| s.gap)).filter(|g| *g > -0.5 && *g < 1.0).collect();
+    let mut spaces: Vec<f64> = reads.iter().flat_map(|r| r.spaces.iter().copied()).filter(|g| *g > 0.2 && *g < 3.0).collect();
+    let (gap, space) = (if gaps.len() > 3 { median(&mut gaps) } else { 0.17 }, if spaces.len() > 2 { median(&mut spaces) } else { 0.8 });
+    let kept = group(&reads, drawn);
+    let mut found = Vec::new();
+    for r in &reads {
+        for s in &r.samples {
+            // Back to the page, at the middle height of the letter.
+            let y = (s.look.b[1] + s.look.b[3]) / 2.0;
+            let used = kept.get(&s.c).is_some_and(|k| k.iter().any(|o| o.id == (r.line, s.id.1)));
+            found.push((r.line, s.c, (s.look.b[0] + r.frame.slant * y) * r.frame.x, (s.look.b[2] + r.frame.slant * y) * r.frame.x, used));
+        }
+    }
+    let glyphs = kept.into_iter().map(|(c, own)| {
+        (c, own.into_iter().map(|s| {
+            let left = s.look.b[0];
+            let strokes = s.ink.iter().map(|k| thin(&calm(&k.iter().map(|p| (p.0 - left, p.1)).collect::<Vec<_>>())).into_iter().map(|p| (p.0 * X_HEIGHT, p.1 * X_HEIGHT, p.2)).collect()).collect();
+            Glyph { advance: (s.look.b[2] - left) * X_HEIGHT, strokes, joins: s.joins }
+        }).collect())
+    }).collect();
+    (Hand { glyphs, slant: median(&mut slants), gap: gap.clamp(-0.1, 0.6) * X_HEIGHT, space: (space - gap).clamp(0.3, 1.6) * X_HEIGHT }, found)
+}
+
+/// The good examples of each letter, the most typical first.
+fn group(reads: &[Read], drawn: &Forms) -> BTreeMap<char, Vec<Sample>> {
+    let mut all: BTreeMap<char, Vec<&Sample>> = BTreeMap::new();
+    for s in reads.iter().flat_map(|r| &r.samples) {
+        all.entry(s.c).or_default().push(s);
+    }
+    let mut out = BTreeMap::new();
+    for (c, list) in all {
+        let Some(forms) = drawn.0.get(&c) else { continue };
+        let plain = |s: &Sample| forms.iter().map(|f| s.look.unlike(f)).fold(f64::MAX, f64::min);
+        // Another letter that it looks much more like means that the text or the cut was wrong.
+        let own = |s: &Sample, d: f64| !drawn.0.iter().any(|(o, fs)| *o != c && !alike(*o, c) && fs.iter().any(|f| s.look.unlike(f) < d - 0.12));
+        // A speck that the letter does not have is from something else.
+        let specks = |ink: &[Vec<P>]| ink.iter().filter(|s| { let b = span(s); (b[2] - b[0]).max(b[3] - b[1]) < 0.3 }).count();
+        let most = alphabet().get(&c).map_or(2, |gs| gs.iter().map(|g| specks(&ink_of(g))).max().unwrap_or(0));
+        let list: Vec<(&Sample, f64)> = list.into_iter().filter(|s| specks(&s.ink) <= most).map(|s| (s, plain(s))).filter(|(s, d)| *d < TOGETHER && own(s, *d)).collect();
+        let mut good: Vec<(&Sample, f64)> = list.iter().filter_map(|(s, d)| {
+            let mut near: Vec<f64> = list.iter().filter(|o| !std::ptr::eq(o.0, *s)).map(|o| s.look.unlike(&o.0.look)).collect();
+            near.sort_by(f64::total_cmp);
+            let friends = near.iter().filter(|n| **n < 0.3).count();
+            // Mean of the distance to its nearest and to the drawn form.
+            let kin = near.iter().take(3).sum::<f64>() / near.len().clamp(1, 3) as f64;
+            (friends >= 1 || *d < ALONE).then(|| (*s, if near.is_empty() { *d } else { kin * 0.7 + d * 0.3 }))
+        }).collect();
+        good.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let own: Vec<Sample> = good.into_iter().take(KEPT).map(|g| g.0.clone()).collect();
+        if !own.is_empty() {
+            out.insert(c, own);
+        }
+    }
+    out
+}
+
+/// Characters that only their size or place tells apart, or not even that.
+fn alike(a: char, b: char) -> bool {
+    a.to_lowercase().eq(b.to_lowercase()) || ["0oOº°Q", "1lI|/7ı", "2zZ", "5sS", "9gq", "6b", "uvUV", ",'’´`.", "-_−–~", "nr", "µu", "xX×", "·.•", "ce", "yYg"].iter().any(|g| g.contains(a) && g.contains(b))
+}
+
+impl Hand {
+    pub fn lean(&self) -> f64 { self.slant }
+    pub fn has(&self, c: char) -> bool { self.glyphs.contains_key(&c) }
+    pub fn letters(&self) -> impl Iterator<Item = (char, usize)> + '_ { self.glyphs.iter().map(|(c, g)| (*c, g.len())) }
+    /// Takes a form away; the last one goes with its letter.
+    pub fn drop(&mut self, c: char, form: usize) {
+        if let Some(g) = self.glyphs.get_mut(&c).filter(|g| form < g.len()) {
+            g.remove(form);
+            if g.is_empty() {
+                self.glyphs.remove(&c);
+            }
+        }
+    }
+}
+
+// ---- as text ----------------------------------------------------------------------------------------------------
+
+impl Hand {
+    /// One line with the measures, and then one for each form as in `hand.txt`; `<n` and `>n` are its joined strokes.
+    pub fn text(&self) -> String {
+        let r = |v: f64| crate::jsmath::round(v) as i64;
+        let mut t = format!("{} {} {}", r(self.slant * 1000.0), r(self.gap), r(self.space));
+        for (c, forms) in &self.glyphs {
+            for g in forms {
+                t += &format!("\n{c} {}", r(g.advance));
+                for (i, s) in g.strokes.iter().enumerate() {
+                    t.push(';');
+                    if g.joins.0 == Some(i) { t.push('<'); }
+                    if g.joins.1 == Some(i) { t.push('>'); }
+                    for (n, p) in s.iter().enumerate() {
+                        t += &format!("{}{},{}{}", if n > 0 { " " } else { "" }, r(p.0), r(p.1), if p.2 { "!" } else { "" });
+                    }
+                }
+            }
+        }
+        t
+    }
+    pub fn parse(text: &str) -> Option<Hand> {
+        let mut lines = text.lines();
+        let mut head = lines.next()?.split(' ').map(|v| v.parse::<f64>().ok());
+        let mut hand = Hand { slant: head.next()?? / 1000.0, gap: head.next()??, space: head.next()??, ..Hand::default() };
+        for line in lines {
+            let c = line.chars().next()?;
+            let mut parts = line[c.len_utf8()..].trim_start().split(';');
+            let advance = parts.next()?.parse().ok()?;
+            let mut joins = (None, None);
+            let mut strokes = Vec::new();
+            for (i, s) in parts.enumerate() {
+                let s = s.strip_prefix('<').inspect(|_| joins.0 = Some(i)).unwrap_or(s);
+                let s = s.strip_prefix('>').inspect(|_| joins.1 = Some(i)).unwrap_or(s);
+                strokes.push(s.split(' ').filter_map(|p| { let (x, y) = p.trim_end_matches('!').split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?, p.ends_with('!'))) }).collect());
+            }
+            hand.glyphs.entry(c).or_default().push(Glyph { advance, strokes, joins });
+        }
+        Some(hand)
+    }
+}

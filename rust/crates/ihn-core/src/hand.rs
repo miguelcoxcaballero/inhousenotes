@@ -7,8 +7,11 @@
 //! letters 100 high, y upwards) that a smooth curve passes through; `!` after a point makes it a corner.
 
 pub mod formula;
+pub mod own;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 /// Height of a small letter in glyph units.
@@ -19,8 +22,11 @@ pub const LINE: f64 = 2.9;
 pub const ASCENT: f64 = 1.85;
 pub const DESCENT: f64 = 0.78;
 
+#[derive(Clone, Debug, PartialEq)]
 struct Glyph {
     advance: f64,
+    /// In somebody's own hand: the strokes that come from the letter before and go on to the next one.
+    joins: (Option<usize>, Option<usize>),
     /// Points `(x, y, corner)` of each stroke.
     strokes: Vec<Vec<(f64, f64, bool)>>,
 }
@@ -38,10 +44,29 @@ fn alphabet() -> &'static BTreeMap<char, Vec<Glyph>> {
                 Some((x.parse().ok()?, y.parse().ok()?, t.ends_with('!')))
             };
             let strokes = parts.map(|s| s.split(' ').filter_map(point).collect()).collect();
-            map.entry(c).or_default().push(Glyph { advance, strokes });
+            map.entry(c).or_default().push(Glyph { advance, strokes, joins: (None, None) });
         }
         map
     })
+}
+
+thread_local! {
+    static WORN: RefCell<Option<Rc<own::Hand>>> = const { RefCell::new(None) };
+}
+
+/// From now on everything is written with the letters of `hand`; those that it has not are of the drawn alphabet.
+pub fn wear(hand: Option<own::Hand>) { WORN.with(|w| *w.borrow_mut() = hand.map(Rc::new)); }
+
+/// What is written with now.
+struct Letters(Option<Rc<own::Hand>>);
+
+impl Letters {
+    fn now() -> Letters { Letters(WORN.with(|w| w.borrow().clone())) }
+    fn own(&self, c: char) -> Option<&Vec<Glyph>> { self.0.as_ref().and_then(|h| h.glyphs.get(&c)) }
+    fn get(&self, c: char) -> Option<&Vec<Glyph>> { self.own(c).or_else(|| alphabet().get(&c)) }
+    /// Space between letters and between words.
+    fn gap(&self) -> f64 { self.0.as_ref().map_or(GAP, |h| h.gap) }
+    fn space(&self) -> f64 { self.0.as_ref().map_or(SPACE, |h| h.space) }
 }
 
 /// One pen stroke in the caller's units, with a pressure per point.
@@ -115,7 +140,11 @@ fn shape(c: char) -> Option<Shape> {
         return Some(Shape { glyph, accent: None, size: 0.6, lift: -34.0 });
     }
     let glyph = of(ACCENTED, ACCENT_OF).or_else(|| of(SAME, SAME_AS)).unwrap_or(c);
-    alphabet().contains_key(&glyph).then(|| Shape { glyph, accent: of(ACCENTED, ACCENT), size: 1.0, lift: 0.0 })
+    let letters = Letters::now();
+    if letters.own(c).is_some() {
+        return Some(Shape { glyph: c, accent: None, size: 1.0, lift: 0.0 });
+    }
+    letters.get(glyph).is_some().then(|| Shape { glyph, accent: of(ACCENTED, ACCENT), size: 1.0, lift: 0.0 })
 }
 
 /// The strokes of an accent centred at `x` over a letter `top` units high.
@@ -165,7 +194,8 @@ fn tidy(text: &str) -> String {
 }
 
 fn width_of(word: &str) -> f64 {
-    word.chars().map(|c| if c == ' ' { SPACE } else { 0.0 } + shape(c).map_or(0.0, |s| (alphabet()[&s.glyph][0].advance + GAP) * s.size)).sum()
+    let (l, gap, space) = { let l = Letters::now(); let (g, s) = (l.gap(), l.space()); (l, g, s) };
+    word.chars().map(|c| if c == ' ' { space } else { 0.0 } + shape(c).map_or(0.0, |s| (l.get(s.glyph).map_or(0.0, |g| g[0].advance) + gap) * s.size)).sum()
 }
 
 /// Space after a letter and between words, in glyph units.
@@ -174,6 +204,7 @@ const SPACE: f64 = 62.0;
 
 /// Breaks `text` into lines at most `max` glyph units wide (a longer word keeps a line of its own).
 fn lines(text: &str, max: f64) -> Vec<String> {
+    let space = Letters::now().space();
     // A formula stays on one line when it fits: its operators hold on to both neighbours.
     let binds = |w: &str| w.chars().count() <= 2 && w.chars().all(|c| "=+-−–×÷*/·≈≠≤≥<>±→⇒∈".contains(c));
     let mut out = Vec::new();
@@ -183,7 +214,7 @@ fn lines(text: &str, max: f64) -> Vec<String> {
         for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
             let binding = binds(word);
             match words.last_mut() {
-                Some(last) if (held || binding) && width_of(last) + 2.0 * SPACE + width_of(word) < max * 0.8 => {
+                Some(last) if (held || binding) && width_of(last) + 2.0 * space + width_of(word) < max * 0.8 => {
                     last.push(' ');
                     last.push_str(word);
                 }
@@ -194,13 +225,13 @@ fn lines(text: &str, max: f64) -> Vec<String> {
         let (mut line, mut w) = (String::new(), 0.0);
         for word in &words {
             let ww = width_of(word);
-            if !line.is_empty() && w + SPACE + ww > max {
+            if !line.is_empty() && w + space + ww > max {
                 out.push(std::mem::take(&mut line));
                 w = 0.0;
             }
             if !line.is_empty() {
                 line.push(' ');
-                w += SPACE;
+                w += space;
             }
             line.push_str(word);
             w += ww;
@@ -270,7 +301,12 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
     let k = size / X_HEIGHT;
     let mut out = Written::default();
     let mut last: BTreeMap<char, usize> = BTreeMap::new();
-    let (slant, tidy_text) = (0.1 + 0.03 * r.swing(), tidy(text));
+    let letters = Letters::now();
+    let (gap, space) = (letters.gap(), letters.space());
+    // Real letters vary by themselves: little is added.
+    let (slant, tidy_text) = (letters.0.as_ref().map_or(0.1, |h| h.slant) + 0.03 * r.swing(), tidy(text));
+    // The end of the letter before, when it goes on into the next: the stroke and the lowest place for that.
+    let mut tail: Option<usize> = None;
     for (row, line) in lines(&tidy_text, max_w / k).iter().enumerate() {
         let base = -(ASCENT + LINE * row as f64) * X_HEIGHT + 3.0 * r.swing();
         let (drift, slope) = (Wave::new(r), 0.008 * r.swing());
@@ -291,12 +327,14 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
                 }
             }
             if c == ' ' {
-                x += SPACE * (1.0 + 0.22 * r.swing());
-                open = None;
+                x += space * (1.0 + 0.22 * r.swing());
+                (open, tail) = (None, None);
                 continue;
             }
             let Some(s) = shape(c) else { continue };
-            let forms = &alphabet()[&s.glyph];
+            let Some(forms) = letters.get(s.glyph) else { continue };
+            let theirs = letters.own(s.glyph).is_some();
+            let v = if theirs { 0.4 } else { 1.0 };
             // Never the same form twice running.
             let mut form = (r.next() * forms.len() as f64) as usize % forms.len();
             if forms.len() > 1 && last.get(&s.glyph) == Some(&form) {
@@ -304,23 +342,33 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
             }
             last.insert(s.glyph, form);
             let g = &forms[form];
-            let (sx, sy) = (s.size * (1.0 + 0.07 * r.swing()), s.size * (1.0 + 0.06 * r.swing()));
-            let (lean, turn) = (slant + 0.045 * r.swing(), 0.03 * r.swing());
+            let (sx, sy) = (s.size * (1.0 + 0.07 * v * r.swing()), s.size * (1.0 + 0.06 * v * r.swing()));
+            let (lean, turn) = (slant + 0.045 * v * r.swing(), 0.03 * v * r.swing());
             let (wx, wy) = ([Wave::new(r), Wave::new(r)], [Wave::new(r), Wave::new(r)]);
             let y0 = base + s.lift + 5.0 * drift.at(x / 420.0 % 4.9) + slope * x + 2.0 * r.swing();
+            let bend = v;
             let place = |px: f64, py: f64| {
                 let (u, v) = ((px + 20.0) / 38.0, (py + 80.0) / 60.0);
-                let (px, py) = (px + 5.0 * wx[0].at(u) + 4.0 * wx[1].at(v), py + 5.0 * wy[0].at(u) + 4.0 * wy[1].at(v));
-                (x + (px + turn * -py) * sx + lean * (py * sy + s.lift), y0 + (py + turn * px) * sy)
+                let (px, py) = (px + bend * (5.0 * wx[0].at(u) + 4.0 * wx[1].at(v)), py + bend * (5.0 * wy[0].at(u) + 4.0 * wy[1].at(v)));
+                ((px + turn * -py) * sx + lean * (py * sy + s.lift), y0 + (py + turn * px) * sy)
             };
             let accents = s.accent.map(|a| {
                 let top = if s.glyph.is_uppercase() { 172.0 } else { 96.0 };
                 accent(a, g.advance / 2.0 + if s.glyph == 'ı' { 2.0 } else { 0.0 }, top)
             });
+            // What was cut from a joined word is joined again: the thread that comes in starts where the last one ended.
+            let entry = g.joins.0.and_then(|j| Some((j, g.strokes.get(j)?.first()?)));
+            if let (Some(t), Some((_, p))) = (tail, entry) {
+                let e = &out.strokes[t].xy;
+                let ex = e[e.len() - 2] / k;
+                x += (ex + 4.0 - x - place(p.0, p.1).0).clamp(-40.0, 40.0);
+            }
+            let place = |px: f64, py: f64| { let q = place(px, py); (x + q.0, q.1) };
+            let (came, mut goes) = (tail.take(), None);
             for (i, stroke) in g.strokes.iter().chain(accents.iter().flatten()).enumerate() {
                 let mut pts: Vec<(f64, f64, bool)> = stroke.iter().map(|p| { let q = place(p.0, p.1); (q.0, q.1, p.2) }).collect();
                 // Now and then the pen does not lift between two letters.
-                if i == 0 && s.size == 1.0 && ENTERS.contains(s.glyph) && open.is_some() && r.next() < 0.42 {
+                if i == 0 && !theirs && s.size == 1.0 && ENTERS.contains(s.glyph) && open.is_some() && r.next() < 0.42 {
                     if let Some(prev) = out.strokes.iter_mut().rev().find(|p| p.xy.len() > 4) {
                         let n = prev.xy.len();
                         let (ex, ey) = (prev.xy[n - 2] / k, -prev.xy[n - 1] / k);
@@ -344,17 +392,28 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
                         }
                     }
                 }
+                if let Some(t) = came.filter(|_| entry.is_some_and(|e| e.0 == i)) {
+                    if join(&mut out.strokes[t], &pts, k) {
+                        out.strokes[t].p = pressure(out.strokes[t].xy.len() / 2, r);
+                        goes = (g.joins.1 == Some(i)).then_some(t).or(goes);
+                        continue;
+                    }
+                }
                 let xy: Vec<f64> = curve(&pts, 1.1 / k).chunks_exact(2).flat_map(|q| [q[0] * k, -q[1] * k]).collect();
                 let p = pressure(xy.len() / 2, r);
                 out.strokes.push(Stroke { xy, p });
+                if g.joins.1 == Some(i) {
+                    goes = Some(out.strokes.len() - 1);
+                }
             }
+            tail = goes;
             if s.glyph == '√' {
                 root = Some((x + 70.0 + slant * 180.0, 0));
             }
-            open = (g.strokes.len() == 1 && s.accent.is_none() && s.size == 1.0 && LEAVES.contains(s.glyph)).then_some(s.glyph);
-            x += (g.advance + GAP * (1.0 + 0.55 * r.swing())) * sx;
+            open = (!theirs && g.strokes.len() == 1 && s.accent.is_none() && s.size == 1.0 && LEAVES.contains(s.glyph)).then_some(s.glyph);
+            x += (g.advance + gap * (1.0 + 0.55 * v * r.swing())) * sx;
         }
-        out.w = out.w.max((x - SPACE) * k);
+        out.w = out.w.max((x - space) * k);
         out.h = (ASCENT + DESCENT + LINE * row as f64) * size;
     }
     out
@@ -400,6 +459,35 @@ pub fn oval(cx: f64, cy: f64, rx: f64, ry: f64, seed: u64) -> Stroke {
 }
 
 /// The bar of a root sign, from the sign's top to the end of what it covers.
+/// Goes on with `s` along `pts` (in glyph units), which begin near its end: the step between them is spread over both.
+fn join(s: &mut Stroke, pts: &[(f64, f64, bool)], k: f64) -> bool {
+    let n = s.xy.len();
+    let body = curve(pts, 1.1 / k);
+    if n < 6 || body.len() < 6 {
+        return false;
+    }
+    let (dx, dy) = (body[0] * k - s.xy[n - 2], -body[1] * k - s.xy[n - 1]);
+    let far = crate::jsmath::hypot(dx, dy);
+    if far > 75.0 * k {
+        return false;
+    }
+    // Along this many points on each side, eased.
+    let soft = |m: usize| ((far * 1.6 / 1.1) as usize + 3).min(m / 4).max(1);
+    let (a, b) = (soft(n), soft(body.len()));
+    for i in 0..a {
+        let t = 1.0 - i as f64 / a as f64;
+        let e = t * t * (3.0 - 2.0 * t) * 0.5;
+        s.xy[n - 2 - 2 * i] += dx * e;
+        s.xy[n - 1 - 2 * i] += dy * e;
+    }
+    for (i, q) in body.chunks_exact(2).enumerate().skip(1) {
+        let t = if i < b { 1.0 - i as f64 / b as f64 } else { 0.0 };
+        let e = t * t * (3.0 - 2.0 * t) * 0.5;
+        s.xy.extend_from_slice(&[q[0] * k - dx * e, -q[1] * k - dy * e]);
+    }
+    true
+}
+
 fn bar(out: &mut Written, r: &mut Rng, k: f64, (from, to): (f64, f64), base: f64, slant: f64) {
     let y = base + 180.0;
     let pts = [(from, y, false), ((from + to) / 2.0, y + 3.0 * r.swing(), false), (to.max(from + 30.0) + slant * 60.0, y + 4.0 * r.swing(), false)];

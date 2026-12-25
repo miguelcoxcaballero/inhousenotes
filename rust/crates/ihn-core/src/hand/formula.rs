@@ -2,7 +2,7 @@
 //! the same letters as the text around it. Bars, roots, brackets and arrows are pen strokes of their own, sized to
 //! what they cover. What is not understood is written as plain letters; nothing here fails.
 
-use super::{alphabet, curve, plain, pressure, trace, width_of, Rng, Stroke, Wave, Written, ASCENT, DESCENT, LINE, SPACE, X_HEIGHT};
+use super::{curve, plain, pressure, trace, width_of, Rng, Stroke, Wave, Written, ASCENT, DESCENT, LINE, SPACE, X_HEIGHT};
 
 /// Height of the line of fraction bars and minus signs above the baseline, in x-heights.
 const AXIS: f64 = 0.72;
@@ -440,7 +440,8 @@ impl Hand {
 
     /// One sign of the alphabet, `sx` and `sy` high (per 100 glyph units).
     fn sign(&mut self, c: char, sx: f64, sy: f64) -> Ink {
-        let Some(forms) = alphabet().get(&c) else { return Ink::default() };
+        let letters = super::Letters::now();
+        let Some(forms) = letters.get(c) else { return Ink::default() };
         let r = &mut self.r;
         let g = &forms[(r.next() * forms.len() as f64) as usize % forms.len()];
         let (wx, wy, lean) = (Wave::new(r), Wave::new(r), 0.05 + 0.03 * r.swing());
