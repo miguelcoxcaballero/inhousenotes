@@ -1,10 +1,10 @@
 {
-  "version": "2.0.6",
-  "versionCode": 38,
+  "version": "2.0.7",
+  "versionCode": 39,
   "required": true,
-  "apkSizeBytes": 33451206,
-  "apkSha256": "869690e879167663b78fc28cde9be83617b32653927596739bc7f7f66e4d0464",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.6/inhouse-notes-release-v2.0.6.apk",
-  "publishedAppVersion": "6.16.0",
-  "releaseNotes": "La IA imita tu letra y puedes escribir sobre el PDF de al lado"
+  "apkSizeBytes": 33463494,
+  "apkSha256": "aaace8d177075b0297cb471c3b662aa5e6d96fbce75667bf8aa2d1fb5d997dab",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.7/inhouse-notes-release-v2.0.7.apk",
+  "publishedAppVersion": "6.17.1",
+  "releaseNotes": "Carpetas m\u00e1s fluidas y guardado m\u00e1s fiable"
 }
