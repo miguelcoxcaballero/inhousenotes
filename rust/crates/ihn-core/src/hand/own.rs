@@ -223,7 +223,7 @@ const CELLS: usize = COLS * ROWS * DIRS;
 
 /// A coarse picture of the directions of the ink around the middle of a letter, of length 1, and its box.
 #[derive(Clone)]
-pub(super) struct Look {
+pub struct Look {
     cells: Vec<f32>,
     b: [f64; 4],
 }
@@ -265,7 +265,7 @@ pub(super) fn look<'a>(ink: impl Iterator<Item = &'a [P]> + Clone) -> Look {
 
 impl Look {
     /// 0: the same; towards 1: nothing in common.
-    pub(super) fn unlike(&self, o: &Look) -> f64 {
+    pub fn unlike(&self, o: &Look) -> f64 {
         // Too far apart in height or size: there is no need to look closely, which is most of the work.
         let (h, k) = (self.b[3] - self.b[1], o.b[3] - o.b[1]);
         if (self.b[3] - o.b[3]).abs() > 0.95 || (self.b[1] - o.b[1]).abs() > 0.95 || h > k + 1.1 || k > h + 1.1 || self.b[2] - self.b[0] > (o.b[2] - o.b[0] + 0.3) * 2.6 {
@@ -312,10 +312,19 @@ fn drawn() -> Forms {
     Forms(map)
 }
 
-/// How unlike the drawn letter `c` it is.
-pub(super) fn unlike_drawn(c: char, l: &Look) -> f64 {
+fn known() -> &'static Forms {
     static DRAWN: std::sync::OnceLock<Forms> = std::sync::OnceLock::new();
-    DRAWN.get_or_init(drawn).0.get(&c).map_or(1.0, |f| f.iter().map(|f| l.unlike(f)).fold(f64::MAX, f64::min))
+    DRAWN.get_or_init(drawn)
+}
+
+fn nearest(l: &Look, of: &[Look]) -> f64 { of.iter().map(|f| l.unlike(f)).fold(f64::MAX, f64::min) }
+
+/// How unlike the drawn letter `c` it is.
+pub(super) fn unlike_drawn(c: char, l: &Look) -> f64 { known().0.get(&c).map_or(1.0, |f| nearest(l, f)) }
+
+/// The same for the most alike of the other letters and digits, without those that only their place tells apart.
+pub(super) fn other_drawn(c: char, l: &Look) -> f64 {
+    known().0.iter().filter(|(o, _)| o.is_ascii_alphanumeric() && **o != c && !alike(**o, c)).map(|(_, f)| nearest(l, f)).fold(1.0, f64::min)
 }
 
 // ---- laying the text over the ink -------------------------------------------------------------------------------
@@ -866,6 +875,10 @@ impl Hand {
     pub fn lean(&self) -> f64 { self.slant }
     /// The ink of one form of a letter, in units of the height of an x: the baseline at 0, y upwards.
     pub fn ink(&self, c: char, form: usize) -> Vec<Vec<(f64, f64)>> { self.glyphs.get(&c).and_then(|g| g.get(form)).map(ink_of).unwrap_or_default() }
+    /// As it is written with: see `style`.
+    pub fn styled(&self) -> Hand { super::style::neat(self) }
+    /// How each form of a letter looks, to compare them.
+    pub fn looks(&self, c: char) -> Vec<Look> { self.glyphs.get(&c).map_or(Vec::new(), |g| g.iter().map(|g| look(ink_of(g).iter().map(Vec::as_slice))).collect()) }
     pub fn has(&self, c: char) -> bool { self.glyphs.contains_key(&c) }
     pub fn letters(&self) -> impl Iterator<Item = (char, usize)> + '_ { self.glyphs.iter().map(|(c, g)| (*c, g.len())) }
     /// Takes a form away; the last one goes with its letter.
