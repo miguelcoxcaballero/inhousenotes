@@ -156,7 +156,7 @@ pub fn obey(app: &mut App, host: &mut dyn Host, order: Order) {
                 clear(app, host);
             }
             if file {
-                beside::wipe(app, host);
+                beside::wipe(app, host, page);
             }
         }
     }

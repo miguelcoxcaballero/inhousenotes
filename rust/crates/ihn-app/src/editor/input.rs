@@ -235,7 +235,7 @@ fn eraser_tool(st: &State) -> Tool { if st.eraser_stroke { Tool::EraserStroke } 
 
 /// W7: a pen pressed down while its side button is held (or with its eraser end) erases with the eraser mode
 /// chosen in the eraser menu; the toolbar keeps its tool. Decided once per contact, at pen-down.
-fn contact_tool(st: &State, ptype: u8, buttons: u32) -> Tool {
+pub fn contact_tool(st: &State, ptype: u8, buttons: u32) -> Tool {
     if ptype == ptr::PEN && buttons & (PEN_BARREL | PEN_ERASER_END) != 0 {
         eraser_tool(st)
     } else {

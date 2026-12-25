@@ -322,6 +322,8 @@ pub struct Ask {
     pub drive: bool,
     /// The file open beside the notebook: its name, id, the page they see and how many it has.
     pub beside: Option<(String, String, u32, u32)>,
+    /// Where they made marks on the page of it that they see, in the pixels of its picture.
+    pub marks: Vec<[f64; 4]>,
     /// What they said or typed.
     pub said: Option<String>,
     /// What was read and answered before, oldest first: the number of the page (0: it is gone), what they wrote or said, the answer.
@@ -365,6 +367,13 @@ impl Ask {
         if let Some((name, id, page, pages)) = &self.beside {
             t += &format!(" Beside the notebook they have the file \"{name}\" (id {id}) open");
             t += &if *pages > 1 { format!(" at page {page} of {pages}.") } else { ".".into() };
+            if !self.marks.is_empty() {
+                t += " On that page they made marks by hand, which are not in its picture, at";
+                for [l, top, r, b] in &self.marks {
+                    t += &format!(" (x {l:.0} to {r:.0}, y {top:.0} to {b:.0})");
+                }
+                t += " in the pixels of its picture: look there when they mean what they marked.";
+            }
         }
         if !self.memory.is_empty() {
             t += " You go on with the same conversation. Earlier on this notebook, oldest first:";
@@ -983,7 +992,7 @@ mod tests {
 
     #[test]
     fn requests_are_json_with_the_picture() {
-        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), page: 1, pages: 2, written: "1-2".into(), whole: true, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, next: vec![[5.0, 6.0, 7.0, 8.0]], seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into(), shown: (true, false), today: "2026-12-24, Thursday".into(), rules: vec!["letra pequeña".into()], ..Ask::default() };
+        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), marks: vec![[10.0, 20.0, 30.0, 40.0]], page: 1, pages: 2, written: "1-2".into(), whole: true, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, next: vec![[5.0, 6.0, 7.0, 8.0]], seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into(), shown: (true, false), today: "2026-12-24, Thursday".into(), rules: vec!["letra pequeña".into()], ..Ask::default() };
         let or = Json::parse(&body(Provider::OpenRouter, &Model { id: "a/b".into(), effort: true, ..Model::default() }, Again::default(), &ask, "data:image/jpeg;base64,QUJD", "data:image/jpeg;base64,V0hP", &[Turn { asked: "{\"find\":\"\"}".into(), text: "a | b".into(), pictures: vec!["data:image/png;base64,QQ==".into()] }], false)).unwrap();
         let turns = or.get("messages").unwrap().items();
         assert_eq!((turns.len(), turns[2].text("role"), turns[2].text("content")), (4, "assistant", "{\"find\":\"\"}"));

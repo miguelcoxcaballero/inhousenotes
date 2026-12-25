@@ -1085,6 +1085,8 @@ test('"borra todo" always works, also on the file, and pages of the file can be 
   await shot(page, 'beside-zoom');
   // Sharp at its size.
   await expect.poll(() => page.evaluate(() => { const i = [...document.querySelectorAll('.beside-page img')].find(it => { const r = it.getBoundingClientRect(); return r.bottom > 300 && r.top < 500; }); return !!i && i.naturalWidth >= Math.min(i.getBoundingClientRect().width, 2400) * 0.86; })).toBe(true);
+  // With the pen in the hand of the mouse a double click writes; with the lasso it goes back to the first size.
+  await page.click('[data-tool="lasso"]');
   await page.mouse.dblclick(1000, 500);
   await expect.poll(async () => (await beside(page)).zoom).toBe(1);
   // The model shows a part of a page larger.
@@ -1404,4 +1406,52 @@ test('their handwriting comes from the other notebooks of the device too; withou
   await page.locator('label[for=agent-hand-toggle]').click();
   await expect(page.locator('#agent-say')).not.toHaveAttribute('placeholder', /Learning/);
   expect(await page.evaluate(() => localStorage.getItem('inhouse_agent_hand'))).toBeNull();
+});
+
+test('they write on the file beside the notebook with their own pen: only on the screen', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  const data = v5Fixture('dense-20').pdf;
+  mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data });
+  mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : '{"show":{"id":"exam","page":1},"items":[{"text":"Aquí","x":300,"y":300,"on":1}]}';
+  await page.click('#btn-agent');
+  await say(page, 'abre el examen');
+  await noted(page);
+  const before = await strokes(page);
+  const cdp = await context.newCDPSession(page);
+  const pen = async (points, extra = {}) => {
+    const send = (type, [x, y], buttons) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: extra.button || 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
+    const b = extra.buttons || 1;
+    await send('mousePressed', points[0], b);
+    for (const p of points.slice(1)) await send('mouseMoved', p, b);
+    await send('mouseReleased', points.at(-1), 0);
+  };
+  const mine = async () => (await beside(page)).mine[0];
+  const r = await page.locator('.beside-page').first().boundingBox();
+  const at = (u, v) => [r.x + u * r.width, r.y + v * r.width];
+  const wave = v => Array.from({ length: 30 }, (_, i) => at(0.2 + i * 0.015, v + 0.02 * Math.sin(i / 3)));
+  const ink = v => page.evaluate(([x, y]) => { const c = document.querySelector('.beside-ink'), b = c.getBoundingClientRect(), k = c.width / b.width; const d = c.getContext('2d').getImageData((x - b.x) * k - 6, (y - b.y) * k - 6, 12, 12).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i] > 100; return n; }, wave(v)[10]);
+  await pen(wave(0.45));
+  await pen(wave(0.6));
+  expect(await mine()).toBe(2);
+  expect(await ink(0.45)).toBeGreaterThan(8);
+  await shot(page, 'beside-pencil');
+  // Nothing of it is in the notebook nor in Drive.
+  expect(await strokes(page)).toEqual(before);
+  expect(mock.drive.file('exam').revisions?.length ?? 1).toBe(1);
+  // The side button of the pen rubs; the model hears where the marks are; its new notes leave them.
+  await pen([at(0.3, 0.55), at(0.35, 0.65)], { buttons: 3 });
+  expect(await mine()).toBe(1);
+  expect(await ink(0.6)).toBe(0);
+  await say(page, 'qué es lo que he marcado');
+  await noted(page);
+  const text = chats(mock).at(-1).body.messages.at(-1).content;
+  expect(JSON.stringify(chats(mock).map(c => c.body.messages))).toMatch(/they made marks by hand/);
+  expect(text).toBeTruthy();
+  expect(await mine()).toBe(1);
+  // The mouse writes too, a finger does not. "Clear" removes everything.
+  await page.mouse.move(...at(0.2, 0.8)); await page.mouse.down(); await page.mouse.move(...at(0.4, 0.82), { steps: 5 }); await page.mouse.up();
+  expect(await mine()).toBe(2);
+  await page.click('#agent-more');
+  await page.click('#agent-clear');
+  expect([await mine(), (await beside(page)).notes]).toEqual([0, []]);
 });

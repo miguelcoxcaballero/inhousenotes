@@ -4,6 +4,7 @@
 use super::desk;
 use crate::doc::session;
 use super::files::{self, File};
+use super::pencil::{Contact, Mark};
 use super::ink::{self, Ghost, Paper};
 use super::talk::Item;
 use crate::abi::{listen, ptr, ret, PointerBatch};
@@ -33,6 +34,7 @@ pub const L_TOUCH: u32 = tag(Mod::Agent, 33);
 pub const L_TOUCH_MOVE: u32 = tag(Mod::Agent, 34);
 pub const L_TOUCH_END: u32 = tag(Mod::Agent, 35);
 pub const L_DOUBLE: u32 = tag(Mod::Agent, 36);
+pub const L_PENCIL: u32 = tag(Mod::Agent, 38);
 
 /// `localStorage`: `left|right WIDTH HEIGHT`, the side and the per cent of the screen that the file takes beside and below.
 const LS: &str = "inhouse_beside";
@@ -85,7 +87,7 @@ enum Step {
     Draw,
 }
 
-struct Page {
+pub struct Page {
     node: Node,
     /// In units of the ink, and in points of the PDF. 0: not known yet.
     w: f64,
@@ -94,7 +96,9 @@ struct Page {
     /// The picture: its element, its URL and the blob behind it, and how wide it was made.
     img: Option<(Node, String, u32)>,
     px: f64,
-    ghosts: Vec<Ghost>,
+    pub ghosts: Vec<Ghost>,
+    /// What they wrote on it themselves.
+    pub mine: Vec<Mark>,
     sheet: Option<(Node, Surf, (u32, u32), f64)>,
 }
 
@@ -104,7 +108,7 @@ pub struct Beside {
     req: u32,
     blob: u32,
     pdf: u32,
-    pages: Vec<Page>,
+    pub pages: Vec<Page>,
     drawing: usize,
     /// Where to go once the pages are there.
     page: u32,
@@ -124,11 +128,31 @@ pub struct Beside {
     pinch: Option<(f64, f64, Point)>,
     /// What to show large once the pages are there.
     aim: Option<(f64, Option<(f64, f64)>)>,
+    /// Their pen on it, whether it was the last thing that touched it, and the points of its line that are on the screen.
+    pub contact: Option<Contact>,
+    pub drew: bool,
+    pub inked: usize,
 }
 
 impl Beside {
     /// It has writing of the companion on it.
     pub fn noted(&self) -> bool { self.pages.iter().any(|p| !p.ghosts.is_empty()) }
+    /// There is something on it that can be removed.
+    pub fn written(&self) -> bool { self.noted() || self.pages.iter().any(|p| !p.mine.is_empty()) }
+    /// Where they wrote on a page, in the pixels of its picture for the model: what is close together counts as one.
+    pub fn marks(&self, page: u32) -> Vec<[f64; 4]> {
+        let mut all: Vec<[f64; 4]> = Vec::new();
+        for m in self.pages.get(page.max(1) as usize - 1).map_or(&[][..], |p| &p.mine) {
+            let mut b = m.bounds();
+            while let Some(i) = all.iter().position(|o| o[0] < b[2] + 14.0 && b[0] < o[2] + 14.0 && o[1] < b[3] + 9.0 && b[1] < o[3] + 9.0) {
+                let o = all.swap_remove(i);
+                b = [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])];
+            }
+            all.push(b);
+        }
+        all.truncate(12);
+        all.iter().map(|b| b.map(|v| v * files::SIDE / LONG)).collect()
+    }
     fn sharp(&self) -> f64 { if self.scale > 1.4 { SHARPER } else { SHARP } }
     /// The open PDF and its number of pages.
     pub fn pdf(&self) -> Option<(u32, u32)> { (self.pdf != 0 && !self.pages.is_empty()).then_some((self.pdf, self.pages.len() as u32)) }
@@ -162,7 +186,7 @@ pub fn open(app: &mut App, host: &mut dyn Host, file: File, page: u32, notes: Ve
     fx::dispatch_resize(host.out());
     let what = files::kind(&file.mime);
     let url = files::content_url(&file);
-    app.st.agent.beside = Some(Beside { file, step: Step::Idle, req: 0, blob: 0, pdf: pdf.map_or(0, |p| p.0), pages: Vec::new(), drawing: 0, page, notes, color: Some(ink.0), pen: ink.1, writing: None, zoom: (1.0, 1.0), place, drag: None, scale: 1.0, pinch: None, aim: None });
+    app.st.agent.beside = Some(Beside { file, step: Step::Idle, req: 0, blob: 0, pdf: pdf.map_or(0, |p| p.0), pages: Vec::new(), drawing: 0, page, notes, color: Some(ink.0), pen: ink.1, writing: None, zoom: (1.0, 1.0), place, drag: None, scale: 1.0, pinch: None, aim: None, contact: None, drew: false, inked: 0 });
     host.out().style(Ui::BESIDE_PAGES, "--beside-z", None);
     let was = app.st.editor_viewport.zoom;
     viewport::refit(app, host, was, true);
@@ -349,7 +373,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
             let node = out.insert_html(Ui::BESIDE_PAGES, Node::NONE, "<div class=\"beside-page\"></div>");
             let img = out.insert_html(node, Node::NONE, &format!("<img alt=\"\" src=\"{}\">", esc(&url)));
             out.listen(img, "load", L_LOADED, listen::ONCE);
-            b.pages.push(Page { node, w: 0.0, h: 0.0, points: 0.0, img: Some((img, url, blob)), px: SHARP, ghosts: Vec::new(), sheet: None });
+            b.pages.push(Page { node, w: 0.0, h: 0.0, points: 0.0, img: Some((img, url, blob)), px: SHARP, ghosts: Vec::new(), mine: Vec::new(), sheet: None });
         }
         Step::Open => {
             host.out().obj_release(blob);
@@ -370,7 +394,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {
                 }
                 let k = LONG / last.0.max(last.1);
                 let node = out.insert_html(Ui::BESIDE_PAGES, Node::NONE, &format!("<div class=\"beside-page\" style=\"aspect-ratio: {} / {}\"></div>", num(last.0), num(last.1)));
-                b.pages.push(Page { node, w: last.0 * k, h: last.1 * k, points: last.0, img: None, px: 0.0, ghosts: Vec::new(), sheet: None });
+                b.pages.push(Page { node, w: last.0 * k, h: last.1 * k, points: last.0, img: None, px: 0.0, ghosts: Vec::new(), mine: Vec::new(), sheet: None });
             }
             arrive(app, host);
         }
@@ -408,7 +432,7 @@ fn arrive(app: &mut App, host: &mut dyn Host) {
     let notes = std::mem::take(&mut b.notes);
     let mut top = None;
     if !notes.is_empty() {
-        wipe(app, host);
+        wipe(app, host, false);
         let Some(b) = state(app) else { return };
         for i in 0..b.pages.len() {
             let items: Vec<Item> = notes.iter().filter(|n| n.0 as usize == i + 1).map(|n| n.1.clone().moved((0.0, 0.0), files::SIDE / LONG)).collect();
@@ -514,8 +538,11 @@ pub fn aim(app: &mut App, host: &mut dyn Host, zoom: Option<(f64, Option<(f64, f
 /// Two fingers, the wheel with Ctrl (also what a touchpad sends for a pinch) and a double click change the size.
 #[inline(never)]
 pub fn zoom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) -> u32 {
-    let Some(now) = state(app).map(|b| b.scale) else { return 0 };
+    let Some((now, pen, drew)) = state(app).map(|b| (b.scale, b.contact.is_some(), b.drew)) else { return 0 };
     match d.listener {
+        // The pen writes: the file does not move under it.
+        L_TOUCH | L_TOUCH_MOVE if pen => return ret::PREVENT_DEFAULT,
+        L_DOUBLE if drew => {}
         L_WHEEL if d.has(crate::abi::ev::CTRL) || d.has(crate::abi::ev::META) => {
             if let Some(p) = point(app, host, d.x, d.y) {
                 scale_to(app, host, now * if d.dy > 0.0 { 0.92 } else { 1.087 }, p, d.x, d.y);
@@ -564,6 +591,15 @@ fn layout(app: &mut App, host: &mut dyn Host) -> Option<(crate::host::Rect, Vec<
         top
     }).collect();
     Some((first, tops))
+}
+
+/// The page under a point of the window, its box and its width in units of the ink.
+pub fn page_at(app: &mut App, host: &mut dyn Host, x: f64, y: f64) -> Option<(usize, crate::host::Rect, f64)> {
+    let (first, tops) = layout(app, host)?;
+    let i = tops.iter().rposition(|t| first.y + t <= y)?;
+    let p = state(app)?.pages.get(i).filter(|p| p.w > 0.0)?;
+    let r = crate::host::Rect { y: first.y + tops[i], h: first.w * p.h / p.w, ..first };
+    (x >= r.x && x <= r.x + r.w && y <= r.y + r.h).then_some((i, r, p.w))
 }
 
 /// The page in the middle of what they see.
@@ -624,30 +660,45 @@ fn forget(host: &mut dyn Host, p: &mut Page) {
 
 // ---- its ink ----------------------------------------------------------------------------------------------------
 
-/// Draws the notes of every page that has some.
+/// Draws what is written on every page that has something.
 fn ink_all(app: &mut App, host: &mut dyn Host) {
-    let Some((first, _)) = layout(app, host) else { return };
-    let dpr = app.cfg.dpr.max(1.0);
-    let sharp = state(app).map_or(SHARP, |b| b.sharp());
     for i in 0..state(app).map_or(0, |b| b.pages.len()) {
-        let Some(p) = state(app).and_then(|b| b.pages.get(i)).filter(|p| !p.ghosts.is_empty()) else { continue };
-        if p.sheet.is_none() {
-            let scale = (first.w * dpr).min(sharp) / p.w;
-            let px = ((p.w * scale).ceil() as u32, (p.h * scale).ceil() as u32);
-            let node = host.out().insert_html(p.node, Node::NONE, &format!("<canvas class=\"beside-ink\" aria-hidden=\"true\" width=\"{}\" height=\"{}\"></canvas>", px.0, px.1));
-            let surf = pages::with_gfx(app, |_, g| g.cmds.bind(node.0));
-            if let Some(p) = state(app).and_then(|b| b.pages.get_mut(i)) {
-                p.sheet = Some((node, surf, px, scale));
-            }
-        }
-        pages::with_gfx(app, |app, g| {
-            let Some(b) = app.st.agent.beside.as_ref() else { return };
-            let p = &b.pages[i];
-            let (Some(s), Some(color)) = (&p.sheet, &b.color) else { return };
-            let refs: Vec<_> = p.ghosts.iter().filter(|g| g.shown > 0).map(|g| super::stroke(g, color, g.shown)).collect();
-            overlay::remote_redraw(&mut g.cmds, &mut g.paths, s.1, s.2, s.3, &refs);
-        });
+        ink(app, host, i);
     }
+}
+
+/// Points of a page up to which a line in progress is drawn again with everything, as it will stay.
+const FEW: usize = 2500;
+
+pub fn ink(app: &mut App, host: &mut dyn Host, i: usize) {
+    let Some(p) = state(app).and_then(|b| b.pages.get(i)).filter(|p| p.sheet.is_some() || !p.ghosts.is_empty() || !p.mine.is_empty()) else { return };
+    if p.sheet.is_none() {
+        let (node, w, h) = (p.node, p.w, p.h);
+        let Some((first, _)) = layout(app, host) else { return };
+        let sharp = state(app).map_or(SHARP, |b| b.sharp());
+        let scale = (first.w * app.cfg.dpr.max(1.0)).min(sharp) / w;
+        let px = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
+        let node = host.out().insert_html(node, Node::NONE, &format!("<canvas class=\"beside-ink\" aria-hidden=\"true\" width=\"{}\" height=\"{}\"></canvas>", px.0, px.1));
+        let surf = pages::with_gfx(app, |_, g| g.cmds.bind(node.0));
+        if let Some(p) = state(app).and_then(|b| b.pages.get_mut(i)) {
+            p.sheet = Some((node, surf, px, scale));
+        }
+    }
+    pages::with_gfx(app, |app, g| {
+        let Some(b) = app.st.agent.beside.as_mut() else { return };
+        let p = &b.pages[i];
+        let Some(s) = &p.sheet else { return };
+        let live = b.contact.is_some_and(|c| c.writes(i));
+        let (Some(last), true) = (p.mine.last(), live && b.inked > 0 && p.mine.iter().map(Mark::points).sum::<usize>() > FEW) else {
+            let none = Color::Hex(0);
+            let color = b.color.as_ref().unwrap_or(&none);
+            let refs: Vec<_> = p.ghosts.iter().filter(|g| g.shown > 0).map(|g| super::stroke(g, color, g.shown)).chain(p.mine.iter().map(Mark::stroke)).collect();
+            overlay::remote_redraw(&mut g.cmds, &mut g.paths, s.1, s.2, s.3, &refs);
+            b.inked = p.mine.last().map_or(0, Mark::points);
+            return;
+        };
+        overlay::remote_append(&mut g.cmds, s.1, s.3, &last.stroke(), &mut b.inked);
+    });
     pages::flush(app, host);
 }
 
@@ -673,14 +724,23 @@ pub fn frame(app: &mut App, host: &mut dyn Host, t: f64) {
     ink_all(app, host);
 }
 
-/// Removes the notes.
-pub fn wipe(app: &mut App, host: &mut dyn Host) {
+/// Removes the notes, and with `all` also what they wrote themselves.
+pub fn wipe(app: &mut App, host: &mut dyn Host, all: bool) {
     let Some(b) = state(app) else { return };
     b.writing = None;
-    let mut sheets = Vec::new();
-    for p in &mut b.pages {
+    let (mut sheets, mut left) = (Vec::new(), Vec::new());
+    for (i, p) in b.pages.iter_mut().enumerate() {
         p.ghosts.clear();
-        sheets.extend(p.sheet.take());
+        if all {
+            p.mine.clear();
+        }
+        if p.mine.is_empty() { sheets.extend(p.sheet.take()) } else { left.push(i) }
+    }
+    if all {
+        b.contact = None;
+    }
+    for i in left {
+        ink(app, host, i);
     }
     drop_sheets(app, host, sheets);
     super::show_state(app, host);
@@ -699,7 +759,7 @@ fn drop_sheets(app: &mut App, host: &mut dyn Host, sheets: Vec<(Node, Surf, (u32
 }
 
 pub fn close(app: &mut App, host: &mut dyn Host) {
-    wipe(app, host);
+    wipe(app, host, true);
     note_use(app, host);
     let Some(mut b) = app.st.agent.beside.take() else { return };
     if matches!(b.step, Step::Download | Step::Text) {
@@ -735,8 +795,9 @@ pub fn test_state(app: &mut App, host: &mut dyn Host) -> String {
     let list = |f: &dyn Fn(&Page) -> bool| b.pages.iter().enumerate().filter(|(_, p)| f(p)).map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>().join(",");
     let all = || b.pages.iter().flat_map(|p| &p.ghosts);
     format!(
-        "{{\"file\":{},\"zoom\":{},\"page\":{page},\"pages\":{},\"drawn\":[{}],\"notes\":[{}],\"points\":{},\"shown\":{}}}",
+        "{{\"file\":{},\"zoom\":{},\"page\":{page},\"pages\":{},\"drawn\":[{}],\"notes\":[{}],\"points\":{},\"shown\":{},\"mine\":[{}]}}",
         crate::testapi::json_str(&b.file.name), num(b.scale), b.pages.len(), list(&|p| p.img.is_some()), list(&|p| !p.ghosts.is_empty()),
-        all().map(|g| g.p.len()).sum::<usize>(), all().map(|g| g.shown).sum::<usize>()
+        all().map(|g| g.p.len()).sum::<usize>(), all().map(|g| g.shown).sum::<usize>(),
+        b.pages.iter().map(|p| p.mine.len().to_string()).collect::<Vec<_>>().join(",")
     )
 }

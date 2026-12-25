@@ -1358,6 +1358,7 @@
             overflow: auto;
             overscroll-behavior: contain;
             touch-action: pan-x pan-y;
+            user-select: none;
         }
         /* Touches belong to the page: its picture is replaced by a sharper one also under the fingers. */
         .beside-page img { pointer-events: none; }
@@ -1391,6 +1392,7 @@
             background: #fff;
             font: 14px/1.5 inherit;
             white-space: pre-wrap;
+            user-select: text;
             overflow-wrap: anywhere;
         }
         @media (max-width: 700px), (orientation: portrait) {

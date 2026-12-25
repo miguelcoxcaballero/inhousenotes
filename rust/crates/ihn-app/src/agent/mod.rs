@@ -25,6 +25,7 @@ mod ink;
 mod leaves;
 mod letter;
 mod past;
+mod pencil;
 mod live;
 mod rules;
 mod talk;
@@ -625,6 +626,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         said: app.st.agent.said.clone(),
         drive,
         beside: open,
+        marks: beside.map_or(Vec::new(), |b| b.marks(seen_page)),
         memory,
         last,
         shown: (!app.st.agent.ghosts.is_empty() && app.st.agent.page == page, app.st.agent.beside.as_ref().is_some_and(beside::Beside::noted)),
@@ -982,7 +984,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
         clear(app, host);
     }
     if reply.erase.1 {
-        beside::wipe(app, host);
+        beside::wipe(app, host, false);
     }
     if let Some(language) = reply.language.filter(|_| app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty())) {
         speak(app, host, language);
@@ -1545,7 +1547,7 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     let doing = st.asking.as_ref().filter(|_| thinking).and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
     let learns = letter::doing(app).filter(|_| !thinking);
     out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = doing.as_ref().or(learns.as_ref()) { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
-    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty() && !st.beside.as_ref().is_some_and(beside::Beside::noted)));
+    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty() && !st.beside.as_ref().is_some_and(beside::Beside::written)));
 }
 
 fn turn_on(app: &mut App, host: &mut dyn Host) {
@@ -1970,6 +1972,9 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     ] {
         out.listen(node, event, l, 0);
     }
+    for event in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+        out.listen(Ui::BESIDE_PAGES, event, beside::L_PENCIL, 0);
+    }
     out.listen(Ui::BESIDE_PAGES, "scroll", beside::L_SCROLL, crate::abi::listen::PASSIVE);
     for (event, l, flags) in [("wheel", beside::L_WHEEL, crate::abi::listen::ACTIVE), ("touchstart", beside::L_TOUCH, crate::abi::listen::ACTIVE), ("touchmove", beside::L_TOUCH_MOVE, crate::abi::listen::ACTIVE), ("touchend", beside::L_TOUCH_END, 0), ("touchcancel", beside::L_TOUCH_END, 0), ("dblclick", beside::L_DOUBLE, 0)] {
         out.listen(Ui::BESIDE_PAGES, event, l, flags);
@@ -2028,7 +2033,7 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
         L_CLEAR => {
             show_more(app, host, false);
             clear(app, host);
-            beside::wipe(app, host);
+            beside::wipe(app, host, true);
         }
         L_MODEL => open_settings(app, host),
         L_CLOSE => close_settings(app, host),
@@ -2079,7 +2084,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         _ => false,
     };
     if let Event::Pointer(p) = event {
-        return beside::size(app, host, p);
+        return if p.listener == beside::L_PENCIL { pencil::event(app, host, p) } else { beside::size(app, host, p) };
     }
     if let Event::Dom(d) = event {
         if (beside::L_WHEEL..=beside::L_DOUBLE).contains(&d.listener) {
