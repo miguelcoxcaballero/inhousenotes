@@ -1460,3 +1460,49 @@ test('they write on the file beside the notebook with their own pen: only on the
   await page.click('#agent-clear');
   expect([await mine(), (await beside(page)).notes]).toEqual([0, []]);
 });
+
+test('the key is kept in their Google account: a new installation finds it, disconnecting takes it out', async ({ page, context, mock }) => {
+  const kept = () => [...mock.drive.files.values()].filter(f => f.appProperties?.inhouseAgent === '1' && !f.trashed);
+  await open(page, context, mock, null);
+  await page.click('#btn-agent');
+  await page.fill('#agent-key', 'sk-or-v1-good');
+  await page.press('#agent-key', 'Enter');
+  await page.locator('.agent-model', { hasText: 'See 1' }).click();
+  await expect.poll(() => kept().length).toBe(1);
+  const file = kept()[0];
+  // Nothing of it where others could read it: no content, not public properties, not the folder shared by link.
+  expect([file.data?.length ?? 0, JSON.stringify(file.properties)]).toEqual([0, '{}']);
+  expect(file.permissions.length).toBeLessThan(2);
+  expect(JSON.stringify(mock.drive.file(file.parents[0])?.permissions ?? [])).not.toContain('anyone');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('inhouse_agent_unsaved'))).toBe(null);
+  // As after installing again: signed in, without anything of the companion.
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('inhouse_agent')) localStorage.removeItem(k); });
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent') ?? 'null')?.key), { timeout: 20_000 }).toBe('sk-or-v1-good');
+  expect(kept().length).toBe(1);
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+  await page.click('#mode-toggle-btn');
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await expect(page.locator('#agent-model-name')).toHaveText('Acme: See 1');
+  // Ended by them: the account does not bring it back.
+  await page.click('#agent-model');
+  await page.click('#btn-agent-disconnect');
+  await expect.poll(() => kept().length).toBe(0);
+  expect(JSON.stringify([...mock.drive.files.values()].map(f => f.appProperties))).not.toContain('sk-or-v1-good');
+  await page.reload();
+  await page.waitForTimeout(3000);
+  expect(await page.evaluate(() => localStorage.getItem('inhouse_agent'))).toBe(null);
+});
+
+test('somebody else\'s file never brings a key', async ({ page, context, mock }) => {
+  const bob = mock.drive.accounts.get('bob@example.test') ?? [...mock.drive.accounts.values()].find(a => a.email !== ANA);
+  const f = mock.drive.addFile({ name: 'x', mimeType: 'application/json', owner: bob.email, appProperties: { inhouseAgent: '1', k0: JSON.stringify({ ...LINK, key: 'sk-or-v1-evil' }) } });
+  f.permissions.push({ id: 'p-ana', type: 'user', role: 'reader', emailAddress: ANA });
+  await open(page, context, mock, null);
+  await page.click('#btn-agent');
+  await expect(page.locator('#modal-agent')).toHaveClass(/visible/);
+  await page.waitForTimeout(2500);
+  expect(await page.evaluate(() => localStorage.getItem('inhouse_agent'))).toBe(null);
+});

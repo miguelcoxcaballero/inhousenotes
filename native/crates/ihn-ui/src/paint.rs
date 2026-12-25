@@ -286,10 +286,17 @@ impl Layout {
         for id in moved_props { r.props_only(id) }
         let root = key(Id::HTML, BOX);
         if first { r.s.layers.insert(root, new_layer(Id::HTML, 0, 0)); }
+        // From the top, so that what a new list drops is known when its turn comes. A dropped layer is not recorded: a row
+        // that scrolled and is now a grid would put the layers of its cards back where they were in the row.
+        let mut lost: Vec<u32> = vec![];
         loop {
-            // From the top, so that what a new list drops is not recorded.
-            let Some((&k, _)) = r.s.layers.iter().filter(|(_, l)| l.dirty).min_by_key(|(k, l)| (l.depth, **k)) else { break };
-            r.record(k);
+            if let Some((&k, _)) = r.s.layers.iter().filter(|(_, l)| l.dirty).min_by_key(|(k, l)| (l.depth, **k)) {
+                if r.shown(k, root) { r.record(k) } else { r.s.layers.get_mut(&k).unwrap().dirty = false; lost.push(k) }
+                continue;
+            }
+            // Something recorded since may show it again.
+            let Some(i) = lost.iter().position(|&k| r.shown(k, root)) else { break };
+            touch(r.s, lost.swap_remove(i));
         }
         let bg = r.root_colour();
         if r.s.root != Some(bg) { r.s.root = Some(bg); render::root(r.out, root, bg) }
@@ -363,6 +370,15 @@ impl Rec<'_> {
             self.s.stats.layers += 1;
             (l.list, l.w, l.h, l.kids) = (list, w, h, kids);
         }
+    }
+    /// Do the lists lead from the root to layer `k`?
+    fn shown(&self, mut k: u32, root: u32) -> bool {
+        while k != root {
+            let Some(l) = self.s.layers.get(&k) else { return false };
+            if !self.s.layers.get(&l.up).is_some_and(|u| u.kids.contains(&k)) { return false }
+            k = l.up;
+        }
+        true
     }
     /// Shows layer `k` here.
     fn child(&mut self, k: u32, node: Id, props: Props, frac: (f32, f32), space: Option<M4>) {

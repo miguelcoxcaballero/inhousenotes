@@ -29,6 +29,7 @@ mod pencil;
 mod live;
 mod rules;
 mod talk;
+mod vault;
 mod words;
 
 use crate::abi::{chan, ev, life, mode};
@@ -263,6 +264,7 @@ pub struct State {
     /// The draft on the page is one that they did not ask for.
     offered: bool,
     letter: letter::State,
+    vault: vault::State,
     /// This device cannot turn speech into text.
     deaf: bool,
     credit_req: u32,
@@ -287,7 +289,10 @@ impl State {
 // ---- the connection ---------------------------------------------------------------------------------------------
 
 fn load(app: &mut App, host: &mut dyn Host) {
-    let Some(j) = host.ls(LsOp::Get, LS, None).and_then(|s| Json::parse(&s)) else { return };
+    if let Some(text) = host.ls(LsOp::Get, LS, None) { read_link(app, &text) }
+}
+fn read_link(app: &mut App, text: &str) {
+    let Some(j) = Json::parse(text) else { return };
     let key = talk::clean_key(j.text("key"));
     if key.is_empty() || j.text("model").is_empty() {
         return;
@@ -296,22 +301,36 @@ fn load(app: &mut App, host: &mut dyn Host) {
     app.st.agent.link = Some(Link { provider: Provider::parse(j.text("provider")), key, model, auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into(), drive: j.get("drive").is_some_and(Json::truthy) });
 }
 
+fn link_text(l: &Link) -> String {
+    format!(
+        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}}}",
+        l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
+        if l.model.room > 0 { format!(",\"room\":{}", l.model.room) } else { String::new() },
+        if l.mute { ",\"mute\":true" } else { "" },
+        if l.drive { ",\"drive\":true" } else { "" },
+        if l.voice.is_empty() { String::new() } else { format!(",\"voice\":{}", json_str(&l.voice)) }
+    )
+}
+
 fn save(app: &App, host: &mut dyn Host) {
     match &app.st.agent.link {
-        Some(l) => {
-            let text = format!(
-                "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}}}",
-                l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
-                if l.model.room > 0 { format!(",\"room\":{}", l.model.room) } else { String::new() },
-                if l.mute { ",\"mute\":true" } else { "" },
-                if l.drive { ",\"drive\":true" } else { "" },
-                if l.voice.is_empty() { String::new() } else { format!(",\"voice\":{}", json_str(&l.voice)) }
-            );
-            host.ls(LsOp::Set, LS, Some(&text));
-        }
-        None => {
-            host.ls(LsOp::Remove, LS, None);
-        }
+        Some(l) => host.ls(LsOp::Set, LS, Some(&link_text(l))),
+        None => host.ls(LsOp::Remove, LS, None),
+    };
+}
+
+/// Their account had a connection and this device none.
+fn restore(app: &mut App, host: &mut dyn Host, text: &str) {
+    read_link(app, text);
+    if app.st.agent.link.is_none() {
+        return;
+    }
+    save(app, host);
+    show_link(app, host);
+    // They were about to paste it again.
+    if app.st.agent.settings && app.st.agent.key.is_empty() {
+        close_settings(app, host);
+        open_panel(app, host);
     }
 }
 
@@ -1745,6 +1764,7 @@ fn show_credit(app: &mut App, host: &mut dyn Host) {
 
 fn open_settings(app: &mut App, host: &mut dyn Host) {
     app.st.agent.settings = true;
+    if app.st.agent.link.is_none() { vault::look(app, host) }
     hush(app, host);
     let st = &mut app.st.agent;
     let link = st.link.clone();
@@ -1904,6 +1924,7 @@ fn choose(app: &mut App, host: &mut dyn Host, i: usize) {
     st.halted = false;
     st.told.clear();
     save(app, host);
+    vault::changed(app, host);
     show_link(app, host);
     close_settings(app, host);
     if first {
@@ -2069,6 +2090,7 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
         }
         L_DISCONNECT => {
             disconnect(app, host);
+            vault::changed(app, host);
             close_settings(app, host);
         }
         _ => {}
@@ -2083,6 +2105,9 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         Event::Dom(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
         _ => false,
     };
+    if vault::wakes(app, event) {
+        vault::soon(app, host);
+    }
     if let Event::Pointer(p) = event {
         return if p.listener == beside::L_PENCIL { pencil::event(app, host, p) } else { beside::size(app, host, p) };
     }
@@ -2110,13 +2135,14 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
             play(app, host, *t);
             beside::frame(app, host, *t);
         }
+        Event::Timer(vault::T_LOOK) => vault::look(app, host),
         Event::Timer(T_PAUSE) => rested(app, host),
         Event::Timer(T_EAR) => listen(app, host),
         Event::Timer(T_LEAF) => leaves::step(app, host),
         Event::Timer(T_STUCK) => stuck(app, host),
         Event::Timer(T_STUDY) => letter::step(app, host),
         Event::Io(io) => {
-            if letter::io(app, host, io) {
+            if vault::io(app, host, io) || letter::io(app, host, io) {
                 return;
             }
             if leaves::io(app, host, io) || files::io(app, host, io) {
@@ -2159,7 +2185,10 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Msg(m) if m.chan == view::sig::MODE => if m.data == b"read" { close_panel(app, host) } else { draft::greet(app, host) },
         Event::Life(l) if l.code == life::RESIZE => beside::show(app, host),
         Event::Life(l) if matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) => if app.cfg.has(mode::HIDDEN) { hush(app, host) } else { listen(app, host) },
-        Event::Msg(m) if m.chan == sig::SIGNED_OUT => disconnect(app, host),
+        Event::Msg(m) if m.chan == sig::SIGNED_OUT => {
+            vault::leave(app, host);
+            disconnect(app, host);
+        }
         _ => {}
     }
 }

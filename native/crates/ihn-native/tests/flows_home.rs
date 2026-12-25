@@ -568,3 +568,28 @@ fn the_cost_of_moving_about() {
         }
     }
 }
+
+/// Folders among the starred ones: whatever was animated before, every layer ends where a repaint puts it.
+#[test]
+fn starred_folders_stay_in_their_place() {
+    let (net, a) = (Net::library(), Dir::new("starred-folders"));
+    net.eval("const a = mock.drive.accounts.get('ana@example.test'); for (const id of ['lib-folder-school', 'lib-folder-travel']) a.starred.add(id); return 1;");
+    let mut p = Phone::of(&net, &a, Options { viewport: ihn_native::ui::Viewport { w: 411.0, h: 890.0, dpr: 2.625, safe: [0.0; 4] }, ..Options::default() }, ANA);
+    let mut found = vec![];
+    watch(&mut p, "start", 500, &mut found);
+    for round in 0..3 {
+        for name in ["starred", "home", "starred", "files", "starred", "shared", "starred"] {
+            let at = p.aim(&format!(r#"#home-nav [data-home-tab="{name}"]"#));
+            p.send(DOWN, TOUCH, 7, 0, 1, &[(at.0, at.1, 0.5)]);
+            p.send(UP, TOUCH, 7, 0, 0, &[(at.0, at.1, 0.0)]);
+            watch(&mut p, &format!("{round} {name}"), if round == 1 { 90 } else { 700 }, &mut found);
+        }
+        p.run(500);
+        p.click(&card("#drive-starred", "lib-folder-school"));
+        watch(&mut p, &format!("{round} open"), 900, &mut found);
+        p.e.back();
+        watch(&mut p, &format!("{round} back"), 900, &mut found);
+    }
+    println!("{} checks", CHECKED.with(std::cell::Cell::get));
+    assert!(found.is_empty(), "{found:#?}");
+}
