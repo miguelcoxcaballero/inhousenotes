@@ -13,12 +13,14 @@ jobs:
       matrix:
         machine: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-unknown-unknown
+      - run: npm run build
       - run: bash .github/scripts/browser.sh
       - run: lscpu | head -20
       - run: npm run test:e2e -- zz-lv --project=chromium --workers=1 --repeat-each=3 --retries=0 --trace off

@@ -19,7 +19,7 @@ const same = (a, b) => { expect(b.page).toBe(a.page); for (const k of ['down', '
 
 for (const [device, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 780 }]]) {
   test(`${device}: home and back, and a reload, return to the last view`, async ({ page, context, mock }) => {
-    test.setTimeout(170000);
+    test.setTimeout(60000);
     await page.setViewportSize(viewport);
     await page.addInitScript(() => {
       const log = window.__log = [], at = () => Math.round(performance.now()), s = Storage.prototype.setItem;
