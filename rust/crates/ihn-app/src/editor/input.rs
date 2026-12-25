@@ -41,8 +41,8 @@ const DOUBLE_TAP_MS: f64 = 320.0;
 const DOUBLE_TAP_DIST: f64 = 42.0;
 const TOUCH_DRAW_KEY: &str = "touchDrawEnabled";
 /// Pointer Events `buttons` bits of a pen: the barrel (side) button and the eraser end.
-const PEN_BARREL: u32 = 2;
-const PEN_ERASER_END: u32 = 32;
+pub const PEN_BARREL: u32 = 2;
+pub const PEN_ERASER_END: u32 = 32;
 
 /// v5 `state.currentTool`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

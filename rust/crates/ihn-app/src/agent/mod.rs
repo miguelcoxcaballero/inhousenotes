@@ -1972,7 +1972,7 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     ] {
         out.listen(node, event, l, 0);
     }
-    for event in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+    for event in ["pointerdown", "pointermove", "pointerup", "pointercancel", "contextmenu"] {
         out.listen(Ui::BESIDE_PAGES, event, beside::L_PENCIL, 0);
     }
     out.listen(Ui::BESIDE_PAGES, "scroll", beside::L_SCROLL, crate::abi::listen::PASSIVE);
@@ -2087,6 +2087,10 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         return if p.listener == beside::L_PENCIL { pencil::event(app, host, p) } else { beside::size(app, host, p) };
     }
     if let Event::Dom(d) = event {
+        if d.listener == beside::L_PENCIL {
+            // The side button of the pen rubs: no menu for it.
+            return if app.st.agent.beside.as_ref().is_some_and(|b| b.drew) { crate::abi::ret::PREVENT_DEFAULT } else { 0 };
+        }
         if (beside::L_WHEEL..=beside::L_DOUBLE).contains(&d.listener) {
             return beside::zoom(app, host, d);
         }

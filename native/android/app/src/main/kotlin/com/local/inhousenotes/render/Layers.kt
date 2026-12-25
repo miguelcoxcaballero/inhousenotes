@@ -31,6 +31,8 @@ internal class Props {
     var clip: RRect? = null
     var blur = 0f; var backdropBlur = 0f; var backdropSaturate = 1f
     var scrollX = 0f; var scrollY = 0f
+    /** Only the whole of it moves or fades: it is drawn once and kept as a picture. */
+    var still = false
     val glass: Boolean get() = backdropBlur > 0f || abs(backdropSaturate - 1f) > 0.001f
 
     companion object {
@@ -47,6 +49,7 @@ internal class Props {
             }
             blur = r.f32() * d; backdropBlur = r.f32() * d; backdropSaturate = r.f32()
             scrollX = r.f32() * d; scrollY = r.f32() * d
+            still = r.u8() != 0
         }
     }
 }
@@ -160,7 +163,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         l.props = p
         if (l.lifted != lifted) l.contentDirty = true
         if (p.glass) glassLayers += l else glassLayers -= l
-        if (p.blur > 0f || (p.opacity > 0f && p.opacity < 1f) || l.blurOn > 0f || l.frame != null) effectLayers += l else effectLayers -= l
+        if (p.blur > 0f || (p.opacity > 0f && p.opacity < 1f && !p.still) || l.blurOn > 0f || l.frame != null) effectLayers += l else effectLayers -= l
         if (Build.VERSION.SDK_INT >= 29) l.nodes?.let { apply(l, it, old, p) }
     }
     fun free(id: Int) {
@@ -201,6 +204,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
         } else { o.setTranslationX(p.x); o.setTranslationY(p.y); o.setScaleX(1f); o.setScaleY(1f); o.setRotationZ(0f) }
         val listed = p.matrix.takeUnless { simple }
         if (listed != n.matrix) { n.matrix = listed; n.outerDirty = true }
+        if (p.still != old.still) o.setUseCompositingLayer(p.still, null)
         if (o.alpha != p.opacity) o.alpha = p.opacity.coerceIn(0f, 1f)
         if (old.clip?.rect != p.clip?.rect || !(old.clip?.radii contentEquals p.clip?.radii) || p.glass != old.glass) n.outerDirty = true
         n.content.setTranslationX(-p.scrollX)
@@ -618,7 +622,7 @@ internal class LayerTree(private val fonts: Fonts, private val useNodes: Boolean
             val p = l.props; val n = l.nodes!!
             var frame: Rect? = null
             var blur = if (Lab.off("blur")) 0f else p.blur
-            val chain = if (blur > 0f || (p.opacity > 0f && p.opacity < 1f)) chain(l) else null
+            val chain = if (blur > 0f || (p.opacity > 0f && p.opacity < 1f && !p.still)) chain(l) else null
             if (chain != null) {
                 val box = RectF(bounds(l)).apply { offset(-p.scrollX, -p.scrollY) }
                 p.clip?.let { if (!box.intersect(it.rect)) box.setEmpty() }

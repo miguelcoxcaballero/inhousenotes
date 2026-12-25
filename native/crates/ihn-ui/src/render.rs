@@ -61,10 +61,12 @@ pub struct Props {
     pub blur: f32,
     pub backdrop_blur: f32,
     pub backdrop_saturate: f32,
+    /// Worth keeping as a picture: only the whole of it moves or fades.
+    pub still: bool,
     pub scroll: (f32, f32),
 }
 impl Default for Props {
-    fn default() -> Props { Props { x: 0.0, y: 0.0, opacity: 1.0, matrix: None, clip: None, blur: 0.0, backdrop_blur: 0.0, backdrop_saturate: 1.0, scroll: (0.0, 0.0) } }
+    fn default() -> Props { Props { x: 0.0, y: 0.0, opacity: 1.0, matrix: None, clip: None, blur: 0.0, backdrop_blur: 0.0, backdrop_saturate: 1.0, still: false, scroll: (0.0, 0.0) } }
 }
 
 /// Little-endian appender for one display list or record payload.
@@ -167,6 +169,7 @@ pub fn props(out: &mut Vec<u8>, id: u32, v: &Props) {
     p.u8(v.clip.is_some() as u8);
     if let Some((r, radii)) = &v.clip { p.r(*r); p.fs(radii) }
     p.fs(&[v.blur, v.backdrop_blur, v.backdrop_saturate, v.scroll.0, v.scroll.1]);
+    p.u8(v.still as u8);
     record(out, op::PROPS, &p.b)
 }
 pub fn free(out: &mut Vec<u8>, id: u32) { record(out, op::FREE, &id.to_le_bytes()) }

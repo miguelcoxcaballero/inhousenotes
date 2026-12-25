@@ -596,9 +596,14 @@ impl<'a> Work<'a> {
             K::ObjectPosition => self.c.object_position = c.position()?,
             K::Isolation => self.c.isolate = match c.ident()? { "auto" => false, "isolate" => true, _ => return None },
             K::WillChange => {
-                let mut on = false;
-                loop { on |= matches!(c.ident()?, "transform" | "opacity" | "filter" | "backdrop-filter" | "perspective" | "clip-path" | "mask-image"); if !c.comma() { break } }
-                self.c.will_change = on
+                let (mut on, mut still) = (false, true);
+                loop {
+                    let k = c.ident()?;
+                    on |= matches!(k, "transform" | "opacity" | "filter" | "backdrop-filter" | "perspective" | "clip-path" | "mask-image");
+                    still &= k == "opacity";
+                    if !c.comma() { break }
+                }
+                (self.c.will_change, self.c.still) = (on, still)
             }
             K::Contain => { let mut on = false; while let Some(k) = c.ident() { on |= match k { "none" | "style" | "size" | "inline-size" => false, "layout" | "paint" | "content" | "strict" => true, _ => return None } } self.c.contain = on }
             K::ContainerType => self.c.container = match c.ident()? { "normal" => false, "inline-size" => true, _ => return None },

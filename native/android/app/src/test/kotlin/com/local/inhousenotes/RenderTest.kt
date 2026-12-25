@@ -110,6 +110,27 @@ class RenderTest {
         }
     }
 
+    /** A layer kept as a picture (the inside of an opening folder) looks the same while the one around it grows, fades and changes. */
+    @Test fun stillLayers() {
+        val stages = listOf(true, false).map { Stage(400, 400, 2f, true) to it }
+        for ((stage, still) in stages) {
+            val s = Stream()
+            s.root(1, c(0xffeeeeee))
+            s.layer(1, 200f, 200f) { child(2) }
+            s.layer(2, 160f, 160f) { child(3) }
+            s.layer(3, 160f, 160f) { rrect(Box(0f, 0f, 160f, 160f, 6f), c(0xffffcc66)); child(4) }
+            s.layer(4, 60f, 60f) { rect(Box(0f, 0f, 60f, 60f), c(0xff336699)) }
+            s.props(2, 20f, 20f, matrix = Stream.matrix2d(.5f, 0f, 0f, .5f, 0f, 0f)); s.props(3, 0f, 0f, still = still); s.props(4, 30f, 30f)
+            stage.play(s.bytes())
+        }
+        fun same(what: String) { val (a, b) = stages.map { it.first.picture() }; val (mean, far) = Stage.compare(a, b); assertTrue("$what: mean $mean far $far", mean < 0.6 && far < 0.01) }
+        fun both(what: String, f: Stream.() -> Unit) { for ((stage, still) in stages) { val s = Stream(); s.f(); if (what == "faded") s.props(3, 0f, 0f, opacity = .5f, still = still); stage.play(s.bytes()) }; same(what) }
+        same("small")
+        both("grown") { props(2, 20f, 20f) }
+        both("faded") { }
+        both("changed") { props(4, 70f, 50f) }
+    }
+
     /** `text-shadow`, against src/test/chrome/text-shadow.html. */
     @Test fun textShadows() {
         val s = Stream()

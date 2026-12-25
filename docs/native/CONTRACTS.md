@@ -63,7 +63,7 @@ Family 5 — layers:
 | Op | Payload |
 |---|---|
 | 1 `LAYER` | `u32 id, f32 w, f32 h, display list…` (replaces the layer's content) |
-| 2 `PROPS` | `u32 id, f32 x, f32 y, f32 opacity, u8 has_matrix, [f32;16] column-major if set (about the layer origin), u8 clip, [f32;4] rect + [f32;8] radii if set, f32 blur, f32 backdrop_blur, f32 backdrop_saturate, f32 scroll_x, f32 scroll_y` |
+| 2 `PROPS` | `u32 id, f32 x, f32 y, f32 opacity, u8 has_matrix, [f32;16] column-major if set (about the layer origin), u8 clip, [f32;4] rect + [f32;8] radii if set, f32 blur, f32 backdrop_blur, f32 backdrop_saturate, f32 scroll_x, f32 scroll_y, u8 still` (still: `will-change: opacity`, drawn once and moved as a picture) |
 | 3 `FREE` | `u32 id` |
 | 4 `ROOT` | `u32 id, u32 background ARGB` |
 | 5 `IMAGE_REQ` | `u32 image, str url` → `Ui::image_loaded` |

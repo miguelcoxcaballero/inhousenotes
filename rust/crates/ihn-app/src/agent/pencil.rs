@@ -45,7 +45,10 @@ impl Contact {
 #[inline(never)]
 pub fn event(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     let took = match p.kind {
+        // The side button pressed in the air is a down of its own: the contact starts with a move, when the tip touches.
+        ptr::DOWN if p.ptype == ptr::PEN && !touches(p) => app.st.agent.beside.as_mut().map(|b| b.drew = true).is_some(),
         ptr::DOWN => down(app, host, p),
+        ptr::MOVE if p.ptype == ptr::PEN && p.raw.buttons & input::PEN_BARREL != 0 && touches(p) && contact(app, p).is_none() => down(app, host, p),
         ptr::MOVE => moved(app, host, p),
         ptr::UP | ptr::CANCEL | ptr::LOST_CAPTURE => up(app, host, p),
         _ => false,
@@ -59,7 +62,7 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> bool {
     }
     // Fingers move the file. The mouse writes with the tool of the notebook, which Read mode puts away.
     let pen = p.ptype == ptr::PEN;
-    if !pen && (p.ptype != ptr::MOUSE || p.button != 0 || view::read_only(app)) || pen && p.raw.buttons & 1 == 0 && p.raw.pressure == 0.0 {
+    if !pen && (p.ptype != ptr::MOUSE || p.button != 0 || view::read_only(app)) {
         return false;
     }
     let tool = input::contact_tool(&app.st.editor_input, p.ptype, p.raw.buttons);
@@ -85,11 +88,14 @@ fn down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> bool {
     true
 }
 
+/// The tip or the eraser end of the pen is on the screen.
+fn touches(p: &PointerBatch) -> bool { p.raw.buttons & (1 | input::PEN_ERASER_END) != 0 || p.raw.pressure > 0.0 }
+
 fn force(p: f32, last: f32) -> f32 { if p > 0.0 { p } else { last } }
 
 fn moved(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> bool {
     let Some(mut c) = contact(app, p) else { return false };
-    if p.ptype == ptr::PEN && p.raw.buttons == 0 && p.raw.pressure == 0.0 {
+    if p.ptype == ptr::PEN && !touches(p) {
         return up(app, host, p);
     }
     for s in p.samples() {

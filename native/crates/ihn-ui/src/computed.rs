@@ -230,6 +230,8 @@ pub struct Computed {
     pub object_fit: ObjectFit,
     pub isolate: bool,
     pub will_change: bool,
+    /// `will-change: opacity` alone: what is inside does not move, only the whole of it.
+    pub still: bool,
     pub content: Content,
     // SVG (inherited)
     pub fill: Option<Rgba>, pub stroke: Option<Rgba>, pub stroke_width: f32,
@@ -290,7 +292,7 @@ impl Default for Computed {
             visibility: Visibility::Visible, opacity: 1.0, bg_color: Rgba::TRANSPARENT, bg: vec![], shadows: vec![],
             outline: (0.0, BorderStyle::None, Rgba::BLACK, 0.0), transform: vec![], transform_origin: (Len::Pct(0.5), Len::Pct(0.5)),
             perspective: None, preserve_3d: false, filter: vec![], backdrop: vec![], clip: Clip::None, mask: None, object_fit: ObjectFit::Fill,
-            isolate: false, will_change: false, content: Content::None,
+            isolate: false, will_change: false, still: false, content: Content::None,
             fill: Some(Rgba::BLACK), stroke: None, stroke_width: 1.0, stroke_cap: 0, stroke_join: 0,
             pointer_events: true, cursor: 0, touch_action: 7, user_select: true, overscroll_contain: (false, false), scroll_snap: 0, scroll_snap_align: 0,
             grid_auto_column: false, break_word: false, break_all: false, raise: 0.0, appearance_none: false, contain: false, container: false,

@@ -85,6 +85,17 @@ if [ -n "$APK" ]; then
   done
   adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-scroll.txt"
   report scroll-home; sleep 3; report idle-home
+  # A folder opens and closes: Files, the last tab, starts with them.
+  adb shell input tap $((W*851/1000)) $((H*930/1000)); sleep 5; adb exec-out screencap -p > "$OUT/benchmark-files.png"
+  report before-folders
+  adb shell dumpsys gfxinfo $P reset >/dev/null
+  for n in $(seq 1 6); do
+    adb shell input tap $((W*17/100)) $((H*30/100)); sleep 2; [ $n = 1 ] && adb exec-out screencap -p > "$OUT/benchmark-folder.png"
+    adb shell input keyevent BACK; sleep 2
+  done
+  adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-folders.txt"
+  report folders
+  adb exec-out screencap -p > "$OUT/benchmark-files-after.png"
   adb shell am start $M -a android.intent.action.VIEW -d 'https://inhousenotes.com/?drive=scene-dense-20' >/dev/null; sleep 12
   adb exec-out screencap -p > "$OUT/benchmark-document.png"
   report open-document
@@ -100,7 +111,7 @@ if [ -n "$APK" ]; then
   adb exec-out screencap -p > "$OUT/benchmark-pen.png"
   adb shell dumpsys meminfo $P > "$OUT/meminfo.txt"
   step frames
-  for f in scroll pen; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
+  for f in scroll folders pen; do echo "== $f"; grep -E 'Total frames|Janky frames|percentile' "$OUT/gfxinfo-$f.txt" | head -8; done | tee "$OUT/frames.txt"
   adb logcat -d -s ihn-frames ihn-start | grep -oE "ihn-(frames|start).*" | tee -a "$OUT/frames.txt"
   grep -E 'TOTAL PSS|TOTAL:|Native Heap|Dalvik Heap|Graphics' "$OUT/meminfo.txt" | head -6 | tee -a "$OUT/frames.txt"
   adb logcat -d > "$OUT/logcat-benchmark.txt"

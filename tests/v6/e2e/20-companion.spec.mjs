@@ -1439,7 +1439,13 @@ test('they write on the file beside the notebook with their own pen: only on the
   expect(await strokes(page)).toEqual(before);
   expect(mock.drive.file('exam').revisions?.length ?? 1).toBe(1);
   // The side button of the pen rubs; the model hears where the marks are; its new notes leave them.
-  await pen([at(0.3, 0.55), at(0.35, 0.65)], { buttons: 3 });
+  const side = (type, p, button, buttons, force) => cdp.send('Input.dispatchMouseEvent', { type, x: p[0], y: p[1], button, buttons, clickCount: 1, pointerType: 'pen', force });
+  await page.evaluate(() => { document.querySelector('#beside-pages').scrollTop = 0; });
+  await side('mousePressed', at(0.3, 0.5), 'right', 2, 0);
+  await side('mousePressed', at(0.3, 0.55), 'left', 3, 0.5);
+  for (let i = 1; i <= 8; i++) await side('mouseMoved', at(0.3 + i * 0.006, 0.55 + i * 0.0125), 'left', 3, 0.5);
+  await side('mouseReleased', at(0.348, 0.65), 'left', 2, 0);
+  await side('mouseReleased', at(0.348, 0.65), 'right', 0, 0);
   expect(await mine()).toBe(1);
   expect(await ink(0.6)).toBe(0);
   await say(page, 'qué es lo que he marcado');

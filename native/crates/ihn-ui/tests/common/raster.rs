@@ -98,7 +98,7 @@ fn props(r: &mut Rd) -> Props {
     let mut p = Props { x: r.f(), y: r.f(), opacity: r.f(), ..Props::default() };
     if r.u8() != 0 { let m: [f32; 16] = r.fs(); p.matrix = Some([m[0], m[4], m[12], m[1], m[5], m[13], m[3], m[7], m[15]]) }
     if r.u8() != 0 { p.clip = Some((r.fs(), r.fs())) }
-    p.blur = r.f(); p.glass = (r.f(), r.f()); p.scroll = (r.f(), r.f());
+    p.blur = r.f(); p.glass = (r.f(), r.f()); p.scroll = (r.f(), r.f()); r.u8();
     p
 }
 fn items(r: &mut Rd) -> Vec<Op> {

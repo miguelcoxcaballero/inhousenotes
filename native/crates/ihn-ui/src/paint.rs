@@ -401,6 +401,7 @@ impl Rec<'_> {
         if let (Some(v), true) = (&mut m, frac != (0.0, 0.0)) { *v = matrix::mul(&matrix::mul(&matrix::translate(frac.0, frac.1, 0.0), v), &matrix::translate(-frac.0, -frac.1, 0.0)) }
         p.matrix = m.filter(|m| *m != matrix::IDENTITY);
         for f in &c.filter { match f { Filter::Opacity(o) => p.opacity *= o.clamp(0.0, 1.0), Filter::Blur(b) => p.blur = b.max(0.0), _ => {} } }
+        p.still = c.still;
         for f in &c.backdrop { match f { Filter::Blur(b) => p.backdrop_blur = b.max(0.0), Filter::Saturate(s) => p.backdrop_saturate = *s, _ => {} } }
         p
     }

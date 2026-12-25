@@ -9,9 +9,9 @@ class Stream {
     private fun record(family: Int, op: Int, body: ByteArray) = apply { out.u8(family).u8(op).i32(body.size).raw(body) }
 
     fun layer(id: Int, w: Float, h: Float, list: DisplayWriter.() -> Unit) = record(5, 1, Writer().i32(id).f32(w).f32(h).raw(DisplayWriter().apply(list).bytes()).build())
-    fun props(id: Int, x: Float = 0f, y: Float = 0f, opacity: Float = 1f, matrix: FloatArray? = null, clip: Box? = null, blur: Float = 0f, glass: Float = 0f, saturate: Float = 1f, scrollX: Float = 0f, scrollY: Float = 0f) =
+    fun props(id: Int, x: Float = 0f, y: Float = 0f, opacity: Float = 1f, matrix: FloatArray? = null, clip: Box? = null, blur: Float = 0f, glass: Float = 0f, saturate: Float = 1f, scrollX: Float = 0f, scrollY: Float = 0f, still: Boolean = false) =
         record(5, 2, Writer().i32(id).f32(x).f32(y).f32(opacity).u8(if (matrix != null) 1 else 0).also { w -> matrix?.forEach(w::f32) }
-            .u8(if (clip != null) 1 else 0).also { w -> clip?.write(w) }.f32(blur).f32(glass).f32(saturate).f32(scrollX).f32(scrollY).build())
+            .u8(if (clip != null) 1 else 0).also { w -> clip?.write(w) }.f32(blur).f32(glass).f32(saturate).f32(scrollX).f32(scrollY).u8(if (still) 1 else 0).build())
     fun free(id: Int) = record(5, 3, Writer().i32(id).build())
     fun root(id: Int, argb: Int) = record(5, 4, Writer().i32(id).i32(argb).build())
     fun imageReq(id: Int, url: String) = record(5, 5, Writer().i32(id).str(url).build())
