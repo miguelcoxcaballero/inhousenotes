@@ -116,9 +116,11 @@ Tests named `b<n>_…` are in `ihn-sync/src/audit_tests.rs`; "spec 17" is `tests
 | B45 | B | The late answer to an upload of a tab that had handed over put the old revision back, there and on other devices; the tab stayed unsaved | `b45` (seed 2107724) |
 | B46 | A | A revision read while an image was erased here counted as read after the erasure was undone; the next PDF went out without the image | `b46` (seed 2152026) |
 | B47 | A | The list of missing images was made before the PDF was encoded and could name one that the PDF has; the next writer dropped it. If images change meanwhile, the PDF is now built again | `b47` (seed 2110235) |
+| B48 | A | The description of a PDF has room for five missing images. A device that had a sixth took it for saved and showed the dot. With a full list, a device now writes its images once itself | `b48` (seed 2626034) |
+| B49 | B | A tab that stopped leading finished its upload with an older answer from Drive and stayed at the revision before the leader's: its dot never turned green (nothing was lost) | `seeds_that_failed_once_settle` (seed 2465220) |
 | — | A | The browser drops its database with unsent edits in it | spec 17 "edits made offline survive…" |
 
-`b38`–`b47` were also run without their repair; each fails then.
+`b38`–`b48` were also run without their repair; each fails then.
 
 ## 5. Evidence
 
@@ -136,6 +138,8 @@ long offline periods; foreign overwrites. After every 20 ms of virtual time I4 a
 | 0284e2f9 | 96,000 | one failure: B42 |
 | abbabbe8 | 96,000, all of the above | 20–37 failures in each of 8 × 12,000: B43, B44 and two errors of the check (next paragraph) |
 | 100e3627 | 5 × 12,000 complete; 3 × 12,000 stopped by the time limit | 5 failures: B45, B46, B47 |
+| 34a4f805 | 16 × 6,000 | 1 failure: B49 |
+| 847f47a8 | 16 × 6,000 | 1 failure: B48, also in the versions published before |
 | f44d7cce | 96,000 (seeds 2200000 to 2295999), 16 × 6,000, all complete | clean |
 
 Three errors were in the simulator or the check. A PDF being built when a document was left reached the next session (the app

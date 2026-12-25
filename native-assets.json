@@ -1027,12 +1027,12 @@
       "mime": "font/ttf"
     },
     "/wasm/ihn-2.wasm": {
-      "sha256": "a1be89ade33ad3872b945faa6eefffb226827bf4c06601507d61022237dbfeee",
-      "size": 1392928,
+      "sha256": "ebf2f2138de67862ac9205ece478388b4edaa30c8c09e052ef4508e6f92fc046",
+      "size": 1393327,
       "mime": "application/wasm"
     },
     "/wasm/ihn.wasm": {
-      "sha256": "4b20c6dfb2ce2b5d44a774d758114eb9d61aa97a2862bd03269f3d11a014cedb",
+      "sha256": "c2757f6a13ff78ad62b6ff9558663faba65bb4cd779a4fe13239f1931f44a818",
       "size": 741720,
       "mime": "application/wasm"
     }
