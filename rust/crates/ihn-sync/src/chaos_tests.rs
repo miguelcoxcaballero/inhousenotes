@@ -353,6 +353,7 @@ fn random_faults_lose_nothing_converge_and_never_show_green_early() {
 }
 
 /// Seeds that failed once. 2465220: a tab that no longer led finished its upload with an old answer from Drive and
-/// stayed at the revision before the leader's: its dot never turned green.
+/// stayed at the revision before the leader's: its dot never turned green. 2626034: the writer lacked six images and can
+/// name five; the device that had the sixth was green.
 #[test]
-fn seeds_that_failed_once_settle() { [2_465_220].into_iter().for_each(run); }
+fn seeds_that_failed_once_settle() { [2_465_220, 2_626_034].into_iter().for_each(run); }

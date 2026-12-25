@@ -290,11 +290,18 @@ impl Export {
         if !list.is_empty() && r.held_assets().iter().any(|h| list.split(',').any(|x| x == lack_tag(h))) {
             return true;
         }
+        // A full list may leave some out. What this device has written stays in the PDFs of the others; the rest is
+        // written by it once.
+        let untold = |h: &Hash| !self.own.1.contains(h);
+        if list.split(',').count() >= LACK_LISTED && r.held_assets().iter().any(untold) {
+            return true;
+        }
         match Self::hist_said(cx) {
             Some("") => false,
             Some(list) => {
                 let shown = r.held_assets();
-                r.held_attached().iter().filter(|h| !shown.contains(h)).any(|h| Self::hist_names(list, h))
+                let full = list.len() >= HIST_LISTED * 6;
+                r.held_attached().iter().filter(|h| !shown.contains(h)).any(|h| Self::hist_names(list, h) || full && untold(h))
             }
             // An older writer does not tell. What was added here is not in Drive before this device wrote it.
             None => Self::described(cx) && r.assets_added() > self.assets_put,

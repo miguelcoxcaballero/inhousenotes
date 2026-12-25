@@ -1117,3 +1117,36 @@ fn b47_the_writer_never_lists_an_image_that_its_pdf_has() {
     assert!(raced && pdf_has(&sim, &doc, &image));
     assert!(!app[crate::export::LACK_KEY].contains(&crate::export::lack_tag(&image)), "{app:?}");
 }
+
+/// B48 (seed 2626034): the writer of the PDF lacked six images. The list in its description has room for five, and the
+/// device that has the sixth believed that it is in Drive.
+#[test]
+fn b48_a_full_list_of_missing_images_does_not_make_a_dot_green() {
+    let (mut sim, doc) = world(50, false);
+    sim.open(0, &doc);
+    sim.edit(0);
+    (0..6).for_each(|_| drop(sim.edit_with(0, SimReplica::image)));
+    let images = sim.devs[0].replica.images();
+    assert_eq!(images.len(), 6);
+    assert!(until(&mut sim, 200_000.0, |s| green(s, 0) && images.iter().all(|i| pdf_has(s, &doc, i))));
+    sim.crash(0);
+    let held = std::mem::take(&mut sim.devs[0].replica.assets);
+    let (bytes, now, vv) = (pdf_of(&sim.devs[0].replica), sim.now, sim.devs[0].replica.doc.vv.clone());
+    sim.devs[0].replica.assets = held;
+    sim.devs[0].replica.assets.retain(|h, _| *h == images[5]);
+    sim.drive.overwrite(&doc, &bytes, now);
+    let app = &mut sim.drive.files.get_mut(&doc).unwrap().app;
+    let said = format!("{}:{}", &app["ihn6_vv"][..8], images[..5].iter().map(crate::export::lack_tag).collect::<Vec<_>>().join(","));
+    app.insert(crate::export::LACK_KEY.into(), said);
+    let head = sim.drive.files[&doc].head_id();
+    sim.devs[0].stored.apply(&SyncRecord::KnownExport { head, vv });
+    sim.open(0, &doc);
+    assert!(until(&mut sim, 300_000.0, |s| {
+        assert!(!green(s, 0) || pdf_has(s, &doc, &images[5]), "green, the sixth image is only here");
+        green(s, 0) && pdf_has(s, &doc, &images[5])
+    }));
+    // Once is enough, although the list stays full.
+    let written = puts(&sim);
+    go(&mut sim, 300_000.0);
+    assert!(green(&sim, 0) && puts(&sim) == written);
+}
