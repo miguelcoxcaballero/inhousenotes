@@ -1,10 +1,10 @@
 {
-  "version": "2.0.4",
-  "versionCode": 36,
+  "version": "2.0.5",
+  "versionCode": 37,
   "required": true,
-  "apkSizeBytes": 32812230,
-  "apkSha256": "8d70eb67bf631b98d883c3465be74c40d6ee862522e65ca448c381bc2d9a397c",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.4/inhouse-notes-release-v2.0.4.apk",
-  "publishedAppVersion": "6.13.0",
-  "releaseNotes": "La IA escribe justo donde toca"
+  "apkSizeBytes": 32955590,
+  "apkSha256": "c87721874ec90b4aaebb34317e4b3946a0e05247f4e03b11b2b08fd00053b6e4",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.5/inhouse-notes-release-v2.0.5.apk",
+  "publishedAppVersion": "6.14.0",
+  "releaseNotes": "La IA escribe mientras piensa y recuerda tus archivos"
 }
