@@ -32,7 +32,7 @@ mod testutil;
 mod tests;
 
 pub use build::{strip, Builder, Form, Info, Keywords, Overlay, Placement, StripInk, Use};
-pub use image::{ImageData, ImageRef, Picture};
+pub use image::{gray, ImageData, ImageRef, Picture};
 pub use input::Source;
 pub use object::{Dict, Obj, Ref};
 pub use page::{Attachment, PageInfo};

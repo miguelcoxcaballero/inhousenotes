@@ -1379,9 +1379,10 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
   test.slow();
   await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
   await expect(page.locator('#agent-panel')).toBeHidden();
-  const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado'];
+  const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado',
+    'la suma de las derivadas', 'son planos paralelos entre si', 'todos los puntos medidos', 'cuando cae desde el tejado', 'el tiempo del cuerpo'];
   const cdp = await context.newCDPSession(page);
-  for (const [i, t] of texts.entries()) await handwrite(page, cdp, t, 420, 260 + i * 48);
+  for (const [i, t] of texts.entries()) await handwrite(page, cdp, t, 420, 240 + i * 48);
   const drawn = (await strokes(page))[0];
   expect(drawn).toBeGreaterThan(100);
   const seen = [];
@@ -1394,10 +1395,13 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
   };
   await page.click('#btn-agent');
   await page.click('#agent-more');
-  await expect(page.locator('#agent-hand-toggle')).not.toBeChecked();
-  await page.locator('label[for=agent-hand-toggle]').click();
-  await expect(page.locator('#agent-say')).toHaveAttribute('placeholder', /Learning your handwriting/);
+  // Nobody has to ask for it, and it does not say that it does so.
+  await expect(page.locator('#agent-hand-toggle')).toBeChecked();
+  await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect(page.locator('#agent-say')).not.toHaveAttribute('placeholder', /Learning/);
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand') || '{}').on), { timeout: 60_000 }).toBe(true);
+  // The lines that it read are not read again.
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).seen.split(' ').length)).toBe(10);
   expect(seen).toHaveLength(2);
   for (const c of chats(mock)) expect(c.body.messages[0].content.some(p => /^data:image\/jpeg;base64,/.test(p.image_url?.url))).toBe(true);
   if (process.env.IHN_SHOTS) for (const [i, c] of chats(mock).entries()) fs.writeFileSync(`${process.env.IHN_SHOTS}/hand-${i}.jpg`, Buffer.from(c.body.messages[0].content.find(p => p.image_url).image_url.url.split(',')[1], 'base64'));
@@ -1425,8 +1429,10 @@ test('their handwriting comes from the other notebooks of the device too; withou
   await page.click('#btn-agent');
   await page.click('#agent-more');
   await page.locator('label[for=agent-hand-toggle]').click();
-  await expect(page.locator('#soon-toast')).toContainText('Write a few more lines');
   await expect(page.locator('#agent-hand-toggle')).not.toBeChecked();
+  await page.locator('label[for=agent-hand-toggle]').click();
+  await expect(page.locator('#soon-toast')).toContainText('Write a few more lines');
+  await expect(page.locator('#agent-hand-toggle')).toBeChecked();
   await page.click('#agent-hide');
   const cdp = await context.newCDPSession(page);
   const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado'];
@@ -1448,11 +1454,14 @@ test('their handwriting comes from the other notebooks of the device too; withou
   await page.click('#btn-agent');
   await page.click('#agent-more');
   await page.locator('label[for=agent-hand-toggle]').click();
+  await page.locator('label[for=agent-hand-toggle]').click();
   await expect.poll(() => rows.length, { timeout: 30_000 }).toBeGreaterThan(0);
   // Turned off in the middle: nothing is kept.
   await page.locator('label[for=agent-hand-toggle]').click();
   await expect(page.locator('#agent-say')).not.toHaveAttribute('placeholder', /Learning/);
-  expect(await page.evaluate(() => localStorage.getItem('inhouse_agent_hand'))).toBeNull();
+  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')));
+  expect(kept.on).toBe(false);
+  expect(kept.hand).not.toContain('\n');
 });
 
 test('they write on the file beside the notebook with their own pen: only on the screen', async ({ page, context, mock }) => {
@@ -1555,4 +1564,150 @@ test('somebody else\'s file never brings a key', async ({ page, context, mock })
   await expect(page.locator('#modal-agent')).toHaveClass(/visible/);
   await page.waitForTimeout(2500);
   expect(await page.evaluate(() => localStorage.getItem('inhouse_agent'))).toBe(null);
+});
+
+test('a part is selected with words, shown, and moved, coloured, made larger and erased by them', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await sum(page, 480, 300);
+  await sum(page, 480, 420);
+  await page.click('#btn-agent');
+  const doc = async () => (await cmd(page, 'doc.v5open.doc')).pages[0].strokes;
+  const all = (await doc()).length;
+  let lines;
+  mock.ai.answer = call => {
+    const said = call.body.messages.at(-1).content[0].text;
+    lines = [...said.split('The lines of what is on the page')[1].split('.')[0].matchAll(/\[(-?\d+), (-?\d+), (-?\d+), (-?\d+)\]/g)].map(m => m.slice(1).map(Number));
+    return JSON.stringify({ answer: true, select: [lines.at(-1)], items: [] });
+  };
+  await say(page, 'selecciona la segunda suma');
+  await expect.poll(async () => (await agent(page)).selected).not.toBeNull();
+  expect(lines).toHaveLength(2);
+  await expect(page.locator('.selection-box.has-selection')).toBeVisible();
+  await shot(page, 'select');
+  const calls = chats(mock).length;
+  // From here on the model is not asked.
+  let last = (await agent(page)).selected;
+  const then = async (words, check) => {
+    await say(page, words);
+    await expect.poll(async () => JSON.stringify((await agent(page)).selected) !== JSON.stringify(last)).toBe(true);
+    const now = (await agent(page)).selected;
+    check(now, last);
+    last = now;
+  };
+  const wide = b => b[2] - b[0];
+  await then('muévelo a la derecha', (a, b) => { expect(a[0] - b[0]).toBeCloseTo(57, 0); expect(a[1]).toBeCloseTo(b[1], 0); });
+  await then('un poco más abajo', (a, b) => expect(a[1] - b[1]).toBeCloseTo(19, 0));
+  await then('hazlo más grande', (a, b) => expect(wide(a) / wide(b)).toBeCloseTo(1.4, 1));
+  await say(page, 'ponlo en rojo');
+  await expect.poll(() => page.evaluate(() => {
+    const c = document.querySelector('canvas.page-canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 220 && d[i + 1] < 40 && d[i + 2] < 40) n++;
+    return n;
+  })).toBeGreaterThan(60);
+  await shot(page, 'selected-red');
+  await then('deshaz', () => {}).catch(() => {});
+  // Held and dragged with the pen, which goes on being a pen.
+  last = (await agent(page)).selected;
+  const box = await page.locator('.selection-box.has-selection').boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await pen(page, [[x, y], [x + 20, y + 20], [x + 60, y + 40]]);
+  await expect.poll(async () => (await agent(page)).selected?.[0] > last[0] + 20).toBe(true);
+  expect(await doc()).toHaveLength(all);
+  await say(page, 'bórralo');
+  await expect.poll(async () => (await doc()).length).toBe(all - 6);
+  expect((await agent(page)).selected).toBeNull();
+  expect(chats(mock)).toHaveLength(calls);
+});
+
+test('what it would erase is shown first, and goes after their yes', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await sum(page, 480, 300);
+  await page.click('#btn-agent');
+  const count = async () => (await cmd(page, 'doc.v5open.doc')).pages[0].strokes.length;
+  const all = await count();
+  mock.ai.answer = call => {
+    const b = /The lines of what is on the page[^\[]*\[[^\]]*\]: \[(\d+), (\d+), (\d+), (\d+)\]/.exec(call.body.messages.at(-1).content[0].text).slice(1).map(Number);
+    return JSON.stringify({ answer: true, select: [b], do: [{ delete: true }], confirm: '¿Borro esta suma?', items: [] });
+  };
+  await say(page, 'borra la suma de arriba');
+  await expect.poll(async () => (await agent(page)).waits).toBe(true);
+  await expect(page.locator('#agent-panel')).toContainText('¿Borro esta suma?');
+  expect(await count()).toBe(all);
+  await say(page, 'sí');
+  await expect.poll(count).toBe(all - 6);
+});
+
+test('the pages go by with words, in the notebook and in the file beside it', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true }, '', 'dense-20');
+  mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  await page.click('#btn-agent');
+  const at = async () => (await cmd(page, 'editor.pages.state')).active;
+  const pan = async () => (await cmd(page, 'editor.viewport.state')).panY;
+  const calls = chats(mock).length;
+  await say(page, 'página siguiente');
+  await expect.poll(async () => pan()).toBeLessThan(-300);
+  await page.waitForTimeout(400);
+  const second = await pan();
+  await say(page, 'baja un poco');
+  await expect.poll(pan).toBeLessThan(second - 100);
+  await page.waitForTimeout(400);
+  await say(page, 've al principio');
+  await expect.poll(pan).toBeGreaterThan(-15);
+  expect(chats(mock)).toHaveLength(calls);
+  mock.ai.answer = () => chats(mock).length % 2 ? '{"find":"Examen"}' : '{"show":{"id":"exam","page":1},"items":[]}';
+  await say(page, 'abre el examen de al lado que hice ayer');
+  await expect.poll(async () => (await beside(page))?.pages).toBe(20);
+  await page.waitForTimeout(400);
+  const asked = chats(mock).length;
+  await say(page, 've a la página 5 del pdf');
+  await expect.poll(async () => (await beside(page)).page).toBe(5);
+  await page.waitForTimeout(400);
+  await say(page, 'página anterior');
+  await expect.poll(async () => (await beside(page)).page).toBe(4);
+  expect(chats(mock)).toHaveLength(asked);
+});
+
+test('three dots after the last words say that an answer comes, only when there will be one', async ({ page, context, mock }) => {
+  await inParts(page);
+  await open(page, context, mock);
+  await page.evaluate(() => { window.__byHand = true; window.__model = null; });
+  await sum(page, 560, 300);
+  await page.waitForFunction(() => window.__model, null, { timeout: 8000 });
+  await page.waitForTimeout(500);
+  expect((await agent(page)).dots).toBe(0);
+  await model(page, 'say', '{"answer": true, "read":"2+2');
+  await expect.poll(async () => (await agent(page)).dots).toBe(3);
+  await expect(page.locator('.agent-dot.on')).toHaveCount(3);
+  await shot(page, 'dots');
+  const [a, b, c] = await page.locator('.agent-dot').evaluateAll(d => d.map(e => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.style.top]));
+  expect(b[0]).toBeGreaterThan(a[0]);
+  expect(c[0]).toBeGreaterThan(b[0]);
+  expect(new Set([a[3], b[3], c[3]]).size).toBe(3);
+  await expect(page.locator('.agent-dot.on')).toHaveCount(0);
+  await model(page, 'say', '=","items":[{"text":"4","x":400,"y":300}]}');
+  await model(page, 'end');
+  await expect.poll(async () => (await agent(page)).dots).toBe(0);
+  await expect(page.locator('.agent-dot')).toHaveCount(0);
+  await written(page);
+});
+
+test('what it writes stands on the dots of the page', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  mock.ai.answer = () => '{"answer":true,"items":[{"text":"una nueva suma\\nen una mesa con vino\\nen un arca rosa","x":120,"y":407}]}';
+  await page.click('#btn-agent');
+  await page.waitForTimeout(800);
+  await say(page, 'escribe algo');
+  await written(page);
+  await shot(page, 'on-dots');
+  // Rows of dots every 5 mm: the last line has nothing below its feet.
+  const feet = await page.evaluate(() => {
+    const c = document.querySelector('.agent-ink'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let last = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 120) last = Math.floor(i / 4 / c.width) + 1;
+    const r = c.getBoundingClientRect();
+    return r.top + last * r.height / c.height - document.querySelector('canvas.page-canvas').getBoundingClientRect().top;
+  });
+  const off = (feet - 318.5 + 189 * 5) % 18.89;
+  expect(Math.min(off, 18.89 - off)).toBeLessThan(2.5);
 });

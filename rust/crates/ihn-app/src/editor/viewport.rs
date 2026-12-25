@@ -450,6 +450,29 @@ pub fn go_to_page(app: &mut App, host: &mut dyn Host, i: usize) {
     pages::schedule_visible(app, host, true);
 }
 
+/// Where the view would be after a step of `dx`, `dy` pixels, inside the pages; a page that fits stays in its place.
+pub fn step(app: &mut App, host: &mut dyn Host, dx: f64, dy: f64) -> (f64, f64) {
+    let r = rect(app, host);
+    let (max, _, _) = scroll_metrics(app, host);
+    let w = layout::max_width(layout::pages(app));
+    let st = &app.st.editor_viewport;
+    let (lo, hi) = (r.w - 12.0 - (layout::PAGE_PADDING + w) * st.zoom, 12.0 - layout::PAGE_PADDING * st.zoom);
+    (if lo >= hi { st.pan_x } else { (st.pan_x - dx).clamp(lo, hi) }, (st.pan_y - dy).clamp(20.0 - max, 20.0))
+}
+
+/// Where the view shows the page `i` from its top.
+pub fn page_view(app: &mut App, host: &mut dyn Host, i: usize) -> (f64, f64) {
+    let top = layout::page_top(app, i.min(layout::len(app).saturating_sub(1))) * app.st.editor_viewport.zoom;
+    let dy = app.st.editor_viewport.pan_y + top - 20.0;
+    step(app, host, 0.0, dy)
+}
+
+/// Shows that place.
+pub fn pan_to(app: &mut App, host: &mut dyn Host, x: f64, y: f64) {
+    app.st.editor_viewport.pan_x = x;
+    scroll_to(app, host, 20.0 - y);
+}
+
 /// The fast-scroll thumb's editor target (v5 `installDocumentFastScroller` with `canvasViewport`):
 /// `(max, offset, rect)`.
 pub fn scroll_metrics(app: &mut App, host: &mut dyn Host) -> (f64, f64, Rect) {

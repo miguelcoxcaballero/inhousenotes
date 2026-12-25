@@ -111,6 +111,8 @@ pub struct State {
     tf: Option<Transform>,
     /// A selection edit is being written (its own `STATE` signal is not a foreign change).
     editing: bool,
+    /// Selected with words: the box can be held with any tool, so that the pen goes on being a pen.
+    called: bool,
     /// Batches written by the selection (test counter).
     pub commits: u32,
 }
@@ -129,6 +131,7 @@ impl Default for State {
             frame_armed: false,
             tf: None,
             editing: false,
+            called: false,
             commits: 0,
         }
     }
@@ -203,6 +206,7 @@ pub fn clear(app: &mut App, host: &mut dyn Host) {
     st.page = Id::NONE;
     st.items.clear();
     st.menu_open = false;
+    st.called = false;
     app.st.editor_pages.selection_page = Id::NONE;
 }
 
@@ -331,7 +335,7 @@ fn repaint(app: &mut App, host: &mut dyn Host, page: Id) {
 }
 
 /// v5: `deleteSelection(pageIndex)`.
-fn delete(app: &mut App, host: &mut dyn Host) {
+pub fn delete(app: &mut App, host: &mut dyn Host) {
     let page = app.st.editor_selection.page;
     let items = live_ids(app);
     if view::read_only(app) || items.is_empty() {
@@ -392,6 +396,127 @@ fn recolor(app: &mut App, host: &mut dyn Host, color: &str) {
     repaint(app, host, page);
     outlines(app, host);
     shell::status(app, host, "Color changed", StatusOpts::from(Status::Info).preserve());
+}
+
+// ---- with words -------------------------------------------------------------------------------------------------
+
+/// What can be done to the selection without a hand on it, in page units.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Move(f64, f64),
+    /// The corner of its box.
+    To(f64, f64),
+    Scale(f64),
+    /// Degrees, clockwise.
+    Turn(f64),
+    Color(Color),
+    /// Times the width of the strokes.
+    Thick(f64),
+    Copy,
+    Delete,
+    Page(Id),
+}
+
+/// Selects `items` for what is asked with words; the tool stays the one they have.
+pub fn call(app: &mut App, host: &mut dyn Host, page: Id, items: &[Id]) {
+    clear(app, host);
+    select(app, host, page, items);
+    app.st.editor_selection.called = true;
+}
+
+/// The box of the selection and its page.
+pub fn shown(app: &App) -> Option<(Id, [f64; 4])> {
+    let page = app.st.editor_selection.page;
+    shown_bounds(app).filter(|_| page != Id::NONE && !app.st.editor_selection.items.is_empty()).map(|b| (page, b.0))
+}
+
+/// Does `acts` to the selection, all in one step of the history; the result stays selected and on its page.
+#[inline(never)]
+pub fn act(app: &mut App, host: &mut dyn Host, acts: &[Act]) -> bool {
+    if acts.contains(&Act::Delete) {
+        let any = !live_ids(app).is_empty();
+        delete(app, host);
+        return any;
+    }
+    let from = app.st.editor_selection.page;
+    let items = live_ids(app);
+    let page = acts.iter().find_map(|a| if let Act::Page(p) = a { Some(*p) } else { None }).unwrap_or(from);
+    let (Some(d), Some((w, h)), false) = (doc(app), page_size(app, page), items.is_empty() || view::read_only(app) || transforming(app)) else { return false };
+    let Some(b) = d.selection_bounds(&items) else { return false };
+    let c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let (mut size, mut turn, mut x, mut y, mut thick) = (1.0f64, 0.0f64, c.0, c.1, 1.0f64);
+    let (mut color, mut to, mut copy) = (None, None, false);
+    for a in acts {
+        match a {
+            Act::Move(dx, dy) => (x, y) = (x + dx, y + dy),
+            Act::To(l, t) => to = Some((*l, *t)),
+            Act::Scale(k) => size *= k,
+            Act::Turn(a) => turn += a * std::f64::consts::PI / 180.0,
+            Act::Color(c) => color = Some(c.clone()),
+            Act::Thick(k) => thick *= k,
+            Act::Copy => copy = true,
+            Act::Delete | Act::Page(_) => {}
+        }
+    }
+    // As large as it becomes, it stays whole on the page.
+    let (bw, bh) = ((b[2] - b[0]).max(1.0), (b[3] - b[1]).max(1.0));
+    let box_ = geom::bounds(&Affine::new((0.0, 0.0), 1.0, 1.0, turn, 0.0, 0.0).points(&[-bw / 2.0, -bh / 2.0, bw / 2.0, -bh / 2.0, bw / 2.0, bh / 2.0, -bw / 2.0, bh / 2.0]));
+    let (tw, th) = (box_[2] - box_[0], box_[3] - box_[1]);
+    size = size.clamp(0.1, 10.0);
+    if size > 1.0 {
+        size = size.min(((w - 8.0) / tw).min((h - 8.0) / th).max(1.0));
+    }
+    let (hw, hh) = (tw * size / 2.0, th * size / 2.0);
+    if let Some((l, t)) = to {
+        (x, y) = (l + hw, t + hh);
+    }
+    if copy && acts.len() == 1 {
+        (x, y) = (x + DUPLICATE_OFFSET, y + DUPLICATE_OFFSET);
+    }
+    let into = |v: f64, half: f64, all: f64| if all < 2.0 * half + 8.0 { all / 2.0 } else { v.clamp(half + 4.0, all - half - 4.0) };
+    let m = Affine::new(c, size, size, turn, into(x, hw, w) - c.0, into(y, hh, h) - c.1);
+    let still = size == 1.0 && turn == 0.0 && m.points(&[c.0, c.1]) == [c.0, c.1] || acts.iter().all(|a| matches!(a, Act::Color(_) | Act::Thick(_)));
+    let same: Vec<(Id, Stamp)> = items.iter().map(|&i| (i, Stamp::default())).collect();
+    let bodies: Vec<(Id, Z, Body)> = if still { items.iter().filter_map(|&i| Some((i, d.live(i)?.body.v.clone()))).collect() } else { transformed(d, &same, &m) }
+        .into_iter()
+        .filter_map(|(id, mut body)| {
+            if let Body::Stroke { color: c, width, .. } = &mut body {
+                if let Some(new) = &color {
+                    *c = new.clone();
+                }
+                *width = (*width * thick).clamp(0.4, 60.0);
+            }
+            let it = d.live(id)?;
+            (copy || page != from || it.body.v != body).then_some((id, if page == from { it.z.v } else { Z::TOP }, body))
+        })
+        .collect();
+    if bodies.is_empty() {
+        return false;
+    }
+    let points = if copy { bodies.iter().map(|b| if let Body::Stroke { xy, .. } = &b.2 { xy.len() / 2 } else { 0 }).sum() } else { 0 };
+    let mut new = Vec::new();
+    let done = write(app, host, from, points, |tx| {
+        for (item, z, body) in bodies {
+            if copy { new.push(tx.add_stroke(page, body)) } else { tx.push(Op::ItemPut { item, page, z, body }) }
+        }
+    });
+    if !done {
+        return false;
+    }
+    let called = app.st.editor_selection.called;
+    if copy || page != from {
+        clear(app, host);
+        select(app, host, page, if copy { &new } else { &items });
+        app.st.editor_selection.called = called;
+    } else {
+        refresh_stamps(app);
+        update_box(app, host);
+    }
+    repaint(app, host, from);
+    if page != from {
+        repaint(app, host, page);
+    }
+    true
 }
 
 // ---- transforms -------------------------------------------------------------------------------------------------
@@ -677,7 +802,7 @@ fn end(app: &mut App, host: &mut dyn Host) {
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn box_down(app: &mut App, host: &mut dyn Host, p: &PointerBatch) -> u32 {
     let page = app.st.editor_selection.page;
-    if page == Id::NONE || view::read_only(app) || app.st.editor_input.tool != input::Tool::Lasso || app.st.editor_selection.tf.is_some() {
+    if page == Id::NONE || view::read_only(app) || !app.st.editor_selection.called && app.st.editor_input.tool != input::Tool::Lasso || app.st.editor_selection.tf.is_some() {
         return 0;
     }
     let Some(k) = app.st.editor_selection.kids.as_ref().filter(|k| pages::active(app, page).is_some_and(|a| a.selection_box == k.boxn)) else { return 0 };

@@ -22,6 +22,8 @@ pub enum Wait {
     Draft { every: bool, size: f64, texts: Vec<(String, f64, f64, Option<Fit>)> },
     /// Whether to do what they always want.
     Greet(String),
+    /// Whether to do this to what is selected.
+    Edit(Vec<crate::editor::selection::Act>),
 }
 
 fn account(app: &App) -> String { session::get(app).map_or(String::new(), |s| s.account.clone()) }
@@ -48,6 +50,8 @@ fn wait(app: &mut App, host: &mut dyn Host, question: &str, wait: Wait) {
     host.out().text(Ui::AGENT_ASK_TEXT, question);
     show_state(app, host);
 }
+
+pub fn ask(app: &mut App, host: &mut dyn Host, question: &str, about: Wait) { wait(app, host, question, about) }
 
 pub fn drafting(app: &App) -> bool { matches!(app.st.agent.wait, Some(Wait::Draft { .. })) }
 
@@ -119,6 +123,7 @@ pub fn yes(app: &mut App, host: &mut dyn Host) {
             }
             past::add(host, &doc, past::Turn { page: page.hex(), read: "(said) yes".into(), said: "(now it is written in their notebook)".into() }, "");
         }
+        Some(Wait::Edit(acts)) => super::deeds::confirmed(app, host, &acts),
         Some(Wait::Greet(text)) => {
             app.st.agent.stamping = true;
             let doc = session::doc_id(app).to_string();
@@ -225,7 +230,7 @@ fn stamp(app: &mut App, host: &mut dyn Host, page: Id) {
     let mut ghosts: Vec<Ghost> = Vec::new();
     for (i, (text, x, y, fit)) in s.texts.iter().enumerate() {
         if let Some(f) = fit {
-            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true, from: 0, kept: Default::default() };
+            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true, from: 0, kept: Default::default(), map: None };
             let (strokes, width) = ink::fitted(&rules::dated(text, date), (*x, *y), f, &paper, u64::from_le_bytes(seed) ^ i as u64);
             ghosts.extend(strokes.into_iter().map(|t| Ghost { group: i, xy: t.xy, p: t.p, width, shown: 0 }));
             continue;

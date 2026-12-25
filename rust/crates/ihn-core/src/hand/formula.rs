@@ -460,7 +460,7 @@ impl Hand {
 
     fn text(&mut self, t: &str, s: f64) -> Ink {
         let seed = self.seed();
-        let w = plain(t, s, f64::INFINITY, seed);
+        let w = plain(t, s, f64::INFINITY, seed, LINE);
         let mut out = Ink::default();
         out.add(Ink::of(w.strokes, w.w), 0.0, -ASCENT * s);
         // The box of the ink itself, not of the line it was written on.
@@ -954,10 +954,11 @@ fn pieces(paragraph: &str) -> Vec<Piece<'_>> {
 }
 
 /// [`super::write`] for text with formulas.
-pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
+pub fn write(text: &str, size: f64, max_w: f64, seed: u64, step: f64) -> Written {
     let mut hand = Hand { r: Rng(seed), size };
     let k = size / X_HEIGHT;
     let mut out = Written::default();
+    let gap = (LINE - ASCENT - DESCENT) * size;
     let mut top = 0.0;
     let mut end_line = |hand: &mut Hand, line: &mut Ink, out: &mut Written, space: f64| {
         let line = std::mem::take(line);
@@ -965,7 +966,13 @@ pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
             return;
         }
         let (up, down) = (line.up.max(ASCENT * size), line.down.max(DESCENT * size));
-        let y = top + up;
+        let mut y = top + up;
+        if step > 0.0 && out.base > 0.0 {
+            // Its long letters may reach a little into the line above.
+            y = out.base + ((y - gap - 0.5 * size - out.base) / step).ceil().max(1.0) * step;
+        } else if out.base == 0.0 {
+            out.base = y;
+        }
         out.w = out.w.max(line.w);
         let mut moved = Ink::default();
         moved.add(line, 0.0, y + 0.03 * size * hand.r.swing());
@@ -973,7 +980,6 @@ pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
         out.h = y + down;
         top = out.h + space;
     };
-    let gap = (LINE - ASCENT - DESCENT) * size;
     for paragraph in text.split('\n') {
         let mut line = Ink::default();
         // Words waiting to be written together, and their width.
@@ -1098,7 +1104,7 @@ mod tests {
     #[test]
     fn it_fits_the_width_and_never_fails() {
         for t in ["$$x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a} = \\frac{12345678}{2} = 3$$", "texto largo con $a+b+c+d+e+f+g+h+i+j+k+l$ dentro de la frase"] {
-            let w = write(t, 9.0, 150.0, 4);
+            let w = write(t, 9.0, 150.0, 4, 0.0);
             assert!(w.w < 165.0 && w.h > 20.0, "{t} {} {}", w.w, w.h);
             assert!(w.strokes.iter().all(|s| s.xy.len() == 2 * s.p.len() && s.xy.iter().all(|v| v.is_finite())));
         }
@@ -1107,9 +1113,9 @@ mod tests {
         let mut r = Rng(9);
         for _ in 0..3000 {
             let t: String = (0..12).map(|_| parts[(r.next() * parts.len() as f64) as usize]).collect();
-            write(&format!("${t}$ {t}"), 9.0, 120.0, 1);
+            write(&format!("${t}$ {t}"), 9.0, 120.0, 1, 0.0);
         }
-        write(&"{".repeat(5000), 9.0, 100.0, 1);
-        write(&format!("${}$", "\\frac{".repeat(3000)), 9.0, 100.0, 1);
+        write(&"{".repeat(5000), 9.0, 100.0, 1, 0.0);
+        write(&format!("${}$", "\\frac{".repeat(3000)), 9.0, 100.0, 1, 0.0);
     }
 }

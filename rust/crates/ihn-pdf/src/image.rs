@@ -569,3 +569,33 @@ pub(crate) fn encode_png(w: u32, h: u32, color: u8, rows: &[u8]) -> Vec<u8> {
     chunk(b"IEND", &[]);
     out
 }
+
+/// The width, the height and the greys of a PNG of 8 bits that is not interlaced, as the canvas of a page makes them.
+pub fn gray(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let d = png.get(..33).filter(|d| is_png(d) && d[24] == 8 && d[28] == 0)?;
+    let (w, h, n) = (be32(&d[16..]), be32(&d[20..]), match d[25] { 0 => 1usize, 2 => 3, 4 => 2, 6 => 4, _ => return None });
+    if w == 0 || h == 0 || w > 1 << 14 || h > 1 << 14 {
+        return None;
+    }
+    let (mut data, mut at) = (Vec::new(), 33);
+    while let Some(head) = png.get(at..at + 8) {
+        let size = be32(head) as usize;
+        if &head[4..8] == b"IDAT" {
+            data.extend_from_slice(png.get(at + 8..(at + 8).checked_add(size)?)?);
+        }
+        at = at.checked_add(size)?.checked_add(12)?;
+    }
+    let row = w as usize * n;
+    let (mut raw, _) = crate::flate::inflate(&data, (row + 1) * h as usize);
+    if raw.len() != (row + 1) * h as usize {
+        return None;
+    }
+    let (mut up, mut out) = (vec![0u8; row], Vec::with_capacity((w * h) as usize));
+    for line in raw.chunks_exact_mut(row + 1) {
+        let (kind, cur) = line.split_at_mut(1);
+        unfilter(kind[0], cur, &up, n);
+        out.extend(cur.chunks_exact(n).map(|p| if n > 2 { ((p[0] as u32 * 77 + p[1] as u32 * 151 + p[2] as u32 * 28) >> 8) as u8 } else { p[0] }));
+        up.copy_from_slice(cur);
+    }
+    Some((w, h, out))
+}

@@ -2,6 +2,8 @@
 //! the reading of the answers. Nothing here touches the document.
 
 use super::live::{parts, Expr, Live, Shape, Var};
+use crate::editor::selection::Act;
+use ihn_core::op::Color;
 use crate::shell::json::Json;
 use crate::testapi::json_str;
 
@@ -199,8 +201,8 @@ When you do answer:
 
 Your answer appears while you write it, so give the items in the order in which they are to be written, what matters first, and anything else beside \"items\" (such as \"size\", \"write\", \"page\", \"erase\" or \"show\") before them.
 
-Reply with one JSON object and nothing else:
-{\"read\": \"what their new writing says, in one short sentence; a problem and its data word for word\", \"items\": [ … ]}
+Reply with one JSON object and nothing else. It begins with \"answer\": true if you are going to write, offer or do something, false if not; they see a sign of it while they wait:
+{\"answer\": true, \"read\": \"what their new writing says, in one short sentence; a problem and its data word for word\", \"items\": [ … ]}
 Each item is one of:
 {\"text\": \"…\", \"x\": 120, \"y\": 340}  handwriting; x, y is the top left corner of its first line. Lines wrap by themselves; use \\n only for a line of its own, such as the steps of a calculation.
 {\"text\": \"…\", \"in\": [left, top, right, bottom]}  handwriting exactly there, in the middle of that box and made smaller if it has to be. The app does not move it, so it is right for boxes, cells, gaps, labels of a drawing and anything whose place matters. With \"step\": the first character goes in the middle of the first \"step\" pixels from the left side, the next one in the middle of the next, and so on (a space leaves one empty): for characters at even distances, whatever they are.
@@ -220,7 +222,12 @@ All coordinates are pixels of the first picture, from its top left corner. Its r
 
 After a draft for the notebook (\"write\", below) you get a picture of the page with it in place, and you approve or correct it.
 
-To rub out what you wrote, when they ask for it, add \"erase\": \"page\" (your writing on the notebook), \"file\" (on the file beside it) or \"all\", with new items or with none. You always can; you cannot erase their own ink.
+To rub out what you wrote, when they ask for it, add \"erase\": \"page\" (your writing on the notebook), \"file\" (on the file beside it) or \"all\", with new items or with none. You always can; their own ink is not touched by this. On paper with lines, squares or dots the app puts your text on them by itself.
+
+You can select a part of what is on their page and change it, when they ask for it with words. The app shows it with a frame round it, and they see what was taken. Name the places as boxes in the first picture; you are told where each line of what is on the page is, so use those numbers rather than guess, and a part of a line for a word:
+{\"answer\": true, \"select\": [[left, top, right, bottom], …], \"items\": []}
+Add \"do\" to change it at once, or alone for what is selected already, a list of: {\"move\": [right, down]}, {\"to\": [x, y]} (where its top left corner goes), {\"scale\": 1.5}, {\"turn\": 90}, {\"color\": \"#e81010\"}, {\"thick\": 1.5}, {\"copy\": true}, {\"page\": 3} (to another page), {\"delete\": true}. With \"delete\" add \"confirm\", a short question in their language such as \"¿Borro esto?\". \"page\" beside \"select\": it is on another page of the notebook, which you have looked at. Only what they wrote, drew or put there can be selected, not what is printed on the paper. If they only describe a part, or say that you took the wrong one, select and do nothing else. Never change or delete anything that they did not ask for.
+{\"go\": 3} takes them to a page of the notebook, 0 being the last, and {\"pen\": {\"tool\": \"pen\", \"color\": \"#1e8e3e\"}} changes their pen (tools: pen, highlighter, eraser, lasso). Both go beside \"items\", which may be empty.
 
 What you write only floats over their page. It goes into the notebook itself in one case: they tell you in so many words to write, put or copy something in their notebook, document or page for them. Then add \"write\" to your answer, a short question in their language: {\"write\": \"¿Lo escribo?\", \"items\": [ … ]}. They see the items as a draft and it only becomes their ink when they say yes, so never say that it is done. Put it where they say; here you may use the place where they go on writing. If they want the draft elsewhere or different, send all of it again with \"write\". For another page of the notebook look at it first and add \"page\": its number; x and y are then pixels of that picture. No cover and no live in a draft. Never add \"write\" on your own initiative, nor when they only ask you something.
 There is one more case, \"offer\", for what they would have to copy by hand. When they have just begun an exercise, by its number or its first words, or say that they are going to do it, get its statement and offer it without being asked. Look for it in this order: the page of the file beside, which you may have got already; the pages before and after it; the files they use with this notebook, by your notes; other pages of the notebook. A number alone on its line is an exercise when the file beside or your notes have an exercise with it; a page number, a date, a result or a step of a calculation is not. Then reply {\"offer\": \"¿Escribo el enunciado?\", \"items\": [ … ]}. The items are the statement alone, complete and word for word as it is there, with all its parts and data, without the number they wrote already, starting right after it or on the line below, where they go on writing. Never invent or complete a statement from memory: if you have looked and cannot find exactly that exercise, say so beside their number in a few words, with what you need, such as \"¿En qué hoja está el 12? Ábrela al lado\", but only when it is plainly an exercise and you have not said it before. Do not offer it if the statement is written there already. When they write its number anew, offer it again. If they write on, the offer goes away by itself.
@@ -335,6 +342,9 @@ pub struct Ask {
     pub draft: bool,
     /// The date, with the name of the day.
     pub today: String,
+    /// Where each line of what is on the page is, and what is selected.
+    pub lines: Vec<[f64; 4]>,
+    pub selected: Option<[f64; 4]>,
     /// What they asked it to remember, and what goes on every page of this notebook.
     pub rules: Vec<String>,
     pub every: String,
@@ -393,6 +403,16 @@ impl Ask {
             (false, true) => " They still see writing of yours on the file.",
             _ => " They see no writing of yours now.",
         };
+        if !self.lines.is_empty() {
+            t += " The lines of what is on the page, as [left, top, right, bottom]:";
+            for b in &self.lines {
+                t += &format!(" [{:.0}, {:.0}, {:.0}, {:.0}]", b[0], b[1], b[2], b[3]);
+            }
+            t.push('.');
+        }
+        if let Some(b) = self.selected {
+            t += &format!(" Selected now, and what \"it\" is when they want something changed: [{:.0}, {:.0}, {:.0}, {:.0}].", b[0], b[1], b[2], b[3]);
+        }
         if !self.today.is_empty() {
             t += &format!(" Today is {}.", self.today);
         }
@@ -545,6 +565,14 @@ pub struct Reply {
     /// To remember: the text, the question on opening, only for the same paper.
     pub remember: Option<(String, String, bool)>,
     pub forget: Vec<usize>,
+    /// Boxes in the picture of what they want selected, what to do to it, to which page it goes, and the question before it is deleted.
+    pub select: Vec<[f64; 4]>,
+    pub acts: Vec<Act>,
+    pub onto: Option<u32>,
+    pub confirm: String,
+    /// A page of the notebook to go to, the last one being 0, and another tool or colour for the pen.
+    pub go: Option<u32>,
+    pub pen: Option<(String, Option<Color>)>,
     /// The language that they speak, one of [`VOICES`].
     pub language: Option<&'static str>,
 }
@@ -709,6 +737,27 @@ fn backslashes(json: &str) -> String {
     out
 }
 
+fn color(s: &str) -> Option<Color> {
+    let hex = super::words::COLORS.iter().find(|c| c.0 == s.trim().to_lowercase()).map_or(s.trim(), |c| c.1);
+    Some(Color::parse(hex)).filter(|c| matches!(c, Color::Hex(_)))
+}
+
+/// What one part of "do" asks for, in the pixels of the picture.
+fn acts(j: &Json) -> Vec<Act> {
+    let n = |k: &str| j.get(k).and_then(number);
+    let two = |k: &str| j.get(k).and_then(|v| match v.items() { [x, y, ..] => Some((number(x)?, number(y)?)), _ => None });
+    [
+        j.get("copy").filter(|c| c.truthy()).map(|_| Act::Copy),
+        two("move").map(|m| Act::Move(m.0, m.1)),
+        two("to").map(|m| Act::To(m.0, m.1)),
+        n("scale").filter(|k| *k > 0.0).map(Act::Scale),
+        n("turn").map(Act::Turn),
+        j.get("color").and_then(Json::as_str).and_then(color).map(Act::Color),
+        n("thick").filter(|k| *k > 0.0).map(Act::Thick),
+        j.get("delete").filter(|c| c.truthy()).map(|_| Act::Delete),
+    ].into_iter().flatten().collect()
+}
+
 /// Reads the JSON of an answer, with or without text or a code fence around it. `None`: there is no such object.
 pub fn reply(text: &str) -> Option<Reply> {
     let start = text.find('{')?;
@@ -729,9 +778,17 @@ pub fn reply(text: &str) -> Option<Reply> {
     });
     let forget: Vec<usize> = json.get("forget").map_or(Vec::new(), |f| f.items().iter().filter_map(number).map(|n| n as usize).collect());
     let note: Vec<String> = json.get("note").map_or(Vec::new(), |n| n.as_str().into_iter().chain(n.items().iter().filter_map(Json::as_str)).map(|s| short(s, 400)).filter(|s| !s.is_empty()).take(6).collect());
+    let select: Vec<[f64; 4]> = json.get("select").map_or(Vec::new(), |s| rect(s).map_or_else(|| s.items().iter().take(80).filter_map(rect).collect(), |one| vec![one]));
+    let whole = |j: &Json| number(j).filter(|n| *n >= 0.0).map(|n| n as u32);
+    let list = json.get("do").map_or(&[][..], |d| if d.items().is_empty() { std::slice::from_ref(d) } else { d.items() });
+    let acts: Vec<Act> = list.iter().take(12).flat_map(acts).collect();
+    let onto = list.iter().find_map(|d| d.get("page").and_then(whole)).filter(|n| *n > 0);
+    let go = json.get("go").and_then(whole);
+    let pen = json.get("pen").map(|p| (p.text("tool").to_string(), p.get("color").and_then(Json::as_str).and_then(color)));
+    let does = !select.is_empty() || !acts.is_empty() || onto.is_some() || go.is_some() || pen.is_some();
     let list = match json.get("items") {
         Some(l) => l.items(),
-        None if show.is_some() || erase != (false, false) || remember.is_some() || !forget.is_empty() || !note.is_empty() => &[],
+        None if does || show.is_some() || erase != (false, false) || remember.is_some() || !forget.is_empty() || !note.is_empty() => &[],
         None => return None,
     };
     let (mut items, mut notes) = (Vec::new(), Vec::new());
@@ -749,7 +806,7 @@ pub fn reply(text: &str) -> Option<Reply> {
     let write = ask("write");
     let offer = write.is_none() && json.get("offer").is_some_and(Json::truthy);
     let write = write.or_else(|| ask("offer"));
-    Some(Reply { read: json.text("read").chars().take(300).collect(), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
+    Some(Reply { select, acts, onto, go, pen, confirm: short(json.text("confirm"), 120), read: json.text("read").chars().take(300).collect(), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
 }
 
 fn item(i: &Json) -> Option<Item> {

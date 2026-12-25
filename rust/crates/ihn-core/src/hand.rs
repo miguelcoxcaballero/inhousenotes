@@ -8,6 +8,7 @@
 
 pub mod formula;
 pub mod own;
+mod style;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -54,8 +55,8 @@ thread_local! {
     static WORN: RefCell<Option<Rc<own::Hand>>> = const { RefCell::new(None) };
 }
 
-/// From now on everything is written with the letters of `hand`; those that it has not are of the drawn alphabet.
-pub fn wear(hand: Option<own::Hand>) { WORN.with(|w| *w.borrow_mut() = hand.map(Rc::new)); }
+/// From now on everything is written with the letters of `hand`, made neat; those that it has not are of the drawn alphabet.
+pub fn wear(hand: Option<own::Hand>) { WORN.with(|w| *w.borrow_mut() = hand.map(|h| Rc::new(style::neat(&h)))); }
 
 /// How large they write, as a part of the usual height of their strokes, when their letters are worn.
 pub fn size() -> Option<f64> { WORN.with(|w| w.borrow().as_ref().map(|h| h.size)).filter(|s| *s > 0.0) }
@@ -85,6 +86,8 @@ pub struct Written {
     pub strokes: Vec<Stroke>,
     pub w: f64,
     pub h: f64,
+    /// Down to the first line that it stands on.
+    pub base: f64,
 }
 
 struct Rng(u64);
@@ -286,23 +289,44 @@ fn pressure(n: usize, r: &mut Rng) -> Vec<f32> {
     }).collect()
 }
 
+/// No line of a hand is quite straight, and few of its corners are sharp.
+fn supple(pts: &mut Vec<(f64, f64, bool)>, r: &mut Rng) {
+    for i in (1..pts.len()).rev() {
+        let (a, b) = (pts[i - 1], pts[i]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let d = (dx * dx + dy * dy).sqrt();
+        // Only between two ends or corners: elsewhere the curve bends already.
+        if d > 45.0 && (i == 1 || a.2) && (i + 1 == pts.len() || b.2) {
+            let k = (0.035 + 0.045 * r.next()) * if r.next() < 0.8 { 1.0 } else { -1.0 };
+            pts.insert(i, ((a.0 + b.0) / 2.0 + dy * k, (a.1 + b.1) / 2.0 - dx * k, false));
+        }
+    }
+    let n = pts.len();
+    for p in pts.iter_mut().take(n.saturating_sub(1)).skip(1) {
+        p.2 = p.2 && r.next() > 0.4;
+    }
+}
+
 /// Small letters whose last stroke leaves to the right on the baseline, and those that can be entered from there.
 const LEAVES: &str = "acdehikmnuı";
 const ENTERS: &str = "ceijmnprsuvwxyı";
 
 /// Writes `text` from the origin (top left of its first line) in letters `size` high (the height of an `x`), in
 /// lines at most `max_w` wide. The same `seed` gives the same writing. LaTeX between `$…$` is written as a formula.
-pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
+pub fn write(text: &str, size: f64, max_w: f64, seed: u64) -> Written { write_on(text, size, max_w, seed, 0.0) }
+
+/// The same on ruled paper: every line stands `step` below the one before, or a whole number of steps when it is tall.
+pub fn write_on(text: &str, size: f64, max_w: f64, seed: u64, step: f64) -> Written {
     let text = &formula::settle(text);
-    if formula::has(text) { formula::write(text, size, max_w, seed) } else { plain(text, size, max_w, seed) }
+    if formula::has(text) { formula::write(text, size, max_w, seed, step) } else { plain(text, size, max_w, seed, if step > 0.0 { step / size } else { LINE }) }
 }
 
 pub use formula::settle;
 
-fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
+fn plain(text: &str, size: f64, max_w: f64, seed: u64, apart: f64) -> Written {
     let r = &mut Rng(seed);
     let k = size / X_HEIGHT;
-    let mut out = Written::default();
+    let mut out = Written { base: ASCENT * size, ..Written::default() };
     let mut last: BTreeMap<char, usize> = BTreeMap::new();
     let letters = Letters::now();
     let (gap, space) = (letters.gap(), letters.space());
@@ -311,7 +335,7 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
     // The end of the letter before, when it goes on into the next: the stroke and the lowest place for that.
     let mut tail: Option<usize> = None;
     for (row, line) in lines(&tidy_text, max_w / k).iter().enumerate() {
-        let base = -(ASCENT + LINE * row as f64) * X_HEIGHT + 3.0 * r.swing();
+        let base = -(ASCENT + apart * row as f64) * X_HEIGHT + 3.0 * r.swing();
         let (drift, slope) = (Wave::new(r), 0.008 * r.swing());
         let mut x = 6.0 + 8.0 * r.next();
         // A root sign's bar covers what follows it: the bar's start, and the sign itself (or an open bracket).
@@ -337,7 +361,7 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
             let Some(s) = shape(c) else { continue };
             let Some(forms) = letters.get(s.glyph) else { continue };
             let theirs = letters.own(s.glyph).is_some();
-            let v = if theirs { 0.4 } else { 1.0 };
+            let v = if theirs { 0.7 } else { 1.0 };
             // Never the same form twice running.
             let mut form = (r.next() * forms.len() as f64) as usize % forms.len();
             if forms.len() > 1 && last.get(&s.glyph) == Some(&form) {
@@ -370,6 +394,9 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
             let (came, mut goes) = (tail.take(), None);
             for (i, stroke) in g.strokes.iter().chain(accents.iter().flatten()).enumerate() {
                 let mut pts: Vec<(f64, f64, bool)> = stroke.iter().map(|p| { let q = place(p.0, p.1); (q.0, q.1, p.2) }).collect();
+                if !theirs {
+                    supple(&mut pts, r);
+                }
                 // Now and then the pen does not lift between two letters.
                 if i == 0 && !theirs && s.size == 1.0 && ENTERS.contains(s.glyph) && open.is_some() && r.next() < 0.42 {
                     if let Some(prev) = out.strokes.iter_mut().rev().find(|p| p.xy.len() > 4) {
@@ -417,7 +444,7 @@ fn plain(text: &str, size: f64, max_w: f64, seed: u64) -> Written {
             x += (g.advance + gap * (1.0 + 0.55 * v * r.swing())) * sx;
         }
         out.w = out.w.max((x - space) * k);
-        out.h = (ASCENT + DESCENT + LINE * row as f64) * size;
+        out.h = (ASCENT + DESCENT + apart * row as f64) * size;
     }
     out
 }

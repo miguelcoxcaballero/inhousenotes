@@ -21,6 +21,10 @@ pub struct Line {
 }
 
 impl Line {
+    /// To know it again.
+    pub fn mark(&self) -> u32 {
+        self.strokes.iter().flat_map(|s| s.iter().take(2)).fold(0x811c_9dc5, |h, v| (h ^ (v * 4.0) as i32 as u32).wrapping_mul(0x0100_0193))
+    }
     /// Left, top, right and bottom.
     pub fn bounds(&self) -> [f64; 4] { self.strokes.iter().map(|s| bounds(s)).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, o| [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])]) }
 }
@@ -67,7 +71,7 @@ pub fn lines(strokes: &[&[f64]]) -> Vec<Line> {
         let same = (0..i).rev().take(3).find(|&j| {
             let (a, b) = (&out[j].1, &out[i].1);
             let over = a[3].min(b[3]) - a[1].max(b[1]);
-            !out[i].2 && !out[j].2 && over > 0.6 * (a[3] - a[1]).min(b[3] - b[1]).max(1.0) && a[3].max(b[3]) - a[1].min(b[1]) < tall * 3.6 && b[0] < a[2] + tall * 4.0 && b[2] > a[0] - tall * 4.0
+            !out[i].2 && !out[j].2 && over > 0.5 * (a[3] - a[1]).min(b[3] - b[1]).max(1.0) && a[3].max(b[3]) - a[1].min(b[1]) < tall * 3.6 && b[0] < a[2] + tall * 4.0 && b[2] > a[0] - tall * 4.0
         });
         let Some(j) = same else { i += 1; continue };
         let (line, b, _) = out.remove(i);
@@ -219,12 +223,12 @@ const CELLS: usize = COLS * ROWS * DIRS;
 
 /// A coarse picture of the directions of the ink around the middle of a letter, of length 1, and its box.
 #[derive(Clone)]
-struct Look {
+pub(super) struct Look {
     cells: Vec<f32>,
     b: [f64; 4],
 }
 
-fn look<'a>(ink: impl Iterator<Item = &'a [P]> + Clone) -> Look {
+pub(super) fn look<'a>(ink: impl Iterator<Item = &'a [P]> + Clone) -> Look {
     let b = ink.clone().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, s| { let o = span(s); [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])] });
     let middle = (b[0] + b[2]) / 2.0;
     let mut cells = vec![0f32; CELLS];
@@ -261,7 +265,7 @@ fn look<'a>(ink: impl Iterator<Item = &'a [P]> + Clone) -> Look {
 
 impl Look {
     /// 0: the same; towards 1: nothing in common.
-    fn unlike(&self, o: &Look) -> f64 {
+    pub(super) fn unlike(&self, o: &Look) -> f64 {
         // Too far apart in height or size: there is no need to look closely, which is most of the work.
         let (h, k) = (self.b[3] - self.b[1], o.b[3] - o.b[1]);
         if (self.b[3] - o.b[3]).abs() > 0.95 || (self.b[1] - o.b[1]).abs() > 0.95 || h > k + 1.1 || k > h + 1.1 || self.b[2] - self.b[0] > (o.b[2] - o.b[0] + 0.3) * 2.6 {
@@ -284,7 +288,7 @@ impl Look {
 #[derive(Clone, Default)]
 struct Forms(BTreeMap<char, Vec<Look>>);
 
-fn ink_of(g: &Glyph) -> Vec<Vec<P>> {
+pub(super) fn ink_of(g: &Glyph) -> Vec<Vec<P>> {
     g.strokes.iter().filter(|s| !s.is_empty()).map(|s| {
         let xy = super::curve(s, 7.0);
         xy.chunks_exact(2).map(|q| (q[0] / X_HEIGHT, q[1] / X_HEIGHT)).collect()
@@ -306,6 +310,12 @@ fn drawn() -> Forms {
         map.entry(c).or_insert(looks);
     }
     Forms(map)
+}
+
+/// How unlike the drawn letter `c` it is.
+pub(super) fn unlike_drawn(c: char, l: &Look) -> f64 {
+    static DRAWN: std::sync::OnceLock<Forms> = std::sync::OnceLock::new();
+    DRAWN.get_or_init(drawn).0.get(&c).map_or(1.0, |f| f.iter().map(|f| l.unlike(f)).fold(f64::MAX, f64::min))
 }
 
 // ---- laying the text over the ink -------------------------------------------------------------------------------
@@ -614,7 +624,7 @@ impl Reading {
 // ---- the alphabet -----------------------------------------------------------------------------------------------
 
 /// Forms kept of a letter.
-const KEPT: usize = 4;
+const KEPT: usize = 8;
 /// How unlike to the drawn alphabet a letter may be when there is only one of it.
 const ALONE: f64 = 0.36;
 /// The same when several of theirs are alike.
@@ -714,6 +724,14 @@ impl Learner {
     pub fn new(lines: Vec<(Line, String)>) -> Learner {
         let drawn = drawn();
         Learner { forms: drawn.clone(), drawn, reads: Vec::new(), frames: vec![None; lines.len()], lines, at: 0, now: None }
+    }
+    /// With the letters that are known from before.
+    pub fn knowing(lines: Vec<(Line, String)>, hand: &Hand) -> Learner {
+        let mut l = Learner::new(lines);
+        for (c, forms) in &hand.glyphs {
+            l.forms.0.entry(*c).or_default().extend(forms.iter().map(|g| { let ink = ink_of(g); look(ink.iter().map(Vec::as_slice)) }));
+        }
+        l
     }
     /// How much is done, of 1.
     pub fn part(&self) -> f64 { self.at as f64 / (self.lines.len() * 2).max(1) as f64 }
@@ -821,7 +839,30 @@ fn alike(a: char, b: char) -> bool {
     a.to_lowercase().eq(b.to_lowercase()) || ["0oOº°Q", "1lI|/7ı", "2zZ", "5sS", "9gq", "6b", "uvUV", ",'’´`.", "-_−–~", "nr", "µu", "xX×", "·.•", "ce", "yYg"].iter().any(|g| g.contains(a) && g.contains(b))
 }
 
+/// Forms of a letter that are remembered.
+const REMEMBERED: usize = 10;
+
 impl Hand {
+    /// Takes in what was learnt later: more forms of each letter, and its measures count as well.
+    pub fn absorb(&mut self, new: Hand) {
+        if self.glyphs.is_empty() {
+            return *self = new;
+        }
+        let part = |old: f64, new: f64| old * 0.65 + new * 0.35;
+        (self.slant, self.gap, self.space) = (part(self.slant, new.slant), part(self.gap, new.gap), part(self.space, new.space));
+        self.size = if self.size > 0.0 && new.size > 0.0 { part(self.size, new.size) } else { self.size.max(new.size) };
+        for (c, forms) in new.glyphs {
+            let all = self.glyphs.entry(c).or_default();
+            all.extend(forms);
+            while all.len() > REMEMBERED {
+                // The odd one goes, or else the oldest.
+                let looks: Vec<Look> = all.iter().map(|g| { let ink = ink_of(g); look(ink.iter().map(Vec::as_slice)) }).collect();
+                let odd = |i: usize| looks.iter().map(|o| looks[i].unlike(o)).sum::<f64>() / (looks.len() - 1) as f64;
+                let worst = (0..looks.len()).map(|i| (i, odd(i))).fold((0, 0.3), |w, o| if o.1 > w.1 { o } else { w }).0;
+                all.remove(worst);
+            }
+        }
+    }
     pub fn lean(&self) -> f64 { self.slant }
     /// The ink of one form of a letter, in units of the height of an x: the baseline at 0, y upwards.
     pub fn ink(&self, c: char, form: usize) -> Vec<Vec<(f64, f64)>> { self.glyphs.get(&c).and_then(|g| g.get(form)).map(ink_of).unwrap_or_default() }
@@ -902,7 +943,7 @@ mod tests {
     fn a_page_is_cut_into_its_lines() {
         let page = page();
         let got = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>());
-        assert_eq!(got.len(), TEXTS.len());
+        assert_eq!(got.len(), TEXTS.len(), "{:?}", got.iter().map(|l| l.bounds()).collect::<Vec<_>>());
         assert_eq!(got.iter().map(|l| l.strokes.len()).sum::<usize>(), page.len());
     }
 

@@ -440,7 +440,7 @@ fn arrive(app: &mut App, host: &mut dyn Host) {
                 continue;
             }
             let p = &mut b.pages[i];
-            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false, exact: false, from: 0, kept: Default::default() }, &items).0;
+            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false, exact: false, from: 0, kept: Default::default(), map: None }, &items).0;
             if i == at && !p.ghosts.is_empty() {
                 top = Some(ink::bounds(&p.ghosts)[1] / p.w);
             }
@@ -608,6 +608,31 @@ pub fn current(app: &mut App, host: &mut dyn Host) -> u32 {
     let Some((first, tops)) = layout(app, host) else { return 1 };
     let at = r.y + r.h * 0.4 - first.y;
     tops.iter().rposition(|t| *t <= at).unwrap_or(0) as u32 + 1
+}
+
+/// Where it is scrolled to.
+pub fn place(host: &mut dyn Host) -> (f64, f64) { (host.metric(Ui::BESIDE_PAGES, Metric::ScrollLeft), host.metric(Ui::BESIDE_PAGES, Metric::ScrollTop)) }
+
+/// Its pages; none while it is not open.
+pub fn count(app: &App) -> usize { app.st.agent.beside.as_ref().map_or(0, |b| b.pages.len()) }
+
+/// Where it is scrolled to when the page `i` is at the top.
+pub fn top(app: &mut App, host: &mut dyn Host, i: usize) -> (f64, f64) {
+    let at = place(host);
+    let r = host.rect(Ui::BESIDE_PAGES);
+    let Some((first, tops)) = layout(app, host).filter(|l| !l.1.is_empty()) else { return at };
+    (at.0, (at.1 + first.y + tops[i.min(tops.len() - 1)] - r.y - GAP).max(0.0))
+}
+
+/// Larger or smaller around the middle of what they see.
+pub fn zoom_by(app: &mut App, host: &mut dyn Host, k: f64) {
+    let r = host.rect(Ui::BESIDE_PAGES);
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let Some(now) = state(app).map(|b| b.scale) else { return };
+    if let Some(p) = point(app, host, x, y) {
+        scale_to(app, host, now * k, p, x, y);
+        sharpen(app, host);
+    }
 }
 
 /// The page they are at, for another day.

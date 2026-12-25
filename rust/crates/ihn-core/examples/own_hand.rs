@@ -99,7 +99,7 @@ fn main() {
                     let _ = write!(svg, "<path d='{d}' fill='none' stroke='#113' stroke-width='{w}' stroke-linecap='round' stroke-linejoin='round'/>");
                 };
                 for (i, l) in lines.iter().take(4).enumerate() { for s in &l.0.strokes { draw(s, -20.0, i as f64 * 30.0 - 72.0 - 10.0, 1.1); } }
-                let w = ihn_core::hand::write("La velocidad del objeto cuando llega al suelo es de 35 metros por segundo, porque la energía se conserva.\n¿Quieres que siga con el 12? Queda $x = \\frac{3a + 1}{2}$ y ya está hecho", 9.0, 700.0, 5);
+                let w = ihn_core::hand::write("Calcula la derivada de la función en el punto x igual a 3 y explica el resultado.\nLa velocidad del objeto cuando llega al suelo es de 35 metros por segundo, porque la energía se conserva.\n¿Quieres que siga con el 12? Queda $x = \\frac{3a + 1}{2}$ y ya está hecho", 9.0, 700.0, 5);
                 for s in &w.strokes { draw(&s.xy, 20.0, 150.0, 1.1); }
                 svg += "</svg>";
                 std::fs::write(format!("{dir}/{who}-{joined}.svg"), svg).unwrap();

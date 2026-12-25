@@ -47,7 +47,9 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.17.0: an export takes the ink of unchanged pages from the one before (+4 KB, +2 KB gzip).
 // 6.18.0: the companion's connection is kept in the person's Google account (+0.2 KB, second part +4 KB, +2 KB gzip).
 // 6.19.0: the statement of an exercise from its number alone (+0.9 KB, second part +1 KB).
-const LIMITS = { wasm: 744000, wasmGzip: 336200, wasm2: 1399500, wasm2Gzip: 629500, js: 127382 };
+// 6.20.0: their words about a selection and the view (+15 KB of texts and lists), rules of the paper, their letter made
+// tidy and learnt by itself (second part +55 KB).
+const LIMITS = { wasm: 760000, wasmGzip: 342500, wasm2: 1457500, wasm2Gzip: 656500, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set
