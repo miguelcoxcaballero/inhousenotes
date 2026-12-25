@@ -9,7 +9,16 @@ const target = 'docs/native/scores/evidence.json', known = new Set(CATEGORIES.fl
 const evidence = JSON.parse(fs.readFileSync(target, 'utf8'));
 const files = process.argv.slice(2).flatMap(p => fs.statSync(p).isDirectory() ? fs.readdirSync(p).filter(f => f.endsWith('.json')).sort().map(f => path.join(p, f)) : [p]);
 let taken = 0;
+// The shards of one "Kill web" run count as one result: the losses add up, and so do the kills in the scope.
+const kills = files.filter(f => /^kill-\d+\.json$/.test(path.basename(f))).map(f => JSON.parse(fs.readFileSync(f, 'utf8')));
+if (kills.length > 1) {
+  const all = kills.map(k => k.evidence['web.killLosses']), sum = k => kills.reduce((n, x) => n + x.detail[k], 0);
+  if (new Set(all.map(e => e.commit)).size !== 1) throw new Error('the shards are of different commits');
+  evidence['web.killLosses'] = { ...all[0], value: sum('losses'), scope: `${sum('attempts')} SIGKILLs of Chromium during saves in ${kills.length} runs, ${sum('acknowledged')} acknowledged strokes, IndexedDB` };
+  console.log('web.killLosses', evidence['web.killLosses'].value, evidence['web.killLosses'].scope); taken++;
+}
 for (const file of files) {
+  if (kills.length > 1 && /^kill-\d+\.json$/.test(path.basename(file))) continue;
   const raw = JSON.parse(fs.readFileSync(file, 'utf8')), set = raw.evidence || raw;
   for (const [key, e] of Object.entries(set)) {
     if (!e || typeof e !== 'object' || !('value' in e)) continue;

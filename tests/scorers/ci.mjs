@@ -26,8 +26,9 @@ if (chaos) {
   if (seeds < 10_000) throw new Error(`only ${seeds} seeds`);
   const row = (value, scope) => ({ value, command, commit: run.head_sha, date, scope: `${seeds} new seeds, simulated Drive; ${scope}` });
   evidence['sync.simFailures'] = row(failures, '1 to 5 devices and tabs, refused, lost, repeated, stale and cut answers, crashes, offline periods');
-  // Only once the simulator also compares the images in the PDF of a green device (docs/native/PLAN.md, cycle 5).
-  if (/images of a green device/.test(gh(`jobs/${jobs[0].id}/logs`, true))) evidence['sync.falseGreen'] = row(green, 'strokes, pages and images of a green device are in the PDF');
+  // Only where the simulator of that commit also compares the images in the PDF of a green device with those it holds.
+  const simulator = execFileSync('git', ['show', `${run.head_sha}:rust/crates/ihn-sync/src/chaos_tests.rs`], { encoding: 'utf8' });
+  if (/but the PDF in Drive lacks an image or version it holds/.test(simulator)) evidence['sync.falseGreen'] = row(green, 'strokes, pages and images of a green device are in the PDF');
 }
 
 const green = after('--green');
