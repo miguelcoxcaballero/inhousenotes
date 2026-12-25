@@ -1,19 +1,23 @@
 # Status: Claude (lead, integration, releases)
 
-Updated 2026-12-25 07:00 UTC.
+Updated 2026-12-25 08:20 UTC.
 
 ## Live
-- Web **6.17.1** (`main` 9c285b38, live files compared 06:11 UTC). Android channel A: **2.0.6 / 38**, fully native. B: 1.0.16.
-- Evidence: Production checks 51737266696 and Native Android 51734687897 green on 9c285b38; 96,000 simulated histories clean
-  (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845). Scores: `scores/latest.md`.
+- Web **6.17.2** (`main` c488b309, live files compared 07:23 UTC). Android channel A: **2.0.7 / 39**, fully native. B: 1.0.16.
+- Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
+  simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
+  Scores: `scores/latest.md`.
+- 2.0.7: folders draw one card instead of the library behind it. On the emulator, frames while folders open and close:
+  p99 87 -> 19 ms, worst 179 -> 59 ms.
 - **Not verified**: 120 Hz, pen latency and power on a real tablet; a real Google account on two devices; the companion with
   a real model. What the user reports from their tablet is the only evidence there.
 
-## In flight
-- **App 2.0.7 / 39** (`work/polish`): the saving and sync fixes of 6.17.1 and lighter folder animations: one card is drawn
-  instead of the library behind it. On the emulator, frames while folders open and close: p99 87 -> 19 ms, worst 179 -> 59 ms.
-- "Native Android monkey" (100,000 random events): the first run never reached the app's Home (3 s limit for the shared
-  session on a cold emulator), the driver now starts twice.
+## Random input
+- `native/crates/ihn-native/tests/random.rs`: 75,000 random actions on the engine (3 seeds), no panic, worst step 49 ms.
+- "Native Android monkey": four runs, 159,284 events, no crash of Notes, **none complete**, so the criterion stays not
+  verified. 51743217206 (60,480): Notes did not answer for 5 s, no trace kept. 51749869802 (28,435): the same, with a trace:
+  after a removed task the first frames wait in `glLinkProgram` of the emulated GPU. 51749872066 and 51749874262: the Google
+  app and Android itself stopped answering. A machine with a real GPU, or a tablet, is needed for a complete run.
 
 ## Known and left open
 - A lost answer to the copy of a foreign PDF makes a second copy (`--foreign-ack`): nothing is lost.
