@@ -6,13 +6,10 @@ use crate::drive::client::{self, Body, Req};
 use crate::host::LsOp;
 use crate::shell::{fx::{self, Response}, json::Json};
 use crate::testapi::json_str;
-use crate::{auth, tag, App, Event, Host, Mod};
+use crate::{auth, App, Host, Mod};
 
 /// Set while the account does not have the last change yet.
 const LS: &str = "inhouse_agent_unsaved";
-pub const T_LOOK: u32 = tag(Mod::Agent, 44);
-/// After the first screen of Home.
-const LATER: f64 = 1500.0;
 const FILES: &str = "https://www.googleapis.com/drive/v3/files";
 const NAME: &str = "Inhouse Notes – AI connection";
 const MARK: &str = "inhouseAgent";
@@ -35,7 +32,7 @@ pub struct State {
     step: Step,
     req: u32,
     /// The account has answered in this session.
-    known: bool,
+    pub known: bool,
     /// Something changed while a request was on its way.
     again: bool,
 }
@@ -61,12 +58,10 @@ pub fn changed(app: &mut App, host: &mut dyn Host) {
     look(app, host);
 }
 
-/// There is an account: soon.
-pub fn soon(app: &mut App, host: &mut dyn Host) {
+/// A notebook is open: the account is asked once. Not on Home, which does without the code of the editor.
+pub fn wake(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.agent.vault;
-    if !st.known && st.step == Step::Idle && auth::token(app).is_some() {
-        app.sched.timer(host.out(), T_LOOK, LATER);
-    }
+    if !st.known && st.step == Step::Idle { look(app, host) }
 }
 
 pub fn look(app: &mut App, host: &mut dyn Host) {
@@ -75,7 +70,7 @@ pub fn look(app: &mut App, host: &mut dyn Host) {
         return;
     }
     if auth::token(app).is_none() || auth::signed_out(app) {
-        return; // `soon` follows the sign-in
+        return; // the next notebook or the dialog of the key asks again
     }
     // Only files of their own: somebody else's could bring somebody else's key.
     let q = format!("appProperties has {{ key='{MARK}' and value='1' }} and 'me' in owners and trashed=false");
@@ -117,7 +112,7 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &crate::Io) -> bool {
     }
     let step = std::mem::take(&mut st.step);
     if !(200..300).contains(&io.status) {
-        // The mark stays: the next sign-in or start tries again.
+        // The mark stays: the next notebook or start tries again.
         if std::mem::take(&mut st.again) { look(app, host) }
         return true;
     }
@@ -152,13 +147,8 @@ pub fn io(app: &mut App, host: &mut dyn Host, io: &crate::Io) -> bool {
 pub fn leave(app: &mut App, host: &mut dyn Host) {
     let st = std::mem::take(&mut app.st.agent.vault);
     if st.step != Step::Idle { client::abort(app, host, st.req) }
-    app.sched.clear(host.out(), T_LOOK);
     host.ls(LsOp::Remove, LS, None);
 }
-
-/// Does the account have to be asked about this event? Decided without the code above, which arrives after the start.
-#[inline]
-pub fn wakes(app: &App, event: &Event) -> bool { matches!(event, Event::Msg(m) if m.chan == crate::shell::sig::AUTH) && !app.st.agent.vault.known && auth::token(app).is_some() }
 
 #[cfg(test)]
 mod tests {

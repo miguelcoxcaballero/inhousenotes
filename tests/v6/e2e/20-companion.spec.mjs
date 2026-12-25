@@ -1478,11 +1478,11 @@ test('the key is kept in their Google account: a new installation finds it, disc
   // As after installing again: signed in, without anything of the companion.
   await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('inhouse_agent')) localStorage.removeItem(k); });
   await page.reload();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent') ?? 'null')?.key), { timeout: 20_000 }).toBe('sk-or-v1-good');
-  expect(kept().length).toBe(1);
   await page.waitForFunction(() => window.__IHN_TEST_API__);
   await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
   await page.click('#mode-toggle-btn');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent') ?? 'null')?.key), { timeout: 20_000 }).toBe('sk-or-v1-good');
+  expect(kept().length).toBe(1);
   await page.click('#btn-agent');
   await page.click('#agent-more');
   await expect(page.locator('#agent-model-name')).toHaveText('Acme: See 1');
@@ -1492,7 +1492,10 @@ test('the key is kept in their Google account: a new installation finds it, disc
   await expect.poll(() => kept().length).toBe(0);
   expect(JSON.stringify([...mock.drive.files.values()].map(f => f.appProperties))).not.toContain('sk-or-v1-good');
   await page.reload();
-  await page.waitForTimeout(3000);
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+  await page.click('#mode-toggle-btn');
+  await page.waitForTimeout(1500);
   expect(await page.evaluate(() => localStorage.getItem('inhouse_agent'))).toBe(null);
 });
 
