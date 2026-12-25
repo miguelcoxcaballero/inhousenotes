@@ -164,7 +164,8 @@ async function run() {
     logger = watch(['logcat', '-b', 'events', '-b', 'crash', '-b', 'main', '-b', 'system', '-v', 'brief',
       'am_anr:I', 'am_crash:I', 'ActivityManager:E', 'AndroidRuntime:E', 'DEBUG:F', 'libc:F', 'ihn:E', '*:S'], observation.logcat);
     const launch = () => shell('am', 'start', '-W', '-n', pkg + '/.MainActivity', '--es', 'ihn.mock', 'http://10.0.2.2:' + port);
-    // The first start only stores the address of the mock, as in native/android/ci/device.sh.
+    // On a fresh emulator the shared session can come after PROVIDER_MS (auth.rs) and the app stays signed out; the next
+    // start asks for it again. native/android/ci/device.sh starts twice too.
     assert.match(await launch(), /Status:\s*ok/);
     await delay(software ? 5_000 : 2_000);
     await shell('am', 'force-stop', pkg);
