@@ -1,10 +1,10 @@
 {
-  "version": "2.0.10",
-  "versionCode": 42,
+  "version": "2.0.11",
+  "versionCode": 43,
   "required": true,
-  "apkSizeBytes": 33979590,
-  "apkSha256": "c2c609a2b200eb9b47c73d42fb45f674bfec08a976c8b992b2ddb874f428aa39",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.10/inhouse-notes-release-v2.0.10.apk",
-  "publishedAppVersion": "6.20.1",
-  "releaseNotes": "La IA edita con tu voz y escribe con tu letra sobre las l\u00edneas"
+  "apkSizeBytes": 34036934,
+  "apkSha256": "81e9e5af8de8e50ac608c235afa6e15843d38db1e94e2e150af28c3bbf4c3b73",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.11/inhouse-notes-release-v2.0.11.apk",
+  "publishedAppVersion": "6.21.0",
+  "releaseNotes": "La IA escribe con una letra mucho m\u00e1s parecida a la tuya"
 }
