@@ -1,10 +1,10 @@
 {
-  "version": "2.0.12",
-  "versionCode": 44,
+  "version": "2.0.13",
+  "versionCode": 45,
   "required": true,
-  "apkSizeBytes": 34073798,
-  "apkSha256": "00e250b36ca08493a9ac218b17aca631460375af7d4a60dce47e8c2140e39fea",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.12/inhouse-notes-release-v2.0.12.apk",
-  "publishedAppVersion": "6.22.0",
-  "releaseNotes": "La IA te escucha directamente, elige modelo y siempre responde"
+  "apkSizeBytes": 34069702,
+  "apkSha256": "8a34ecb86c6409b08e8f8adf23f7d9b3671cbe72c900dbe7493126b8ecb255d8",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.13/inhouse-notes-release-v2.0.13.apk",
+  "publishedAppVersion": "6.23.0",
+  "releaseNotes": "Aurora dorada al hablar, un solo modelo y siempre escuchando"
 }

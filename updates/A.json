@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.12",
-    "versionCode": 44,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.12/inhouse-notes-release-v2.0.12.apk",
-    "apkSha256": "00e250b36ca08493a9ac218b17aca631460375af7d4a60dce47e8c2140e39fea",
-    "apkSizeBytes": 34073798,
-    "changelog": "La IA te escucha directamente, elige modelo y siempre responde",
-    "releasedAt": "2026-12-25T22:18:25+00:00"
+    "version": "2.0.13",
+    "versionCode": 45,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.13/inhouse-notes-release-v2.0.13.apk",
+    "apkSha256": "8a34ecb86c6409b08e8f8adf23f7d9b3671cbe72c900dbe7493126b8ecb255d8",
+    "apkSizeBytes": 34069702,
+    "changelog": "Aurora dorada al hablar, un solo modelo y siempre escuchando",
+    "releasedAt": "2026-12-25T23:19:28+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.13",
+      "versionCode": 45,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.13/inhouse-notes-release-v2.0.13.apk",
+      "apkSha256": "8a34ecb86c6409b08e8f8adf23f7d9b3671cbe72c900dbe7493126b8ecb255d8",
+      "apkSizeBytes": 34069702,
+      "changelog": "Aurora dorada al hablar, un solo modelo y siempre escuchando",
+      "releasedAt": "2026-12-25T23:19:28+00:00"
+    },
     {
       "version": "2.0.12",
       "versionCode": 44,
