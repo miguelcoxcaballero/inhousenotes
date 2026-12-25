@@ -780,10 +780,11 @@ impl Part for Export {
             self.look_at_own(cx, r);
         }
         // A tab that stopped leading finishes its upload, and may read an older revision from Drive after the leader has
-        // named the current one. It never polls, so nothing else would put it right.
+        // named the current one. It never polls, so nothing else would put it right. With the same strokes in both, this tab
+        // may be the one that knows the newer revision.
         if !cx.leader && self.st == St::Idle && cx.head.as_ref() != Some(&cx.tabs_head) {
             let ours = cx.head.as_ref().and_then(|h| cx.known(h));
-            if cx.known(&cx.tabs_head).is_some_and(|said| ours.is_none_or(|vv| said.covers(vv))) {
+            if cx.known(&cx.tabs_head).is_some_and(|said| ours.is_some_and(|vv| said.covers(vv) && !vv.covers(said))) {
                 cx.see_head(&cx.tabs_head.clone());
             }
         }
