@@ -152,6 +152,7 @@ async function run() {
   const { mock, port, close } = await startMock({ port: 0, host: '127.0.0.1', scenes: ['library', 'dense-20'] });
   const observation = observe();
   let logger, monkey, timer, code, logOk = false;
+  const said = [];
   try {
     console.log('Installing benchmark APK');
     assert.match(await adb('install', '-t', apk), /Success/);
@@ -177,6 +178,7 @@ async function run() {
     console.log('Drive list verified, starting Monkey');
     monkey = watch(args, line => {
       observation.monkey(line);
+      if (said.push(line) > 6000) said.shift();
       const event = /Sending event #(\d+)/.exec(line);
       if (event && Number(event[1]) % (software ? 100 : 1000) === 0) {
         console.log('Monkey event', event[1], new Date().toISOString());
@@ -199,6 +201,14 @@ async function run() {
     const result = observation.result(code, logOk);
     // Keep diagnostics for partial or failed attempts. Only a confirmed full result can earn a zero.
     await write('outcome', { ...result, requests: mock.calls.length });
+    if (!result.ok) {
+      // Where every thread stood when the app stopped answering: Monkey's own words and the system's traces.
+      await fs.writeFile(path.join(out, 'monkey.txt'), said.join('\n'));
+      try {
+        await fs.writeFile(path.join(out, 'logcat.txt'), await adb('logcat', '-d', '-t', '6000'));
+        await adb('root'); await adb('wait-for-device'); await adb('pull', '/data/anr', out);
+      } catch (e) { console.log('no traces:', String(e.message).slice(0, 300)); }
+    }
     if (result.ok) {
       const key = gestures ? 'stress.gestureMonkeyCrashes' : 'native.monkeyCrashes';
       await write(gestures ? 'gesture-monkey' : 'native-monkey',
