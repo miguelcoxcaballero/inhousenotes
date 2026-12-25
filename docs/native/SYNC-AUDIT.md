@@ -141,6 +141,7 @@ long offline periods; foreign overwrites. After every 20 ms of virtual time I4 a
 | 34a4f805 | 16 × 6,000 | 1 failure: B49 |
 | 847f47a8 | 16 × 6,000 | 1 failure: B48, also in the versions published before |
 | f44d7cce | 96,000 (seeds 2200000 to 2295999), 16 × 6,000, all complete | clean |
+| d107f9e4 | 96,000, 16 × 6,000, all complete (run 51733225994), after B48 and B49 | clean |
 
 Three errors were in the simulator or the check. A PDF being built when a document was left reached the next session (the app
 retires it: `export::upload::stop`). Two demands of the check were wrong. An erased image is not in the next PDF; when the erasure is undone
