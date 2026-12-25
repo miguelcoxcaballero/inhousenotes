@@ -27,7 +27,7 @@ pub struct File {
     pub id: String,
     pub name: String,
     pub mime: String,
-    key: String,
+    pub key: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -65,10 +65,15 @@ pub struct Files {
 }
 
 impl Files {
-    /// With what the pane beside the notebook shows, which needs no second look for it.
-    pub fn with(open: Option<(&File, Option<(u32, u32)>)>) -> Files {
-        let Some((file, pdf)) = open else { return Files::default() };
-        Files { known: vec![file.clone()], pdf: pdf.map(|p| (0, p.0, p.1)), lent: pdf.is_some(), ..Files::default() }
+    /// With what the pane beside the notebook shows, which needs no second look for it, and the files used before.
+    pub fn with(open: Option<(&File, Option<(u32, u32)>)>, before: Vec<File>) -> Files {
+        let mut f = Files { known: before, ..Files::default() };
+        if let Some((file, pdf)) = open {
+            f.known.retain(|k| k.id != file.id);
+            f.known.insert(0, file.clone());
+            (f.pdf, f.lent) = (pdf.map(|p| (0, p.0, p.1)), pdf.is_some());
+        }
+        f
     }
     /// A file that a list showed, with its PDF if that is the one open: it is the caller's from now on.
     pub fn take(&mut self, id: &str) -> Option<(File, Option<(u32, u32)>)> {

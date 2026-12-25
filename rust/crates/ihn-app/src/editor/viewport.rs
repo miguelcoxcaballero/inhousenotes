@@ -375,6 +375,7 @@ pub fn restore(app: &mut App, host: &mut dyn Host) {
     }
     let top = layout::page_top(app, i);
     let st = &mut app.st.editor_viewport;
+    st.raf_resize = None;
     st.zoom = z.max(MIN_ZOOM).min(MAX_ZOOM);
     (st.pan_x, st.pan_y) = (r.w / 2.0 - x * st.zoom, r.h / 2.0 - (top + y) * st.zoom);
     clamp(app, host);
@@ -396,6 +397,8 @@ pub fn reset(app: &mut App, host: &mut dyn Host) {
 pub fn align_top(app: &mut App, host: &mut dyn Host, page_width: f64) {
     let r = rect(app, host);
     let st = &mut app.st.editor_viewport;
+    // A resize that waits for its frame would bring back the view from before.
+    st.raf_resize = None;
     st.pan_x = (r.w - page_width * st.zoom) / 2.0 - layout::PAGE_PADDING * st.zoom;
     st.pan_y = 20.0;
     st.overscroll_y = 0.0;
@@ -1285,5 +1288,16 @@ mod tests {
         assert_eq!(app.st.editor_pages.rows.len(), 4);
         assert_eq!(app.st.editor_viewport.overscroll_y, 0.0);
         assert!(host.take().contains("\"transition\" \"transform 0.35s ease\""));
+    }
+
+    /// Bars that come and go while a document opens: the place that it opens at is not that of before the resize.
+    #[test]
+    fn a_resize_that_waits_does_not_undo_where_a_document_opens() {
+        let (mut app, mut host) = boot();
+        app.st.editor_viewport.pan_y = -900.0;
+        resized(&mut app, &mut host);
+        center_on_top(&mut app, &mut host);
+        frame(&mut app, &mut host, 16.0);
+        assert_eq!(app.st.editor_viewport.pan_y, 20.0);
     }
 }

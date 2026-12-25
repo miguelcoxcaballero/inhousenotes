@@ -44,6 +44,7 @@ fn paper(app: &App, page: Id) -> String {
 
 fn wait(app: &mut App, host: &mut dyn Host, question: &str, wait: Wait) {
     app.st.agent.wait = Some(wait);
+    app.st.agent.offered = false;
     host.out().text(Ui::AGENT_ASK_TEXT, question);
     show_state(app, host);
 }
@@ -219,7 +220,7 @@ fn stamp(app: &mut App, host: &mut dyn Host, page: Id) {
     let mut ghosts: Vec<Ghost> = Vec::new();
     for (i, (text, x, y, fit)) in s.texts.iter().enumerate() {
         if let Some(f) = fit {
-            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true };
+            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true, from: 0, kept: Default::default() };
             let (strokes, width) = ink::fitted(&rules::dated(text, date), (*x, *y), f, &paper, u64::from_le_bytes(seed) ^ i as u64);
             ghosts.extend(strokes.into_iter().map(|t| Ghost { group: i, xy: t.xy, p: t.p, width, shown: 0 }));
             continue;
@@ -281,19 +282,23 @@ pub fn known(app: &App, host: &mut dyn Host) -> (Vec<String>, String) {
     (rules, every)
 }
 
+/// From this number on, a row is a note that the model took for itself.
+const OWN: usize = 1000;
+
 /// The rows of the menu with what it remembers, each with a button to forget it.
 pub fn list(app: &mut App, host: &mut dyn Host) {
     if !app.st.agent.more {
         return;
     }
     let (rules, every) = known(app, host);
+    let own = super::desk::of(host, session::doc_id(app)).notes;
     let out = host.out();
     for (row, button, _) in std::mem::take(&mut app.st.agent.notes) {
         out.release(button);
         out.remove(row);
         out.release(row);
     }
-    let rows = rules.iter().enumerate().map(|(i, t)| (i + 1, t.clone())).chain((!every.is_empty()).then(|| (0, format!("Every page: {every}"))));
+    let rows = rules.iter().enumerate().map(|(i, t)| (i + 1, t.clone())).chain((!every.is_empty()).then(|| (0, format!("Every page: {every}")))).chain(own.into_iter().enumerate().map(|(i, t)| (OWN + i, t)));
     for (i, text) in rows {
         let row = out.insert_html(Ui::AGENT_MEMORY, Node::NONE, &format!("<div class=\"agent-row agent-note\"><span>{}</span></div>", esc(&text)));
         let button = out.insert_html(row, Node::NONE, "<button type=\"button\" class=\"agent-icon\" title=\"Forget\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"><path d=\"M7 7l10 10M17 7L7 17\" /></svg></button>");
@@ -304,6 +309,11 @@ pub fn list(app: &mut App, host: &mut dyn Host) {
 /// A click in that list.
 pub fn forget(app: &mut App, host: &mut dyn Host, path: &crate::abi::Handles) {
     let Some(i) = app.st.agent.notes.iter().find(|n| path.contains(n.1)).map(|n| n.2) else { return };
+    if i >= OWN {
+        let doc = session::doc_id(app).to_string();
+        super::desk::drop(host, &doc, i - OWN);
+        return list(app, host);
+    }
     if i > 0 {
         return learn(app, host, Id::NONE, None, &[i]);
     }

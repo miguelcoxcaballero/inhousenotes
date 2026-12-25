@@ -74,7 +74,13 @@ pub mod fetch_flag {
     pub const OMIT_CREDENTIALS: u32 = 8;
     /// Status and headers only; the body is cancelled.
     pub const HEAD_ONLY: u32 = 16;
+    /// Also deliver the body of a good answer while it arrives: any number of `Io` of the same request with the status
+    /// [`PART`](super::PART) and the bytes that came, then the usual one with everything.
+    pub const PARTS: u32 = 32;
 }
+
+/// `Io::status` of bytes that came before the end ([`fetch_flag::PARTS`]); no HTTP status is this low.
+pub const PART: i32 = 1;
 
 /// `Msg::chan` values sent by `host/platform.js` (besides `abi::chan::OAUTH` and `PDF_EXPORT`).
 pub mod chan {

@@ -68,6 +68,8 @@ pub mod status {
 pub mod chan {
     /// `u32 req`: the response headers of an `HTTP` request arrived.
     pub const HEADERS: u8 = 0x80;
+    /// `u32 req, bytes`: a part of the body of a good answer to a request with `http::PARTS`, before the whole.
+    pub const PART: u8 = 0x83;
     pub const FILES: u8 = 0x81;
     pub const MEMORY: u8 = 0x82;
 }
@@ -102,6 +104,8 @@ impl Args {
 pub mod http {
     pub const NO_STORE: u32 = 1;
     pub const HEAD_ONLY: u32 = 2;
+    /// Sends the body also in parts, as they arrive (`chan::PART`).
+    pub const PARTS: u32 = 4;
 }
 
 /// `HTTP` arguments; `out` streams the response body to a file.

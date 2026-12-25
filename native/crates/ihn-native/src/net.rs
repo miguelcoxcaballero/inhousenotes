@@ -13,6 +13,7 @@ const KEEPALIVE: u32 = 1;
 const BLOB: u32 = 2;
 const NO_STORE: u32 = 4;
 const HEAD_ONLY: u32 = 16;
+const PARTS: u32 = 32;
 const MAX_HOPS: u32 = 20;
 
 /// Failure statuses of a fetch.
@@ -128,6 +129,9 @@ impl Core {
         if r.flags & HEAD_ONLY != 0 {
             flags |= http::HEAD_ONLY;
         }
+        if r.flags & PARTS != 0 {
+            flags |= http::PARTS;
+        }
         let args = platform::http(&r.method, &r.url, &r.headers, flags, r.idle, r.body.as_ref(), call.out.as_deref());
         let pid = self.ask(op::HTTP, args, move |core, status, data| core.http_answer(id, status, data));
         if let Some(call) = self.net.calls.get_mut(&id) {
@@ -139,6 +143,14 @@ impl Core {
     pub(crate) fn http_headers(&mut self, pid: u32) {
         if let Some(call) = self.net.pids.get(&pid).and_then(|id| self.net.calls.get_mut(id)) {
             call.in_body = true;
+        }
+    }
+
+    /// Bytes of a body that goes on (`fetch_flag::PARTS`).
+    pub(crate) fn http_part(&mut self, pid: u32, data: &[u8]) {
+        let app = self.net.pids.get(&pid).and_then(|id| self.net.apps.iter().find(|a| a.1 == id)).map(|a| *a.0);
+        if let Some(req) = app {
+            self.io(req, 1, 0, data);
         }
     }
 
