@@ -3,7 +3,7 @@
 Updated 2026-12-25 08:20 UTC.
 
 ## Live
-- Web **6.17.2** (`main` c488b309, live files compared 07:23 UTC). Android channel A: **2.0.7 / 39**, fully native. B: 1.0.16.
+- Web **6.18.4**. Android channel A: **2.0.8 / 40**, fully native. B: 1.0.16.
 - Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
   simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
   Scores: `scores/latest.md`.
@@ -11,6 +11,10 @@ Updated 2026-12-25 08:20 UTC.
   p99 87 -> 19 ms, worst 179 -> 59 ms.
 - **Not verified**: 120 Hz, pen latency and power on a real tablet; a real Google account on two devices; the companion with
   a real model. What the user reports from their tablet is the only evidence there.
+
+- 2.0.8: layers of a list that no longer scrolls moved the cards of the new one (folders over the search box in Starred); fixed in
+  `ihn-ui/src/paint.rs`, checked by `starred_folders_stay_in_their_place`. The companion's key has a copy in the person's Drive
+  (`agent/vault.rs`, BEHAVIOUR-CHANGES section 10); tried with the simulated Drive only.
 
 ## Random input
 - `native/crates/ihn-native/tests/random.rs`: 75,000 random actions on the engine (3 seeds), no panic, worst step 49 ms.

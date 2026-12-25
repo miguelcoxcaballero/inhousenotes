@@ -1,10 +1,10 @@
 {
-  "version": "2.0.7",
-  "versionCode": 39,
+  "version": "2.0.8",
+  "versionCode": 40,
   "required": true,
-  "apkSizeBytes": 33463494,
-  "apkSha256": "aaace8d177075b0297cb471c3b662aa5e6d96fbce75667bf8aa2d1fb5d997dab",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.7/inhouse-notes-release-v2.0.7.apk",
-  "publishedAppVersion": "6.17.1",
-  "releaseNotes": "Carpetas m\u00e1s fluidas y guardado m\u00e1s fiable"
+  "apkSizeBytes": 33512646,
+  "apkSha256": "eb7dd08cd527e091d12adfff8cf4ff89f76da0a9d512ce1ba4b92780686f4e23",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.8/inhouse-notes-release-v2.0.8.apk",
+  "publishedAppVersion": "6.18.3",
+  "releaseNotes": "Carpetas en su sitio; la clave de la IA no se pierde"
 }

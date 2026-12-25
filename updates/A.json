@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.7",
-    "versionCode": 39,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.7/inhouse-notes-release-v2.0.7.apk",
-    "apkSha256": "aaace8d177075b0297cb471c3b662aa5e6d96fbce75667bf8aa2d1fb5d997dab",
-    "apkSizeBytes": 33463494,
-    "changelog": "Carpetas más fluidas y guardado más fiable",
-    "releasedAt": "2026-12-25T07:18:49+00:00"
+    "version": "2.0.8",
+    "versionCode": 40,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.8/inhouse-notes-release-v2.0.8.apk",
+    "apkSha256": "eb7dd08cd527e091d12adfff8cf4ff89f76da0a9d512ce1ba4b92780686f4e23",
+    "apkSizeBytes": 33512646,
+    "changelog": "Carpetas en su sitio; la clave de la IA no se pierde",
+    "releasedAt": "2026-12-25T10:18:40+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.8",
+      "versionCode": 40,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.8/inhouse-notes-release-v2.0.8.apk",
+      "apkSha256": "eb7dd08cd527e091d12adfff8cf4ff89f76da0a9d512ce1ba4b92780686f4e23",
+      "apkSizeBytes": 33512646,
+      "changelog": "Carpetas en su sitio; la clave de la IA no se pierde",
+      "releasedAt": "2026-12-25T10:18:40+00:00"
+    },
     {
       "version": "2.0.7",
       "versionCode": 39,
