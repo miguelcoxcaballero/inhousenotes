@@ -1293,6 +1293,7 @@ impl SyncEngine for Sync {
                 if held != self.core.leader && (held == self.core.lock_wanted || !held) {
                     self.core.leader = held;
                     if held {
+                        self.core.tabs_head.clear();
                         self.core.poll_now();
                     } else {
                         self.core.poll = None;

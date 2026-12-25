@@ -779,6 +779,14 @@ impl Part for Export {
         if cx.head.as_ref() == Some(&self.own.0) && cx.now >= self.own_lacks.1 + 10_000.0 {
             self.look_at_own(cx, r);
         }
+        // A tab that stopped leading finishes its upload, and may read an older revision from Drive after the leader has
+        // named the current one. It never polls, so nothing else would put it right.
+        if !cx.leader && self.st == St::Idle && cx.head.as_ref() != Some(&cx.tabs_head) {
+            let ours = cx.head.as_ref().and_then(|h| cx.known(h));
+            if cx.known(&cx.tabs_head).is_some_and(|said| ours.is_none_or(|vv| said.covers(vv))) {
+                cx.see_head(&cx.tabs_head.clone());
+            }
+        }
         // The version vector says nothing about images. Until a poll brings the list of the head's writer, nobody knows,
         // also when no head is known yet, as after opening without a connection
         // (in another tab: until the leader has said it).
