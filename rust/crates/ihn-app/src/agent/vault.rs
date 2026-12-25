@@ -58,7 +58,7 @@ pub fn changed(app: &mut App, host: &mut dyn Host) {
     look(app, host);
 }
 
-/// A notebook is open: the account is asked once. Not on Home, which does without the code of the editor.
+/// A notebook can be written in: the account is asked once. Not on Home, which does without the code of the editor.
 pub fn wake(app: &mut App, host: &mut dyn Host) {
     let st = &app.st.agent.vault;
     if !st.known && st.step == Step::Idle { look(app, host) }

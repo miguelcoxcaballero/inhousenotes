@@ -2100,7 +2100,7 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
 pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
     // The messages of the boot reach every module: only what concerns this one leads to its code (fetched after boot).
     let ours = match event {
-        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT || m.chan == chan::SPEECH || m.chan == view::sig::MODE && (app.st.agent.link.is_some() || !app.st.agent.vault.known),
+        Event::Msg(m) => m.chan == session::sig::CLOSED || m.chan == sig::SIGNED_OUT || m.chan == chan::SPEECH || m.chan == view::sig::MODE && (app.st.agent.link.is_some() || !app.st.agent.vault.known && m.data != b"read"),
         Event::Life(l) => app.st.agent.on && matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) || l.code == life::RESIZE && app.st.agent.beside.is_some(),
         Event::Dom(_) | Event::Frame(_) | Event::Timer(_) | Event::Io(_) => true,
         _ => false,
@@ -2179,7 +2179,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Msg(m) if m.chan == session::sig::CLOSED => reset(app, host),
         Event::Msg(m) if m.chan == chan::SPEECH => heard(app, host, m.data),
         Event::Msg(m) if m.chan == view::sig::MODE => {
-            vault::wake(app, host);
+            if m.data != b"read" { vault::wake(app, host) }
             if app.st.agent.link.is_some() { if m.data == b"read" { close_panel(app, host) } else { draft::greet(app, host) } }
         }
         Event::Life(l) if l.code == life::RESIZE => beside::show(app, host),

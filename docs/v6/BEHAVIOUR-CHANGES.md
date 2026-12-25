@@ -203,7 +203,7 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | O-1 | A notebook opened at the top of its first page. | It opens where it was left on this device (`notebook-places-v1`), with its zoom. One left at its top opens there. | Requested. | yes |
 | O-2 | A change of the size of the window while a notebook opened put it back at its top. | It stays where it was left. | Defect. | yes |
 
-## 10. The companion's connection (6.18.1)
+## 10. The companion's connection (6.18.3)
 
 | Id | 6.17.2 | Now | Why | Visible |
 |---|---|---|---|---|
