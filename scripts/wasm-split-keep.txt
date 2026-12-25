@@ -368,6 +368,7 @@ _ZN7ihn_app5agent4loadE
 _ZN7ihn_app5agent9read_linkE
 _ZN7ihn_app5agent9read_link28_$u7b$$u7b$closure$u7d$$u7d$E
 _ZN7ihn_app5agent4talk5quickE
+_ZN4core6option15Option$LT$T$GT$10is_none_orE
 _ZN7ihn_app5drive4home10crawl_pageE
 _ZN7ihn_app5drive4home11entry_valueE
 _ZN7ihn_app5drive4home14directory_pageE

@@ -1,10 +1,10 @@
 {
-  "version": "2.0.11",
-  "versionCode": 43,
+  "version": "2.0.12",
+  "versionCode": 44,
   "required": true,
-  "apkSizeBytes": 34036934,
-  "apkSha256": "81e9e5af8de8e50ac608c235afa6e15843d38db1e94e2e150af28c3bbf4c3b73",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.11/inhouse-notes-release-v2.0.11.apk",
-  "publishedAppVersion": "6.21.0",
-  "releaseNotes": "La IA escribe con una letra mucho m\u00e1s parecida a la tuya"
+  "apkSizeBytes": 34073798,
+  "apkSha256": "00e250b36ca08493a9ac218b17aca631460375af7d4a60dce47e8c2140e39fea",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.12/inhouse-notes-release-v2.0.12.apk",
+  "publishedAppVersion": "6.22.0",
+  "releaseNotes": "La IA te escucha directamente, elige modelo y siempre responde"
 }

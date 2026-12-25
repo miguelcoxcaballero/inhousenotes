@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.11",
-    "versionCode": 43,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.11/inhouse-notes-release-v2.0.11.apk",
-    "apkSha256": "81e9e5af8de8e50ac608c235afa6e15843d38db1e94e2e150af28c3bbf4c3b73",
-    "apkSizeBytes": 34036934,
-    "changelog": "La IA escribe con una letra mucho más parecida a la tuya",
-    "releasedAt": "2026-12-25T15:53:24+00:00"
+    "version": "2.0.12",
+    "versionCode": 44,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.12/inhouse-notes-release-v2.0.12.apk",
+    "apkSha256": "00e250b36ca08493a9ac218b17aca631460375af7d4a60dce47e8c2140e39fea",
+    "apkSizeBytes": 34073798,
+    "changelog": "La IA te escucha directamente, elige modelo y siempre responde",
+    "releasedAt": "2026-12-25T22:18:25+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.12",
+      "versionCode": 44,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.12/inhouse-notes-release-v2.0.12.apk",
+      "apkSha256": "00e250b36ca08493a9ac218b17aca631460375af7d4a60dce47e8c2140e39fea",
+      "apkSizeBytes": 34073798,
+      "changelog": "La IA te escucha directamente, elige modelo y siempre responde",
+      "releasedAt": "2026-12-25T22:18:25+00:00"
+    },
     {
       "version": "2.0.11",
       "versionCode": 43,
