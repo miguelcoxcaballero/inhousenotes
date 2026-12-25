@@ -49,7 +49,8 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.19.0: the statement of an exercise from its number alone (+0.9 KB, second part +1 KB).
 // 6.20.0: their words about a selection and the view (+15 KB of texts and lists), rules of the paper, their letter made
 // tidy and learnt by itself (second part +55 KB).
-const LIMITS = { wasm: 760000, wasmGzip: 342500, wasm2: 1457500, wasm2Gzip: 656500, js: 127382 };
+// 6.21.0: how they write is measured, and half letters are told from whole ones (+3.5 KB, second part +5.7 KB).
+const LIMITS = { wasm: 763500, wasmGzip: 344000, wasm2: 1461500, wasm2Gzip: 659500, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set
