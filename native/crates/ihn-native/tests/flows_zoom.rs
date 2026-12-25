@@ -215,3 +215,38 @@ fn the_first_answer_of_drive_comes_under_the_moving_lid() {
     p.quiet();
     assert_eq!(requests(), 2);
 }
+
+/// What the UI thread spends on each frame while a folder opens and closes; asserts only in a release build
+/// (`cargo test --release … the_work_of_each_frame -- --nocapture`). 120 Hz leaves 8.3 ms, drawing included.
+#[test]
+fn the_work_of_each_frame() {
+    let (net, a) = (Net::library(), Dir::new("frame-work"));
+    let mut p = files(&net, &a, 1060.0, 670.0);
+    for round in 0..3 {
+        for back in [false, true] {
+            if back {
+                assert!(p.e.back());
+            } else {
+                p.click(&card("#drive-folders", "lib-folder-school"));
+            }
+            let (mut each, from) = (vec![], std::time::Instant::now());
+            while each.is_empty() || moving(&mut p) || from.elapsed().as_millis() < 100 {
+                let t = std::time::Instant::now();
+                let now = clock::monotonic_ms();
+                p.e.frame(now);
+                let _ = p.e.stream();
+                each.push(t.elapsed().as_secs_f64() * 1e3);
+                std::thread::sleep(std::time::Duration::from_micros(4000));
+                assert!(from.elapsed().as_secs() < 20, "it never ends");
+            }
+            let slow: Vec<(usize, f64)> = each.iter().copied().enumerate().filter(|e| e.1 > 4.0).collect();
+            each.sort_by(f64::total_cmp);
+            let (p50, p95, max) = (each[each.len() / 2], each[each.len() * 95 / 100], each[each.len() - 1]);
+            println!("round {round} back {back}: {} frames, p50 {p50:.2} p95 {p95:.2} max {max:.2} ms; over 4 ms: {slow:.1?}", each.len());
+            if !cfg!(debug_assertions) && round > 0 {
+                assert!(p95 < 4.0, "p95 {p95} ms");
+            }
+            p.run(400);
+        }
+    }
+}
