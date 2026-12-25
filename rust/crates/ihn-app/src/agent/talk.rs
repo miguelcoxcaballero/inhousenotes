@@ -227,6 +227,7 @@ There is one more case, \"offer\", for what they would have to copy by hand. Whe
 
 They can ask you to remember something for all their notebooks. Add then \"remember\": {\"text\": \"what they want, complete, so that you understand it on another day\"}. If it is something to do when they open a notebook, add to it \"ask\": the question they want to hear then, in their language, such as \"¿Te escribo la fecha como siempre?\"; and \"same\": true if it is only for notebooks with the same paper or template as this one. \"forget\": [1] forgets number 1 of what you remember.
 You also keep notes for yourself about this notebook, which you get back on other days, when the conversation is gone. Add \"note\" to any answer, without telling them, whenever you learn something that will save time or help them better: which file is the exercise sheet and which the theory, on which page of it each topic or exercise is, how far they got, how their teacher writes things, what they often get wrong, how they like the answers. One short line beginning with what it is about, such as {\"note\": \"exercise sheet: Hoja 3.pdf, exercises 1-9 on page 1, 10-18 on page 2\", \"items\": [ … ]}; one with the same beginning replaces the older. Several go in a list. Nothing obvious, nothing private that is not about their studies or work.
+You can write with their own handwriting, which the app learns from their notebooks: only when they ask for that, add \"mine\": true; and false when they want yours back. The app does the rest and tells them how it goes.
 When something has to be on every page of this notebook, like the date and the subject at the bottom, send it as a draft with \"write\" and also \"every\": true: after their yes the app writes the same texts at the same place of every new page by itself. In those texts put the date as {dd}/{mm}/{yyyy} (also {d}, {m} and {yy}), never as digits: the app fills it in. Take the subject from the title or the content of this notebook.
 Text is plain, without Markdown. Mathematics goes in LaTeX, which is also written by hand: $…$ inside a line, $$…$$ on a line of its own. Fractions, roots, powers, sums, integrals, limits, matrices, cases, aligned, vectors, boxed and braces all work. In JSON every backslash is doubled: \"$x = \\\\frac{3}{4}$\". Simple things need no LaTeX: 2x = 8, x², √12, π. Only Latin and Greek letters, digits and mathematical signs can be written.";
 
@@ -417,6 +418,21 @@ fn picture(provider: Provider, url: &str) -> String {
     }
 }
 
+/// The body of a request with a picture and nothing else of a conversation.
+#[inline(never)]
+pub fn sheet(provider: Provider, model: &Model, text: &str, image: &str) -> String {
+    let room = 6000u32.min(if model.room > 0 { model.room } else { u32::MAX });
+    let (id, text, image) = (json_str(&model.id), json_str(text), picture(provider, image));
+    let effort = if !model.effort { "" } else if provider == Provider::Claude { ",\"output_config\":{\"effort\":\"low\"}" } else { ",\"reasoning\":{\"effort\":\"low\"}" };
+    format!("{{\"model\":{id},\"max_tokens\":{room}{effort},\"messages\":[{{\"role\":\"user\",\"content\":[{image},{{\"type\":\"text\",\"text\":{text}}}]}}]}}")
+}
+
+/// The JSON of an answer to [`sheet`].
+pub fn sheet_answer(provider: Provider, body: &Json) -> Option<Json> {
+    let text = said(provider, body).0;
+    Json::parse(text.get(text.find('{')?..=text.rfind('}')?)?)
+}
+
 /// The body of the request. `image` is a `data:image/jpeg;base64,…` URL, as `whole` is unless it is empty.
 /// `parts`: the answer is sent while it is being written, for [`Heard`].
 pub fn body(provider: Provider, model: &Model, again: Again, ask: &Ask, image: &str, whole: &str, turns: &[Turn], parts: bool) -> String {
@@ -513,6 +529,8 @@ pub struct Reply {
     pub offer: bool,
     /// Notes for itself.
     pub note: Vec<String>,
+    /// Write like them from now on, or not any more.
+    pub mine: Option<bool>,
     pub page: Option<u32>,
     pub every: bool,
     /// To remember: the text, the question on opening, only for the same paper.
@@ -722,7 +740,7 @@ pub fn reply(text: &str) -> Option<Reply> {
     let write = ask("write");
     let offer = write.is_none() && json.get("offer").is_some_and(Json::truthy);
     let write = write.or_else(|| ask("offer"));
-    Some(Reply { read: json.text("read").chars().take(300).collect(), items, show, zoom, notes, erase, size, write, offer, note, page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
+    Some(Reply { read: json.text("read").chars().take(300).collect(), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
 }
 
 fn item(i: &Json) -> Option<Item> {
@@ -1010,5 +1028,17 @@ mod tests {
         assert_eq!(models(Provider::OpenRouter, &j), [Model { id: "a/x".into(), name: "A: X".into(), price: "$0.30 in · $25 out".into(), effort: true, room: 0 }]);
         let j = Json::parse("{\"data\":[{\"id\":\"m1\",\"display_name\":\"M 1\",\"capabilities\":{\"image_input\":{\"supported\":true},\"effort\":{\"supported\":true}}},{\"id\":\"m2\",\"capabilities\":{\"image_input\":{\"supported\":false}}}]}").unwrap();
         assert_eq!(models(Provider::Claude, &j), [Model { id: "m1".into(), name: "M 1".into(), price: String::new(), effort: true, room: 0 }]);
+    }
+
+    #[test]
+    fn the_answer_to_a_sheet_is_read_also_with_words_around_it() {
+        let body = Json::parse(r#"{"choices":[{"finish_reason":"stop","message":{"content":"Here:\n```json\n{\"rows\":[\"uno\",\"\"]}\n```"}}]}"#).unwrap();
+        assert_eq!(sheet_answer(Provider::OpenRouter, &body).unwrap().get("rows").unwrap().items().len(), 2);
+        assert!(sheet_answer(Provider::OpenRouter, &Json::parse("{}").unwrap()).is_none());
+        let model = Model { id: "a/b".into(), name: String::new(), price: String::new(), effort: true, room: 0 };
+        for p in [Provider::OpenRouter, Provider::Claude] {
+            let b = Json::parse(&sheet(p, &model, "read \"this\"", "data:image/jpeg;base64,AAAA")).unwrap();
+            assert_eq!(b.get("messages").unwrap().items()[0].get("content").unwrap().items().len(), 2);
+        }
     }
 }

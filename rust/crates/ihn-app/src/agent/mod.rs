@@ -23,6 +23,7 @@ mod draft;
 mod files;
 mod ink;
 mod leaves;
+mod letter;
 mod past;
 mod live;
 mod rules;
@@ -79,6 +80,8 @@ const T_PAUSE: u32 = tag(Mod::Agent, 1);
 const T_EAR: u32 = tag(Mod::Agent, 40);
 const T_LEAF: u32 = tag(Mod::Agent, 41);
 const T_STUCK: u32 = tag(Mod::Agent, 42);
+pub(super) const T_STUDY: u32 = tag(Mod::Agent, 43);
+const L_HAND: u32 = tag(Mod::Agent, 37);
 /// How long the model may take over one reply, and everything else over one step, in milliseconds.
 const REPLY: f64 = 60_000.0;
 const STEP: f64 = 12_000.0;
@@ -258,6 +261,7 @@ pub struct State {
     spoken: bool,
     /// The draft on the page is one that they did not ask for.
     offered: bool,
+    letter: letter::State,
     /// This device cannot turn speech into text.
     deaf: bool,
     credit_req: u32,
@@ -523,6 +527,7 @@ fn stop_asking(app: &mut App, host: &mut dyn Host) {
 /// new writing inside.
 #[inline(never)]
 fn look(app: &mut App, host: &mut dyn Host) {
+    letter::wear(app, host);
     let fresh = app.st.agent.fresh;
     let page = match fresh {
         Some(f) if app.st.agent.said.is_none() && pages::active(app, f.0).is_some() => f.0,
@@ -963,6 +968,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     if reply.erase != (false, false) {
         answer += " (rubbed out your writing)";
     }
+    let said_so = said.is_some();
     let read = said.map_or(reply.read, |s| format!("(said) {}", s.chars().take(600).collect::<String>()));
     let doc = session::doc_id(app).to_string();
     for note in &reply.note {
@@ -981,7 +987,10 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     if let Some(language) = reply.language.filter(|_| app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty())) {
         speak(app, host, language);
     }
-    let quiet = reply.erase != (false, false) || reply.remember.is_some() || !reply.forget.is_empty() || !reply.note.is_empty();
+    if let Some(on) = reply.mine.filter(|_| said_so) {
+        letter::want(app, host, on);
+    }
+    let quiet = reply.erase != (false, false) || reply.mine.is_some() || reply.remember.is_some() || !reply.forget.is_empty() || !reply.note.is_empty();
     draft::learn(app, host, a.page, reply.remember, &reply.forget);
     if !reply.note.is_empty() {
         draft::list(app, host);
@@ -1061,6 +1070,7 @@ fn pen(app: &App) -> (Color, f64) {
 
 /// Writes an answer on `page` in place of the one before; returns the corners of its texts. `draft`: for the document.
 fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How) -> Vec<(f64, f64)> {
+    letter::wear(app, host);
     // The same answer with more items goes on where it was.
     let st = &app.st.agent;
     let from = if !how.draft && st.page == page && st.how == how && !st.ghosts.is_empty() { st.items } else { 0 };
@@ -1511,6 +1521,10 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
     out.class(Ui::AGENT_PANEL, "more", on);
     out.attr(Ui::AGENT_MORE, "aria-expanded", Some(if on { "true" } else { "false" }));
     draft::list(app, host);
+    if on {
+        letter::wear(app, host);
+        letter::show(app, host);
+    }
 }
 
 /// Shows what it is doing.
@@ -1529,7 +1543,8 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.on { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
     let doing = st.asking.as_ref().filter(|_| thinking).and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
-    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = &doing { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
+    let learns = letter::doing(app).filter(|_| !thinking);
+    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = doing.as_ref().or(learns.as_ref()) { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
     out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty() && !st.beside.as_ref().is_some_and(beside::Beside::noted)));
 }
 
@@ -1903,6 +1918,7 @@ fn disconnect(app: &mut App, host: &mut dyn Host) {
     beside::close(app, host);
     past::forget(host);
     desk::forget(host);
+    letter::forget(app, host);
     app.st.agent.link = None;
     app.st.agent.fresh = None;
     save(app, host);
@@ -1921,6 +1937,7 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         (Ui::BTN_AGENT, "click", L_BUTTON),
         (Ui::AGENT_SAY, "input", L_SAY),
         (Ui::AGENT_SAY, "keydown", L_SAY_KEY),
+        (Ui::AGENT_HAND_TOGGLE, "change", L_HAND),
         (Ui::AGENT_MIC, "click", L_MIC),
         (Ui::AGENT_MORE, "click", L_MORE),
         (Ui::AGENT_HIDE, "click", L_HIDE),
@@ -2000,6 +2017,7 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
                 save(app, host);
             }
         }
+        L_HAND => letter::toggled(app, host, d.flags),
         L_YES => draft::yes(app, host),
         L_NO => draft::drop(app, host),
         L_MEMORY => draft::forget(app, host, &d.path),
@@ -2087,7 +2105,11 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Timer(T_EAR) => listen(app, host),
         Event::Timer(T_LEAF) => leaves::step(app, host),
         Event::Timer(T_STUCK) => stuck(app, host),
+        Event::Timer(T_STUDY) => letter::step(app, host),
         Event::Io(io) => {
+            if letter::io(app, host, io) {
+                return;
+            }
             if leaves::io(app, host, io) || files::io(app, host, io) {
                 if app.st.agent.asking.is_some() {
                     moves(app, host);

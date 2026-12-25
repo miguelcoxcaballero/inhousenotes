@@ -10,14 +10,14 @@ const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_AP
 const agent = page => cmd(page, 'agent.state');
 const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true };
 
-async function open(page, context, mock, link = LINK, query = '') {
+async function open(page, context, mock, link = LINK, query = '', scene = 'template') {
   await seedSession(context, mock);
   // It speaks by itself only with its panel open.
   const auto = link?.auto && link.mute === undefined;
   if (auto) link = { ...link, mute: true };
   if (link) await context.addInitScript(l => { if (!localStorage.getItem('inhouse_agent')) localStorage.setItem('inhouse_agent', JSON.stringify(l)); }, link);
-  addScene(mock, 'template');
-  await page.goto(`/?drive=${sceneId('template')}&e2e=1${query}`);
+  addScene(mock, scene);
+  await page.goto(`/?drive=${sceneId(scene)}&e2e=1${query}`);
   await page.waitForFunction(() => window.__IHN_TEST_API__);
   await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
   await page.click('#mode-toggle-btn');
@@ -1301,4 +1301,107 @@ test('the statement of an exercise that they begin is offered, written after the
   await page.click('#agent-yes');
   await expect(box).toBeHidden();
   await expect.poll(async () => (await strokes(page))[0]).toBeGreaterThan(had + 5);
+});
+
+/** Writes `text` at (x, y) with the pen, in the letters of hand.txt, `k` pixels to the unit. */
+const GLYPHS = new Map();
+for (const l of fs.readFileSync(new URL('../../../rust/crates/ihn-core/src/hand.txt', import.meta.url), 'utf8').split('\n').filter(Boolean)) {
+  const [head, ...strokes] = l.split(';');
+  const c = [...head][0];
+  if (!c) continue; // the semicolon itself
+  if (!GLYPHS.has(c)) GLYPHS.set(c, { w: +head.slice(c.length).trim(), strokes: strokes.map(s => s.split(' ').map(p => p.replace('!', '').split(',').map(Number))) });
+}
+async function handwrite(page, cdp, text, x, y, k = 0.11) {
+  const send = (type, [px, py], buttons) => cdp.send('Input.dispatchMouseEvent', { type, x: px, y: py, button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
+  for (const c of text) {
+    const g = GLYPHS.get(c);
+    if (!g) { x += 9; continue; }
+    for (const s of g.strokes) {
+      const at = s.map(p => [x + p[0] * k, y - p[1] * k]);
+      await send('mousePressed', at[0], 1);
+      for (const p of at.slice(1)) await send('mouseMoved', p, 1);
+      await send('mouseReleased', at.at(-1), 0);
+    }
+    x += g.w * k + 2.5;
+  }
+}
+
+test('it learns their handwriting from what they wrote in their notebooks and writes with it', async ({ page, context, mock }) => {
+  test.slow();
+  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await expect(page.locator('#agent-panel')).toBeHidden();
+  const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado'];
+  const cdp = await context.newCDPSession(page);
+  for (const [i, t] of texts.entries()) await handwrite(page, cdp, t, 420, 260 + i * 48);
+  const drawn = (await strokes(page))[0];
+  expect(drawn).toBeGreaterThan(100);
+  const seen = [];
+  mock.ai.answer = call => {
+    const said = call.body.messages.at(-1).content.at(-1).text;
+    seen.push(said);
+    if (/handwriting. Give the exact text/.test(said)) return JSON.stringify({ rows: texts });
+    if (/Every numbered cell/.test(said)) return '{"bad":[1]}';
+    return '{"read":"","items":[{"text":"la suma de esto","x":200,"y":600}]}';
+  };
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await expect(page.locator('#agent-hand-toggle')).not.toBeChecked();
+  await page.locator('label[for=agent-hand-toggle]').click();
+  await expect(page.locator('#agent-say')).toHaveAttribute('placeholder', /Learning your handwriting/);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand') || '{}').on), { timeout: 10_000 }).toBe(true);
+  expect(seen).toHaveLength(2);
+  for (const c of chats(mock)) expect(c.body.messages[0].content.some(p => /^data:image\/jpeg;base64,/.test(p.image_url?.url))).toBe(true);
+  if (process.env.IHN_SHOTS) for (const [i, c] of chats(mock).entries()) fs.writeFileSync(`${process.env.IHN_SHOTS}/hand-${i}.jpg`, Buffer.from(c.body.messages[0].content.find(p => p.image_url).image_url.url.split(',')[1], 'base64'));
+  const hand = await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).hand);
+  for (const c of 'aeioudlntcp') expect(hand).toContain(`\n${c} `);
+  await expect(page.locator('#agent-hand-toggle')).toBeChecked();
+  // Nothing of it went into the notebook, and it writes with those letters.
+  expect((await strokes(page))[0]).toBe(drawn);
+  await say(page, 'suma');
+  await written(page);
+  if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/hand-page.png` });
+  // Off and on again: it does not have to learn once more. In another notebook it is the same.
+  await page.click('#agent-more');
+  await page.locator('label[for=agent-hand-toggle]').click();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).on)).toBe(false);
+  await page.locator('label[for=agent-hand-toggle]').click();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).on)).toBe(true);
+  expect(seen).toHaveLength(3);
+});
+
+test('their handwriting comes from the other notebooks of the device too; without enough of it, it says so', async ({ page, context, mock }) => {
+  test.slow();
+  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  mock.ai.answer = () => '{"rows":[]}';
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await page.locator('label[for=agent-hand-toggle]').click();
+  await expect(page.locator('#soon-toast')).toContainText('Write a few more lines');
+  await expect(page.locator('#agent-hand-toggle')).not.toBeChecked();
+  await page.click('#agent-hide');
+  const cdp = await context.newCDPSession(page);
+  const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado'];
+  for (const [i, t] of texts.entries()) await handwrite(page, cdp, t, 420, 260 + i * 48);
+  await expect.poll(async () => (await cmd(page, 'doc.session.state')).uncommitted).toBe(0);
+  await page.waitForTimeout(400);
+  addScene(mock, 'plain', { id: 'scene-other' });
+  await page.goto(`/?drive=scene-other&e2e=1`);
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+  await page.click('#mode-toggle-btn');
+  const rows = [];
+  mock.ai.answer = call => {
+    const said = call.body.messages.at(-1).content.at(-1).text;
+    if (/Every numbered cell/.test(said)) return '{"bad":[]}';
+    rows.push(1);
+    return JSON.stringify({ rows: [...texts, ...Array(9).fill('')] });
+  };
+  await page.click('#btn-agent');
+  await page.click('#agent-more');
+  await page.locator('label[for=agent-hand-toggle]').click();
+  await expect.poll(() => rows.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  // Turned off in the middle: nothing is kept.
+  await page.locator('label[for=agent-hand-toggle]').click();
+  await expect(page.locator('#agent-say')).not.toHaveAttribute('placeholder', /Learning/);
+  expect(await page.evaluate(() => localStorage.getItem('inhouse_agent_hand'))).toBeNull();
 });

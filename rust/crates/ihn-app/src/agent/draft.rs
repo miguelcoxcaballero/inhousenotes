@@ -194,7 +194,11 @@ fn commit(app: &mut App, host: &mut dyn Host, page: Id, ghosts: &[Ghost]) {
     let color: Color = pen(app).0;
     let Some(e) = session::edit(app, host, |tx| {
         for g in ghosts {
-            tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: color.clone(), width: g.width, xy: g.xy.clone(), p: Some(g.p.clone()) });
+            let mut p = g.p.clone();
+            if let Some(first) = p.first_mut() {
+                *first = super::letter::NOT_THEIRS;
+            }
+            tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: color.clone(), width: g.width, xy: g.xy.clone(), p: Some(p) });
         }
     }) else { return };
     history::record(app, host, page, e.inverse, ghosts.iter().map(|g| g.p.len()).sum());
@@ -211,6 +215,7 @@ pub fn page_added(app: &mut App, host: &mut dyn Host, page: Id) {
 
 #[inline(never)]
 fn stamp(app: &mut App, host: &mut dyn Host, page: Id) {
+    super::letter::wear(app, host);
     let doc = session::doc_id(app).to_string();
     let Some(s) = rules::every(host, &doc) else { return };
     let Some((w, h)) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return };

@@ -28,12 +28,13 @@ pub fn tone(pen: &Color) -> Color {
 
 /// The height of an `x` for writing beside the person's own: from the heights of their last strokes on the page.
 pub fn letter(doc: &Doc, page: Id) -> f64 {
-    let mut heights: Vec<f64> = doc.draw_list(page).strokes.iter().rev().filter(|r| is_pen(doc, r.id)).map(|r| r.bounds[3] - r.bounds[1]).filter(|h| (5.0..70.0).contains(h)).take(60).collect();
+    let mut heights: Vec<f64> = doc.draw_list(page).strokes.iter().rev().filter(|r| is_pen(doc, r.id)).map(|r| r.bounds[3] - r.bounds[1]).filter(|h| hand::own::STROKE.contains(h)).take(60).collect();
     if heights.len() < 4 {
         return 9.0;
     }
-    heights.sort_by(f64::total_cmp);
-    (heights[heights.len() / 2] * 0.62).clamp(7.5, 14.0)
+    ihn_core::sort::by(&mut heights, f64::total_cmp);
+    let middle = heights[heights.len() / 2];
+    hand::size().map_or((middle * 0.62).clamp(7.5, 14.0), |own| (middle * own).clamp(6.0, 20.0))
 }
 
 fn is_pen(doc: &Doc, id: Id) -> bool { matches!(doc.live(id).map(|i| &i.body.v), Some(Body::Stroke { tool: Tool::Pen, .. })) }

@@ -11,10 +11,18 @@ use std::collections::BTreeMap;
 
 type P = (f64, f64);
 
+/// Heights of strokes that tell how large somebody writes, in page units.
+pub const STROKE: std::ops::Range<f64> = 5.0..70.0;
+
 /// One line of writing in page units (y downwards), its strokes in the order they were made.
 #[derive(Clone, Debug, Default)]
 pub struct Line {
     pub strokes: Vec<Vec<f64>>,
+}
+
+impl Line {
+    /// Left, top, right and bottom.
+    pub fn bounds(&self) -> [f64; 4] { self.strokes.iter().map(|s| bounds(s)).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, o| [b[0].min(o[0]), b[1].min(o[1]), b[2].max(o[2]), b[3].max(o[3])]) }
 }
 
 fn bounds(s: &[f64]) -> [f64; 4] {
@@ -28,7 +36,7 @@ pub fn lines(strokes: &[&[f64]]) -> Vec<Line> {
     if heights.len() < 4 {
         return Vec::new();
     }
-    heights.sort_by(f64::total_cmp);
+    crate::sort::by(&mut heights, f64::total_cmp);
     let tall = heights[heights.len() * 3 / 4];
     let mut out: Vec<(Line, [f64; 4], bool)> = Vec::new();
     for (s, b) in strokes.iter().zip(&boxes) {
@@ -52,6 +60,20 @@ pub fn lines(strokes: &[&[f64]]) -> Vec<Line> {
             }
             None => out.push((Line { strokes: vec![s.to_vec()] }, *b, large)),
         }
+    }
+    // What began as another line, with a letter that stands out, but lies on the same one.
+    let mut i = 0;
+    while i < out.len() {
+        let same = (0..i).rev().take(3).find(|&j| {
+            let (a, b) = (&out[j].1, &out[i].1);
+            let over = a[3].min(b[3]) - a[1].max(b[1]);
+            !out[i].2 && !out[j].2 && over > 0.6 * (a[3] - a[1]).min(b[3] - b[1]).max(1.0) && a[3].max(b[3]) - a[1].min(b[1]) < tall * 3.6 && b[0] < a[2] + tall * 4.0 && b[2] > a[0] - tall * 4.0
+        });
+        let Some(j) = same else { i += 1; continue };
+        let (line, b, _) = out.remove(i);
+        out[j].0.strokes.extend(line.strokes);
+        let a = &mut out[j].1;
+        *a = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
     }
     out.into_iter().filter(|(l, b, large)| !large && l.strokes.len() > 1 && b[2] - b[0] > tall * 1.2).map(|l| l.0).collect()
 }
@@ -184,7 +206,7 @@ fn pieces(line: &Line, f: &Frame) -> Vec<Piece> {
             p.ink.push(s.clone());
         }
     }
-    out.sort_by(|a, b| (a.x.0 + a.x.1).total_cmp(&(b.x.0 + b.x.1)));
+    crate::sort::by(&mut out, |a, b| (a.x.0 + a.x.1).total_cmp(&(b.x.0 + b.x.1)));
     out
 }
 
@@ -240,7 +262,19 @@ fn look<'a>(ink: impl Iterator<Item = &'a [P]> + Clone) -> Look {
 impl Look {
     /// 0: the same; towards 1: nothing in common.
     fn unlike(&self, o: &Look) -> f64 {
-        let same: f32 = self.cells.iter().zip(&o.cells).map(|(a, b)| a * b).sum();
+        // Too far apart in height or size: there is no need to look closely, which is most of the work.
+        let (h, k) = (self.b[3] - self.b[1], o.b[3] - o.b[1]);
+        if (self.b[3] - o.b[3]).abs() > 0.95 || (self.b[1] - o.b[1]).abs() > 0.95 || h > k + 1.1 || k > h + 1.1 || self.b[2] - self.b[0] > (o.b[2] - o.b[0] + 0.3) * 2.6 {
+            return 1.0;
+        }
+        // Four sums at a time: one alone waits for itself at every step.
+        let mut sums = [0f32; 4];
+        for (a, b) in self.cells.chunks_exact(4).zip(o.cells.chunks_exact(4)) {
+            for i in 0..4 {
+                sums[i] += a[i] * b[i];
+            }
+        }
+        let same: f32 = sums.iter().sum();
         let (a, b) = (self.b[2] - self.b[0] + 0.25, o.b[2] - o.b[0] + 0.25);
         (1.0 - same as f64) + 0.1 * (a.max(b) / a.min(b) - 1.28).max(0.0)
     }
@@ -321,12 +355,16 @@ fn lay(text: &[(char, bool)], pieces: &[Piece], forms: &Forms) -> (Vec<Hit>, f64
     let borders: Vec<(f64, f64)> = (0..=n).map(border).collect();
     let mut best = vec![f64::MAX; (n + 1) * (m + 1)];
     let mut from: Vec<(u8, u8)> = vec![(0, 0); (n + 1) * (m + 1)];
-    let mut costs: BTreeMap<(usize, usize, char), f64> = BTreeMap::new();
+    // The price of each letter for each run, worked out once; the same letters come many times.
+    let mut kinds: Vec<char> = Vec::new();
+    let kind: Vec<usize> = text.iter().map(|t| kinds.iter().position(|k| *k == t.0).unwrap_or_else(|| { kinds.push(t.0); kinds.len() - 1 })).collect();
+    let mut costs = vec![-1f32; n * LONGEST * kinds.len()];
+    let place = |i: usize, len: usize, c: usize| (i * LONGEST + len) * kinds.len() + kind[c];
     best[0] = 0.0;
     for c in 0..=m {
         for i in 0..=n {
             let now = best[c * (n + 1) + i];
-            if now == f64::MAX || (i as f64 / n as f64 - c as f64 / m as f64).abs() > 0.3 + 3.0 / m as f64 {
+            if now == f64::MAX || (i as f64 / n as f64 - c as f64 / m as f64).abs() > 0.18 + 3.0 / m as f64 {
                 continue;
             }
             let mut to = |c2: usize, i2: usize, cost: f64, how: (u8, u8)| {
@@ -344,7 +382,11 @@ fn lay(text: &[(char, bool)], pieces: &[Piece], forms: &Forms) -> (Vec<Hit>, f64
                 let Some(known) = forms.0.get(&letter) else { continue };
                 for (len, run) in runs.get(i).map_or(&[][..], |r| r).iter().enumerate() {
                     let end = i + len + 1;
-                    let cost = *costs.entry((i, len, letter)).or_insert_with(|| known.iter().map(|f| run.unlike(f)).fold(f64::MAX, f64::min));
+                    let k = &mut costs[place(i, len, c)];
+                    if *k < 0.0 {
+                        *k = known.iter().map(|f| run.unlike(f)).fold(f64::MAX, f64::min) as f32;
+                    }
+                    let cost = *k as f64;
                     let b = borders[end];
                     to(c + 1, end, now + cost + if space { b.1 } else { b.0 }, (1, len as u8 + 1));
                 }
@@ -360,7 +402,7 @@ fn lay(text: &[(char, bool)], pieces: &[Piece], forms: &Forms) -> (Vec<Hit>, f64
         }
         (c, i) = (c - dc as usize, i - di as usize);
         if dc == 1 && di > 0 {
-            hits.push(Hit { c, from: i, to: i + di as usize, cost: costs[&(i, di as usize - 1, text[c].0)] });
+            hits.push(Hit { c, from: i, to: i + di as usize, cost: costs[place(i, di as usize - 1, c)] as f64 });
         }
     }
     hits.reverse();
@@ -368,7 +410,7 @@ fn lay(text: &[(char, bool)], pieces: &[Piece], forms: &Forms) -> (Vec<Hit>, f64
 }
 
 fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(f64::total_cmp);
+    crate::sort::by(v, f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(0.0)
 }
 
@@ -483,70 +525,90 @@ struct Read {
     spaces: Vec<f64>,
 }
 
-/// `known`: how the line lies, from an earlier time.
-fn read(line: &Line, text: &str, forms: &Forms, known: Option<Frame>) -> Option<Read> {
-    let text = letters(text);
-    let first = known.unwrap_or_else(|| guess(line));
-    // The first guess may be off by a good deal: the text that fits best tells.
-    let mut best: Option<(f64, Frame, Vec<Hit>, Vec<Piece>)> = None;
-    let (sizes, lows) = if known.is_some() { (&[1.0][..], &[0.0][..]) } else { (&[1.0, 0.75, 1.35][..], &[0.0, 0.25][..]) };
-    for size in sizes {
-        for low in lows {
-            let mut f = Frame { x: first.x * size, base: first.base - first.x * low, ..first };
-            for _ in 0..2 {
-                let p = pieces(line, &f);
-                let (hits, cost) = lay(&text, &p, forms);
-                let next = settle(&f, &hits, &text, &p, forms);
-                if best.as_ref().is_none_or(|b| cost < b.0) {
-                    best = Some((cost, f, hits, p));
-                }
-                f = next;
-            }
-        }
-        // It fits already.
-        if best.as_ref().is_some_and(|b| b.0 < 0.3) {
-            break;
-        }
+/// Reading a line: how it lies is not known, so that several guesses are tried, one at a time.
+struct Reading {
+    text: Vec<(char, bool)>,
+    first: Frame,
+    known: bool,
+    /// The next one to try, and the frame that it led to.
+    k: usize,
+    f: Frame,
+    best: Option<(f64, Frame, Vec<Hit>, Vec<Piece>)>,
+}
+
+/// Size of the letters and how far down the baseline is, beside the first guess.
+const GUESSES: [(f64, f64); 6] = [(1.0, 0.0), (1.0, 0.25), (0.75, 0.0), (0.75, 0.25), (1.35, 0.0), (1.35, 0.25)];
+
+impl Reading {
+    /// `known`: how the line lies, from an earlier time.
+    fn new(line: &Line, text: &str, known: Option<Frame>) -> Reading {
+        let first = known.unwrap_or_else(|| guess(line));
+        Reading { text: letters(text), first, known: known.is_some(), k: 0, f: first, best: None }
     }
-    let (_, mut frame, mut hits, mut p) = best?;
-    let next = settle(&frame, &hits, &text, &p, forms);
-    let again = pieces(line, &next);
-    let (better, cost) = lay(&text, &again, forms);
-    if cost < f64::MAX && !better.is_empty() {
-        (frame, hits, p) = (next, better, again);
+    /// Tries the next guess, or again what the last one led to; false when that is enough.
+    fn step(&mut self, line: &Line, forms: &Forms) -> bool {
+        let (g, again) = (self.k / 2, self.k % 2 == 1);
+        // It fits already, seen after each size.
+        let fits = self.k % 4 == 0 && self.best.as_ref().is_some_and(|b| b.0 < 0.3);
+        if g >= if self.known { 1 } else { GUESSES.len() } || fits || line.strokes.is_empty() {
+            return false;
+        }
+        self.k += 1;
+        if !again {
+            let (size, low) = GUESSES[g];
+            self.f = Frame { x: self.first.x * size, base: self.first.base - self.first.x * low, ..self.first };
+        }
+        let p = pieces(line, &self.f);
+        let (hits, cost) = lay(&self.text, &p, forms);
+        let next = settle(&self.f, &hits, &self.text, &p, forms);
+        if self.best.as_ref().is_none_or(|b| cost < b.0) {
+            self.best = Some((cost, self.f, hits, p));
+        }
+        self.f = next;
+        true
     }
-    let mut spaces = Vec::new();
-    let samples = hits.iter().enumerate().map(|(i, h)| {
-        let run = &p[h.from..h.to];
-        let mut ink: Vec<Vec<P>> = Vec::new();
-        let mut last: Option<(usize, usize)> = None; // (stroke, index in ink)
-        let mut joins = (None, None);
-        for q in run {
-            match last {
-                Some((s, at)) if s == q.stroke && q.cut.0 && ink[at].last() == q.ink[0].first() => ink[at].extend_from_slice(&q.ink[0][1..]),
-                _ => {
-                    ink.push(q.ink[0].clone());
-                    last = Some((q.stroke, ink.len() - 1));
-                    if q.cut.0 {
-                        joins.0 = Some(ink.len() - 1);
+    fn done(self, line: &Line, forms: &Forms) -> Option<Read> {
+        let (text, best) = (self.text, self.best);
+        let (_, mut frame, mut hits, mut p) = best?;
+        let next = settle(&frame, &hits, &text, &p, forms);
+        let again = pieces(line, &next);
+        let (better, cost) = lay(&text, &again, forms);
+        if cost < f64::MAX && !better.is_empty() {
+            (frame, hits, p) = (next, better, again);
+        }
+        let mut spaces = Vec::new();
+        let samples = hits.iter().enumerate().map(|(i, h)| {
+            let run = &p[h.from..h.to];
+            let mut ink: Vec<Vec<P>> = Vec::new();
+            let mut last: Option<(usize, usize)> = None; // (stroke, index in ink)
+            let mut joins = (None, None);
+            for q in run {
+                match last {
+                    Some((s, at)) if s == q.stroke && q.cut.0 && ink[at].last() == q.ink[0].first() => ink[at].extend_from_slice(&q.ink[0][1..]),
+                    _ => {
+                        ink.push(q.ink[0].clone());
+                        last = Some((q.stroke, ink.len() - 1));
+                        if q.cut.0 {
+                            joins.0 = Some(ink.len() - 1);
+                        }
                     }
                 }
+                if let Some((_, at)) = last {
+                    joins.1 = q.cut.1.then_some(at);
+                }
             }
-            if let Some((_, at)) = last {
-                joins.1 = q.cut.1.then_some(at);
+            let own = ink.len();
+            ink.extend(run.iter().flat_map(|q| q.ink[1..].iter().cloned()));
+            debug_assert!(joins.0.is_none_or(|j| j < own));
+            let look = look(ink.iter().map(Vec::as_slice));
+            let next = hits.get(i + 1).filter(|n| n.from == h.to && n.c == h.c + 1).map(|n| p[n.from].x.0 - look.b[2]);
+            if text[h.c].1 {
+                spaces.extend(next);
             }
-        }
-        let own = ink.len();
-        ink.extend(run.iter().flat_map(|q| q.ink[1..].iter().cloned()));
-        debug_assert!(joins.0.is_none_or(|j| j < own));
-        let look = look(ink.iter().map(Vec::as_slice));
-        let next = hits.get(i + 1).filter(|n| n.from == h.to && n.c == h.c + 1).map(|n| p[n.from].x.0 - look.b[2]);
-        if text[h.c].1 {
-            spaces.extend(next);
-        }
-        Sample { id: (0, i), c: text[h.c].0, look, ink, joins, gap: next.filter(|_| !text[h.c].1) }
-    }).collect();
-    Some(Read { line: 0, frame, samples, spaces })
+            Sample { id: (0, i), c: text[h.c].0, look, ink, joins, gap: next.filter(|_| !text[h.c].1) }
+        }).collect();
+        Some(Read { line: 0, frame, samples, spaces })
+    }
 }
 
 // ---- the alphabet -----------------------------------------------------------------------------------------------
@@ -566,6 +628,8 @@ pub struct Hand {
     pub(super) slant: f64,
     pub(super) gap: f64,
     pub(super) space: f64,
+    /// Height of an x as a part of the usual height of a stroke, 0 if unknown: how large to write beside others.
+    pub(super) size: f64,
 }
 
 /// Fewer points that give the same curve.
@@ -635,7 +699,7 @@ pub fn learn_with(lines: &[(Line, String)]) -> (Hand, Vec<Found>) {
     l.done()
 }
 
-/// Learns line by line: one takes from some to a hundred milliseconds.
+/// Learns little by little: a step takes some milliseconds.
 pub struct Learner {
     lines: Vec<(Line, String)>,
     drawn: Forms,
@@ -643,40 +707,55 @@ pub struct Learner {
     reads: Vec<Read>,
     frames: Vec<Option<Frame>>,
     at: usize,
+    now: Option<Reading>,
 }
 
 impl Learner {
     pub fn new(lines: Vec<(Line, String)>) -> Learner {
         let drawn = drawn();
-        Learner { forms: drawn.clone(), drawn, reads: Vec::new(), frames: vec![None; lines.len()], lines, at: 0 }
+        Learner { forms: drawn.clone(), drawn, reads: Vec::new(), frames: vec![None; lines.len()], lines, at: 0, now: None }
     }
     /// How much is done, of 1.
     pub fn part(&self) -> f64 { self.at as f64 / (self.lines.len() * 2).max(1) as f64 }
-    /// Reads the next line; false when there is none left. Everything is read twice: the second time what they really
+    /// Reads a little more; false when there is nothing left. Everything is read twice: the second time what they really
     /// write counts as well.
     pub fn step(&mut self) -> bool {
         let n = self.lines.len();
         if self.at >= n * 2 {
             return false;
         }
-        if self.at == n {
-            for (c, own) in group(&self.reads, &self.drawn) {
-                self.forms.0.entry(c).or_default().extend(own.into_iter().map(|s| s.look));
-            }
-            self.reads.clear();
-        }
         let i = self.at % n;
-        self.at += 1;
         let (line, text) = &self.lines[i];
-        if let Some(mut r) = read(line, text, &self.forms, self.frames[i]) {
+        let Some(now) = self.now.as_mut() else {
+            if self.at == n {
+                for (c, own) in group(&self.reads, &self.drawn) {
+                    self.forms.0.entry(c).or_default().extend(own.into_iter().map(|s| s.look));
+                }
+                self.reads.clear();
+            }
+            self.now = Some(Reading::new(line, text, self.frames[i]));
+            return true;
+        };
+        if now.step(line, &self.forms) {
+            return true;
+        }
+        if let Some(mut r) = self.now.take().and_then(|r| r.done(line, &self.forms)) {
             r.line = i;
             r.samples.iter_mut().for_each(|s| s.id.0 = i);
             self.frames[i] = Some(r.frame);
             self.reads.push(r);
         }
+        self.at += 1;
         true
     }
-    pub fn done(self) -> (Hand, Vec<Found>) { finish(self.reads, &self.drawn) }
+    pub fn done(self) -> (Hand, Vec<Found>) {
+        let mut heights: Vec<f64> = self.lines.iter().flat_map(|l| &l.0.strokes).map(|s| { let b = bounds(s); b[3] - b[1] }).filter(|h| STROKE.contains(h)).collect();
+        let mut xs: Vec<f64> = self.reads.iter().map(|r| r.frame.x).collect();
+        let (x, high) = (median(&mut xs), median(&mut heights));
+        let mut all = finish(self.reads, &self.drawn);
+        all.0.size = if x > 0.0 && high > 0.0 { (x / high).clamp(0.4, 1.4) } else { 0.0 };
+        all
+    }
 }
 
 fn finish(reads: Vec<Read>, drawn: &Forms) -> (Hand, Vec<Found>) {
@@ -701,7 +780,7 @@ fn finish(reads: Vec<Read>, drawn: &Forms) -> (Hand, Vec<Found>) {
             Glyph { advance: (s.look.b[2] - left) * X_HEIGHT, strokes, joins: s.joins }
         }).collect())
     }).collect();
-    (Hand { glyphs, slant: median(&mut slants), gap: gap.clamp(-0.1, 0.6) * X_HEIGHT, space: (space - gap).clamp(0.3, 1.6) * X_HEIGHT }, found)
+    (Hand { glyphs, slant: median(&mut slants), gap: gap.clamp(-0.1, 0.6) * X_HEIGHT, space: (space - gap).clamp(0.3, 1.6) * X_HEIGHT, size: 0.0 }, found)
 }
 
 /// The good examples of each letter, the most typical first.
@@ -722,13 +801,13 @@ fn group(reads: &[Read], drawn: &Forms) -> BTreeMap<char, Vec<Sample>> {
         let list: Vec<(&Sample, f64)> = list.into_iter().filter(|s| specks(&s.ink) <= most).map(|s| (s, plain(s))).filter(|(s, d)| *d < TOGETHER && own(s, *d)).collect();
         let mut good: Vec<(&Sample, f64)> = list.iter().filter_map(|(s, d)| {
             let mut near: Vec<f64> = list.iter().filter(|o| !std::ptr::eq(o.0, *s)).map(|o| s.look.unlike(&o.0.look)).collect();
-            near.sort_by(f64::total_cmp);
+            crate::sort::by(&mut near, f64::total_cmp);
             let friends = near.iter().filter(|n| **n < 0.3).count();
             // Mean of the distance to its nearest and to the drawn form.
             let kin = near.iter().take(3).sum::<f64>() / near.len().clamp(1, 3) as f64;
             (friends >= 1 || *d < ALONE).then(|| (*s, if near.is_empty() { *d } else { kin * 0.7 + d * 0.3 }))
         }).collect();
-        good.sort_by(|a, b| a.1.total_cmp(&b.1));
+        crate::sort::by(&mut good, |a, b| a.1.total_cmp(&b.1));
         let own: Vec<Sample> = good.into_iter().take(KEPT).map(|g| g.0.clone()).collect();
         if !own.is_empty() {
             out.insert(c, own);
@@ -744,6 +823,8 @@ fn alike(a: char, b: char) -> bool {
 
 impl Hand {
     pub fn lean(&self) -> f64 { self.slant }
+    /// The ink of one form of a letter, in units of the height of an x: the baseline at 0, y upwards.
+    pub fn ink(&self, c: char, form: usize) -> Vec<Vec<(f64, f64)>> { self.glyphs.get(&c).and_then(|g| g.get(form)).map(ink_of).unwrap_or_default() }
     pub fn has(&self, c: char) -> bool { self.glyphs.contains_key(&c) }
     pub fn letters(&self) -> impl Iterator<Item = (char, usize)> + '_ { self.glyphs.iter().map(|(c, g)| (*c, g.len())) }
     /// Takes a form away; the last one goes with its letter.
@@ -763,7 +844,7 @@ impl Hand {
     /// One line with the measures, and then one for each form as in `hand.txt`; `<n` and `>n` are its joined strokes.
     pub fn text(&self) -> String {
         let r = |v: f64| crate::jsmath::round(v) as i64;
-        let mut t = format!("{} {} {}", r(self.slant * 1000.0), r(self.gap), r(self.space));
+        let mut t = format!("{} {} {} {}", r(self.slant * 1000.0), r(self.gap), r(self.space), r(self.size * 1000.0));
         for (c, forms) in &self.glyphs {
             for g in forms {
                 t += &format!("\n{c} {}", r(g.advance));
@@ -782,7 +863,7 @@ impl Hand {
     pub fn parse(text: &str) -> Option<Hand> {
         let mut lines = text.lines();
         let mut head = lines.next()?.split(' ').map(|v| v.parse::<f64>().ok());
-        let mut hand = Hand { slant: head.next()?? / 1000.0, gap: head.next()??, space: head.next()??, ..Hand::default() };
+        let mut hand = Hand { slant: head.next()?? / 1000.0, gap: head.next()??, space: head.next()??, size: head.next().flatten().unwrap_or(0.0) / 1000.0, ..Hand::default() };
         for line in lines {
             let c = line.chars().next()?;
             let mut parts = line[c.len_utf8()..].trim_start().split(';');
@@ -797,5 +878,82 @@ impl Hand {
             hand.glyphs.entry(c).or_default().push(Glyph { advance, strokes, joins });
         }
         Some(hand)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXTS: [&str; 10] = [
+        "la derivada de la suma es", "la suma de las derivadas", "un cuerpo cae desde el tejado", "calcula el tiempo que tarda", "si no hay rozamiento",
+        "la masa del bloque pequeño", "dos planos son paralelos", "cuando sus vectores normales", "son proporcionales entre", "todos los puntos medidos",
+    ];
+
+    /// The lines of a page written with the drawn alphabet, one below the other.
+    fn page() -> Vec<Vec<f64>> {
+        TEXTS.iter().enumerate().flat_map(|(i, t)| {
+            let w = super::super::write(t, 9.0, 1e4, i as u64 * 77 + 5);
+            w.strokes.into_iter().map(move |s| s.xy.chunks_exact(2).flat_map(|p| [p[0] + 40.0, p[1] + 60.0 + i as f64 * 34.0]).collect())
+        }).collect()
+    }
+
+    #[test]
+    fn a_page_is_cut_into_its_lines() {
+        let page = page();
+        let got = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        assert_eq!(got.len(), TEXTS.len());
+        assert_eq!(got.iter().map(|l| l.strokes.len()).sum::<usize>(), page.len());
+    }
+
+    #[test]
+    fn letters_are_learnt_kept_and_written_with() {
+        let page = page();
+        let all: Vec<(Line, String)> = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>()).into_iter().zip(TEXTS.map(String::from)).collect();
+        let (hand, found) = learn_with(&all);
+        let common = "aeioursntldcmp".chars().filter(|c| hand.has(*c)).count();
+        assert!(common >= 13, "{common}: {:?}", hand.letters().collect::<Vec<_>>());
+        assert!(found.iter().filter(|f| f.4).count() > 30);
+        assert!((0.5..1.2).contains(&hand.size), "{}", hand.size);
+        // What is stored gives the same letters again.
+        let again = Hand::parse(&hand.text()).unwrap();
+        assert_eq!(again.text(), hand.text());
+        assert!(hand.text().len() < 40_000);
+        let plain = super::super::write("la suma", 9.0, 1e4, 3);
+        super::super::wear(Some(again));
+        let own = super::super::write("la suma", 9.0, 1e4, 3);
+        // A character that they never wrote comes from the drawn alphabet.
+        assert!(!super::super::write("Ж ∫ W", 9.0, 1e4, 3).strokes.is_empty());
+        super::super::wear(None);
+        assert!(!own.strokes.is_empty() && own != plain);
+        assert_eq!(super::super::write("la suma", 9.0, 1e4, 3), plain);
+    }
+
+    #[test]
+    fn a_wrong_text_teaches_nothing() {
+        let page = page();
+        let all: Vec<(Line, String)> = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>()).into_iter().zip(["QWKZ XBGHF 48 KXWQ", "ZZXW 77 HKWB QXZ", "XKQW BBZ 9384 HWGF"].map(String::from)).collect();
+        assert!(learn(&all).letters().map(|l| l.1).sum::<usize>() < 8);
+    }
+
+    #[test]
+    fn a_form_can_be_dropped() {
+        let page = page();
+        let all: Vec<(Line, String)> = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>()).into_iter().zip(TEXTS.map(String::from)).take(4).collect();
+        let mut hand = learn(&all);
+        let n = hand.letters().find(|l| l.0 == 'a').unwrap().1;
+        (0..n).rev().for_each(|i| hand.drop('a', i));
+        assert!(!hand.has('a'));
+        assert!(hand.ink('e', 0).iter().all(|s| !s.is_empty()) && hand.ink('a', 0).is_empty());
+    }
+
+    #[test]
+    fn odd_ink_does_no_harm() {
+        assert!(lines(&[]).is_empty());
+        let dot = [5.0, 5.0];
+        assert!(lines(&[&dot, &dot, &dot]).is_empty());
+        let l = Line { strokes: vec![vec![1.0, 1.0], vec![2.0, 2.0, 2.0, 2.0], vec![3.0, 3.0, 9.0, 3.0]] };
+        learn(&[(l.clone(), "abc".into()), (l.clone(), String::new()), (Line::default(), "abc".into())]);
+        assert!(Hand::parse("").is_none());
     }
 }

@@ -229,6 +229,27 @@ struct Rows<'a> {
     ops: Vec<(u64, u32, &'a [u8])>,
 }
 
+/// Asks for what is stored of a document, to only look at it: [`peeked`].
+pub fn peek(t: &mut StoreTx, doc_id: &str) { Rows::ask(t, doc_id) }
+
+/// What this device has of the document of a [`peek`] when it is of `account`.
+#[inline(never)]
+pub fn peeked(reply: &mut Reply, account: &str) -> Option<Doc> {
+    let rows = Rows::read(reply);
+    rows.record.as_ref().filter(|r| r.account == account)?;
+    let mut loader = Loader::default();
+    for &(id, bytes) in &rows.chunks {
+        let _ = if id == 0 { loader.header(bytes) } else { loader.chunk(bytes) };
+    }
+    let mut doc = loader.finish();
+    for (_, _, bytes) in rows.ops {
+        if let Ok(b) = snapshot::decode_batch(bytes) {
+            doc.apply_owned(b);
+        }
+    }
+    Some(doc)
+}
+
 impl<'a> Rows<'a> {
     fn ask(t: &mut StoreTx, key: &str) {
         t.doc_get(key);

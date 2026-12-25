@@ -616,3 +616,35 @@ fn rub_it_all_out_works_without_the_model() {
     p.until("all goes", |p| agent(p)["ghosts"] == 0);
     assert_eq!(asked(&net), calls);
 }
+
+#[test]
+fn it_learns_their_handwriting_and_writes_with_it() {
+    let (net, a) = (Net::with(""), Dir::new("ai-hand"));
+    let mut p = Phone::scene(&net, &a, "plain");
+    connect(&mut p, false);
+    item(&mut p, "#agent-auto-toggle");
+    p.click("#agent-hide");
+    p.run(300);
+    let texts = ["la derivada de la suma", "un cuerpo cae del tejado", "calcula el tiempo que tarda", "no hay rozamiento en esto", "puntos medidos con cuidado"];
+    for (i, t) in texts.iter().enumerate() {
+        for s in ihn_core::hand::write(t, 11.0, 1e4, i as u64 * 31 + 2).strokes {
+            let points: Vec<P> = s.xy.chunks_exact(2).map(|q| (250.0 + q[0], 420.0 + i as f64 * 46.0 + q[1])).collect();
+            p.pen(0, &points);
+        }
+    }
+    net.eval(r#"mock.ai.answer = call => /Every numbered cell/.test(call.body.messages.at(-1).content.at(-1).text) ? '{"bad":[2]}' : JSON.stringify({ rows: ["la derivada de la suma", "un cuerpo cae del tejado", "calcula el tiempo que tarda", "no hay rozamiento en esto", "puntos medidos con cuidado"] })"#);
+    item(&mut p, "#agent-hand-toggle");
+    p.until_in(200, "it writes like them", |p| p.count("#soon-toast.visible") > 0);
+    assert_eq!(p.text("#soon-toast"), "From now on the AI writes like you.");
+    assert!(p.is("#agent-hand-toggle:checked"));
+    assert_eq!(asked(&net), 2);
+    answers(&net, r#"'{"items":[{"text":"suma","x":200,"y":400}]}'"#);
+    say(&mut p, "suma");
+    written(&mut p);
+    // Another start still writes with it.
+    drop(p);
+    let mut p = Phone::link(&net, &a, ANA, "scene-plain");
+    p.edit_mode();
+    more(&mut p);
+    assert!(p.is("#agent-hand-toggle:checked"));
+}

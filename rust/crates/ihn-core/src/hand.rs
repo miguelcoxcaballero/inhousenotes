@@ -57,6 +57,9 @@ thread_local! {
 /// From now on everything is written with the letters of `hand`; those that it has not are of the drawn alphabet.
 pub fn wear(hand: Option<own::Hand>) { WORN.with(|w| *w.borrow_mut() = hand.map(Rc::new)); }
 
+/// How large they write, as a part of the usual height of their strokes, when their letters are worn.
+pub fn size() -> Option<f64> { WORN.with(|w| w.borrow().as_ref().map(|h| h.size)).filter(|s| *s > 0.0) }
+
 /// What is written with now.
 struct Letters(Option<Rc<own::Hand>>);
 
