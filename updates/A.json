@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.9",
-    "versionCode": 41,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.9/inhouse-notes-release-v2.0.9.apk",
-    "apkSha256": "9a6089cac1b4386ae0b9ec70012a97afa74dc510afd0ba2f8fbb171eca9d270b",
-    "apkSizeBytes": 33512646,
-    "changelog": "La IA te ofrece el enunciado con solo poner el número",
-    "releasedAt": "2026-12-25T13:39:28+00:00"
+    "version": "2.0.10",
+    "versionCode": 42,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.10/inhouse-notes-release-v2.0.10.apk",
+    "apkSha256": "c2c609a2b200eb9b47c73d42fb45f674bfec08a976c8b992b2ddb874f428aa39",
+    "apkSizeBytes": 33979590,
+    "changelog": "La IA edita con tu voz y escribe con tu letra sobre las líneas",
+    "releasedAt": "2026-12-25T14:38:06+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.10",
+      "versionCode": 42,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.10/inhouse-notes-release-v2.0.10.apk",
+      "apkSha256": "c2c609a2b200eb9b47c73d42fb45f674bfec08a976c8b992b2ddb874f428aa39",
+      "apkSizeBytes": 33979590,
+      "changelog": "La IA edita con tu voz y escribe con tu letra sobre las líneas",
+      "releasedAt": "2026-12-25T14:38:06+00:00"
+    },
     {
       "version": "2.0.9",
       "versionCode": 41,

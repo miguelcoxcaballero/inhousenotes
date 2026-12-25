@@ -1,10 +1,10 @@
 {
-  "version": "2.0.9",
-  "versionCode": 41,
+  "version": "2.0.10",
+  "versionCode": 42,
   "required": true,
-  "apkSizeBytes": 33512646,
-  "apkSha256": "9a6089cac1b4386ae0b9ec70012a97afa74dc510afd0ba2f8fbb171eca9d270b",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.9/inhouse-notes-release-v2.0.9.apk",
-  "publishedAppVersion": "6.19.0",
-  "releaseNotes": "La IA te ofrece el enunciado con solo poner el n\u00famero"
+  "apkSizeBytes": 33979590,
+  "apkSha256": "c2c609a2b200eb9b47c73d42fb45f674bfec08a976c8b992b2ddb874f428aa39",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.10/inhouse-notes-release-v2.0.10.apk",
+  "publishedAppVersion": "6.20.1",
+  "releaseNotes": "La IA edita con tu voz y escribe con tu letra sobre las l\u00edneas"
 }
