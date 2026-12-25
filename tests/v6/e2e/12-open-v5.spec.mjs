@@ -112,7 +112,10 @@ test('a plain PDF replacing an open document keeps it and records the recovered 
   await settled(page);
   mock.drive.handle({ method: 'PATCH', url: `https://www.googleapis.com/upload/drive/v3/files/${sceneId('r0')}?uploadType=media`, headers: { authorization: `Bearer ${mock.drive.accounts.get(ANA).token}`, 'content-type': 'application/pdf' }, body: v5Fixture('plain').pdf });
   await load(page, `/?drive=${sceneId('r0')}&e2e=1`);
-  await expect.poll(async () => (await cmd(page, 'doc.v5open.state')).recoveries, { timeout: 20_000 }).toEqual([[sceneId('r0'), 'Revisions (recovered Drive version).pdf', mock.drive.file(sceneId('r0')).revisions.at(-1).id]]);
+  await expect.poll(async () => (await cmd(page, 'doc.v5open.state')).log, { timeout: 20_000 }).toContainEqual([sceneId('r0'), 'recovery']);
+  // The list of recoveries is empty again as soon as the copy is being written: what counts is the copy in Drive.
+  const copy = () => [...mock.drive.files.values()].find(f => f.name === 'Revisions (recovered Drive version).pdf');
+  await expect.poll(() => copy()?.revisions.at(-1).data.equals(v5Fixture('plain').pdf) ?? false, { timeout: 20_000 }).toBe(true);
   await settled(page);
   await expectDocument(page, v5Fixture('r0').expect);
   expect(problems).toEqual([]);

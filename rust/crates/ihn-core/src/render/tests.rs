@@ -642,8 +642,8 @@ fn pdf_ink_streams_parse_and_keep_every_sample() {
     let count = |needle: &str| ops.iter().filter(|o| o.as_str() == needle).count();
     assert_eq!((count("/GSh1 gs"), count("/GSh2 gs"), count("/GSh3 gs"), count("16 w"), count("9.92 w")), (1, 1, 1, 1, 1));
     assert_eq!((count("0 0.1843 0.851 RG"), count("1 0 0 RG"), count("S"), count("f")), (1, 1, 4, 2));
-    // Every pen sample is the end point of a segment, in order (4 decimals).
-    let near = |a: (f64, f64), b: &[f64]| (a.0 - b[0]).abs() <= 5.1e-5 && (a.1 - b[1]).abs() <= 5.1e-5;
+    // Every pen sample is the end point of a segment, in order (hundredths of a pixel).
+    let near = |a: (f64, f64), b: &[f64]| (a.0 - b[0]).abs() <= 5.1e-3 && (a.1 - b[1]).abs() <= 5.1e-3;
     for xy in [&pen, &dense] {
         let start = ends.windows(xy.len() / 2).position(|w| w.iter().zip(xy.chunks_exact(2)).all(|(e, p)| near(*e, p)));
         assert!(start.is_some(), "samples lost");

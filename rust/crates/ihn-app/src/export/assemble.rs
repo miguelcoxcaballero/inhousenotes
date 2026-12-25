@@ -8,12 +8,13 @@ use crate::Host;
 use ihn_core::codec::{Reader, Writer};
 use ihn_core::doc::Doc;
 use ihn_core::id::{Hash, Id};
+use ihn_core::op::Color;
 use ihn_core::render::cmd::Img;
 use ihn_core::render::{pdfink, PageItems};
 use ihn_core::snapshot;
 use ihn_pdf::{Builder, Form, Info, Keywords, Overlay, Pdf, Picture, Placement, Sink, Source, StripInk, Use};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 5.18.0 `buildPdfBlobWithPdfLib`: a page of `w × h` px is a PDF page of `0.75 w × 0.75 h` pt.
 const PT_PER_PX: f64 = 0.75;
@@ -35,6 +36,30 @@ pub const BG_TEMPLATE: u8 = 0;
 pub const BG_PDF: u8 = 1;
 pub const BG_IMAGE: u8 = 2;
 pub const BG_WHITE: u8 = 3;
+
+/// The key of the last export this worker made: its script keeps the Blob.
+pub const LAST: u32 = u32::MAX;
+
+/// Ink of an export that the next one can take over.
+struct Inked {
+    /// [`fingerprint`] of what is drawn.
+    print: u64,
+    at: u64,
+    len: u64,
+    /// `InkStream::images`.
+    images: Vec<usize>,
+}
+
+/// The last export of this worker. A save changes a page or two; the ink of the others is compressed there already.
+#[derive(Default)]
+struct Kept {
+    size: u64,
+    pages: BTreeMap<Id, Inked>,
+}
+
+thread_local! {
+    static KEPT: RefCell<Kept> = RefCell::default();
+}
 
 type Shared<'h> = RefCell<&'h mut dyn Host>;
 
@@ -95,7 +120,7 @@ impl Sink for HostSink<'_, '_> {
         }
     }
     fn splice(&mut self, key: u32, at: u64, len: u64) -> bool {
-        if len < SPLICE_MIN {
+        if len < SPLICE_MIN && key != LAST {
             return false;
         }
         self.flush();
@@ -247,6 +272,9 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
             }
         }
     }
+    let kept = KEPT.take();
+    let mut last = HostSource::new(&host, LAST).filter(|s| s.size == kept.size);
+    let mut inked = BTreeMap::new();
     let mut pictures = Pictures { host: &host, done: Vec::new() };
     let key_of = |h: Hash| req.assets.iter().find(|a| a.0 == h).map(|a| Img(a.1));
     for (slot, p) in req.pages.iter().enumerate() {
@@ -264,13 +292,24 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
         }
         let mut items = PageItems::collect(&doc, p.id, &key_of);
         items.images.retain(|i| i.img.is_some());
-        let Some(ink) = pdfink::content_stream(p.h, &items) else { continue };
+        let print = fingerprint(p.h, &items);
+        let known = kept.pages.get(&p.id).filter(|k| last.is_some() && k.print == print);
+        let ink = match known {
+            Some(k) => pdfink::InkStream { content: String::new(), images: k.images.clone() },
+            None => match pdfink::content_stream(p.h, &items) {
+                Some(ink) => ink,
+                None => continue,
+            },
+        };
         let mut images = Vec::with_capacity(ink.images.len());
-        for i in ink.images {
+        for &i in &ink.images {
             let key = items.images[i].img.map_or(0, |m| m.0);
             images.push(pictures.get(&mut b, key).map_err(failed)?.ok_or(ihn_pdf::Error::Read.message())?);
         }
-        b.ink(slot, INK.call, INK.name, &Form { content: &ink.content, size: (p.w, p.h), images: &images }, Placement::Media);
+        let form = Form { content: &ink.content, packed: known.map(|k| (k.at, k.len)), size: (p.w, p.h), images: &images };
+        let last = last.as_mut().map(|s| s as &mut dyn Source);
+        let (at, len) = b.ink(slot, INK.call, INK.name, &form, Placement::Media, last).map_err(failed)?;
+        inked.insert(p.id, Inked { print, at, len, images: ink.images });
     }
     for (name, key) in &req.attach {
         if let Some(mut src) = HostSource::new(&host, *key) {
@@ -285,7 +324,34 @@ pub fn build(host: &mut dyn Host, bytes: &[u8]) -> Result<u64, &'static str> {
     let keywords = Keywords::Packed { prefix: KEYWORDS, data: req.snapshot };
     let size = b.finish(&Info { title, subject, creator, producer: PRODUCER, time, keywords });
     sink.flush();
+    KEPT.set(Kept { size, pages: inked });
     Ok(size)
+}
+
+/// Everything [`pdfink::content_stream`] draws from, in 64 bits.
+fn fingerprint(h: f64, items: &PageItems) -> u64 {
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    let mut add = |v: u64| state = (state.rotate_left(23) ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    add(h.to_bits());
+    for i in &items.images {
+        [i.cx, i.cy, i.w, i.h, i.rotation].iter().for_each(|v| add(v.to_bits()));
+    }
+    for (kind, list) in [&items.covers, &items.strokes].iter().enumerate() {
+        add(list.len() as u64);
+        for s in list.iter() {
+            add((kind as u64) << 8 | s.tool as u64);
+            match s.color {
+                Color::Hex(v) => add(*v as u64),
+                Color::Css(v) => v.bytes().for_each(|b| add(b as u64)),
+            }
+            add(s.width.to_bits());
+            add(s.xy.len() as u64);
+            s.xy.iter().for_each(|v| add(v.to_bits()));
+            add(s.p.map_or(0, |p| p.len() as u64 + 1));
+            s.p.iter().flat_map(|p| p.iter()).for_each(|v| add(v.to_bits() as u64));
+        }
+    }
+    state ^ state >> 29
 }
 
 /// ARCHITECTURE §4.5, the plan of `export::pdf::rebuild_plan`: the pages of the export (blob key 0) that carry a
@@ -514,6 +580,48 @@ mod tests {
         assert_eq!(sizes, [(100.0, 200.0), (110.0, 200.0), (595.28, 841.89)]);
         assert!(!String::from_utf8(pdf.content(0).unwrap()).unwrap().contains("IHN6"));
         assert_eq!(pdf.images(0).unwrap().len(), 1);
+    }
+
+    /// A save changes a page: the ink of the others comes compressed from the export before, and nobody can tell.
+    #[test]
+    fn the_next_export_takes_over_the_ink_that_did_not_change() {
+        use ihn_core::op::{Body, Tool};
+        let mut doc = session::fixture();
+        let pages = [(BG_WHITE, 0, 0), (BG_IMAGE, 3, 0), (BG_PDF, 4, 1), (BG_WHITE, 0, 0)];
+        let build = |host: &mut FakeHost, doc: &Doc| {
+            worker(host, &request_of(doc, &pages));
+            let copied = host.out.w.buf.windows(10).filter(|w| w[..2] == [fam::FX, fx::WORKER_COPY] && w[6..] == LAST.to_le_bytes()).count();
+            (posted(host).pop().unwrap().1.unwrap(), copied)
+        };
+        let host = || {
+            let mut host = FakeHost::default();
+            host.blobs.insert(3, png());
+            host.blobs.insert(4, source(3));
+            host
+        };
+        let mut h = host();
+        let (first, copied) = build(&mut h, &doc);
+        assert_eq!(copied, 0);
+        h.blobs.insert(LAST, first.clone());
+        let (again, copied) = build(&mut h, &doc);
+        assert!(again == first && copied > 0, "{copied}");
+        let all = copied;
+
+        // One more stroke: its page is drawn, the others are copied, and the file is the one made from nothing.
+        let page = doc.order()[0];
+        let mut author = ihn_core::doc::Author::new(ihn_core::id::IdGen::new(ihn_core::id::ActorId(77), 0), 0);
+        let mut tx = ihn_core::doc::Tx::new(&doc, &mut author, 1_766_000_000_000);
+        tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: Color::Hex(0x12_3456), width: 2.0, xy: vec![1.0, 2.0, 30.0, 40.0, 70.0, 20.0], p: None });
+        let batch = tx.commit();
+        doc.apply(&batch);
+        h.blobs.insert(LAST, again);
+        let (edited, copied) = build(&mut h, &doc);
+        assert!(copied < all, "{copied} of {all}");
+        let (fresh, copied) = build(&mut host(), &doc);
+        assert!(copied == 0 && edited == fresh);
+        // A Blob that is not the last export is not used.
+        h.blobs.insert(LAST, vec![0; 50]);
+        assert!(build(&mut h, &doc) == (fresh, 0));
     }
 
     /// The message as 6.2.132 writes it (`call`), tabs of which use this worker during a release.

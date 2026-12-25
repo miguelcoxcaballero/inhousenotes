@@ -9,6 +9,9 @@ const encoder = new TextEncoder(), decoder = new TextDecoder();
 const WORKER = 8;
 const ROLE_EXPORT = 1, OP_BLOB = 1, OP_BUILD = 2, OP_BUILT = 4, OP_CANCEL = 8, OP_PAPER = 9, OP_PAPER_DONE = 10, OP_HELLO = 11;
 let pdfBlobs = false; // Older open tabs expect inline PDF bytes.
+// The last export made here (assemble.rs `LAST`): the next one copies the ink of the pages that did not change.
+const LAST = 0xffffffff;
+let lastPdf = null;
 let retiredPdf = 0; // build IDs increase across sessions in the same window
 const jobs = new Map(); // export job → Map(key → Blob)
 let ex = null, memory = null, version = '', ready = null, local = null;
@@ -94,7 +97,9 @@ function flush() {
     else if (op === 0x76) local = r.rest().slice();
     else if (op === 0x75) {
       const type = r.str(), obj = new Blob([...parts, ...pending, r.bin()], { type });
-      post(r.bin().slice(), obj);
+      const message = r.bin().slice();
+      if (message[0] === ROLE_EXPORT && message[1] === OP_BUILT) lastPdf = obj;
+      post(message, obj);
     } else if (op === 0x71) {
       r.u32();
       post(r.bin().slice());
@@ -228,6 +233,8 @@ function build(bytes) {
   blobs = jobs.get(job) || new Map();
   jobs.delete(job);
   if (job <= retiredPdf) return;
+  if (lastPdf) blobs.set(LAST, lastPdf);
+  lastPdf = null;
   try {
     call(ex.ihn_worker, bytes);
   } catch (error) {

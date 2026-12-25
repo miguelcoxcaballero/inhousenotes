@@ -313,9 +313,9 @@ fn builds_an_export_and_rebuilds_its_source() {
             assert_eq!((a.width, a.height, c.width, c.height), (16, 16, 40, 30));
             b.draw(0, 595.28, 841.89, true, Some(a));
             b.draw(4, 100.0, 50.0, true, None);
-            let form = Form { content: "/GSn gs 1 0 0 RG 5 w 10 10 m 90 190 l S q 50 0 0 40 20 100 cm /Im0 Do Q", size: (100.0, 200.0), images: &[c] };
+            let form = Form { content: "/GSn gs 1 0 0 RG 5 w 10 10 m 90 190 l S q 50 0 0 40 20 100 cm /Im0 Do Q", packed: None, size: (100.0, 200.0), images: &[c] };
             for slot in [0, 1, 2, 3] {
-                b.ink(slot, CALL, "IHN6Ink", &form, Placement::Media);
+                b.ink(slot, CALL, "IHN6Ink", &form, Placement::Media, None).unwrap();
             }
             b.attach("zeta.png", &mut &pic[..], 0.0).unwrap();
             b.attach("álbum.jpg", &mut &jpg[..], 0.0).unwrap();
@@ -392,7 +392,7 @@ fn ink_of_earlier_exports_is_not_drawn_twice_nor_lost() {
         let mut pdf = Pdf::open(&mut src).unwrap();
         let mut b = Builder::new(&mut out, 1);
         b.copy(&mut pdf, &[Use { slot: 0, page: 0, inked: true }], None).unwrap();
-        b.ink(0, CALL, "IHN6Ink", &Form { content, size: (100.0, 200.0), images: &[] }, Placement::Media);
+        b.ink(0, CALL, "IHN6Ink", &Form { content, packed: None, size: (100.0, 200.0), images: &[] }, Placement::Media, None).unwrap();
         b.finish(&info("", b""));
         out
     };
@@ -699,7 +699,7 @@ fn two_hundred_pages_with_images_pass_through_untouched() {
     let uses: Vec<Use> = (0..200).map(|i| Use { slot: i, page: 199 - i, inked: true }).collect();
     b.copy(&mut pdf, &uses, None).unwrap();
     for i in 0..200 {
-        b.ink(i, CALL, "IHN6Ink", &Form { content: "0 0 m 9 9 l S", size: (800.0, 1000.0), images: &[] }, Placement::Media);
+        b.ink(i, CALL, "IHN6Ink", &Form { content: "0 0 m 9 9 l S", packed: None, size: (800.0, 1000.0), images: &[] }, Placement::Media, None).unwrap();
     }
     b.finish(&info("copy", b"snapshot"));
     drop(pdf);
@@ -728,9 +728,9 @@ fn the_visible_box_can_carry_the_ink() {
     let mut b = Builder::new(&mut out, 2);
     b.states(&STATES);
     b.copy(&mut pdf, &[Use { slot: 0, page: 0, inked: true }, Use { slot: 1, page: 1, inked: true }], None).unwrap();
-    let form = Form { content: "0 0 m 100 0 l S", size: (100.0, 200.0), images: &[] };
-    b.ink(0, CALL, "IHN6Ink", &form, Placement::Visible);
-    b.ink(1, CALL, "IHN6Ink", &form, Placement::Visible);
+    let form = Form { content: "0 0 m 100 0 l S", packed: None, size: (100.0, 200.0), images: &[] };
+    b.ink(0, CALL, "IHN6Ink", &form, Placement::Visible, None).unwrap();
+    b.ink(1, CALL, "IHN6Ink", &form, Placement::Visible, None).unwrap();
     b.finish(&info("", b""));
     let mut src = &out[..];
     let mut pdf = Pdf::open(&mut src).unwrap();

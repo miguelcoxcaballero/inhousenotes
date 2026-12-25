@@ -9,6 +9,7 @@ use crate::host::Core;
 use crate::inbox::{Inbox, Msg};
 use crate::platform::{op as ask, Args};
 use ihn_app::abi::{chan, fam, fx, Node, OutBuf};
+use ihn_app::export::assemble::LAST;
 use ihn_app::{Ask, Host, IntlOp, LsOp, Metric, Rect};
 use ihn_core::codec::{Reader, Writer};
 use std::collections::HashMap;
@@ -58,6 +59,7 @@ impl Core {
                     retired: retired.clone(),
                     jobs: HashMap::new(),
                     papers: Vec::new(),
+                    last: None,
                     blobs: HashMap::new(),
                     file: None,
                     origin: self.origin,
@@ -105,6 +107,8 @@ struct Thread {
     retired: Arc<AtomicU32>,
     jobs: HashMap<u32, HashMap<u32, Blob>>,
     papers: Vec<((u32, u32), Blob)>,
+    /// The last export made here (`ihn_app::export::assemble::LAST`).
+    last: Option<Blob>,
     /// The Blobs of the running message.
     blobs: HashMap<u32, BlobReader>,
     /// The file being made, or why it cannot be.
@@ -237,7 +241,12 @@ impl Thread {
             Some(file) => file.and_then(|mut out| out.write(data).and_then(|()| out.finish(mime))),
         };
         match blob {
-            Ok(b) => self.post(msg.to_vec(), Some(b)),
+            Ok(b) => {
+                if msg.starts_with(&[EXPORT, BUILT]) {
+                    self.last = Some(b.clone());
+                }
+                self.post(msg.to_vec(), Some(b))
+            }
             Err(e) => {
                 self.platform.log(2, &format!("A file cannot be written: {e}"));
                 if msg.starts_with(&[EXPORT, BUILT]) {
@@ -264,7 +273,8 @@ impl Thread {
                 let job = job_of(bytes);
                 let files = self.jobs.remove(&job).unwrap_or_default();
                 if !self.gone(job) {
-                    self.blobs = files.iter().map(|(k, b)| (*k, BlobReader::new(b))).collect();
+                    let last = self.last.take().map(|b| (LAST, BlobReader::new(&b)));
+                    self.blobs = files.iter().map(|(k, b)| (*k, BlobReader::new(b))).chain(last).collect();
                     self.call(bytes);
                 }
             }

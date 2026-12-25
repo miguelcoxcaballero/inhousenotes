@@ -26,8 +26,8 @@ fn copied(pdf: &mut Pdf, slots: usize, placement: Placement) -> Result<Vec<u8>, 
     let mut b = Builder::new(&mut out, slots);
     b.states(&[("GSn", 1.0, "Normal")]);
     b.copy(pdf, &uses(slots), None)?;
-    let form = Form { content: "/GSn gs 1 0 0 rg 0 0 3 3 re f", size: (100.0, 100.0), images: &[] };
-    (0..slots).for_each(|i| b.ink(i, CALL, "IHN6Ink", &form, placement));
+    let form = Form { content: "/GSn gs 1 0 0 rg 0 0 3 3 re f", packed: None, size: (100.0, 100.0), images: &[] };
+    (0..slots).for_each(|i| assert!(b.ink(i, CALL, "IHN6Ink", &form, placement, None).is_ok()));
     b.finish(&info());
     Ok(out)
 }

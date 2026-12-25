@@ -1,10 +1,10 @@
 {
-  "version": "2.0.5",
-  "versionCode": 37,
+  "version": "2.0.6",
+  "versionCode": 38,
   "required": true,
-  "apkSizeBytes": 32955590,
-  "apkSha256": "c87721874ec90b4aaebb34317e4b3946a0e05247f4e03b11b2b08fd00053b6e4",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.5/inhouse-notes-release-v2.0.5.apk",
-  "publishedAppVersion": "6.14.0",
-  "releaseNotes": "La IA escribe mientras piensa y recuerda tus archivos"
+  "apkSizeBytes": 33451206,
+  "apkSha256": "869690e879167663b78fc28cde9be83617b32653927596739bc7f7f66e4d0464",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.6/inhouse-notes-release-v2.0.6.apk",
+  "publishedAppVersion": "6.16.0",
+  "releaseNotes": "La IA imita tu letra y puedes escribir sobre el PDF de al lado"
 }

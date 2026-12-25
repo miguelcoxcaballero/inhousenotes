@@ -193,6 +193,7 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | S-3 | Unsent edits are only in IndexedDB. | A second copy in `localStorage` until they are sent. | A browser can drop its database. | no |
 | S-4 | A new version entry causes no upload of its own beside another device. | It can cause one more PDF upload. | S-1 | no |
 | S-5 | A large PDF waited up to 60 s after the upload before it, also when they had stopped. | Six seconds after their last stroke it is sent, at most once every 10 s. | The dot turned green late. | dot, sooner |
+| S-6 | Every save drew and compressed the ink of all pages (a notebook of 100,000 strokes: 55 s), with coordinates of four decimals. | The ink of pages that did not change is copied from the export before (3.4 s; the first one 13 s). Coordinates have two decimals: at most 0.005 px away, and the PDF is about 30 % smaller. | The dot turned green late. | dot, sooner; smaller files |
 
 ## 9. Opening
 

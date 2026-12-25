@@ -31,6 +31,8 @@ pub struct StripInk<'a> {
 /// A page's ink as a Form XObject.
 pub struct Form<'a> {
     pub content: &'a str,
+    /// The content as another file of this builder has it, compressed: used instead of `content`.
+    pub packed: Option<(u64, u64)>,
     /// The coordinate space of the content, mapped onto the page: `[0 0 width height]`.
     pub size: (f64, f64),
     /// `images[k]` is drawn by the content as `/Im<k>`.
@@ -98,13 +100,21 @@ pub struct Builder<'a> {
     layers: Vec<Obj>,
     hidden: Vec<Obj>,
     layer_events: Vec<Obj>,
+    /// Bytes of ink compressed so far.
+    inked: usize,
 }
+
+/// Ink (bytes) compressed at the best level. More than that in one file, thousands of strokes, is compressed about
+/// five times faster and a tenth larger: the file must not keep its writer waiting for most of a minute.
+const INK_BEST: usize = 6 << 20;
+/// The same for the snapshot in the metadata.
+const PACKED_BEST: usize = 12 << 20;
 
 impl<'a> Builder<'a> {
     pub fn new(sink: &'a mut dyn Sink, slots: usize) -> Builder<'a> {
         let mut w = Writer::new(sink);
         let nums = (0..slots).map(|_| w.alloc()).collect();
-        Builder { w, pages: (0..slots).map(|_| None).collect(), nums, states: 0, save: 0, restore: 0, call: None, drawn: Vec::new(), files: Vec::new(), layers: Vec::new(), hidden: Vec::new(), layer_events: Vec::new() }
+        Builder { w, pages: (0..slots).map(|_| None).collect(), nums, states: 0, save: 0, restore: 0, call: None, drawn: Vec::new(), files: Vec::new(), layers: Vec::new(), hidden: Vec::new(), layer_events: Vec::new(), inked: 0 }
     }
 
     /// The graphics states the ink refers to: name, opacity, blend mode.
@@ -275,8 +285,11 @@ impl<'a> Builder<'a> {
     /// The source may already draw a form of that name. Without the form (sources that releases up to 6.2 rebuilt from
     /// their exports kept the call) the call goes, or the new ink would be drawn twice; with it (an exported page that
     /// another program put into another PDF) it is something to keep, under another name.
-    pub fn ink(&mut self, slot: usize, call: &str, name: &str, form: &Form, placement: Placement) {
-        let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) else { return };
+    ///
+    /// Returns where the compressed content is in the file: with that and the file as `last`, [`Form::packed`] puts the
+    /// same ink into the next one without drawing it again.
+    pub fn ink(&mut self, slot: usize, call: &str, name: &str, form: &Form, placement: Placement, last: Option<&mut dyn Source>) -> Result<(u64, u64), Error> {
+        let Some(page) = self.pages.get_mut(slot).and_then(|p| p.as_mut()) else { return Ok((0, 0)) };
         let mut images = Dict::new();
         for (k, p) in form.images.iter().enumerate().filter(|i| i.1.num != 0) {
             images.set(&format!("Im{k}"), Obj::reference(p.num));
@@ -289,7 +302,14 @@ impl<'a> Builder<'a> {
             .with("Matrix", Obj::Array(matrix(&page.info, form.size, placement).map(Obj::Real).to_vec()))
             .with("Resources", Obj::Dict(resources));
         let num = self.w.alloc();
-        self.w.flate(num, dict, form.content.as_bytes());
+        let place = match (form.packed, last) {
+            (Some((at, len)), Some(src)) => self.w.flate_from(num, dict, src, at, len)?,
+            _ => {
+                let level = if self.inked < INK_BEST { Level::Best } else { Level::Fast };
+                self.inked += form.content.len();
+                self.w.flate_at(num, dict, form.content.as_bytes(), level)
+            }
+        };
         // `own_xobjects` made both dictionaries direct.
         let mut resources = if let Some(Obj::Dict(d)) = page.dict.remove("Resources") { d } else { Dict::new() };
         let mut x = if let Some(Obj::Dict(d)) = resources.remove("XObject") { d } else { Dict::new() };
@@ -324,6 +344,7 @@ impl<'a> Builder<'a> {
         if let Some((text, num)) = &mut self.call {
             page.contents.push(plain(&mut self.w, num, text));
         }
+        Ok(place)
     }
 
     /// Embeds a file. JPEG and PNG files are stored as they are, others are compressed.
@@ -569,7 +590,7 @@ fn write_info(w: &mut Writer, num: u32, info: &Info) {
             head.extend_from_slice(b"/Keywords(");
             head.extend_from_slice(prefix.as_bytes());
             out.write(&head);
-            let (mut z, mut b64, mut text) = (Deflater::new(Level::Best), Base64 { held: Vec::new() }, Vec::new());
+            let (mut z, mut b64, mut text) = (Deflater::new(if data.len() > PACKED_BEST { Level::Fast } else { Level::Best }), Base64 { held: Vec::new() }, Vec::new());
             let mut packed = |d: &[u8], last: bool| {
                 text.clear();
                 b64.put(d, last, &mut text);

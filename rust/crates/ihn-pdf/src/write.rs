@@ -39,6 +39,9 @@ pub struct Writer<'a> {
     scratch: Vec<u8>,
 }
 
+/// What follows the data of a stream.
+const END: &[u8] = b"\nendstream\nendobj\n";
+
 impl<'a> Writer<'a> {
     pub fn new(sink: &'a mut dyn Sink) -> Writer<'a> {
         let mut w = Writer { sink, at: 0, places: vec![Place::Unused], index: Vec::new(), body: Vec::new(), scratch: Vec::new() };
@@ -119,7 +122,7 @@ impl<'a> Writer<'a> {
         self.scratch = head;
     }
     pub fn stream_data(&mut self, d: &[u8]) { self.put(d); }
-    pub fn end_stream(&mut self) { self.put(b"\nendstream\nendobj\n"); }
+    pub fn end_stream(&mut self) { self.put(END); }
 
     /// A stream whose encoded data is in memory.
     pub fn stream(&mut self, num: u32, dict: Dict, data: &[u8]) {
@@ -129,10 +132,24 @@ impl<'a> Writer<'a> {
     }
 
     /// A stream compressed here.
-    pub fn flate(&mut self, num: u32, dict: Dict, data: &[u8]) {
-        let mut z = Deflater::new(Level::Best);
+    pub fn flate(&mut self, num: u32, dict: Dict, data: &[u8]) { self.flate_at(num, dict, data, Level::Best); }
+
+    /// The same at a level; returns where the encoded data is in the file.
+    pub fn flate_at(&mut self, num: u32, dict: Dict, data: &[u8], level: Level) -> (u64, u64) {
+        let mut z = Deflater::new(level);
         z.write(data);
-        self.stream(num, dict.with("Filter", Obj::name("FlateDecode")), &z.finish());
+        let z = z.finish();
+        self.stream(num, dict.with("Filter", Obj::name("FlateDecode")), &z);
+        (self.at - END.len() as u64 - z.len() as u64, z.len() as u64)
+    }
+
+    /// A stream that another file of this writer has compressed: `len` bytes of `src` from `at`.
+    pub fn flate_from(&mut self, num: u32, dict: Dict, src: &mut dyn Source, at: u64, len: u64) -> Result<(u64, u64), Error> {
+        self.begin_stream(num, dict.with("Filter", Obj::name("FlateDecode")), len);
+        let start = self.at;
+        self.copy_range(src, at, len)?;
+        self.end_stream();
+        Ok((start, len))
     }
 
     /// Stream data taken as it is from a source.

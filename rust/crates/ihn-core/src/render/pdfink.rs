@@ -23,29 +23,44 @@ pub struct InkStream {
     pub images: Vec<usize>,
 }
 
-/// A coordinate: at most 4 decimals, no exponent, no trailing zeros (1/10,000 page px ≈ 1/13,000 pt).
-fn num(out: &mut String, v: f64) {
-    let scaled = jsmath::round(v * 1e4);
-    if scaled == 0.0 {
+/// `v` with at most `decimals` decimals, no exponent, no trailing zeros.
+fn num(out: &mut String, v: f64, decimals: usize) {
+    let scaled = jsmath::round(v * [1.0, 10.0, 100.0, 1e3, 1e4][decimals]);
+    let mut n = scaled.abs() as u64;
+    if n == 0 {
         out.push('0');
         return;
     }
-    let (neg, n) = (scaled < 0.0, scaled.abs() as u64);
-    if neg {
+    if scaled < 0.0 {
         out.push('-');
     }
-    let _ = write!(out, "{}", n / 10_000);
-    let frac = n % 10_000;
-    if frac != 0 {
-        let digits = format!("{frac:04}");
-        out.push('.');
-        out.push_str(digits.trim_end_matches('0'));
+    // From the last digit; a zero is skipped as long as nothing but zeros of the fraction was seen.
+    let (mut text, mut at, mut place) = ([0u8; 24], 24, 0);
+    while n > 0 || place <= decimals {
+        let digit = (n % 10) as u8;
+        if place == decimals && at < 24 {
+            at -= 1;
+            text[at] = b'.';
+        }
+        if digit != 0 || at < 24 || place >= decimals {
+            at -= 1;
+            text[at] = b'0' + digit;
+        }
+        n /= 10;
+        place += 1;
     }
+    out.push_str(std::str::from_utf8(&text[at..]).unwrap_or("0"));
 }
 
-fn nums(out: &mut String, v: &[f64], operator: &str) {
+/// Coordinates: hundredths of a page pixel. The outline of a stroke has some 400 of them, so their length is the size
+/// of the PDF and the time to save it; the error (0.005 px) stays far below a device pixel at any zoom.
+fn pts(out: &mut String, v: &[f64], operator: &str) { list(out, v, 2, operator) }
+
+fn nums(out: &mut String, v: &[f64], operator: &str) { list(out, v, 4, operator) }
+
+fn list(out: &mut String, v: &[f64], decimals: usize, operator: &str) {
     for x in v {
-        num(out, *x);
+        num(out, *x, decimals);
         out.push(' ');
     }
     out.push_str(operator);
@@ -70,7 +85,7 @@ fn arc_ops(out: &mut String, a: &[f64; 6], started: bool) -> (f64, f64) {
     let (cx, cy, r, a0, a1) = (a[0], a[1], a[2], a[3], a[4]);
     let at = |t: f64| (cx + r * jsmath::cos(t), cy + r * jsmath::sin(t));
     let start = at(a0);
-    nums(out, &[start.0, start.1], if started { "l" } else { "m" });
+    pts(out, &[start.0, start.1], if started { "l" } else { "m" });
     let sweep = (a1 - a0).clamp(0.0, std::f64::consts::TAU);
     let parts = ((sweep / std::f64::consts::FRAC_PI_2).ceil() as usize).max(1);
     let step = sweep / parts as f64;
@@ -80,7 +95,7 @@ fn arc_ops(out: &mut String, a: &[f64; 6], started: bool) -> (f64, f64) {
     for _ in 0..parts {
         let (p0, p1) = (at(t), at(t + step));
         let (d0, d1) = ((-jsmath::sin(t), jsmath::cos(t)), (-jsmath::sin(t + step), jsmath::cos(t + step)));
-        nums(out, &[p0.0 + k * d0.0, p0.1 + k * d0.1, p1.0 - k * d1.0, p1.1 - k * d1.1, p1.0, p1.1], "c");
+        pts(out, &[p0.0 + k * d0.0, p0.1 + k * d0.1, p1.0 - k * d1.0, p1.1 - k * d1.1, p1.0, p1.1], "c");
         t += step;
     }
     at(a0 + sweep)
@@ -123,10 +138,10 @@ fn path_ops(out: &mut String, cmds: &[u8]) {
             _ => {}
         }
         match code {
-            op::MOVE_TO => nums(out, &a[..2], "m"),
-            op::LINE_TO => nums(out, &a[..2], "l"),
-            op::BEZIER_TO => nums(out, &a, "c"),
-            op::QUAD_TO => nums(out, &[x + (a[0] - x) * 2.0 / 3.0, y + (a[1] - y) * 2.0 / 3.0, a[2] + (a[0] - a[2]) * 2.0 / 3.0, a[3] + (a[1] - a[3]) * 2.0 / 3.0, a[2], a[3]], "c"),
+            op::MOVE_TO => pts(out, &a[..2], "m"),
+            op::LINE_TO => pts(out, &a[..2], "l"),
+            op::BEZIER_TO => pts(out, &a, "c"),
+            op::QUAD_TO => pts(out, &[x + (a[0] - x) * 2.0 / 3.0, y + (a[1] - y) * 2.0 / 3.0, a[2] + (a[0] - a[2]) * 2.0 / 3.0, a[3] + (a[1] - a[3]) * 2.0 / 3.0, a[2], a[3]], "c"),
             _ => {}
         }
         (x, y) = (a[n.max(2) - 2], a[n.max(2) - 1]);
@@ -136,11 +151,11 @@ fn path_ops(out: &mut String, cmds: &[u8]) {
 /// A full circle as four Béziers.
 fn circle(out: &mut String, cx: f64, cy: f64, r: f64) {
     let k = 0.552_284_749_830_793_6 * r;
-    nums(out, &[cx + r, cy], "m");
-    nums(out, &[cx + r, cy + k, cx + k, cy + r, cx, cy + r], "c");
-    nums(out, &[cx - k, cy + r, cx - r, cy + k, cx - r, cy], "c");
-    nums(out, &[cx - r, cy - k, cx - k, cy - r, cx, cy - r], "c");
-    nums(out, &[cx + k, cy - r, cx + r, cy - k, cx + r, cy], "c");
+    pts(out, &[cx + r, cy], "m");
+    pts(out, &[cx + r, cy + k, cx + k, cy + r, cx, cy + r], "c");
+    pts(out, &[cx - k, cy + r, cx - r, cy + k, cx - r, cy], "c");
+    pts(out, &[cx - r, cy - k, cx - k, cy - r, cx, cy - r], "c");
+    pts(out, &[cx + k, cy - r, cx + r, cy - k, cx + r, cy], "c");
 }
 
 fn stroke(out: &mut String, scratch: &mut Cmds, s: &StrokeRef, color: [f64; 3], width: f64) {
@@ -235,4 +250,36 @@ pub fn content_stream(page_h: f64, items: &PageItems) -> Option<InkStream> {
     }
     out.push_str("Q\n");
     Some(InkStream { content: out, images })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_short_and_exact_to_their_last_decimal() {
+        let text = |v: f64, d: usize| {
+            let mut s = String::new();
+            num(&mut s, v, d);
+            s
+        };
+        for (v, two, four) in [
+            (0.0, "0", "0"),
+            (-0.001, "0", "-0.001"),
+            (0.05, "0.05", "0.05"),
+            (0.5, "0.5", "0.5"),
+            (-12.0, "-12", "-12"),
+            (100.0, "100", "100"),
+            (10.10, "10.1", "10.1"),
+            (1123.456789, "1123.46", "1123.4568"),
+            (0.999_99, "1", "1"),
+            (-7.005_01, "-7.01", "-7.005"),
+        ] {
+            assert_eq!((&text(v, 2)[..], &text(v, 4)[..]), (two, four), "{v}");
+        }
+        for i in -40_000..40_000 {
+            let v = i as f64 * 0.031_7;
+            assert!((text(v, 2).parse::<f64>().unwrap() - v).abs() < 0.005_000_1, "{v}");
+        }
+    }
 }
