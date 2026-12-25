@@ -98,6 +98,10 @@ const ADDED: f64 = 8000.0;
 const LS: &str = "inhouse_agent";
 /// How long the pen rests before the companion looks at the page.
 const PAUSE: f64 = 1500.0;
+/// The least ink it looks at, in units: a 1 is the whole number of an exercise, a dot is nothing.
+const LEAST: f64 = 5.0;
+/// Ink of a few letters: who writes more than that while a statement is looked up does not wait for it.
+const MORE: f64 = 90.0;
 /// Longest side of the picture the model gets.
 const PICTURE: f64 = 1400.0;
 /// Units of ink per second, and the longest an answer takes to be written.
@@ -146,6 +150,10 @@ struct Asking {
     cut: bool,
     leaves: Option<leaves::Leaves>,
     files: files::Files,
+    /// The page of the file beside goes with the question: the statement of what they begin is most often there.
+    sheet: Option<(String, u32)>,
+    /// Ink that they had written when it was asked.
+    ink: f64,
     again: talk::Again,
     /// When it last got anywhere: a question that does not get on is given up.
     moved: f64,
@@ -166,6 +174,8 @@ struct Check {
     every: bool,
     /// They said yes before: it goes into the document when it is as it should be.
     sure: bool,
+    /// They did not ask for it.
+    offer: bool,
 }
 
 /// How an answer is written: the same in the picture for the model and on the page.
@@ -352,7 +362,9 @@ pub fn contact_began(app: &mut App, host: &mut dyn Host) {
     if app.st.agent.offered && draft::drafting(app) {
         draft::drop(app, host);
     }
-    if app.st.agent.asking.is_some() && !app.st.agent.tapped && !arrives(app) {
+    // What it is looking up in a file or on other pages goes on: begun anew at each stroke it would never end.
+    let looks_up = app.st.agent.asking.as_ref().is_some_and(|a| a.check.is_none() && a.files.turns.len() > a.sheet.is_some() as usize);
+    if app.st.agent.asking.is_some() && !app.st.agent.tapped && !arrives(app) && !looks_up {
         stop_asking(app, host);
         app.st.agent.last = host.now();
         arm(app, host, PAUSE);
@@ -406,7 +418,7 @@ fn arm(app: &mut App, host: &mut dyn Host, ms: f64) {
 fn rested(app: &mut App, host: &mut dyn Host) {
     app.st.agent.armed = false;
     let st = &app.st.agent;
-    if st.asking.is_some() || !(st.tapped || (st.fresh.is_some_and(|f| f.2 > 12.0) && auto(app))) || view::read_only(app) || session::get(app).is_none() {
+    if st.asking.is_some() || !(st.tapped || (st.fresh.is_some_and(|f| f.2 > LEAST) && auto(app))) || view::read_only(app) || session::get(app).is_none() {
         return;
     }
     let left = match (input::contact(app).is_some(), app.st.agent.tapped) {
@@ -615,6 +627,12 @@ fn look(app: &mut App, host: &mut dyn Host) {
     let before = desk.files.iter().chain(&other).filter(|_| drive).map(|u| u.file.clone()).collect();
     let files = files::Files::with(beside.map(|b| (&b.file, b.pdf())), before);
     let open = beside.map(|b| (b.file.name.clone(), b.file.id.clone(), seen_page, b.pdf().map_or(1, |p| p.1)));
+    let begins = match &app.st.agent.said {
+        Some(s) => s.chars().any(|c| c.is_ascii_digit()),
+        None => fresh.is_some_and(|f| f[3] - f[1] < 2.5 * hand::LINE * session::get(app).map_or(9.0, |s| ink::letter(&s.doc, page))),
+    };
+    let sheet = open.as_ref().filter(|_| begins && beside.is_some_and(|b| b.pdf().is_some())).map(|o| (o.1.clone(), o.2));
+    let ink = app.st.agent.fresh.map_or(0.0, |f| f.2);
     let past = past::of(host, session::doc_id(app));
     let number = |id: &str| app.st.editor_pages.rows.iter().position(|r| r.id.hex() == id).map_or(0, |i| i + 1);
     let here = page.hex();
@@ -656,7 +674,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         desk: desk::told(&desk, &other, drive),
         unsure: app.st.agent.on && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
     moves(app, host);
     show_state(app, host);
 }
@@ -690,6 +708,9 @@ fn send(app: &mut App, host: &mut dyn Host, image: &str) {
 
 /// Asks the model, with everything it looked up so far.
 fn think(app: &mut App, host: &mut dyn Host) {
+    if let Some((id, page)) = app.st.agent.asking.as_ref().filter(|a| a.files.turns.is_empty() && a.check.is_none()).and_then(|a| a.sheet.clone()) {
+        return files::start(app, host, &format!("{{\"open\":{},\"pages\":[{page}]}}", json_str(&id)), talk::Errand::Open(id, vec![page]));
+    }
     let req = app.req(Mod::Agent);
     let st = &mut app.st.agent;
     let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
@@ -903,6 +924,7 @@ fn looked(app: &mut App, host: &mut dyn Host, text: Option<&str>) {
 fn offer(app: &mut App, host: &mut dyn Host, a: Asking, text: &str, items: Vec<Item>, c: Check) {
     let (page, scale) = (a.page, a.scale);
     let Some(shown) = draft::propose(app, host, page, items, &c.question, c.every, c.how) else { return };
+    app.st.agent.offered = c.offer;
     if c.seen < CHECKS {
         check(app, host, a, text, page, scale, &shown, Check { seen: c.seen + 1, ..c });
     } else if c.sure {
@@ -959,10 +981,15 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     };
     app.st.agent.told.clear();
     let st = &mut app.st.agent;
+    // They went on by themselves while it was looked up.
+    let late = reply.as_ref().is_some_and(|r| r.offer) && st.last > a.at && st.fresh.is_some_and(|f| f.0 != a.page || f.2 - a.ink > MORE);
     if st.last <= a.at {
         st.fresh = None;
     } else if auto(app) {
         arm(app, host, PAUSE); // they went on writing while it was thinking
+    }
+    if late {
+        return;
     }
     let said = app.st.agent.said.take();
     let granted = std::mem::take(&mut app.st.agent.granted);
@@ -1049,7 +1076,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
         if items.iter().any(|i| matches!(i, Item::Text { fit: Some(_), .. } | Item::Path { .. } | Item::Circle(_))) && !app.st.agent.ghosts.is_empty() {
             let (page, scale) = (a.page, a.scale);
             a.files.turns = turns;
-            check(app, host, a, &text, page, scale, &items, Check { how, seen: CHECKS, question: String::new(), every: false, sure: false });
+            check(app, host, a, &text, page, scale, &items, Check { how, seen: CHECKS, question: String::new(), every: false, sure: false, offer: false });
         }
         return;
     };
@@ -1063,8 +1090,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     if other.is_some() {
         (a.ask.w, a.ask.h) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map_or((0, 0), |r| ((r.w * scale + leaves::RULER) as u32, (r.h * scale + leaves::RULER) as u32));
     }
-    offer(app, host, a, &text, items, Check { how, seen: 0, question, every: reply.every, sure: granted && !reply.offer });
-    app.st.agent.offered = reply.offer && draft::drafting(app);
+    offer(app, host, a, &text, items, Check { how, seen: 0, question, every: reply.every, sure: granted && !reply.offer, offer: reply.offer });
 }
 
 /// An answer in words, whole, for the conversation: what it asked them must not be lost when it leaves the page.
