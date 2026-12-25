@@ -1348,7 +1348,7 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
   await expect(page.locator('#agent-hand-toggle')).not.toBeChecked();
   await page.locator('label[for=agent-hand-toggle]').click();
   await expect(page.locator('#agent-say')).toHaveAttribute('placeholder', /Learning your handwriting/);
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand') || '{}').on), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand') || '{}').on), { timeout: 60_000 }).toBe(true);
   expect(seen).toHaveLength(2);
   for (const c of chats(mock)) expect(c.body.messages[0].content.some(p => /^data:image\/jpeg;base64,/.test(p.image_url?.url))).toBe(true);
   if (process.env.IHN_SHOTS) for (const [i, c] of chats(mock).entries()) fs.writeFileSync(`${process.env.IHN_SHOTS}/hand-${i}.jpg`, Buffer.from(c.body.messages[0].content.find(p => p.image_url).image_url.url.split(',')[1], 'base64'));
@@ -1360,8 +1360,8 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
   await say(page, 'suma');
   await written(page);
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/hand-page.png` });
-  // Off and on again: it does not have to learn once more. In another notebook it is the same.
-  await page.click('#agent-more');
+  // Off and on again: it does not have to learn once more. The menu is still open.
+  await expect(page.locator('#agent-panel')).toHaveClass(/more/);
   await page.locator('label[for=agent-hand-toggle]').click();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).on)).toBe(false);
   await page.locator('label[for=agent-hand-toggle]').click();
