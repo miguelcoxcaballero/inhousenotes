@@ -532,3 +532,39 @@ fn the_cost_of_a_folder_animation() {
         }
     }
 }
+
+/// As above for the rest of the app: tabs, a scrolled list, a notebook that opens and closes.
+#[test]
+#[ignore = "a measurement"]
+fn the_cost_of_moving_about() {
+    let (net, a) = (Net::library(), Dir::new("about"));
+    many(&net, std::env::var("IHN_MANY").ok().and_then(|n| n.parse().ok()).unwrap_or(200));
+    let mut p = Phone::of(&net, &a, Options { viewport: ihn_native::ui::Viewport { w: 1280.0, h: 800.0, dpr: 2.0, safe: [0.0; 4] }, ..Options::default() }, ANA);
+    tab(&mut p, "files");
+    p.run(1500);
+    for round in 0..2 {
+        for what in ["home", "open", "close", "files", "wheel"] {
+            let at = match what { "home" | "shared" | "files" => p.aim(&format!(r#"#home-nav [data-home-tab="{what}"]"#)), "open" => p.aim(&card("#drive-recents", "many-d0")), _ => (640.0, 400.0) };
+            let _ = p.e.stream();
+            match what {
+                "wheel" => { p.e.wheel(640.0, 500.0, 0.0, 900.0, 0); }
+                "close" => { p.e.back(); }
+                _ => { p.send(DOWN, TOUCH, 7, 0, 1, &[(at.0, at.1, 0.5)]); p.send(UP, TOUCH, 7, 0, 0, &[(at.0, at.1, 0.0)]); }
+            }
+            let (mut all, mut bytes) = (vec![], vec![]);
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < 1500 {
+                let t = std::time::Instant::now();
+                p.e.frame(-1.0);
+                p.e.frame(ihn_native::clock::monotonic_ms());
+                all.push(t.elapsed().as_secs_f64() * 1e3);
+                bytes.push(p.e.stream().len());
+                std::thread::sleep(std::time::Duration::from_secs_f64((8.33e-3 - t.elapsed().as_secs_f64()).max(0.0)));
+            }
+            let worst: Vec<String> = all.iter().enumerate().filter(|f| *f.1 > 3.0 || bytes[f.0] > 60_000).map(|(i, v)| format!("#{i} {v:.1} ms {} kB", bytes[i] / 1000)).collect();
+            all.sort_by(f64::total_cmp);
+            println!("{round} {what}: {} frames, median {:.2} ms, p95 {:.2}, worst {:.2}; {}", all.len(), all[all.len() / 2], all[all.len() * 95 / 100], all[all.len() - 1], worst.join(", "));
+            if what == "wheel" { p.e.wheel(640.0, 500.0, 0.0, -2000.0, 0); p.run(900); }
+        }
+    }
+}
