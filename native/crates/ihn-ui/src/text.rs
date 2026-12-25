@@ -4,7 +4,6 @@
 //! units, and only scaled afterwards. Families that are not bundled (`System`, `Mono`) and characters that a bundled
 //! face lacks go to [`Fallback`], which on Android asks the platform's own text stack.
 use crate::computed::{Computed, Family};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// What selects a face and its scale.
@@ -53,7 +52,7 @@ pub struct Fonts {
     fallback: Option<Box<dyn Fallback>>,
     /// Chrome moves a px from ascent to descent for system fonts drawn with subpixel positioning (dpr ≥ 1.5).
     pub subpixel_system: bool,
-    shaped: HashMap<(u8, bool), HashMap<Box<str>, Rc<[i32]>>>,
+    shaped: crate::hash::Map<(u8, bool), crate::hash::Map<Box<str>, Rc<[i32]>>>,
     lines: Vec<(FontKey, LineMetrics)>,
     count: usize,
 }
@@ -76,7 +75,7 @@ impl Default for Fonts { fn default() -> Fonts { Fonts::bundled() } }
 impl Fonts {
     /// Comfortaa and DM Sans, compiled in.
     pub fn bundled() -> Fonts {
-        let mut f = Fonts { faces: vec![], fallback: None, subpixel_system: true, shaped: HashMap::new(), lines: vec![], count: 0 };
+        let mut f = Fonts { faces: vec![], fallback: None, subpixel_system: true, shaped: Default::default(), lines: vec![], count: 0 };
         for (family, weight, data) in BUNDLED { f.add(family, weight, data); }
         f
     }

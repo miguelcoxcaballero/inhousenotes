@@ -12,7 +12,6 @@ use crate::css::token::{Tok, Unit};
 use crate::css::value::Env;
 use crate::tree::{dirty, Atom, Id, Kind, Media, Pseudo, Tree, Viewport};
 use crate::hash::Map;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// `Node::restyle` bits.
@@ -115,7 +114,7 @@ pub struct Styler {
     rem: f32,
     root: Rc<Styled>,
     /// Content widths of `container-type` boxes at the last layout.
-    pub containers: HashMap<Id, f32>,
+    pub containers: crate::hash::Map<Id, f32>,
     /// Compute under `display: none` too (tests).
     pub everything: bool,
     /// Elements computed since the last reset (tests, statistics).
@@ -140,7 +139,7 @@ impl Styler {
         let order = rules.iter().enumerate().map(|(i, r)| ((i >= ua) as u64) << 60 | (r.sel.spec as u64) << 24 | i as u64).collect();
         let mut s = Styler {
             order, on: vec![], by_id: Map::default(), by_class: Map::default(), by_tag: Map::default(), any: vec![], effects: Map::default(), sheets, slots: vec![],
-            cache: Map::default(), older: Map::default(), vp, mq, rem: 16.0, root: Styled::initial(), containers: HashMap::new(), everything: false, computed: 0, media, rules,
+            cache: Map::default(), older: Map::default(), vp, mq, rem: 16.0, root: Styled::initial(), containers: Default::default(), everything: false, computed: 0, media, rules,
         };
         for i in 0..s.rules.len() {
             let c = &s.rules[i].sel.complex.parts[0].1;

@@ -28,7 +28,7 @@ pub use crate::tree::{Media, Viewport};
 use ihn_app::abi::{dom_op, ety, observe, Node, LONG_STYLE, SAME_LONG_STYLE};
 use ihn_app::host::{Ask, Metric, Rect};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Events for `ihn-app`, encoded as `ihn_event` payloads. Returns the `abi::ret` bits. The implementation runs the
 /// app and applies its out-buffer to `ui` before it returns.
@@ -46,7 +46,7 @@ pub enum Request {
     Haptic(u8),
 }
 
-pub(crate) struct Observer { pub id: u32, pub h: u32, what: u8, filter: Vec<Atom>, nodes: Vec<Id>, sizes: HashMap<Id, (f32, f32)> }
+pub(crate) struct Observer { pub id: u32, pub h: u32, what: u8, filter: Vec<Atom>, nodes: Vec<Id>, sizes: crate::hash::Map<Id, (f32, f32)> }
 impl Observer {
     pub fn wants(&self, t: &Tree, r: &(Id, Mutation)) -> bool {
         let kind = match &r.1 {
@@ -81,9 +81,9 @@ pub struct Ui {
     /// Boxes that moved since their last `scroll` event.
     pub(crate) scrolled: Vec<Id>,
     /// Running scroll animations and flings.
-    pub(crate) motions: HashMap<Id, Motion>,
+    pub(crate) motions: crate::hash::Map<Id, Motion>,
     /// Boxes with a scroll offset: clamped after a layout.
-    pub(crate) offsets: HashSet<Id>,
+    pub(crate) offsets: crate::hash::Set<Id>,
     pub(crate) requests: Vec<Request>,
     long_style: String,
     edit: Option<Edit>,
@@ -115,7 +115,7 @@ impl Ui {
         doc.load(html);
         Ui {
             doc, layout: Layout::new(fonts), vp, media, now: 0.0, listeners: Listeners::default(), queue: VecDeque::new(), running: false, raw: (0, 0, 0), scratch: RefCell::default(), observers: vec![], input: Input::default(),
-            scrolled: vec![], motions: HashMap::new(), offsets: HashSet::new(), requests: vec![], long_style: String::new(), edit: None, cursor: 0, cursor_dirty: false, stats: Stats::default(), trace: None,
+            scrolled: vec![], motions: Default::default(), offsets: Default::default(), requests: vec![], long_style: String::new(), edit: None, cursor: 0, cursor_dirty: false, stats: Stats::default(), trace: None,
         }
     }
     /// Everything of the markup, the stylesheets and the ops that is not (or on purpose not) supported.
@@ -206,7 +206,7 @@ impl Ui {
     fn observe(&mut self, n: Id, h: u32, id: u32, what: u8, filter: &str) {
         if n.is_none() { return }
         let i = self.observers.iter().position(|o| o.id == id).unwrap_or_else(|| {
-            self.observers.push(Observer { id, h, what, filter: filter.split(',').filter(|f| !f.is_empty()).map(Atom::new).collect(), nodes: vec![], sizes: HashMap::new() });
+            self.observers.push(Observer { id, h, what, filter: filter.split(',').filter(|f| !f.is_empty()).map(Atom::new).collect(), nodes: vec![], sizes: Default::default() });
             self.observers.len() - 1
         });
         let o = &mut self.observers[i];

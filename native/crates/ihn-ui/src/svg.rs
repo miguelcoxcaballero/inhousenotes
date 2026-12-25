@@ -6,7 +6,6 @@
 use crate::computed::{Computed, Display, Rgba, Visibility};
 use crate::render::{List, Verb};
 use crate::tree::{Id, Tree};
-use std::collections::HashMap;
 
 /// a, b, c, d, e, f.
 pub type M = [f32; 6];
@@ -504,7 +503,7 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 
 /// Parsed documents by URL.
 #[derive(Default)]
-pub struct Docs(HashMap<String, Option<std::rc::Rc<Doc>>>);
+pub struct Docs(crate::hash::Urls<String, Option<std::rc::Rc<Doc>>>);
 impl Docs {
     /// `None`: not an SVG this module can draw; the platform has to load it.
     pub fn get(&mut self, url: &str) -> Option<std::rc::Rc<Doc>> {

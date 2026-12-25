@@ -9,13 +9,12 @@
 //! does not contain it (then it is painted, unscrolled, with the scroller's stacking context).
 use crate::computed::*;
 use crate::hit::{clips, scrolls, stacks};
-use crate::layout::{inline::{FragKind, Ifc, ELLIPSIS}, moved, Layout, Rep, What};
+use crate::layout::{inline::{FragKind, Ifc, ELLIPSIS}, moved, Layout, Rep};
 use crate::matrix::{self, M4};
 use crate::render::{self, List, Paint, Props, Radii, R};
 use crate::svg;
 use crate::text::{FontKey, TextMetrics};
 use crate::tree::{Geom, Id, Images, InputType, Kind, Tree, Viewport};
-use std::collections::{HashMap, HashSet};
 
 /// Layer ids: four per node.
 const BOX: u32 = 0;
@@ -39,13 +38,13 @@ pub struct State {
     // Scratch memory of `layout`.
     pub(crate) seen: Vec<bool>,
     pub(crate) order: Vec<u32>,
-    layers: HashMap<u32, Layer>,
+    layers: crate::hash::Map<u32, Layer>,
     /// The layer that painted each node last.
     of: Vec<u32>,
     memo: Vec<(u32, f32, f32)>,
     stamp: u32,
-    escapes: HashMap<Id, Vec<Id>>,
-    out: HashSet<Id>,
+    escapes: crate::hash::Map<Id, Vec<Id>>,
+    out: crate::hash::Set<Id>,
     focus: Id,
     top: Vec<Id>,
     root: Option<Rgba>,
@@ -77,8 +76,9 @@ struct Layer {
 }
 
 fn faded(c: Rgba, o: f32) -> Rgba { if o >= 1.0 { c } else { Rgba((c.0 & 0xff_ffff) | ((c.alpha() as f32 * o.max(0.0)).round() as u32) << 24) } }
-/// Is the box a layer of its own?
-fn layered(c: &Computed) -> bool { !c.transform.is_empty() || c.opacity < 1.0 || !c.filter.is_empty() || !c.backdrop.is_empty() || c.will_change || c.preserve_3d }
+/// Is the box a layer of its own? A box with `perspective` (the art of a folder) stacks on its own too: hidden while the
+/// folder is open and shown again, it does not have the whole library behind it drawn anew.
+fn layered(c: &Computed) -> bool { c.perspective.is_some() || !c.transform.is_empty() || c.opacity < 1.0 || !c.filter.is_empty() || !c.backdrop.is_empty() || c.will_change || c.preserve_3d }
 /// Does its content keep the third dimension (grouping properties flatten it)?
 fn deep(c: &Computed) -> bool { c.preserve_3d && c.opacity >= 1.0 && c.filter.is_empty() && !clips(c) && c.clip == Clip::None && c.mask.is_none() }
 fn flexible(c: &Computed) -> bool { matches!(c.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) }
@@ -382,7 +382,7 @@ impl Rec<'_> {
     }
     /// Drops layers that nothing shows any more.
     fn collect(&mut self, root: u32) {
-        let mut used = HashSet::new();
+        let mut used = crate::hash::Set::default();
         let mut todo = vec![root];
         while let Some(k) = todo.pop() { if used.insert(k) { if let Some(l) = self.s.layers.get(&k) { todo.extend(&l.kids) } } }
         if used.len() == self.s.layers.len() { return }

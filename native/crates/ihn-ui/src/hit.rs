@@ -3,7 +3,6 @@ use crate::computed::{BoxSizing, Clip, Computed, Display, Overflow, Position, Vi
 use crate::layout::Layout;
 use crate::matrix::{self, M4};
 use crate::tree::{Geom, Id, Kind, Pseudo, Tree, Viewport};
-use std::collections::HashMap;
 
 /// Does this style make a stacking context? `item`: a child of a flex or grid container.
 pub fn stacks(c: &Computed, item: bool) -> bool {
@@ -24,12 +23,12 @@ pub fn range(g: &Geom) -> (f32, f32) {
     (r(g.scroll_w, w), r(g.scroll_h, h))
 }
 
-pub struct Space<'a> { t: &'a Tree, l: &'a Layout, vp: Viewport, memo: HashMap<Id, View> }
+pub struct Space<'a> { t: &'a Tree, l: &'a Layout, vp: Viewport, memo: crate::hash::Map<Id, View> }
 #[derive(Clone, Copy)]
 struct View { /** Border box to viewport. */ m: M4, /** The point under test is outside a clip above. */ out: bool }
 
 impl<'a> Space<'a> {
-    pub fn new(t: &'a Tree, l: &'a Layout, vp: Viewport) -> Space<'a> { Space { t, l, vp, memo: HashMap::new() } }
+    pub fn new(t: &'a Tree, l: &'a Layout, vp: Viewport) -> Space<'a> { Space { t, l, vp, memo: Default::default() } }
 
     fn view(&mut self, id: Id, at: Option<(f32, f32)>) -> View {
         if let Some(v) = self.memo.get(&id) { return *v }

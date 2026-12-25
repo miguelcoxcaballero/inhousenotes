@@ -3,7 +3,6 @@ use crate::dom::Obj;
 use crate::tree::{Id, Kind};
 use crate::ui::{Sink, Ui};
 use ihn_app::abi::{ety, ev as flag, kind, listen as bits, ptr, ret};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// `abi::ptr` kinds and `abi::ety` types in one number space: pointer types have this bit.
@@ -64,10 +63,10 @@ impl Event {
 struct Listener { id: u32, ty: u8, bits: u8, h: u32, serial: u32 }
 #[derive(Default)]
 pub struct Listeners {
-    on: HashMap<Obj, Vec<Listener>>,
+    on: crate::hash::Map<Obj, Vec<Listener>>,
     /// Where each id is registered: `(object, type)`.
-    ids: HashMap<u32, Vec<(Obj, u8)>>,
-    count: HashMap<u8, u32>,
+    ids: crate::hash::Map<u32, Vec<(Obj, u8)>>,
+    count: crate::hash::Map<u8, u32>,
     serial: u32,
     /// The registration with `PEN_SURFACE`.
     surface: Option<(Obj, u32)>,

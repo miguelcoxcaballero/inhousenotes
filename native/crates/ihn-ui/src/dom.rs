@@ -7,7 +7,7 @@ use crate::css::selector::{self, state, Complex};
 use crate::css::sheet::{self, Decl, Diagnostic};
 use crate::style::{need, Feature, Styler};
 use crate::tree::{dirty, Atom, Element, Form, Id, InputType, Kind, Media, Tree, Viewport};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// What a handle of `ihn-app` stands for.
@@ -24,9 +24,9 @@ pub struct Doc {
     pub anims: Anims,
     objs: Vec<Obj>,
     /// Handles per object, oldest first.
-    held: HashMap<Obj, Vec<u32>>,
+    held: crate::hash::Map<Obj, Vec<u32>>,
     /// Connected elements by id attribute.
-    ids: HashMap<Atom, Vec<Id>>,
+    ids: crate::hash::Map<Atom, Vec<Id>>,
     queries: HashMap<String, Rc<[Complex]>>,
     /// Kept while any observer exists.
     pub(crate) watching: bool,
@@ -61,7 +61,7 @@ impl Doc {
     pub fn new(css: &[&str], vp: Viewport, media: Media) -> Doc {
         let mut d = Doc {
             tree: Tree::new(), style: Styler::new(css, vp, media), anims: Anims::default(), objs: vec![Obj::None, Obj::Node(Id::DOCUMENT), Obj::Window, Obj::Node(Id::HTML), Obj::Node(Id::BODY)],
-            held: HashMap::new(), ids: HashMap::new(), queries: HashMap::new(), watching: false, mutations: vec![], loaded: vec![], unfocused: Id::NONE, freed: vec![], images_changed: false, problems: vec![], selects: vec![],
+            held: Default::default(), ids: Default::default(), queries: HashMap::new(), watching: false, mutations: vec![], loaded: vec![], unfocused: Id::NONE, freed: vec![], images_changed: false, problems: vec![], selects: vec![],
         };
         for h in 1..5 { d.held.insert(d.objs[h], vec![h as u32]); }
         let html = d.new_element("html", false);
@@ -621,14 +621,15 @@ impl Doc {
     /// Ids of images nothing shows any more.
     pub(crate) fn sweep_images(&mut self) -> Vec<u32> {
         if !std::mem::take(&mut self.images_changed) { return vec![] }
-        let mut used = HashSet::new();
-        let mut urls: HashSet<Rc<str>> = HashSet::new();
+        let mut used = crate::hash::Set::default();
+        // By place first: the boxes of a list share their style, and with it the text of the address.
+        let (mut seen, mut urls) = (crate::hash::Set::default(), vec![]);
         for n in &self.tree.nodes {
             if !n.live { continue }
             if let Some(e) = n.element() { used.insert(e.image); }
-            if n.connected { for u in sources(&n.style) { urls.insert(u.clone()); } }
+            if n.connected { for u in sources(&n.style) { if seen.insert(Rc::as_ptr(u) as *const u8 as usize) { urls.push(u) } } }
         }
-        for u in urls { if let Some(i) = self.tree.images.find(&u) { used.insert(i); } }
+        for u in urls { if let Some(i) = self.tree.images.find(u) { used.insert(i); } }
         self.tree.images.sweep(&used)
     }
 }

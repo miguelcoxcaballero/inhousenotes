@@ -31,7 +31,6 @@
 //! Hit testing, client rects and scrolling are N1's (`hit.rs`), on top of `geom` and [`crate::matrix`].
 use crate::computed::{Computed, Sides};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Index of a node in the arena; [`Id::NONE`] is "no node".
@@ -219,8 +218,8 @@ fn natural(url: &str) -> Option<(u32, u32)> {
 /// Image sources by id.
 #[derive(Default)]
 pub struct Images {
-    by_url: HashMap<Rc<str>, u32>,
-    list: HashMap<u32, Image>,
+    by_url: crate::hash::Urls<Rc<str>, u32>,
+    list: crate::hash::Map<u32, Image>,
     next: u32,
     /// Ids whose `IMAGE_REQ` has not been written yet.
     pub(crate) pending: Vec<u32>,
@@ -249,7 +248,7 @@ impl Images {
     pub(crate) fn get_mut(&mut self, id: u32) -> Option<&mut Image> { self.list.get_mut(&id) }
     pub(crate) fn len(&self) -> usize { self.list.len() }
     /// Drops every image `used` does not contain; returns the ids the platform was asked for.
-    pub(crate) fn sweep(&mut self, used: &std::collections::HashSet<u32>) -> Vec<u32> {
+    pub(crate) fn sweep(&mut self, used: &crate::hash::Set<u32>) -> Vec<u32> {
         let gone: Vec<u32> = self.list.keys().copied().filter(|id| !used.contains(id)).collect();
         let mut out = vec![];
         for id in gone {

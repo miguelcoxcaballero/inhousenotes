@@ -456,17 +456,64 @@ fn folders_stay_in_one_piece() {
     assert!(n > 300, "only {n} pictures were compared");
 }
 
+/// A library of real size: folders at the top, documents there and in the folder "School".
+fn many(net: &Net, n: usize) {
+    net.eval(&format!(r#"
+        const FOLDER = 'application/vnd.google-apps.folder', modifiedTime = '2026-10-29T09:00:00.000Z';
+        const like = mock.drive.file('lib-doc-ideas'), school = mock.drive.file('lib-folder-school');
+        for (let i = 0; i < {n}; i++) {{
+          if (i % 5 === 0) mock.drive.addFile({{ id: 'many-f' + i, name: 'Folder ' + i, mimeType: FOLDER, owner: school.owner ?? school.owners?.[0], parents: school.parents, modifiedTime }});
+          mock.drive.addFile({{ id: 'many-d' + i, name: 'Document ' + i + '.pdf', owner: like.owner ?? like.owners?.[0], parents: i % 2 ? ['lib-folder-school'] : school.parents, data: like.data ?? mock.drive.content('lib-doc-ideas'), appProperties: like.appProperties, modifiedTime }});
+        }}
+        return 1;"#));
+}
+
+/// The art of the folder is hidden while it is open and shown when it closes. That is one card: the library around it
+/// is not sent to the screen again (up to 2.0.6 it was, twice for each opening, and the animation stuttered).
+#[test]
+fn a_closing_folder_does_not_draw_the_library_again() {
+    let (net, a) = (Net::library(), Dir::new("again"));
+    many(&net, 100);
+    let mut p = Phone::of(&net, &a, Options::default(), ANA);
+    tab(&mut p, "files");
+    p.run(800);
+    let _ = p.e.stream();
+    for _ in 0..2 {
+        p.click(&card("#drive-folders", "lib-folder-school"));
+        p.run(1200);
+        let _ = p.e.stream();
+        p.e.back();
+        let (mut worst, end) = (0, std::time::Instant::now() + std::time::Duration::from_millis(1200));
+        while std::time::Instant::now() < end {
+            p.e.frame(-1.0);
+            p.e.frame(ihn_native::clock::monotonic_ms());
+            worst = worst.max(p.e.stream().len());
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        assert!(worst < 40_000, "one frame sent {worst} bytes");
+    }
+}
+
 /// `cargo test --release … -- --ignored --nocapture the_cost`: what one frame of a folder's animation costs here.
 #[test]
 #[ignore = "a measurement"]
 fn the_cost_of_a_folder_animation() {
     let (net, a) = (Net::library(), Dir::new("cost"));
+    if let Ok(n) = std::env::var("IHN_MANY") { many(&net, n.parse().unwrap()) }
     let mut p = Phone::of(&net, &a, Options { viewport: ihn_native::ui::Viewport { w: 1280.0, h: 800.0, dpr: 2.0, safe: [0.0; 4] }, ..Options::default() }, ANA);
     tab(&mut p, "files");
     p.run(800);
     for round in 0..3 {
         for step in ["open", "close"] {
-            if step == "open" { p.click(&card("#drive-folders", "lib-folder-school")) } else { p.e.back(); }
+            let at = if step == "open" { p.aim(&card("#drive-folders", "lib-folder-school")) } else { (0.0, 0.0) };
+            let t = std::time::Instant::now();
+            if step == "open" {
+                p.press_at(TOUCH, at);
+                p.lift(TOUCH, at);
+            } else {
+                p.e.back();
+            }
+            println!("the {step} itself: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
             let (mut all, mut bytes) = (vec![], vec![]);
             let start = std::time::Instant::now();
             while start.elapsed().as_millis() < 900 {

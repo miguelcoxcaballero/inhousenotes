@@ -79,7 +79,7 @@ pub struct AnimEvent { pub kind: EventKind, pub node: Id, pub anim: AnimId, /** 
 pub struct Anims {
     list: Vec<Anim>,
     /// Number of entries of `list` per node.
-    nodes: HashMap<Id, u32>,
+    nodes: crate::hash::Map<Id, u32>,
     events: Vec<AnimEvent>,
     next: u32,
     now: f64,

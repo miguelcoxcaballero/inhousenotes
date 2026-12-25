@@ -93,7 +93,7 @@ pub struct Layout {
     /// Out-of-flow boxes in document order.
     outs: Vec<B>,
     vp: Viewport,
-    tracks: std::collections::HashMap<B, (Vec<f32>, Vec<f32>)>,
+    tracks: crate::hash::Map<B, (Vec<f32>, Vec<f32>)>,
     /// Counts `PerformLayout` runs, to notice when measuring disturbed final positions.
     performs: u64,
     pub(crate) paint: crate::paint::State,

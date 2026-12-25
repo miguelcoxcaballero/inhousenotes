@@ -21,3 +21,19 @@ impl Hasher for Fx {
     fn finish(&self) -> u64 { self.0 ^ (self.0 >> 32) }
 }
 pub type Map<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Fx>>;
+pub type Set<K> = std::collections::HashSet<K, BuildHasherDefault<Fx>>;
+
+/// For addresses: an icon in a `data:` URL is hundreds of bytes long and is looked up on every paint. Sixteen words of
+/// it, spread evenly, tell them apart well enough; the comparison in the table is still the whole text.
+#[derive(Default, Clone, Copy)]
+pub struct Long(Fx);
+impl Hasher for Long {
+    fn write(&mut self, b: &[u8]) {
+        if b.len() <= 128 { return self.0.write(b) }
+        self.0.add(b.len() as u64);
+        for i in 0..16 { let at = (b.len() - 8) * i / 15; self.0.add(u64::from_le_bytes(b[at..at + 8].try_into().unwrap())) }
+    }
+    fn write_u8(&mut self, v: u8) { self.0.write_u8(v) }
+    fn finish(&self) -> u64 { self.0.finish() }
+}
+pub type Urls<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Long>>;
