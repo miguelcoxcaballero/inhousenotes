@@ -1449,10 +1449,9 @@ test('they write on the file beside the notebook with their own pen: only on the
   expect(await mine()).toBe(1);
   expect(await ink(0.6)).toBe(0);
   await say(page, 'qué es lo que he marcado');
+  await expect.poll(() => JSON.stringify(chats(mock).map(c => c.body.messages)), { timeout: 15_000 }).toMatch(/they made marks by hand/);
+  await expect.poll(async () => (await agent(page)).busy ?? false).toBe(false);
   await noted(page);
-  const text = chats(mock).at(-1).body.messages.at(-1).content;
-  expect(JSON.stringify(chats(mock).map(c => c.body.messages))).toMatch(/they made marks by hand/);
-  expect(text).toBeTruthy();
   expect(await mine()).toBe(1);
   // The mouse writes too, a finger does not. "Clear" removes everything.
   await page.mouse.move(...at(0.2, 0.8)); await page.mouse.down(); await page.mouse.move(...at(0.4, 0.82), { steps: 5 }); await page.mouse.up();

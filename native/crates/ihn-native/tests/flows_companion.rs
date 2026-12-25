@@ -597,6 +597,31 @@ fn into_the_notebook_only_when_told_to_and_after_a_yes() {
 }
 
 #[test]
+fn their_pen_writes_on_the_file_beside_and_a_finger_moves_it() {
+    let (net, a) = (Net::with(""), Dir::new("ai-pencil"));
+    let mut p = phone(&net, &a);
+    net.eval(LIBRARY);
+    connect(&mut p, false);
+    item(&mut p, "#agent-drive-toggle");
+    steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":1}}"#]);
+    say(&mut p, "abre Newton");
+    p.until("the file is beside", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
+    p.run(600);
+    let state = p.cmd("doc.session.state", json!([]));
+    let mine = |p: &mut Phone| p.cmd("agent.beside", json!([]))["mine"].as_array().unwrap().iter().map(n).sum::<i64>();
+    let top = |p: &mut Phone| p.e.rect(".beside-page").unwrap()[1];
+    let from = top(&mut p);
+    p.drag(PEN, &[(760.0, 400.0), (900.0, 420.0), (1000.0, 380.0)], 8);
+    p.drag(PEN, &[(760.0, 600.0), (900.0, 500.0), (1000.0, 480.0)], 8);
+    assert_eq!((mine(&mut p), top(&mut p)), (2, from), "it writes and the file stays: {:?}", p.e.rect(".beside-page"));
+    p.drag(TOUCH, &[(900.0, 700.0), (900.0, 500.0), (900.0, 400.0)], 8);
+    p.run(800);
+    assert_eq!(mine(&mut p), 2, "a finger does not write");
+    assert!(top(&mut p) < from - 100.0, "a finger moves the file: {from} {}", top(&mut p));
+    assert_eq!(p.cmd("doc.session.state", json!([])), state, "nothing of it is in the notebook");
+}
+
+#[test]
 fn rub_it_all_out_works_without_the_model() {
     let (net, a) = (Net::with(""), Dir::new("ai-wipe"));
     let mut p = phone(&net, &a);

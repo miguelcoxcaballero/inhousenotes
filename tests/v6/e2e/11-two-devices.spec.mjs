@@ -90,7 +90,10 @@ async function stroke(page, cdp, points, { gap = 0 } = {}) {
   const box = await page.locator('canvas.page-canvas[data-page="0"]').boundingBox();
   const at = p => [box.x + p[0] * box.width / 794, box.y + p[1] * box.height / 1123];
   const send = (type, p, buttons) => cdp.send('Input.dispatchMouseEvent', { type, x: at(p)[0], y: at(p)[1], button: 'left', buttons, clickCount: 1, pointerType: 'pen', force: 0.5 });
+  const from = (await cmd(page, 'editor.input.state')).events;
   await send('mousePressed', points[0], 1);
+  // A stroke that never began (once in some hundred runs): say what was under the pen.
+  if ((await cmd(page, 'editor.input.state')).events === from) console.warn('PEN IGNORED', JSON.stringify(await page.evaluate(([x, y]) => [document.elementsFromPoint(x, y).slice(0, 5).map(e => `${e.tagName}.${e.className}#${e.id}`), document.hasFocus(), document.visibilityState], at(points[0]))), JSON.stringify(await cmd(page, 'editor.input.state')));
   for (const p of points.slice(1)) {
     await send('mouseMoved', p, 1);
     if (gap) await page.waitForTimeout(gap);

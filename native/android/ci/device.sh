@@ -90,7 +90,7 @@ if [ -n "$APK" ]; then
   report before-folders
   adb shell dumpsys gfxinfo $P reset >/dev/null
   for n in $(seq 1 6); do
-    adb shell input tap $((W*17/100)) $((H*30/100)); sleep 2; [ $n = 1 ] && adb exec-out screencap -p > "$OUT/benchmark-folder.png"
+    adb shell input tap $((W*17/100)) $((H*38/100)); sleep 2; [ $n = 1 ] && adb exec-out screencap -p > "$OUT/benchmark-folder.png"
     adb shell input keyevent BACK; sleep 2
   done
   adb shell dumpsys gfxinfo $P > "$OUT/gfxinfo-folders.txt"

@@ -332,6 +332,10 @@ pub(super) fn contact_canvas(app: &mut App, host: &mut dyn Host, path: abi::Hand
             }
         }
     }
+    // The sheet itself was hit: its edge, or its canvas is being replaced. The stroke belongs to it all the same.
+    if wrapper && path.first() == node && !view::read_only(app) {
+        return active(app, id).map(|a| (a.canvas, id, w, h));
+    }
     (!wrapper).then_some((node, id, w, h))
 }
 
