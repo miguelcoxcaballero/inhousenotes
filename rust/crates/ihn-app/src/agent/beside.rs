@@ -1,6 +1,8 @@
 //! A file of the person's Drive beside the notebook, to look at while they write. The companion opens it and can
 //! write on it; that writing lives in memory, on a layer above the pages: the file is only ever read.
 
+use super::desk;
+use crate::doc::session;
 use super::files::{self, File};
 use super::ink::{self, Ghost, Paper};
 use super::talk::Item;
@@ -136,6 +138,8 @@ fn state(app: &mut App) -> Option<&mut Beside> { app.st.agent.beside.as_mut() }
 
 /// Opens `file` at `page` with `notes` on it. `pdf`: it is open already.
 pub fn open(app: &mut App, host: &mut dyn Host, file: File, page: u32, notes: Vec<(u32, Item)>, ink: (Color, f64), pdf: Option<(u32, u32)>) {
+    let doc = session::doc_id(app).to_string();
+    desk::used(host, &doc, &file, page);
     if let Some(b) = state(app).filter(|b| b.file.id == file.id) {
         (b.page, b.color, b.pen) = (page, Some(ink.0), ink.1);
         if !notes.is_empty() {
@@ -412,7 +416,7 @@ fn arrive(app: &mut App, host: &mut dyn Host) {
                 continue;
             }
             let p = &mut b.pages[i];
-            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false, exact: false }, &items).0;
+            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false, exact: false, from: 0, kept: Default::default() }, &items).0;
             if i == at && !p.ghosts.is_empty() {
                 top = Some(ink::bounds(&p.ghosts)[1] / p.w);
             }
@@ -570,6 +574,15 @@ pub fn current(app: &mut App, host: &mut dyn Host) -> u32 {
     tops.iter().rposition(|t| *t <= at).unwrap_or(0) as u32 + 1
 }
 
+/// The page they are at, for another day.
+pub fn note_use(app: &mut App, host: &mut dyn Host) {
+    let page = current(app, host);
+    let doc = session::doc_id(app).to_string();
+    if let Some(b) = state(app).filter(|b| !b.pages.is_empty()) {
+        desk::used(host, &doc, &b.file, page);
+    }
+}
+
 /// Draws the pages on the screen and around it, one at a time, and lets go of those far away.
 pub fn show(app: &mut App, host: &mut dyn Host) {
     let r = host.rect(Ui::BESIDE_PAGES);
@@ -687,6 +700,7 @@ fn drop_sheets(app: &mut App, host: &mut dyn Host, sheets: Vec<(Node, Surf, (u32
 
 pub fn close(app: &mut App, host: &mut dyn Host) {
     wipe(app, host);
+    note_use(app, host);
     let Some(mut b) = app.st.agent.beside.take() else { return };
     if matches!(b.step, Step::Download | Step::Text) {
         client::abort(app, host, b.req);

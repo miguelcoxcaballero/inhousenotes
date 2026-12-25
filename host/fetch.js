@@ -73,6 +73,7 @@ export default function install(host) {
           const chunk = await reader.read();
           if (chunk.done) break;
           chunks.push(chunk.value);
+          if ((flags & 32) && response.ok) host.io(req, 1, 0, chunk.value);
         }
       }
       if (flags & 2) {
@@ -94,7 +95,8 @@ export default function install(host) {
 
   return {
     // fetch(u32 req, str method, str url, str headers "name: value\n"…, u32 flags, f64 deadline_ms, f64 idle_ms, source)
-    // flags: 1 keepalive, 2 body as a Blob handle, 4 cache no-store, 8 credentials omit, 16 status and headers only.
+    // flags: 1 keepalive, 2 body as a Blob handle, 4 cache no-store, 8 credentials omit, 16 status and headers only,
+    // 32 also each part of a good body as it arrives (status 1).
     // → status, `str headers, body…` (flag 2: obj = Blob, `str headers, f64 size`).
     [FX | 0x30]: r => { void run(r.u32(), r.str(), r.str(), r.str(), r.u32(), r.f64(), r.f64(), source(r)); },
     [FX | 0x31]: r => running.get(r.u32())?.(),

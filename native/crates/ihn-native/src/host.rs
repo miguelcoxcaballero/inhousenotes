@@ -274,6 +274,12 @@ impl Core {
         match chan {
             abi::chan::OAUTH => self.auth_callback(&String::from_utf8_lossy(data)),
             platform::chan::HEADERS => self.http_headers(Reader::new(data).u32().unwrap_or(0)),
+            platform::chan::PART => {
+                let mut r = Reader::new(data);
+                if let Some(pid) = r.u32() {
+                    self.http_part(pid, r.buf);
+                }
+            }
             platform::chan::FILES => self.shell_files(data),
             platform::chan::MEMORY => self.pool.run(crate::sys::purge),
             _ => self.message(chan, 0, data),

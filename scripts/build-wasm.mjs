@@ -40,7 +40,9 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // Also drafts, orders without the model, the general memory, zoom beside and the last view (+10 KB, and +24 KB in `wasm2`).
 // 6.12.0: longer answers, a cut one asked again, the companion looks at its drafts (+1 KB, second part +7 KB).
 // 6.13.0: the companion measures the page, sees parts of it from near and writes in exact places (+4.6 KB, second part +11 KB).
-const LIMITS = { wasm: 726500, wasmGzip: 330800, wasm2: 1293000, wasm2Gzip: 581500, js: 127382 };
+// 6.14.0: the answer is written while it arrives; the companion keeps notes and the files of each notebook, and offers
+// the statement of an exercise (+5 KB, of which 2 KB are its instructions; second part +13 KB).
+const LIMITS = { wasm: 731500, wasmGzip: 333500, wasm2: 1309000, wasm2Gzip: 588600, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set

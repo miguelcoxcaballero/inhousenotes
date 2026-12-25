@@ -56,7 +56,7 @@ class Services(context: Context, private val window: Window?, private val onWake
     fun complete(req: Int, status: Int, data: ByteArray? = null) = tell { it.complete(req, status, data) }
     fun message(chan: Int, data: ByteArray) = tell { it.message(chan, data) }
 
-    private val http = Http({ message(Chan.HTTP_HEADERS, Writer().i32(it).build()) }, ::complete)
+    private val http = Http({ message(Chan.HTTP_HEADERS, Writer().i32(it).build()) }, { req, data -> message(Chan.HTTP_PART, Writer().i32(req).raw(data).build()) }, ::complete)
     private val secrets by lazy { Secrets(app) }
     private val pages = PdfPages()
     private val fonts by lazy { Fonts(app.assets) }

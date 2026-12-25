@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** Request op 1. One client per process, so the background engine reuses the connections of the foreground. */
-internal class Http(private val headers: (req: Int) -> Unit, private val done: (req: Int, status: Int, data: ByteArray?) -> Unit) {
+internal class Http(private val headers: (req: Int) -> Unit, private val part: (req: Int, data: ByteArray) -> Unit, private val done: (req: Int, status: Int, data: ByteArray?) -> Unit) {
     private val calls = ConcurrentHashMap<Int, Call>()
 
     private sealed interface Part { val length: Long }
@@ -67,21 +67,25 @@ internal class Http(private val headers: (req: Int) -> Unit, private val done: (
         calls[req] = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = finish(req, -1, message(e))
-            override fun onResponse(call: Call, response: Response) = response.use { answer(req, it, flags and 2 != 0, idle, out) }
+            override fun onResponse(call: Call, response: Response) = response.use { answer(req, it, flags, idle, out) }
         })
     }
 
-    private fun answer(req: Int, r: Response, headOnly: Boolean, idle: Double, out: String) {
+    private fun answer(req: Int, r: Response, flags: Int, idle: Double, out: String) {
         headers(req)
         val text = StringBuilder()
         for ((k, v) in r.headers) text.append(k.lowercase()).append(": ").append(v).append('\n')
         val w = Writer().str(text.toString())
         val file = out.takeIf { it.isNotEmpty() }?.let(::File)
         try {
-            if (headOnly) { calls[req]?.cancel(); return finish(req, r.code, if (file != null) w.f64(0.0).build() else w.build()) }
+            if (flags and 2 != 0) { calls[req]?.cancel(); return finish(req, r.code, if (file != null) w.f64(0.0).build() else w.build()) }
             val source = r.body!!.source()
             if (idle > 0) source.timeout().timeout(idle.toLong(), TimeUnit.MILLISECONDS)
-            if (file == null) w.raw(source.readByteArray())
+            if (file == null && flags and 4 != 0 && r.isSuccessful) {
+                val b = ByteArray(1 shl 13)
+                // `read` gives what is there; it does not wait for a full buffer.
+                while (true) { val n = source.read(b); if (n < 0) break; val bytes = b.copyOf(n); w.raw(bytes); if (calls.containsKey(req)) part(req, bytes) }
+            } else if (file == null) w.raw(source.readByteArray())
             else {
                 var size = 0L
                 file.outputStream().use { o ->

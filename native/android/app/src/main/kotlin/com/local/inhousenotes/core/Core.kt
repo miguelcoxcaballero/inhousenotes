@@ -50,6 +50,7 @@ object Chan {
     const val HTTP_HEADERS = 0x80
     const val FILES = 0x81
     const val MEMORY = 0x82
+    const val HTTP_PART = 0x83
 }
 
 /** The real engine. `complete`, `message` and `imageLoaded` may arrive on any thread, also after [destroy]. */

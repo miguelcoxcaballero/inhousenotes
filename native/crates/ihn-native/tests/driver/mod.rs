@@ -123,7 +123,8 @@ impl Device {
         }
         let mut r = Reader::new(args);
         let (method, url, headers) = (r.str()?, r.str()?, r.str()?);
-        let head_only = r.u32()? & 2 != 0;
+        let flags = r.u32()?;
+        let head_only = flags & 2 != 0;
         r.f64()?;
         let mut body = Vec::new();
         for _ in 0..r.u32()? {
@@ -142,6 +143,13 @@ impl Device {
             body.clear();
         }
         self.remote.lock().unwrap().as_ref()?.message(chan::HEADERS, req.to_le_bytes().to_vec());
+        // As the phone gives a body that goes on: in pieces that do not know about lines or characters.
+        if flags & 4 != 0 && head["x-status"].starts_with('2') {
+            for part in body.chunks(97) {
+                let data = [&req.to_le_bytes()[..], part].concat();
+                self.remote.lock().unwrap().as_ref()?.message(chan::PART, data);
+            }
+        }
         let names: serde_json::Map<String, Value> = serde_json::from_str(&head["x-head"]).ok()?;
         let mut w = Writer::default();
         w.str(&names.iter().map(|(k, v)| format!("{}: {}\n", k.to_ascii_lowercase(), v.as_str().map_or(v.to_string(), String::from))).collect::<String>());

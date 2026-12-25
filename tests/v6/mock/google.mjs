@@ -11,6 +11,17 @@ import zlib from 'node:zlib';
 import { Drive, driveErrors } from './drive.mjs';
 import { GitHub } from './github.mjs';
 
+/** An answer of a model as server-sent events, a few characters each. */
+export function sse(claude, text, stop) {
+  const data = (o, event) => (claude ? `event: ${event}\n` : '') + `data: ${JSON.stringify(o)}\n\n`;
+  const parts = text.match(/[^]{1,9}/gu) || [];
+  if (claude) return data({ type: 'message_start', message: { role: 'assistant', content: [], stop_reason: null } }, 'message_start')
+    + parts.map(t => data({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } }, 'content_block_delta')).join('')
+    + data({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } }, 'message_delta') + data({ type: 'message_stop' }, 'message_stop');
+  return ': OPENROUTER PROCESSING\n\n' + parts.map(t => data({ choices: [{ index: 0, delta: { role: 'assistant', content: t }, finish_reason: null }] })).join('')
+    + data({ choices: [{ index: 0, delta: { content: '' }, finish_reason: stop }], usage: { cost: 0.001 } }) + 'data: [DONE]\n\n';
+}
+
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'ETag, Location, Range, Content-Range, X-GUploader-UploadID, X-Goog-Hash, Content-Length' };
 
@@ -97,7 +108,9 @@ export function createMock(options = {}) {
         if (this.delay) await new Promise(done => setTimeout(done, this.delay));
         if (this.fail) return send(this.fail.status, this.fail.body || {});
         const said = this.answer(call), cut = typeof said === 'object', out = cut ? said.cut : said;
-        return send(200, claude ? { stop_reason: cut ? 'max_tokens' : 'end_turn', content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: cut ? 'length' : 'stop', message: { role: 'assistant', content: out } }] });
+        const stop = claude ? (cut ? 'max_tokens' : 'end_turn') : cut ? 'length' : 'stop';
+        if (call.body?.stream) return { status: 200, headers: { ...cors, 'Content-Type': 'text/event-stream' }, body: sse(claude, out, stop) };
+        return send(200, claude ? { stop_reason: stop, content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: stop, message: { role: 'assistant', content: out } }] });
       }
     },
     unexpected: [],        // requests to hosts the mock does not know (aborted)

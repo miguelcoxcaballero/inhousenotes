@@ -149,7 +149,7 @@ test('the eraser rubs a phrase out, a new answer replaces the old one, an empty 
   await sum(page, 560, 250);
   await written(page);
   const first = await agent(page);
-  const at = await page.evaluate(([x, y]) => { const r = document.querySelector('.agent-ink').getBoundingClientRect(); return [r.x, r.y + r.height / 2, r.width]; }, []);
+  const at = await page.evaluate(b => { const w = document.querySelector('.agent-ink').parentElement, r = w.getBoundingClientRect(), k = r.width / w.offsetWidth; return [r.x + b[0] * k, r.y + (b[1] + b[3]) / 2 * k]; }, first.box);
   await page.click('#btn-eraser');
   const y = at[1];
   await pen(page, Array.from({ length: 12 }, (_, i) => [at[0] - 10 + i * 6, y]));
@@ -204,17 +204,17 @@ test('an answer that is cut off is asked again by itself, and what came complete
   const sent = chats(mock).map(c => c.body);
   expect(sent.map(b => b.max_tokens)).toEqual([16000, 32000]);
   expect(JSON.stringify(sent[1].messages)).toContain('was cut off');
-  // Cut off twice: the complete part is written, and nothing is said.
+  // Cut off twice: the complete part is written at once and again with the second try, and nothing is said.
   mock.ai.answer = () => half;
   await sum(page, 560, 330);
-  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(2);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(3);
   expect(chats(mock)).toHaveLength(4);
   // The credit pays a shorter answer only.
   let poor = true;
   Object.defineProperty(mock.ai, 'fail', { configurable: true, get: () => poor && chats(mock).at(-1).body.max_tokens > 3120 ? { status: 402, body: { error: { message: 'You requested up to 16000 tokens, but can only afford 3120.' } } } : null });
   mock.ai.answer = () => '{"items":[{"text":"vale","x":200,"y":500}]}';
   await sum(page, 560, 410);
-  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(3);
+  await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(4);
   expect(chats(mock).at(-1).body.max_tokens).toBe(3120);
   await expect(page.locator('#soon-toast')).not.toBeVisible();
   Object.defineProperty(mock.ai, 'fail', { configurable: true, writable: true, value: null });
@@ -1154,4 +1154,151 @@ test('the microphone learns which language they speak from the model, once', asy
   await page.evaluate(() => { hear('qué es esto'); rest(); });
   await expect.poll(() => question(mock)).toContain('"qué es esto"');
   expect(question(mock)).not.toContain('does not know yet');
+});
+
+/** The model's answers go through `window.__model`, which sends the parts the test wants, when it wants. */
+const inParts = page => page.addInitScript(() => {
+  const real = window.fetch;
+  window.fetch = (url, init) => {
+    if (!String(url).endsWith('/chat/completions') || !window.__byHand) return real(url, init);
+    const enc = new TextEncoder();
+    return Promise.resolve(new Response(new ReadableStream({
+      start(c) {
+        init.signal.addEventListener('abort', () => { window.__model.aborted = true; try { c.error(new DOMException('', 'AbortError')); } catch { /* closed */ } });
+        window.__model = {
+          say: text => c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })}\n\n`)),
+          end: () => { c.enqueue(enc.encode('data: {"choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')); c.close(); },
+          lose: () => c.error(new TypeError('network error'))
+        };
+      }
+    }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+  };
+});
+const model = (page, what, text) => page.evaluate(([w, t]) => window.__model[w](t), [what, text]);
+const asked = async (page, words) => {
+  await page.evaluate(() => { window.__byHand = true; window.__model = null; });
+  await page.fill('#agent-say', words);
+  await page.press('#agent-say', 'Enter');
+  await page.waitForFunction(() => window.__model);
+};
+
+test('an answer is written while it arrives, and what is there stays where it is', async ({ page, context, mock }) => {
+  await inParts(page);
+  await open(page, context, mock);
+  await asked(page, 'cuenta');
+  expect((await agent(page)).asking).toBe(true);
+  await model(page, 'say', '{"read":"","items":[{"text":"primero","x":200,"y":4');
+  await page.waitForTimeout(150);
+  expect(await agent(page)).toMatchObject({ asking: true, arrives: false, ghosts: 0 });
+  await model(page, 'say', '00},');
+  // It does not say that it is thinking any more, although the answer is not complete.
+  await expect.poll(async () => (await agent(page)).shown).toBeGreaterThan(0);
+  expect(await agent(page)).toMatchObject({ asking: false, arrives: true, answers: 1 });
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/);
+  await expect.poll(async () => { const a = await agent(page); return a.points - a.shown; }).toBe(0);
+  const first = await agent(page), canvas = await page.locator('canvas.agent-ink').evaluate(c => { window.__sheet = c; return c.style.cssText; });
+  await model(page, 'say', '{"text":"segundo","x":200,"y":440},{"circle":[260,470,60,2');
+  await expect.poll(async () => (await agent(page)).ghosts).toBeGreaterThan(first.ghosts);
+  const second = await agent(page);
+  expect(second.shown).toBeGreaterThanOrEqual(first.points); // the first is not written again
+  expect(second.box[0]).toBeCloseTo(first.box[0], 0);
+  expect(second.box[1]).toBeCloseTo(first.box[1], 0);
+  expect(await page.locator('canvas.agent-ink').evaluate(c => [c === window.__sheet, c.style.cssText])).toEqual([true, canvas]); // near it: no new canvas
+  // Words said around them meanwhile do not break it off.
+  await model(page, 'say', '0]},{"text":"lejos","x":300,"y":900}]}');
+  await model(page, 'end');
+  await expect.poll(async () => { const a = await agent(page); return !a.arrives && a.points === a.shown; }).toBe(true);
+  const all = await agent(page);
+  expect(all).toMatchObject({ asking: false, answers: 1 });
+  expect(all.ghosts).toBeGreaterThan(second.ghosts);
+  expect(all.box[3]).toBeGreaterThan(second.box[3] + 100);
+});
+
+test('an answer that breaks off keeps what came; one that they rub out does not come back', async ({ page, context, mock }) => {
+  await inParts(page);
+  await open(page, context, mock);
+  await asked(page, 'uno');
+  await model(page, 'say', '{"items":[{"text":"queda","x":200,"y":400},{"text":"se pier');
+  await expect.poll(async () => (await agent(page)).ghosts).toBeGreaterThan(0);
+  const { ghosts } = await agent(page);
+  await model(page, 'lose');
+  await expect.poll(async () => (await agent(page)).arrives).toBe(false);
+  expect(await agent(page)).toMatchObject({ asking: false, ghosts, answers: 1 });
+  await expect(page.locator('#soon-toast.visible')).toHaveCount(0);
+  // Rubbed out while the rest is on its way.
+  await asked(page, 'dos');
+  await model(page, 'say', '{"items":[{"text":"fuera","x":200,"y":400},');
+  await expect.poll(async () => (await agent(page)).answers).toBe(2);
+  await page.click('#agent-more');
+  await page.click('#agent-clear');
+  expect((await agent(page)).ghosts).toBe(0);
+  await model(page, 'say', '{"text":"tampoco","x":200,"y":440}]}');
+  await model(page, 'end');
+  await page.waitForTimeout(300);
+  expect(await agent(page)).toMatchObject({ ghosts: 0, asking: false, arrives: false });
+  // Nothing came at all: it is said, and their words come back.
+  await asked(page, 'tres');
+  await model(page, 'say', '{"items":[');
+  await model(page, 'lose');
+  await expect(page.locator('#soon-toast')).toHaveText('No connection to the model.');
+  await expect(page.locator('#agent-say')).toHaveValue('tres');
+  // A draft waits for its question, wherever it says so.
+  await asked(page, 'escribe la fecha en mi libreta');
+  await model(page, 'say', '{"write":"¿Lo escribo?","items":[{"text":"hoy","x":200,"y":400},');
+  await page.waitForTimeout(200);
+  expect((await agent(page)).ghosts).toBe(0);
+  await model(page, 'say', '{"text":"mates","x":300,"y":400}]}');
+  await model(page, 'end');
+  await expect.poll(async () => (await agent(page)).waits).toBe(true);
+});
+
+test('what they work with is remembered by itself: the file and its page, its own notes; also after closing', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  mock.drive.addFile({ id: 'exam', name: 'Hoja 3.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  const told = call => call.body.messages[1].content[0].text;
+  const steps = ['{"find":""}', '{"show":{"id":"exam","page":2},"note":"exercise sheet: Hoja 3, 1-9 on page 2","items":[]}', '{"note":["Theory: tema 1","exercise sheet: Hoja 3, they are at 12"],"items":[{"text":"Vale","x":200,"y":500}]}', '{"open":"exam","pages":[1]}', '{"items":[{"text":"Por el 12","x":200,"y":500}]}'];
+  mock.ai.answer = () => steps[chats(mock).length - 1] ?? '{"items":[]}';
+  const asks = async (text, n) => { await say(page, text); await expect.poll(() => chats(mock).length, { timeout: 15_000 }).toBe(n); await expect.poll(async () => (await agent(page)).asking).toBe(false); };
+  await page.click('#btn-agent');
+  await asks('abre la hoja', 2);
+  await expect(page.locator('.beside-page')).toHaveCount(20);
+  expect(told(chats(mock)[0])).not.toContain('Files they work with');
+  await asks('voy por el 12', 3);
+  expect(told(chats(mock)[2])).toMatch(/Files they work with on this notebook[^]*\nexam \| Hoja 3.pdf \| PDF \| 1 \| 2\n/);
+  expect(told(chats(mock)[2])).toContain('- exercise sheet: Hoja 3, 1-9 on page 2');
+  // A newer note about the same takes the place of the old one, and each can be forgotten.
+  await page.click('#agent-more');
+  await expect(page.locator('.agent-note span')).toHaveText(['Theory: tema 1', 'exercise sheet: Hoja 3, they are at 12']);
+  await page.locator('.agent-note button').first().click();
+  await expect(page.locator('.agent-note span')).toHaveText(['exercise sheet: Hoja 3, they are at 12']);
+  // Another day: it opens the file without looking for it.
+  await page.reload();
+  await page.waitForFunction(() => window.__IHN_TEST_API__);
+  await expect.poll(async () => (await cmd(page, 'doc.open.state')).running, { timeout: 20_000 }).toBe(false);
+  await page.click('#mode-toggle-btn');
+  await page.click('#btn-agent');
+  await asks('¿por dónde iba?', 5);
+  expect(told(chats(mock)[3])).toContain('- exercise sheet: Hoja 3, they are at 12');
+  expect(told(chats(mock)[3])).toContain('exam | Hoja 3.pdf | PDF');
+  expect(JSON.stringify(chats(mock)[4].body.messages)).toContain('20 pages in all');
+});
+
+test('the statement of an exercise that they begin is offered, written after their yes and gone when they write on', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  mock.ai.answer = () => '{"read":"12)","offer":"¿Escribo el enunciado?","items":[{"text":"Calcula la derivada","x":420,"y":330}]}';
+  await sum(page, 560, 250);
+  const box = page.locator('.agent-ask');
+  await expect(page.locator('#agent-ask-text')).toHaveText('¿Escribo el enunciado?', { timeout: 15_000 });
+  await expect(box).toBeVisible();
+  // They write on: it goes, and nothing was written.
+  await pen(page, [[560, 330], [580, 340], [600, 330]]);
+  await expect(box).toBeHidden();
+  expect((await agent(page)).ghosts).toBe(0);
+  await expect(box).toBeVisible({ timeout: 15_000 });
+  expect(JSON.stringify(chats(mock).at(-1).body.messages)).toContain('offered to write this');
+  await expect.poll(async () => (await agent(page)).asking).toBe(false);
+  const [had] = await strokes(page);
+  await page.click('#agent-yes');
+  await expect(box).toBeHidden();
+  await expect.poll(async () => (await strokes(page))[0]).toBeGreaterThan(had + 5);
 });
