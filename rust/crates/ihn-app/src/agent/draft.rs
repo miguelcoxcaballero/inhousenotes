@@ -10,9 +10,8 @@ use super::{beside, clear, look, How, open_panel, page_shown, past, pen, shift, 
 use crate::abi::mode;
 use crate::doc::session;
 use crate::editor::{history, pages, view};
-use crate::home::cards::esc;
 use crate::panels::timeline;
-use crate::{shell, App, Host, Node, Ui};
+use crate::{shell, App, Host, Ui};
 use ihn_core::id::Id;
 use ihn_core::op::{Background, Body, Color, Tool};
 
@@ -48,6 +47,7 @@ fn wait(app: &mut App, host: &mut dyn Host, question: &str, wait: Wait) {
     app.st.agent.wait = Some(wait);
     app.st.agent.offered = false;
     host.out().text(Ui::AGENT_ASK_TEXT, question);
+    host.out().attr(Ui::AGENT_YES, "title", Some(question));
     show_state(app, host);
 }
 
@@ -282,7 +282,6 @@ pub fn learn(app: &mut App, host: &mut dyn Host, page: Id, new: Option<(String, 
     }
     rules::set(host, &account, all);
     shell::toast(app, host, said);
-    list(app, host);
 }
 
 /// For the model: what they want, and what goes on every page of this notebook.
@@ -290,45 +289,4 @@ pub fn known(app: &App, host: &mut dyn Host) -> (Vec<String>, String) {
     let rules = rules::of(host, &account(app)).into_iter().map(|r| r.text).collect();
     let every = rules::every(host, session::doc_id(app)).map_or(String::new(), |s| s.texts.iter().map(|t| t.0.as_str()).collect::<Vec<_>>().join(" / "));
     (rules, every)
-}
-
-/// From this number on, a row is a note that the model took for itself.
-const OWN: usize = 1000;
-
-/// The rows of the menu with what it remembers, each with a button to forget it.
-pub fn list(app: &mut App, host: &mut dyn Host) {
-    if !app.st.agent.more {
-        return;
-    }
-    let (rules, every) = known(app, host);
-    let own = super::desk::of(host, session::doc_id(app)).notes;
-    let out = host.out();
-    for (row, button, _) in std::mem::take(&mut app.st.agent.notes) {
-        out.release(button);
-        out.remove(row);
-        out.release(row);
-    }
-    let rows = rules.iter().enumerate().map(|(i, t)| (i + 1, t.clone())).chain((!every.is_empty()).then(|| (0, format!("Every page: {every}")))).chain(own.into_iter().enumerate().map(|(i, t)| (OWN + i, t)));
-    for (i, text) in rows {
-        let row = out.insert_html(Ui::AGENT_MEMORY, Node::NONE, &format!("<div class=\"agent-row agent-note\"><span>{}</span></div>", esc(&text)));
-        let button = out.insert_html(row, Node::NONE, "<button type=\"button\" class=\"agent-icon\" title=\"Forget\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\"><path d=\"M7 7l10 10M17 7L7 17\" /></svg></button>");
-        app.st.agent.notes.push((row, button, i));
-    }
-}
-
-/// A click in that list.
-pub fn forget(app: &mut App, host: &mut dyn Host, path: &crate::abi::Handles) {
-    let Some(i) = app.st.agent.notes.iter().find(|n| path.contains(n.1)).map(|n| n.2) else { return };
-    if i >= OWN {
-        let doc = session::doc_id(app).to_string();
-        super::desk::drop(host, &doc, i - OWN);
-        return list(app, host);
-    }
-    if i > 0 {
-        return learn(app, host, Id::NONE, None, &[i]);
-    }
-    let doc = session::doc_id(app).to_string();
-    rules::set_every(host, &doc, None);
-    app.st.agent.stamping = false;
-    list(app, host);
 }

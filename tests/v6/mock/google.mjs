@@ -81,6 +81,7 @@ export function createMock(options = {}) {
     ai: {
       key: 'sk-or-v1-good', claudeKey: 'sk-ant-good', calls: [], fail: null, delay: 0,
       checks: [], verdict: () => '{"ok": true}',
+      who: () => 'quick',
       answer: () => '{"read":"","items":[]}',
       async handle(host, req) {
         const url = req.url, claude = host === 'api.anthropic.com', cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Content-Type': 'application/json' };
@@ -100,6 +101,10 @@ export function createMock(options = {}) {
         if (url.pathname === '/api/v1/key') return send(200, { data: this.keyInfo || { label: 'test' } });
         if (url.pathname === '/api/v1/credits') return this.credits ? send(200, { data: this.credits }) : send(403, { error: { message: 'Only management keys can fetch credits' } });
         if (url.pathname === '/v1/models') return send(200, { data: [{ id: 'claude-test', display_name: 'Claude Test', capabilities: { image_input: { supported: true }, effort: { supported: true } } }] });
+        if (url.pathname === '/api/v1/decisions') {
+          const out = await this.who(call);
+          return out ? send(200, { answers: { who: { type: 'choice', choice: out, probabilities: { [out]: 1 } } } }) : send(500, {});
+        }
         if (check) {
           const out = await this.verdict(call);
           if (out === null) return send(500, {});

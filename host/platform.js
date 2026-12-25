@@ -278,6 +278,40 @@ export default function install(host) {
       };
       ear?.abort();
       ear = own;
+      // The sound itself, 16 kHz in one channel, message 4: what is said in it is found by the app.
+      if (lang === '*') {
+        const Sound = window.AudioContext || window.webkitAudioContext;
+        if (app || !media?.getUserMedia || !Sound) return void Promise.resolve().then(() => end('no-recording'));
+        const context = new Sound();
+        let stream = null;
+        own.abort = () => { clearTimeout(opening); stream?.getTracks().forEach(track => track.stop()); context.close().catch(() => {}); };
+        media.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(it => {
+          stream = it;
+          if (ear !== own) return own.abort();
+          const from = context.createMediaStreamSource(it), cut = context.createScriptProcessor(4096, 1, 1), step = context.sampleRate / 16000;
+          let at = 0, sum = 0, n = 0;
+          cut.onaudioprocess = event => {
+            if (ear !== own) return;
+            opened();
+            const input = event.inputBuffer.getChannelData(0), out = [];
+            for (const v of input) {
+              sum += v; n++;
+              if (++at >= step) { out.push(sum / n); at -= step; sum = n = 0; }
+            }
+            const data = new DataView(new ArrayBuffer(5 + out.length * 2));
+            data.setUint32(0, req, true);
+            data.setUint8(4, 4);
+            out.forEach((v, i) => data.setInt16(5 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+            host.message(CHAN.SPEECH, new Uint8Array(data.buffer));
+          };
+          from.connect(cut);
+          cut.connect(context.destination);
+          it.getTracks()[0].onended = () => { own.abort(); end('aborted'); };
+          opening = setTimeout(() => { own.abort(); end('silent'); }, 6000);
+          return context.resume();
+        }).catch(error => { own.abort(); end(error?.name === 'NotFoundError' ? 'audio-capture' : 'not-allowed'); });
+        return;
+      }
       if (app) {
         const device = window.InhouseSpeech;
         if (!device) return void Promise.resolve().then(() => end('outdated'));

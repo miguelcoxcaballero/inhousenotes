@@ -137,8 +137,6 @@ pub struct Beside {
 impl Beside {
     /// It has writing of the companion on it.
     pub fn noted(&self) -> bool { self.pages.iter().any(|p| !p.ghosts.is_empty()) }
-    /// There is something on it that can be removed.
-    pub fn written(&self) -> bool { self.noted() || self.pages.iter().any(|p| !p.mine.is_empty()) }
     /// Where they wrote on a page, in the pixels of its picture for the model: what is close together counts as one.
     pub fn marks(&self, page: u32) -> Vec<[f64; 4]> {
         let mut all: Vec<[f64; 4]> = Vec::new();

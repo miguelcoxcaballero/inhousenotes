@@ -83,7 +83,65 @@ pub struct Model {
     pub effort: bool,
     /// The longest answer that it can give, in tokens; 0: not known.
     pub room: u32,
+    /// It takes a recording as it takes a picture.
+    pub hears: bool,
 }
+
+/// The model for what needs no thinking over, until they choose another.
+pub fn quick(provider: Provider) -> Model {
+    let (id, name) = match provider {
+        Provider::OpenRouter => ("google/gemini-3.8-flash", "Google: Gemini 3.8 Flash"),
+        Provider::Claude => ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    };
+    Model { id: id.into(), name: name.into(), price: String::new(), effort: true, room: 0, hears: provider == Provider::OpenRouter }
+}
+
+// ---- which model ------------------------------------------------------------------------------------------------
+
+/// Models that write nothing: they choose one of the answers they are given, in a moment and for next to nothing.
+pub const DECIDE: &str = "https://openrouter.ai/api/v1/decisions";
+const JUDGE: &str = "~typesafe/jev-latest";
+/// The one that hears.
+const LISTENER: &str = "~google/gemini-decision-latest";
+/// Writes down what they say for a model that cannot hear.
+const WRITER: &str = "google/gemini-3.5-flash-lite";
+
+/// Who answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Who { Quick, Thinker, Nobody }
+
+fn clip(wav: &str) -> String { format!("{{\"type\":\"input_audio\",\"input_audio\":{{\"data\":\"{wav}\",\"format\":\"wav\"}}}}") }
+
+/// Asks who is to answer these words or recordings. `open`: they come from the microphone, which hears others too.
+pub fn who(words: Option<&str>, clips: &[String], open: bool) -> String {
+    let mut state: Vec<String> = clips.iter().map(|c| clip(c)).collect();
+    state.extend(words.map(json_str));
+    let nobody = if open { ",\"nobody\":\"There are no words in it, or it is certain that they speak with another person or that it is television, music or a video.\"" } else { "" };
+    format!("{{\"model\":\"{}\",\"state\":[{}],\"questions\":{{\"who\":{{\"type\":\"choice\",\"instructions\":\"Somebody who writes in a notebook on a tablet says this, in any language, to the study assistant that lives in it. Who should answer?\",\"criteria\":{{\"quick\":\"The quick one: short or ordinary questions, simple calculations, definitions, yes or no, looking for or opening a file, copying a statement, writing, moving, erasing or drawing something simple, small talk.\",\"thinker\":\"The one that thinks for longer: a hard problem or one with many steps, a proof, checking long work, a plan, a long explanation or a detailed drawing.\"{nobody}}}}}}}}}", if clips.is_empty() { JUDGE } else { LISTENER }, state.join(","))
+}
+
+/// Silence only when it is sure of it.
+pub fn chosen(body: &Json) -> Option<Who> {
+    let a = body.get("answers")?.get("who")?;
+    let of = |k: &str| a.get("probabilities").and_then(|p| p.get(k)).and_then(Json::as_f64).unwrap_or(if a.text("choice") == k { 1.0 } else { 0.0 });
+    a.get("choice")?;
+    Some(if of("nobody") > 0.85 { Who::Nobody } else if of("thinker") > of("quick") { Who::Thinker } else { Who::Quick })
+}
+
+/// Asks what they said.
+pub fn dictation(clips: &[String]) -> String {
+    let clips: String = clips.iter().map(|c| clip(c) + ",").collect();
+    format!("{{\"model\":\"{WRITER}\",\"max_tokens\":2000,\"reasoning\":{{\"effort\":\"low\"}},\"messages\":[{{\"role\":\"user\",\"content\":[{clips}{{\"type\":\"text\",\"text\":\"Write down what is said, word for word and in the language it is said in, with mathematics as it is said. Reply with a JSON object and nothing else: {{\\\"heard\\\": \\\"…\\\"}}. Leave it empty if there are no words.\"}}]}}]}}")
+}
+
+/// The model wants somebody who thinks for longer.
+pub fn harder(text: &str) -> bool {
+    let object = text.find('{').zip(text.rfind('}')).and_then(|(a, b)| Json::parse(text.get(a..=b)?));
+    object.is_some_and(|j| j.get("think").is_some_and(Json::truthy) && j.get("items").is_none())
+}
+
+/// Said to the quick one.
+const HARDER: &str = " You are the quick one of two. If this needs long or careful reasoning (a hard problem, a proof, many steps, a detailed drawing), do not try: reply {\"think\": true} alone, at once, and the other one, who thinks for longer, answers.";
 
 /// How long an answer may be, thinking included: the first time and when that was not enough.
 const ROOM: [u32; 2] = [16_000, 32_000];
@@ -151,7 +209,7 @@ pub fn models(provider: Provider, body: &Json) -> Vec<Model> {
             return None;
         }
         let supported = |path: &[&str]| path.iter().try_fold(m, |j, k| j.get(k)).and_then(|j| j.get("supported")).map(Json::truthy);
-        let (sees, effort, price, room) = match provider {
+        let (sees, effort, price, room, hears) = match provider {
             Provider::OpenRouter => {
                 let a = m.get("architecture");
                 let sees = has(a.and_then(|a| a.get("input_modalities")), "image") && has(a.and_then(|a| a.get("output_modalities")), "text");
@@ -161,12 +219,12 @@ pub fn models(provider: Provider, body: &Json) -> Vec<Model> {
                     (Some(i), Some(o)) => format!("{} in · {} out", money(i), money(o)),
                     _ => String::new(),
                 };
-                (sees, has(m.get("supported_parameters"), "reasoning"), price, m.get("top_provider").and_then(|p| p.get("max_completion_tokens")))
+                (sees, has(m.get("supported_parameters"), "reasoning"), price, m.get("top_provider").and_then(|p| p.get("max_completion_tokens")), has(a.and_then(|a| a.get("input_modalities")), "audio"))
             }
-            Provider::Claude => (supported(&["capabilities", "image_input"]).unwrap_or(true), supported(&["capabilities", "effort"]).unwrap_or(false), String::new(), m.get("max_tokens")),
+            Provider::Claude => (supported(&["capabilities", "image_input"]).unwrap_or(true), supported(&["capabilities", "effort"]).unwrap_or(false), String::new(), m.get("max_tokens"), false),
         };
         let name = [m.text("name"), m.text("display_name"), id].into_iter().find(|n| !n.is_empty()).unwrap_or(id);
-        sees.then(|| Model { id: id.into(), name: name.into(), price, effort, room: room.and_then(Json::as_f64).map_or(0, |v| v.max(0.0) as u32) })
+        sees.then(|| Model { id: id.into(), name: name.into(), price, effort, room: room.and_then(Json::as_f64).map_or(0, |v| v.max(0.0) as u32), hears })
     }).collect()
 }
 
@@ -180,7 +238,7 @@ pub fn suggested(provider: Provider, models: &[Model]) -> usize {
 
 const SYSTEM: &str = "You are a study companion who lives inside a paper-like notebook. There is no chat window: the person writes and draws by hand on a page, and you answer by writing and drawing by hand on that same page, beside their work.
 
-They can also talk or type to you while they work. Their words then come with the picture; spoken ones were turned into text by a machine, so allow for misheard words. The microphone stays open while they work, so it also hears other people, the television and what they say to themselves: when the words are clearly not for you, return no items. Answer everything else they say or type, on the page like everything else: what they call \"this\" or \"here\" is what they are writing or looking at.
+They can also talk or type to you while they work. Their words then come with the picture, written or as a recording, in whatever language they speak; the written ones may have been turned into text by a machine, so allow for misheard words. What they say is for you and they are waiting: always answer it, on the page like everything else, also when it is short, unclear or only half a sentence (then ask in a few words what they mean). Return no items only when it is certain that it is not for you, because they speak with somebody else or it is the television, or when there are no words. What they call \"this\" or \"here\" is what they are writing or looking at.
 
 You get a picture of the page around what is on their screen. The dark or strongly coloured ink is theirs. Pale ink is what you wrote before; it disappears when you write again.
 
@@ -238,7 +296,7 @@ You can write with their own handwriting, which the app learns from their notebo
 When something has to be on every page of this notebook, like the date and the subject at the bottom, send it as a draft with \"write\" and also \"every\": true: after their yes the app writes the same texts at the same place of every new page by itself. In those texts put the date as {dd}/{mm}/{yyyy} (also {d}, {m} and {yy}), never as digits: the app fills it in. Take the subject from the title or the content of this notebook.
 Text is plain, without Markdown. Mathematics goes in LaTeX, which is also written by hand: $…$ inside a line, $$…$$ on a line of its own. Fractions, roots, powers, sums, integrals, limits, matrices, cases, aligned, vectors, boxed and braces all work. In JSON every backslash is doubled: \"$x = \\\\frac{3}{4}$\". Simple things need no LaTeX: 2x = 8, x², √12, π. Only Latin and Greek letters, digits and mathematical signs can be written.";
 
-/// Said as well when they let it read their Drive.
+/// Their Drive.
 const DRIVE: &str = "
 
 You can also look things up in their Google Drive. You can read it, not change it. When they ask about a file or the answer depends on one, reply with one of these objects alone, instead of one with items:
@@ -248,11 +306,6 @@ You then get what you asked for and reply again. You have 8 such steps for an an
 
 A file can also be open beside their notebook, to look at while they write. When they ask to see one, or seeing it would help them, add \"show\" to your answer with items (which may be empty): {\"show\": {\"id\": \"file id\", \"page\": 3}, \"items\": []}. To make a part of it larger, also when it is open already, add \"zoom\": 1 to 5 (1 is the whole width) and \"at\": [x, y], the point of the picture of that page to put in the middle.
 To mark or explain something on a page of that file, give an item \"on\", the number of the page: {\"text\": \"…\", \"x\": 700, \"y\": 340, \"on\": 3}. This works for text, line, curve, arrow and circle; x and y are then in the picture of that page, whose longest side counts as 1300 pixels. Open the page first to see where things are, and write in its margins or empty parts. These notes are only on their screen: the file does not change.";
-
-/// Said when they do not.
-const NO_DRIVE: &str = "
-
-You cannot see their files. If they ask for one, tell them to turn on \"Read my Drive\" in the ⋯ menu of your panel.";
 
 /// Something the model wants to look up before it answers.
 #[derive(Clone, Debug, PartialEq)]
@@ -325,8 +378,6 @@ pub struct Ask {
     pub letter: f64,
     /// The person tapped "Answer now".
     pub tapped: bool,
-    /// They let it read their Drive.
-    pub drive: bool,
     /// The file open beside the notebook: its name, id, the page they see and how many it has.
     pub beside: Option<(String, String, u32, u32)>,
     /// Where they made marks on the page of it that they see, in the pixels of its picture.
@@ -350,6 +401,10 @@ pub struct Ask {
     pub every: String,
     /// The files they use with this notebook and others, and the model's own notes.
     pub desk: String,
+    /// Recordings of what they have just said, in base64.
+    pub clips: Vec<String>,
+    /// Another model thinks for longer than this one.
+    pub quick: bool,
     /// The microphone is on and expects the language of the device, which need not be theirs.
     pub unsure: bool,
 }
@@ -430,6 +485,14 @@ impl Ask {
         if !self.every.is_empty() {
             t += &format!(" The app writes this on every new page of this notebook: {}.", self.every);
         }
+        if self.quick {
+            t += HARDER;
+        }
+        if !self.clips.is_empty() {
+            t += &self.said.as_ref().map_or(String::new(), |s| format!(" They have said to you: \"{s}\""));
+            t += " They have just said to you what is in the recording. After \"answer\" put \"heard\": what they said, word for word, in their language.";
+            return t + if self.draft { " If it is only a yes or a no to your draft, \"heard\" without items is enough." } else { "" };
+        }
         if let Some(said) = &self.said {
             return t + &format!(" They have just said to you: \"{said}\"");
         }
@@ -468,7 +531,7 @@ pub fn body(provider: Provider, model: &Model, again: Again, ask: &Ask, image: &
     let (room, brief) = (again.room(model), if again.brief { BRIEF } else { "" });
     let parts = if parts { ",\"stream\":true" } else { "" };
     let effort = |low: &str| parts.to_string() + if model.effort { low } else { "" };
-    let (system, text, model) = (json_str(&format!("{SYSTEM}{}", if ask.drive { DRIVE } else { NO_DRIVE })), json_str(&(ask.text() + if turns.is_empty() { brief } else { "" })), json_str(&model.id));
+    let (system, text, model) = (json_str(&format!("{SYSTEM}{DRIVE}")), json_str(&(ask.text() + if turns.is_empty() { brief } else { "" })), json_str(&model.id));
     let more: String = turns.iter().enumerate().map(|(i, t)| {
         let pictures: String = t.pictures.iter().map(|p| picture(provider, p) + ",").collect();
         format!(",{{\"role\":\"assistant\",\"content\":{}}},{{\"role\":\"user\",\"content\":[{pictures}{{\"type\":\"text\",\"text\":{}}}]}}", json_str(&t.asked), json_str(&(t.text.clone() + if i + 1 == turns.len() { brief } else { "" })))
@@ -476,6 +539,9 @@ pub fn body(provider: Provider, model: &Model, again: Again, ask: &Ask, image: &
     let mut image = picture(provider, image);
     if !whole.is_empty() {
         image = image + "," + &picture(provider, whole);
+    }
+    for c in ask.clips.iter().filter(|_| provider == Provider::OpenRouter) {
+        image = image + "," + &clip(c);
     }
     match provider {
         Provider::OpenRouter => format!(
@@ -542,6 +608,8 @@ impl Item {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reply {
     pub read: String,
+    /// What they said, when it came as a recording.
+    pub heard: String,
     pub items: Vec<Item>,
     /// A file to open beside the notebook, at a page, and what to write over its pages.
     pub show: Option<(String, u32)>,
@@ -788,7 +856,7 @@ pub fn reply(text: &str) -> Option<Reply> {
     let does = !select.is_empty() || !acts.is_empty() || onto.is_some() || go.is_some() || pen.is_some();
     let list = match json.get("items") {
         Some(l) => l.items(),
-        None if does || show.is_some() || erase != (false, false) || remember.is_some() || !forget.is_empty() || !note.is_empty() => &[],
+        None if json.get("heard").is_some() || does || show.is_some() || erase != (false, false) || remember.is_some() || !forget.is_empty() || !note.is_empty() => &[],
         None => return None,
     };
     let (mut items, mut notes) = (Vec::new(), Vec::new());
@@ -806,7 +874,7 @@ pub fn reply(text: &str) -> Option<Reply> {
     let write = ask("write");
     let offer = write.is_none() && json.get("offer").is_some_and(Json::truthy);
     let write = write.or_else(|| ask("offer"));
-    Some(Reply { select, acts, onto, go, pen, confirm: short(json.text("confirm"), 120), read: json.text("read").chars().take(300).collect(), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
+    Some(Reply { select, acts, onto, go, pen, confirm: short(json.text("confirm"), 120), read: json.text("read").chars().take(300).collect(), heard: short(json.text("heard"), 2000), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
 }
 
 fn item(i: &Json) -> Option<Item> {
@@ -919,6 +987,24 @@ pub fn failure(status: i32, body: &Json) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_model_chooses_who_answers() {
+        let j = Json::parse(&who(Some("¿\"qué\" es?"), &[], false)).unwrap();
+        assert_eq!((j.text("model"), j.get("state").unwrap().items()[0].as_str()), (JUDGE, Some("¿\"qué\" es?")));
+        let of = |j: &Json, k: &str| j.get("questions").and_then(|q| q.get("who")?.get("criteria")?.get(k).cloned()).is_some();
+        assert!(of(&j, "quick") && of(&j, "thinker") && !of(&j, "nobody"));
+        let j = Json::parse(&who(None, &["UklG".into()], true)).unwrap();
+        assert_eq!((j.text("model"), j.get("state").unwrap().items()[0].get("input_audio").unwrap().text("data"), of(&j, "nobody")), (LISTENER, "UklG", true));
+        let said = |t: &str| chosen(&Json::parse(&format!("{{\"answers\":{{\"who\":{t}}}}}")).unwrap());
+        assert_eq!(said(r#"{"choice":"thinker","probabilities":{"quick":0.4,"thinker":0.6}}"#), Some(Who::Thinker));
+        // Silence needs to be sure.
+        assert_eq!(said(r#"{"choice":"nobody","probabilities":{"quick":0.2,"thinker":0.1,"nobody":0.7}}"#), Some(Who::Quick));
+        assert_eq!(said(r#"{"choice":"nobody","probabilities":{"quick":0.02,"thinker":0.0,"nobody":0.98}}"#), Some(Who::Nobody));
+        assert_eq!(said(r#"{"type":"refusal"}"#), None);
+        assert!(Json::parse(&dictation(&["UklG".into()])).is_some());
+        assert!(harder("{\"think\": true}") && !harder("{\"answer\": true, \"items\": []}"));
+    }
 
     #[test]
     fn an_answer_in_parts_is_the_same_wherever_it_is_cut() {
@@ -1049,7 +1135,7 @@ mod tests {
 
     #[test]
     fn requests_are_json_with_the_picture() {
-        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), marks: vec![[10.0, 20.0, 30.0, 40.0]], page: 1, pages: 2, written: "1-2".into(), whole: true, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, next: vec![[5.0, 6.0, 7.0, 8.0]], seen: [0.0, 1.0, 900.0, 600.0], drive: true, said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into(), shown: (true, false), today: "2026-12-24, Thursday".into(), rules: vec!["letra pequeña".into()], ..Ask::default() };
+        let ask = Ask { title: "Mates \"3\"".into(), beside: Some(("Tema 1.pdf".into(), "f1".into(), 3, 20)), marks: vec![[10.0, 20.0, 30.0, 40.0]], page: 1, pages: 2, written: "1-2".into(), whole: true, w: 900, h: 700, fresh: Some([1.0, 2.0, 3.0, 4.0]), line: 30.0, letter: 11.0, tapped: true, next: vec![[5.0, 6.0, 7.0, 8.0]], seen: [0.0, 1.0, 900.0, 600.0], said: Some("¿y \"esto\"?".into()), memory: vec![(3, "2+2".into(), "4".into())], last: "{\"items\":[]}".into(), shown: (true, false), today: "2026-12-24, Thursday".into(), rules: vec!["letra pequeña".into()], ..Ask::default() };
         let or = Json::parse(&body(Provider::OpenRouter, &Model { id: "a/b".into(), effort: true, ..Model::default() }, Again::default(), &ask, "data:image/jpeg;base64,QUJD", "data:image/jpeg;base64,V0hP", &[Turn { asked: "{\"find\":\"\"}".into(), text: "a | b".into(), pictures: vec!["data:image/png;base64,QQ==".into()] }], false)).unwrap();
         let turns = or.get("messages").unwrap().items();
         assert_eq!((turns.len(), turns[2].text("role"), turns[2].text("content")), (4, "assistant", "{\"find\":\"\"}"));
@@ -1091,9 +1177,9 @@ mod tests {
     #[test]
     fn only_models_that_see_are_listed() {
         let j = Json::parse("{\"data\":[{\"id\":\"a/x\",\"name\":\"A: X\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]},\"pricing\":{\"prompt\":\"0.0000003\",\"completion\":\"0.000025\"},\"supported_parameters\":[\"reasoning\"]},{\"id\":\"a/t\",\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]}}]}").unwrap();
-        assert_eq!(models(Provider::OpenRouter, &j), [Model { id: "a/x".into(), name: "A: X".into(), price: "$0.30 in · $25 out".into(), effort: true, room: 0 }]);
+        assert_eq!(models(Provider::OpenRouter, &j), [Model { id: "a/x".into(), name: "A: X".into(), price: "$0.30 in · $25 out".into(), effort: true, room: 0, hears: false }]);
         let j = Json::parse("{\"data\":[{\"id\":\"m1\",\"display_name\":\"M 1\",\"capabilities\":{\"image_input\":{\"supported\":true},\"effort\":{\"supported\":true}}},{\"id\":\"m2\",\"capabilities\":{\"image_input\":{\"supported\":false}}}]}").unwrap();
-        assert_eq!(models(Provider::Claude, &j), [Model { id: "m1".into(), name: "M 1".into(), price: String::new(), effort: true, room: 0 }]);
+        assert_eq!(models(Provider::Claude, &j), [Model { id: "m1".into(), name: "M 1".into(), price: String::new(), effort: true, room: 0, hears: false }]);
     }
 
     #[test]
@@ -1101,7 +1187,7 @@ mod tests {
         let body = Json::parse(r#"{"choices":[{"finish_reason":"stop","message":{"content":"Here:\n```json\n{\"rows\":[\"uno\",\"\"]}\n```"}}]}"#).unwrap();
         assert_eq!(sheet_answer(Provider::OpenRouter, &body).unwrap().get("rows").unwrap().items().len(), 2);
         assert!(sheet_answer(Provider::OpenRouter, &Json::parse("{}").unwrap()).is_none());
-        let model = Model { id: "a/b".into(), name: String::new(), price: String::new(), effort: true, room: 0 };
+        let model = Model { id: "a/b".into(), name: String::new(), price: String::new(), effort: true, room: 0, hears: false };
         for p in [Provider::OpenRouter, Provider::Claude] {
             let b = Json::parse(&sheet(p, &model, "read \"this\"", "data:image/jpeg;base64,AAAA")).unwrap();
             assert_eq!(b.get("messages").unwrap().items()[0].get("content").unwrap().items().len(), 2);

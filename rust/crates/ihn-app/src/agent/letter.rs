@@ -5,7 +5,7 @@
 
 use super::talk::{self, Provider};
 use super::{show_state, T_STUDY};
-use crate::abi::{ev, Io};
+use crate::abi::Io;
 use crate::doc::session;
 use crate::editor::{input, pages};
 use crate::host::LsOp;
@@ -13,7 +13,7 @@ use crate::shell::fx::{self, fetch_flag, Fetch, Response, Src};
 use crate::shell::{self, json::Json};
 use crate::store::{self, Reply, Tx as StoreTx};
 use crate::testapi::json_str;
-use crate::{App, Host, Mod, Prop, Ui};
+use crate::{App, Host, Mod};
 use ihn_core::doc::Doc;
 use ihn_core::hand::{self, own};
 use ihn_core::op::{Body, Tool};
@@ -110,11 +110,6 @@ pub fn wear(app: &mut App, host: &mut dyn Host) {
     hand::wear(Some(k.hand).filter(|h| k.on && ready(h)));
 }
 
-pub fn show(app: &App, host: &mut dyn Host) {
-    let l = &app.st.agent.letter;
-    host.out().prop(Ui::AGENT_HAND_TOGGLE, "checked", Prop::Bool(l.on));
-}
-
 pub fn doing(app: &App) -> Option<String> {
     let s = app.st.agent.letter.study.as_ref().filter(|s| !s.quiet)?;
     // Reading takes most of the time, then cutting the lines.
@@ -142,7 +137,6 @@ pub fn want(app: &mut App, host: &mut dyn Host, on: bool) {
     } else if !known {
         begin(app, host, false);
     }
-    show(app, host);
     show_state(app, host);
 }
 
@@ -445,7 +439,6 @@ fn learnt(app: &mut App, host: &mut dyn Host, hand: own::Hand) {
     } else if !now && !s.quiet {
         shell::toast(app, host, "There is not enough of your handwriting yet. It goes on learning as you write.");
     }
-    show(app, host);
     show_state(app, host);
 }
 
@@ -459,7 +452,6 @@ fn fail(app: &mut App, host: &mut dyn Host, why: &str) {
     if tried.is_some_and(|t| !t.0) {
         shell::toast(app, host, why);
     }
-    show(app, host);
     show_state(app, host);
 }
 
@@ -484,5 +476,3 @@ pub fn forget(app: &mut App, host: &mut dyn Host) {
     hand::wear(None);
 }
 
-/// The switch.
-pub fn toggled(app: &mut App, host: &mut dyn Host, flags: u32) { want(app, host, flags & ev::CHECKED != 0) }

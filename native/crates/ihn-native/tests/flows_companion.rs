@@ -58,7 +58,7 @@ fn item(p: &mut Phone, sel: &str) {
 }
 /// Types a question in the panel.
 fn say(p: &mut Phone, words: &str) {
-    panel(p);
+    more(p);
     p.fill("#agent-say", words);
     p.key("Enter", 0);
 }
@@ -119,7 +119,8 @@ fn a_bad_key_is_refused_and_a_good_one_lists_the_models_that_see() {
     p.edit_mode();
     more(&mut p);
     p.reads("#agent-model-name", "Acme: See 1");
-    assert!(p.is("#agent-auto-toggle:checked"), "it answers by itself");
+    assert!(p.is("#agent-pick-toggle:checked"), "another model chooses who answers");
+    p.reads("#agent-quick-name", "Google: Gemini 3.8 Flash");
     p.run(300);
     p.click("#agent-model");
     p.has("#modal-agent.visible");
@@ -143,7 +144,7 @@ fn claude_gets_the_key_in_its_header_and_the_picture_as_a_block() {
     sum(&mut p, 400.0, 300.0);
     written(&mut p);
     let call = net.eval("const c = mock.ai.calls.find(c => /messages/.test(c.path)); return { h: c.headers, m: c.body.model, s: c.body.messages[0].content[0].source, host: c.host }");
-    assert_eq!((&call["h"]["x-api-key"], &call["m"], &call["host"]), (&json!("sk-ant-good"), &json!("claude-test"), &json!("api.anthropic.com")));
+    assert_eq!((&call["h"]["x-api-key"], &call["m"], &call["host"]), (&json!("sk-ant-good"), &json!("claude-haiku-5-5"), &json!("api.anthropic.com")));
     assert_eq!(call["s"]["media_type"], "image/jpeg");
     assert!(call["s"]["data"].as_str().unwrap().starts_with("/9j/"));
 }
@@ -220,7 +221,8 @@ fn the_eraser_rubs_a_phrase_out_and_an_empty_answer_keeps_the_rest() {
     sum(&mut p, 300.0, 340.0);
     p.until("a third answer", |p| agent(p)["answers"] == 3 || n(&agent(p)["ghosts"]) != left);
     written(&mut p);
-    item(&mut p, "#agent-clear");
+    say(&mut p, "bórralo todo");
+    p.run(300);
     assert_eq!(n(&agent(&mut p)["ghosts"]), 0);
 }
 
@@ -246,13 +248,13 @@ fn writing_again_calls_the_question_off_and_no_credit_is_said_once() {
     p.run(3000);
     assert_eq!(asked(&net), calls, "it goes on asking by itself");
     net.eval("mock.ai.fail = null");
-    item(&mut p, "#agent-now");
+    item(&mut p, "#agent-send");
     p.until("answered", |p| n(&agent(p)["answers"]) == 2);
 }
 
 /// On a phone.
 #[test]
-fn with_the_switch_off_it_answers_only_when_asked() {
+fn closed_it_answers_only_when_asked() {
     let (net, a) = (Net::with("lib.addScene(mock, 'template')"), Dir::new("ai-asked"));
     let like = Options { viewport: ihn_native::ui::Viewport { w: 390.0, h: 800.0, dpr: 2.0, safe: [0.0; 4] }, ..Options::default() };
     let mut p = Phone::of(&net, &a, like, ANA);
@@ -266,17 +268,14 @@ fn with_the_switch_off_it_answers_only_when_asked() {
     p.run(3000);
     assert_eq!(models(), 0);
     connect(&mut p, false);
-    more(&mut p);
-    p.click("#agent-auto-toggle");
-    p.has("#agent-auto-toggle:not(:checked)");
-    p.click("#agent-hide");
+    p.click("#btn-agent");
     p.has("#agent-panel:not(.visible)");
     p.run(400);
     answers(&net, "'Plain words, no JSON'");
     sum(&mut p, 300.0, 300.0);
     p.run(3200);
     assert_eq!(asked(&net), 0);
-    item(&mut p, "#agent-now");
+    item(&mut p, "#agent-send");
     written(&mut p);
     assert_eq!(asked(&net), 1);
 }
@@ -313,12 +312,17 @@ fn it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening() {
     let before = p.asked(platform::op::LISTEN).len();
     p.click("#agent-mic");
     p.until("the microphone", |p| p.asked(platform::op::LISTEN).len() == before + 1);
+    // A device that cannot record has a recogniser.
+    ear(&mut p, 2, "no-recording");
+    let before = before + 1;
+    p.until("the recogniser", |p| p.asked(platform::op::LISTEN).len() == before + 1);
     // Only an open microphone is said to be open.
     assert!(!p.is("#agent-panel.listening"));
     ear(&mut p, 0, "");
     p.has("#agent-panel.listening");
     ear(&mut p, 1, "cuánto es dos más");
-    assert_eq!(p.value("#agent-say"), "cuánto es dos más");
+    p.has("#agent-panel.talking");
+    assert_eq!(p.value("#agent-say"), "", "their words are not shown");
     ear(&mut p, 1, "cuánto es dos más dos");
     ear(&mut p, 2, "");
     written(&mut p);
@@ -342,6 +346,27 @@ fn it_listens_shows_the_words_answers_on_the_page_and_goes_on_listening() {
     p.until("asked", |_| asked(&net) == 2);
 }
 
+/// The sound of the device, a byte in each character: what they say in it goes to a model that hears.
+#[test]
+fn it_records_what_they_say() {
+    let (net, a) = (Net::with(""), Dir::new("ai-sound"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    net.eval(r#"mock.ai.answer = call => call.body.model.includes('lite') ? '{"heard":"was ist das"}' : '{"items":[{"text":"ein Atom","x":200,"y":300}]}'"#);
+    p.click("#agent-mic");
+    p.run(200);
+    let sound = |ms: usize, loud: i16| (0..ms * 16).flat_map(|i| (if i / 40 % 2 == 0 { loud } else { -loud }).to_le_bytes()).map(char::from).collect::<String>();
+    ear(&mut p, 0, "");
+    ear(&mut p, 5, &sound(500, 20));
+    ear(&mut p, 5, &sound(900, 5000));
+    p.has("#agent-panel.talking");
+    ear(&mut p, 5, &sound(1200, 20));
+    written(&mut p);
+    let said = net.eval("const c = mock.ai.calls.filter(c => /completions/.test(c.path)); return [c.length, c[0].body.messages[0].content[0].input_audio.data.slice(0, 4), c[1].body.messages[1].content[0].text]");
+    assert_eq!((n(&said[0]), said[1].as_str()), (2, Some("UklG")));
+    assert!(said[2].as_str().unwrap().contains("They have just said to you: \"was ist das\""), "{said}");
+}
+
 #[test]
 fn a_failed_question_comes_back_to_the_line() {
     let (net, a) = (Net::with(""), Dir::new("ai-typed"));
@@ -353,6 +378,7 @@ fn a_failed_question_comes_back_to_the_line() {
     p.until("it says why", |p| p.texts("#soon-toast").concat().contains("busy"));
     assert_eq!(p.value("#agent-say"), "haz un esquema");
     net.eval("mock.ai.fail = null");
+    more(&mut p);
     p.click("#agent-say");
     p.key("Enter", 0);
     written(&mut p);
@@ -379,8 +405,8 @@ fn the_popup_can_be_read_at_night() {
         let c: Vec<f64> = css.trim_start_matches(|c: char| !c.is_ascii_digit()).trim_end_matches(')').split(',').map(|v| v.trim().parse().unwrap()).collect();
         0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
     };
-    let back = light("#agent-panel", "background-color");
-    for sel in ["#agent-say", "#agent-now", "#agent-model-name", "#agent-voice", "#agent-more"] {
+    let back = light("#agent-panel .agent-bar", "background-color");
+    for sel in ["#agent-say", "#agent-send", "#agent-model-name", "#agent-quick-name", "#agent-mic"] {
         let ink = light(sel, "color");
         assert!((ink - back).abs() > 80.0, "{sel}: {ink} on {back}");
     }
@@ -399,8 +425,6 @@ fn allowed_to_read_drive_it_looks_at_files_and_opens_one_beside_the_notebook() {
     let mut p = phone(&net, &a);
     net.eval(LIBRARY);
     connect(&mut p, false);
-    item(&mut p, "#agent-drive-toggle");
-    p.has("#agent-drive-toggle:checked");
     let state = p.cmd("doc.session.state", json!([]));
     steps(&net, &[r#"{"find":"Newton"}"#, r#"{"open":"txt-notes"}"#, r#"{"open":"doc-physics","pages":[2]}"#, r#"{"show":{"id":"doc-physics","page":2},"items":[{"text":"Aquí","x":300,"y":300,"on":2}]}"#]);
     say(&mut p, "ábreme las leyes de Newton");
@@ -427,12 +451,11 @@ fn the_bar_shares_the_room_and_the_button_changes_sides_and_both_stay() {
     let mut p = phone(&net, &a);
     net.eval(LIBRARY);
     connect(&mut p, false);
-    item(&mut p, "#agent-drive-toggle");
     let show = |p: &mut Phone| {
         steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":1}}"#]);
         say(p, "abre Newton");
         p.until("the file is beside", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
-        p.click("#agent-hide");
+        p.click("#btn-agent");
         p.run(400);
     };
     let edges = |p: &mut Phone, want: [f64; 4]| {
@@ -491,7 +514,8 @@ fn it_looks_at_any_page_and_keeps_its_exercise_word_for_word() {
     let sent = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages.slice(1).map(m => typeof m.content === 'string' ? 0 : m.content.filter(c => c.type === 'image_url').map(c => Buffer.from(c.image_url.url.split(',')[1], 'base64')).filter(b => b[0] === 0xff && b[1] === 0xd8).length)");
     assert_eq!(sent, json!([2, 0, if pages > 1 { 2 } else { 1 }]), "{pages} pages");
     written(&mut p);
-    item(&mut p, "#agent-clear");
+    say(&mut p, "bórralo todo");
+    p.run(300);
     say(&mut p, "¿cuál era el enunciado?");
     p.until("asked again", |_| asked(&net) == 3);
     let text = net.eval("return mock.ai.calls.filter(c => /completions/.test(c.path)).at(-1).body.messages[1].content[0].text");
@@ -503,13 +527,12 @@ fn a_drawing_with_values_moves_and_a_cover_opens_and_nothing_is_saved() {
     let (net, a) = (Net::with(""), Dir::new("ai-live"));
     let mut p = phone(&net, &a);
     connect(&mut p, false);
-    item(&mut p, "#agent-auto-toggle");
     let state = p.cmd("doc.session.state", json!([]));
     net.eval(r#"mock.ai.answer = () => JSON.stringify({ read: '-', items: [{ live: { at: [180, 220, 520, 330], x: [-4, 4], y: [-3, 5], axes: true, vars: [{ name: 'a', from: -2, to: 2, value: 1 }], draw: [{ plot: 'a*x^2 - 1' }] } }, { cover: 'x = 1', label: 'Solución', x: 750, y: 300 }] })"#);
     say(&mut p, "explícame la parábola");
     p.until("both pieces", |p| agent(p)["pieces"].as_array().is_some_and(|l| l.len() == 2));
     p.run(3000);
-    p.click("#agent-hide");
+    p.click("#btn-agent");
     p.run(400);
     let area = |p: &mut Phone, i: usize| agent(p)["pieces"][i]["area"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
     let slider = area(&mut p, 0);
@@ -536,7 +559,6 @@ fn on_a_phone_the_file_goes_below_and_a_broken_one_says_so() {
     p.click("#mode-toggle-btn");
     p.has("#editor-view:not(.read-only)");
     connect(&mut p, false);
-    item(&mut p, "#agent-drive-toggle");
     steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":1}}"#]);
     say(&mut p, "abre Newton");
     p.until("the file is below", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
@@ -553,7 +575,7 @@ fn it_answers_by_itself_only_with_its_panel_open() {
     let (net, a) = (Net::with(""), Dir::new("ai-closed"));
     let mut p = phone(&net, &a);
     connect(&mut p, false);
-    p.click("#agent-hide");
+    p.click("#btn-agent");
     p.has("#agent-panel:not(.visible)");
     p.run(400);
     answers(&net, r#"'{"read":"a","items":[{"text":"uno","x":200,"y":500}]}'"#);
@@ -602,7 +624,6 @@ fn their_pen_writes_on_the_file_beside_and_a_finger_moves_it() {
     let mut p = phone(&net, &a);
     net.eval(LIBRARY);
     connect(&mut p, false);
-    item(&mut p, "#agent-drive-toggle");
     steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":1}}"#]);
     say(&mut p, "abre Newton");
     p.until("the file is beside", |p| p.cmd("agent.beside", json!([]))["pages"] == 3);
@@ -627,7 +648,6 @@ fn rub_it_all_out_works_without_the_model() {
     let mut p = phone(&net, &a);
     net.eval(LIBRARY);
     connect(&mut p, false);
-    item(&mut p, "#agent-drive-toggle");
     steps(&net, &[r#"{"find":"Newton"}"#, r#"{"show":{"id":"doc-physics","page":2},"items":[{"text":"Aquí","x":300,"y":300,"on":2},{"text":"Mira","x":300,"y":300}]}"#]);
     say(&mut p, "ábreme las leyes de Newton");
     let notes = |p: &mut Phone| p.cmd("agent.beside", json!([]))["notes"].as_array().map_or(0, Vec::len);
@@ -647,8 +667,7 @@ fn it_learns_their_handwriting_and_writes_with_it() {
     let (net, a) = (Net::with(""), Dir::new("ai-hand"));
     let mut p = Phone::scene(&net, &a, "plain");
     connect(&mut p, false);
-    item(&mut p, "#agent-auto-toggle");
-    p.click("#agent-hide");
+    p.click("#btn-agent");
     p.run(300);
     let texts = ["la derivada de la suma", "un cuerpo cae del tejado", "calcula el tiempo que tarda", "no hay rozamiento en esto", "puntos medidos con cuidado"];
     for (i, t) in texts.iter().enumerate() {
@@ -658,12 +677,10 @@ fn it_learns_their_handwriting_and_writes_with_it() {
         }
     }
     net.eval(r#"mock.ai.answer = call => /Every numbered cell/.test(call.body.messages.at(-1).content.at(-1).text) ? '{"bad":[2]}' : JSON.stringify({ rows: ["la derivada de la suma", "un cuerpo cae del tejado", "calcula el tiempo que tarda", "no hay rozamiento en esto", "puntos medidos con cuidado"] })"#);
-    // It learns by itself from more lines than these; turned off and on, from what there is.
-    item(&mut p, "#agent-hand-toggle");
-    item(&mut p, "#agent-hand-toggle");
+    // It learns by itself from more lines than these; now, from what there is.
+    p.cmd("agent.hand", json!([]));
     p.until_in(200, "it writes like them", |p| p.count("#soon-toast.visible") > 0);
     assert_eq!(p.text("#soon-toast"), "From now on the AI writes like you.");
-    assert!(p.is("#agent-hand-toggle:checked"));
     assert_eq!(asked(&net), 2);
     answers(&net, r#"'{"items":[{"text":"suma","x":200,"y":400}]}'"#);
     say(&mut p, "suma");
@@ -673,7 +690,6 @@ fn it_learns_their_handwriting_and_writes_with_it() {
     let mut p = Phone::link(&net, &a, ANA, "scene-plain");
     p.edit_mode();
     more(&mut p);
-    assert!(p.is("#agent-hand-toggle:checked"));
 }
 
 #[test]
@@ -681,8 +697,7 @@ fn a_part_is_selected_changed_and_erased_with_words_and_pages_go_by() {
     let (net, a) = (Net::with(""), Dir::new("ai-words"));
     let mut p = phone(&net, &a);
     connect(&mut p, false);
-    item(&mut p, "#agent-auto-toggle");
-    p.click("#agent-hide");
+    p.click("#btn-agent");
     p.run(300);
     sum(&mut p, 260.0, 520.0);
     panel(&mut p);

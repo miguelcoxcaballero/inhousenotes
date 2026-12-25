@@ -8,7 +8,7 @@ test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
 
 const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
 const agent = page => cmd(page, 'agent.state');
-const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true };
+const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true, pick: false };
 
 async function open(page, context, mock, link = LINK, query = '', scene = 'template') {
   await seedSession(context, mock);
@@ -24,6 +24,14 @@ async function open(page, context, mock, link = LINK, query = '', scene = 'templ
   await expect(page.locator('#btn-agent')).toBeVisible();
   if (auto) await page.click('#btn-agent');
 }
+
+/** The field is in the card of the bulb. */
+const type = async (page, words) => {
+  if (!await page.locator('#agent-say').isVisible()) await page.click('#agent-more');
+  await page.fill('#agent-say', words);
+};
+const now = async page => { await type(page, ''); await page.click('#agent-send'); };
+const wipe = async page => { await type(page, 'bórralo todo'); await page.press('#agent-say', 'Enter'); await expect.poll(async () => (await agent(page)).ghosts).toBe(0); };
 
 async function pen(page, points, button = 'left', buttons = 1) {
   const cdp = await page.context().newCDPSession(page);
@@ -69,13 +77,12 @@ test('connecting a model: a bad key is refused, a good one lists the models that
   await page.fill('#agent-search', '');
   await page.locator('.agent-model', { hasText: 'See 1' }).click();
   await expect(page.locator('#modal-agent')).not.toHaveClass(/visible/);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')))).toEqual(LINK);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')))).toEqual({ ...LINK, pick: true, quick: 'google/gemini-3.8-flash', quick_name: 'Google: Gemini 3.8 Flash', quick_effort: true, quick_room: 0, quick_hears: true });
   expect(await page.inputValue('#agent-key')).toBe('');
   // Connected: its panel opens by itself. Disconnecting forgets the key.
   await expect(page.locator('#agent-panel')).toHaveClass(/visible/);
   await page.click('#agent-more');
   await expect(page.locator('#agent-model-name')).toHaveText('Acme: See 1');
-  await expect(page.locator('#agent-auto-toggle')).toBeChecked();
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/menu.png` });
   await page.click('#agent-model');
   await page.click('#btn-agent-disconnect');
@@ -94,7 +101,7 @@ test('Claude: the key goes in its header and the picture as an image block', asy
   await written(page);
   const { body, headers } = chats(mock)[0];
   expect(headers['anthropic-dangerous-direct-browser-access']).toBe('true');
-  expect(body.model).toBe('claude-test');
+  expect(body.model).toBe('claude-haiku-5-5'); // the quick one, until something is too hard for it
   expect(body.messages[0].content[0].source.media_type).toBe('image/jpeg');
 });
 
@@ -164,8 +171,7 @@ test('the eraser rubs a phrase out, a new answer replaces the old one, an empty 
   expect((await agent(page)).ghosts).toBe(left);
   // The second question remembers the first.
   expect(chats(mock)[1].body.messages[1].content[0].text).toContain('They wrote: a You answered: uno / dos');
-  await page.click('#agent-more');
-  await page.click('#agent-clear');
+  await wipe(page);
   expect((await agent(page)).ghosts).toBe(0);
 });
 
@@ -190,8 +196,7 @@ test('writing again calls the question off; a refused key or no credit is said o
   await page.waitForTimeout(3000);
   expect(chats(mock)).toHaveLength(calls); // no more automatic questions
   mock.ai.fail = null;
-  await page.click('#agent-more');
-  await page.click('#agent-now');
+  await now(page);
   await expect.poll(async () => (await agent(page)).answers, { timeout: 8000 }).toBe(2);
 });
 
@@ -222,7 +227,7 @@ test('an answer that is cut off is asked again by itself, and what came complete
 
 test('it sees its draft on the page while they read the question, and corrects it; nothing waits for that', async ({ page, context, mock }) => {
   await open(page, context, mock);
-  const say = async text => { await page.fill('#agent-say', text); await page.press('#agent-say', 'Enter'); };
+  const say = async text => { await type(page, text); await page.press('#agent-say', 'Enter'); };
   let give; const slow = new Promise(done => give = done);
   let seen = 0;
   mock.ai.answer = () => '{"write":"¿Lo escribo?","items":[{"text":"cuatro","x":200,"y":500}]}';
@@ -272,8 +277,7 @@ test('with the switch off it only answers when asked, and an unconnected compani
   await page.waitForTimeout(3200);
   expect(chats(mock)).toHaveLength(0);
   await page.click('#btn-agent');
-  await page.click('#agent-more');
-  await page.click('#agent-now');
+  await now(page);
   await written(page);
   expect(chats(mock)).toHaveLength(1);
   await page.setViewportSize({ width: 390, height: 800 });
@@ -293,6 +297,7 @@ test('formulas in LaTeX are written by hand, also when the model forgets to doub
 
 // A recogniser that hears what the test says.
 const EARS = () => {
+  window.AudioContext = window.webkitAudioContext = undefined; // it cannot record: the recogniser listens
   window.ears = { starts: 0, langs: [], on: null, asked: 0, refuse: false, mute: false };
   navigator.mediaDevices.getUserMedia = async () => {
     ears.asked++;
@@ -333,9 +338,10 @@ test('the panel at the top right listens, shows the words, answers on the page a
   expect(box.x + box.width).toBeCloseTo(1240, 0);
   await clearOfHandle(page);
   expect(box.y).toBeLessThan(140);
-  await expect(page.locator('#agent-left')).toHaveText('$2.50');
+  await expect(page.locator('#agent-credit-text')).toHaveText('$2.50');
   await page.evaluate(() => hear('cuánto es dos más'));
-  await expect(page.locator('#agent-say')).toHaveValue('cuánto es dos más');
+  await expect(panel).toHaveClass(/talking/);
+  await expect(page.locator('#agent-say')).toHaveValue(''); // their words are not shown
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/voice.png` });
   await sum(page, 560, 300); // the pen does not interrupt the voice
   await page.evaluate(() => { hear('cuánto es dos más dos'); rest(); });
@@ -351,7 +357,7 @@ test('the panel at the top right listens, shows the words, answers on the page a
   // The button closes the microphone, and it stays closed the next time.
   await page.click('#agent-mic');
   await expect(panel).not.toHaveClass(/listening/);
-  await page.click('#agent-hide');
+  await page.click('#btn-agent');
   await expect(panel).not.toHaveClass(/visible/);
   await page.click('#btn-agent');
   await page.waitForTimeout(200);
@@ -393,7 +399,7 @@ test('the microphone stays on until they turn it off: silences, answers, typing,
   await expect(page.getByText('Nothing to add here.')).toHaveCount(0); // it was not for the companion: not a word
   await expect(panel).toHaveClass(/listening/);
   // Typing leaves it on, and the words that it hears meanwhile do not mix with the typed ones.
-  await page.fill('#agent-say', 'dibuja');
+  await type(page, 'dibuja');
   await page.evaluate(() => { hear('ponlo en grande'); });
   await expect(say).toHaveValue('dibuja');
   await page.evaluate(() => rest());
@@ -425,7 +431,7 @@ test('the microphone stays on until they turn it off: silences, answers, typing,
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).mute)).toBe(true);
 });
 
-test('the microphone\'s button never asks anything, and what is said around them does not hold up an answer', async ({ page, context, mock }) => {
+test('the microphone\'s button never makes it think, what was said is always answered, and what is said around them does not hold up an answer', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   await open(page, context, mock, { ...LINK, voice: 'es-ES' });
   const panel = page.locator('#agent-panel'), say = page.locator('#agent-say'), mic = page.locator('#agent-mic');
@@ -442,21 +448,19 @@ test('the microphone\'s button never asks anything, and what is said around them
     await expect(say).not.toHaveAttribute('placeholder', 'Thinking…');
   }
   await idle(page);
-  // Half a sentence stays in the field when they turn it off.
+  // What they were saying when they turn it off is answered.
   await expect(panel).toHaveClass(/listening/);
   await page.evaluate(() => hear('dibuja un'));
   await mic.click();
-  await expect(say).toHaveValue('dibuja un');
-  await page.waitForTimeout(400);
-  expect(chats(mock)).toHaveLength(1);
-  await expect(panel).not.toHaveClass(/thinking/);
-  await page.fill('#agent-say', '');
+  await expect.poll(() => chats(mock).length, { timeout: 4000 }).toBe(2);
+  expect(question(mock)).toContain('"dibuja un"');
+  await idle(page);
   // A cough is no question. A question is answered although people go on talking; what they said comes next.
   await mic.click();
   await expect(panel).toHaveClass(/listening/);
   await page.evaluate(() => { hear('eh'); rest(); });
   await page.waitForTimeout(400);
-  expect(chats(mock)).toHaveLength(1);
+  expect(chats(mock)).toHaveLength(2);
   mock.ai.delay = 5000;
   mock.ai.answer = () => '{"items":[{"text":"un átomo es","x":300,"y":620}]}';
   await page.evaluate(() => { hear('qué es un átomo'); rest(); });
@@ -465,12 +469,24 @@ test('the microphone\'s button never asks anything, and what is said around them
   await page.evaluate(() => { hear('y ahora el tiempo'); rest(); });
   await page.waitForTimeout(600);
   await page.evaluate(() => { hear('en toda España'); rest(); });
-  expect(chats(mock)).toHaveLength(2);
+  expect(chats(mock)).toHaveLength(3);
   await expect.poll(async () => (await agent(page)).answers, { timeout: 4000 }).toBe(1);
-  await expect.poll(() => chats(mock).length, { timeout: 4000 }).toBe(3);
+  await expect.poll(() => chats(mock).length, { timeout: 4000 }).toBe(4);
   expect(question(mock)).toContain('"y ahora el tiempo en toda España"');
   await idle(page);
   await expect(panel).not.toHaveClass(/thinking/);
+  // A recogniser that never says that the sentence is over: they have stopped, so it is. The rest of it comes later.
+  mock.ai.delay = 0;
+  await page.evaluate(() => hear('cuánto es tres'));
+  await expect.poll(() => question(mock), { timeout: 4000 }).toContain('"cuánto es tres"');
+  await idle(page);
+  await page.waitForTimeout(2600);
+  const asked = chats(mock).length;
+  await page.evaluate(() => { hear('Cuanto es 3'); rest(); });
+  await page.waitForTimeout(500);
+  expect(chats(mock)).toHaveLength(asked);
+  await page.evaluate(() => { hear('y cuatro'); rest(); });
+  await expect.poll(() => question(mock)).toContain('"y cuatro"');
 });
 
 test('a question that gets nowhere is given up and comes back to its field', async ({ page, context, mock }) => {
@@ -478,7 +494,7 @@ test('a question that gets nowhere is given up and comes back to its field', asy
   await open(page, context, mock, { ...LINK, auto: false });
   await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function () {}; HTMLCanvasElement.prototype.toDataURL = function () { return new Promise(() => {}); }; });
   await page.click('#btn-agent');
-  await page.fill('#agent-say', 'qué es esto');
+  await type(page, 'qué es esto');
   await page.press('#agent-say', 'Enter');
   await expect(page.locator('#agent-panel')).toHaveClass(/thinking/);
   await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/, { timeout: 20_000 });
@@ -509,7 +525,7 @@ test('it is told what is on the paper, sees a part from near with rulers, and wr
   };
   mock.ai.verdict = call => { pieces.push(call.body.messages.at(-1).content); return '{"ok": true}'; };
   await page.click('#btn-agent');
-  await page.fill('#agent-say', 'pon un carácter en cada hueco');
+  await type(page, 'pon un carácter en cada hueco');
   await page.press('#agent-say', 'Enter');
   await written(page);
   expect(told).toContain('The paper is A4');
@@ -549,7 +565,6 @@ test('it says that it listens only when the microphone is open, and asks for it 
   // A recogniser that never starts, and says nothing.
   await page.evaluate(() => { ears.refuse = false; ears.mute = true; });
   await page.click('#agent-mic');
-  await expect(say).toHaveAttribute('placeholder', 'Opening the microphone…');
   await expect.poll(() => page.evaluate(() => ears.starts)).toBe(1);
   await page.waitForTimeout(800);
   await expect(panel).not.toHaveClass(/listening/);
@@ -557,7 +572,6 @@ test('it says that it listens only when the microphone is open, and asks for it 
   await expect(say).toHaveAttribute('placeholder', 'Ask anything');
   await page.evaluate(() => { ears.mute = false; });
   await page.click('#agent-mic');
-  await expect(say).toHaveAttribute('placeholder', 'Listening…');
   await expect(panel).toHaveClass(/listening/);
 });
 
@@ -570,9 +584,9 @@ test('the popup can be read at night', async ({ page, context, mock }) => {
   await page.waitForTimeout(400);
   const faint = await page.evaluate(() => {
     const light = c => { const [r, g, b] = c.match(/[\d.]+/g).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-    const under = light(getComputedStyle(document.getElementById('agent-panel')).backgroundColor);
+    const under = light(getComputedStyle(document.querySelector('#agent-panel .agent-bar')).backgroundColor);
     const of = (el, pseudo) => { const v = light(getComputedStyle(el, pseudo).color); return (Math.max(v, under) + 0.05) / (Math.min(v, under) + 0.05); };
-    const all = [...document.querySelectorAll('#agent-panel :is(input:not([type=checkbox]), button, label, a, small, select)')].filter(el => el.offsetWidth).map(el => [el.id || el.tagName, of(el)]);
+    const all = [...document.querySelectorAll('#agent-panel :is(input:not([type=checkbox]), button, label, a, small)')].filter(el => el.offsetWidth && !el.matches('.agent-orb')).map(el => [el.id || el.tagName, of(el)]);
     all.push(['placeholder', of(document.getElementById('agent-say'), '::placeholder')]);
     return all.filter(it => it[1] < 4.5);
   });
@@ -588,9 +602,9 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   await page.click('#btn-agent');
   await page.evaluate(() => quiet('not-allowed'));
   await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
-  await expect(page.locator('#agent-left')).toHaveText('$4.25');
+  await expect(page.locator('#agent-credit-text')).toHaveText('$4.25');
   mock.ai.fail = { status: 429, body: {} };
-  await page.fill('#agent-say', 'haz un esquema');
+  await type(page, 'haz un esquema');
   await page.press('#agent-say', 'Enter');
   await expect(page.locator('#soon-toast')).toContainText('busy');
   await expect(page.locator('#agent-say')).toHaveValue('haz un esquema');
@@ -600,9 +614,6 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   expect(question(mock)).toContain('"haz un esquema"');
   await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
   await page.click('#agent-more');
-  await expect(page.locator('#agent-credit-text')).toHaveText('$4.25 left');
-  await page.selectOption('#agent-voice', 'de-DE');
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).voice)).toBe('de-DE');
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/panel-more.png` });
   await page.setViewportSize({ width: 390, height: 800 });
   await page.waitForTimeout(500);
@@ -631,7 +642,7 @@ test('in the Android app the device listens: permission, words, the question; an
   await page.evaluate(() => device(0));
   await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
   await page.evaluate(() => device(1, 'cuánto son'));
-  await expect(page.locator('#agent-say')).toHaveValue('cuánto son');
+  await expect(page.locator('#agent-panel')).toHaveClass(/talking/);
   await page.evaluate(() => { device(1, 'cuánto son dos y dos'); device(2); });
   await written(page);
   expect(question(mock)).toContain('"cuánto son dos y dos"');
@@ -657,24 +668,11 @@ test('allowed to read Drive, it finds a file, looks at its pages and only ever r
   const sent = [];
   page.on('request', r => { if (/googleapis\.com\/(upload\/)?drive/.test(r.url())) sent.push([r.method(), decodeURIComponent(r.url())]); });
   await page.click('#btn-agent');
-  await page.click('#agent-more');
-  await expect(page.locator('#agent-drive-toggle')).not.toBeChecked();
-  // Not allowed: the model is not told about Drive and an errand of its own goes nowhere.
-  mock.ai.answer = () => '{"find":"newton"}';
-  await page.fill('#agent-say', 'busca newton');
-  await page.press('#agent-say', 'Enter');
-  await expect.poll(() => chats(mock).length).toBe(1);
-  await expect.poll(async () => (await agent(page)).asking).toBe(false);
-  expect(chats(mock)[0].body.messages[0].content).not.toContain('Google Drive');
-  expect(sent.filter(([, u]) => u.includes('newton'))).toEqual([]);
-
-  await page.check('#agent-drive-toggle');
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')).drive)).toBe(true);
   sent.length = 0;
   const steps = ['{"find":"Newton"}', '{"open":"made-up"}', '```json\n{"open":"doc-physics","pages":[2,3,99]}\n```', '{"open":"doc-physics","pages":[1]}', '{"open":"txt-notes"}', '{"read":"-","items":[{"text":"Está en la página 2","x":200,"y":300}]}'];
   const from = chats(mock).length;
   mock.ai.answer = () => steps[chats(mock).length - from - 1];
-  await page.fill('#agent-say', '¿dónde sale la segunda ley?');
+  await type(page, '¿dónde sale la segunda ley?');
   await page.press('#agent-say', 'Enter');
   await written(page);
   expect(chats(mock)).toHaveLength(from + steps.length);
@@ -705,11 +703,11 @@ test('a drawing with values moves under the pen, a finger or by itself, and a co
   await open(page, context, mock, { ...LINK, auto: false, mute: true });
   const before = await cmd(page, 'doc.session.state');
   await page.click('#btn-agent');
-  await page.fill('#agent-say', 'explícame la parábola');
+  await type(page, 'explícame la parábola');
   await page.press('#agent-say', 'Enter');
   await expect.poll(async () => (await agent(page)).pieces?.length, { timeout: 15000 }).toBe(2);
   await expect.poll(async () => (await agent(page)).pieces[0].values[1], { timeout: 15000 }).toBeGreaterThan(1); // by itself
-  await page.click('#agent-hide');
+  await page.click('#btn-agent');
   // From the page's units to the window.
   const at = async (x, y) => page.evaluate(([x, y]) => { const c = document.querySelector('.agent-ink').parentElement.getBoundingClientRect(); const w = document.querySelector('.agent-ink').parentElement.offsetWidth; return { x: c.x + x * c.width / w, y: c.y + y * c.height / document.querySelector('.agent-ink').parentElement.offsetHeight }; }, [x, y]);
   const row = async i => { const a = (await agent(page)).pieces[0].area; return { a, y: a[3] - 28 * (2 - i) + 14 }; };
@@ -749,7 +747,7 @@ test('a drawing with values moves under the pen, a finger or by itself, and a co
 
 const beside = page => cmd(page, 'agent.beside');
 const noted = page => expect.poll(async () => { const s = await beside(page); return !!s && s.points > 0 && s.shown === s.points; }, { timeout: 15_000 }).toBe(true);
-const say = async (page, words) => { await page.fill('#agent-say', words); await page.press('#agent-say', 'Enter'); };
+const say = async (page, words) => { await type(page, words); await page.press('#agent-say', 'Enter'); };
 const idle = page => expect.poll(async () => (await agent(page)).asking).toBe(false);
 const shot = (page, name) => process.env.IHN_SHOTS && page.screenshot({ path: `${process.env.IHN_SHOTS}/${name}.png` });
 
@@ -811,8 +809,7 @@ test('a file of Drive opens beside the notebook, and the notes over its pages ar
   expect((await beside(page)).drawn).not.toContain(3);
 
   // "Clear" takes the notes away, not the file. Nothing of this is in the notebook.
-  await page.click('#agent-more');
-  await page.click('#agent-clear');
+  await wipe(page);
   expect((await beside(page)).notes).toEqual([]);
   await expect(page.locator('.beside-ink')).toHaveCount(0);
   expect(await cmd(page, 'doc.session.state')).toEqual(doc);
@@ -839,7 +836,7 @@ test('the bar shares the room between the file and the notebook, a button change
   mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : '{"show":{"id":"exam","page":5},"items":[{"text":"Aquí","x":100,"y":100,"on":5}]}';
   const box = s => page.locator(s).first().boundingBox();
   const edges = async () => { const p = await box('#beside'), v = await box('#canvas-viewport'); return [p.x, p.x + p.width, v.x, v.x + v.width].map(Math.round); };
-  const show = async () => { await page.click('#btn-agent'); await say(page, 'abre el examen'); await noted(page); await page.click('#agent-hide'); };
+  const show = async () => { await page.click('#btn-agent'); await say(page, 'abre el examen'); await noted(page); await page.click('#btn-agent'); };
   const inside = async () => {
     const v = await box('#canvas-viewport'), t = await box('#toolbar'), s = await box('canvas.page-canvas'), h = await box('#document-fast-scroll');
     expect(t.x).toBeGreaterThanOrEqual(v.x);
@@ -940,8 +937,7 @@ test('it looks at any page of the notebook by itself and keeps its own exercise 
   if (process.env.IHN_SHOTS) pictures.forEach((p, i) => fs.writeFileSync(`${process.env.IHN_SHOTS}/leaf-${i}.jpg`, image(p)));
   await written(page);
   // Rubbed out and asked about later, the model still has every word of it.
-  await page.click('#agent-more');
-  await page.click('#agent-clear');
+  await wipe(page);
   await say(page, '¿cuál era el enunciado?');
   await expect.poll(() => question(mock)).toContain(exercise);
 });
@@ -956,7 +952,7 @@ test('on a phone the file goes below the notebook; one that cannot be read says 
   await page.click('#btn-agent');
   await say(page, 'abre el examen');
   await noted(page);
-  await page.click('#agent-hide');
+  await page.click('#btn-agent');
   await expect.poll(async () => (await beside(page)).drawn).toContain(2);
   const pane = await page.locator('#beside').boundingBox(), view = await page.locator('#canvas-viewport').boundingBox();
   expect([pane.x, pane.width, Math.round(pane.y + pane.height)]).toEqual([0, 390, 780]);
@@ -992,7 +988,7 @@ test('it writes on the page only while its panel is open; closed, it is quiet an
   mock.ai.delay = 1500;
   await sum(page, 560, 330);
   await expect.poll(() => chats(mock).length, { timeout: 10_000 }).toBe(2);
-  await page.click('#agent-hide'); // on its way: called off
+  await page.click('#btn-agent'); // on its way: called off
   await sum(page, 560, 410);
   await page.waitForTimeout(3500);
   expect(chats(mock)).toHaveLength(2);
@@ -1006,8 +1002,7 @@ test('into the notebook only when told to, as a draft first, moved with words, a
   const draft = '{"write":"¿Lo escribo?","items":[{"text":"Hola mundo","x":200,"y":300}]}';
   mock.ai.answer = () => draft;
   // Not asked for with words, it is only an answer.
-  await page.click('#agent-more');
-  await page.click('#agent-now');
+  await now(page);
   await written(page);
   await expect(asks(page)).toHaveCount(0);
   await say(page, 'escribe hola mundo en mi libreta');
@@ -1037,7 +1032,7 @@ test('into the notebook only when told to, as a draft first, moved with words, a
   // Closed, a draft is not kept.
   await say(page, 'escríbelo en mi libreta');
   await expect(asks(page)).toHaveText('¿Lo escribo?');
-  await page.click('#agent-hide');
+  await page.click('#btn-agent');
   expect((await agent(page)).ghosts).toBe(0);
 });
 
@@ -1099,15 +1094,133 @@ test('"borra todo" always works, also on the file, and pages of the file can be 
   expect(seen[1]).toBeCloseTo(650 / (1300 * 794 / 1123), 1); // the picture is 1300 px high
 });
 
+// A microphone that hears what the test says: `utter` a voice, or silence.
+const SOUND = () => {
+  let sound = null;
+  navigator.mediaDevices.getUserMedia = async () => ({ getTracks: () => [{ stop() { sound = null; } }] });
+  window.AudioContext = class {
+    sampleRate = 48000;
+    destination = {};
+    createMediaStreamSource() { return { connect() {} }; }
+    createScriptProcessor() { return sound = { connect() {} }; }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  };
+  window.utter = (ms, voice = true) => {
+    for (let left = ms * 48; left > 0 && sound; left -= 4096) {
+      const data = Float32Array.from({ length: 4096 }, (_, i) => voice ? Math.sin(i / 15) * 0.3 : (i % 7 - 3) * 1e-4);
+      sound.onaudioprocess({ inputBuffer: { getChannelData: () => data } });
+    }
+  };
+  window.says = ms => { utter(500, false); utter(ms); utter(1200, false); };
+  window.open_ = () => !!sound;
+};
+const records = async (page, context, mock, link) => {
+  await context.addInitScript(SOUND);
+  await open(page, context, mock, { ...LINK, auto: false, ...link });
+  await page.click('#btn-agent');
+  await expect.poll(() => page.evaluate(() => open_())).toBe(true);
+  await page.evaluate(() => utter(600, false));
+  await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
+};
+const wavs = call => call.body.messages[1].content.filter(c => c.type === 'input_audio').map(c => Buffer.from(c.input_audio.data, 'base64'));
+
+test('a model that hears gets what they say as a small recording, without silence or a language', async ({ page, context, mock }) => {
+  mock.ai.answer = () => '{"answer":true,"heard":"cuánto son dos y dos","items":[{"text":"4","x":200,"y":400}]}';
+  await records(page, context, mock, { hears: true });
+  const panel = page.locator('#agent-panel');
+  await page.evaluate(() => utter(4000, false));
+  await page.evaluate(() => utter(1000));
+  await expect(panel).toHaveClass(/talking/);
+  await shot(page, 'talking');
+  await page.evaluate(() => utter(1200, false));
+  await expect(panel).not.toHaveClass(/talking/);
+  await written(page);
+  expect(chats(mock)).toHaveLength(1);
+  const [wav, ...others] = wavs(chats(mock)[0]);
+  expect(others).toEqual([]);
+  expect([wav.toString('latin1', 0, 4), wav.readUInt32LE(24), wav.readUInt32LE(40)]).toEqual(['RIFF', 16000, wav.length - 44]);
+  const seconds = (wav.length - 44) / 32000;
+  expect(seconds).toBeGreaterThan(1.1);
+  expect(seconds).toBeLessThan(2);
+  // A knock asks nothing. Turned off in the middle of a sentence, what they said is answered.
+  await page.evaluate(() => says(40));
+  await page.waitForTimeout(500);
+  expect(chats(mock)).toHaveLength(1);
+  mock.ai.answer = () => '{"answer":true,"heard":"escríbelo","write":"¿Lo escribo?","items":[{"text":"4","x":200,"y":400}]}';
+  await page.evaluate(() => utter(700));
+  await page.click('#agent-mic');
+  await expect.poll(() => chats(mock).length).toBe(2);
+  expect(chats(mock)[1].body.messages[1].content[0].text).toContain('They wrote: (said) cuánto son dos y dos');
+  await expect(panel).toHaveClass(/asks/);
+  await shot(page, 'asks');
+  // Their yes is heard too.
+  await expect(page.locator('#agent-yes')).toBeVisible();
+  const had = await strokes(page);
+  mock.ai.answer = () => '{"answer":false,"heard":"Sí."}';
+  await cmd(page, 'agent.mic');
+  await expect.poll(() => page.evaluate(() => open_())).toBe(true);
+  await page.evaluate(() => says(500));
+  await expect.poll(async () => (await strokes(page))[0]).toBeGreaterThan(had[0]);
+  await expect(panel).not.toHaveClass(/asks/);
+});
+
+test('another model chooses who answers, and never makes them wait for it', async ({ page, context, mock }) => {
+  mock.ai.answer = () => '{"answer":true,"heard":"algo","items":[{"text":"vale","x":200,"y":400}]}';
+  await records(page, context, mock, { hears: true, pick: true, quick: 'fast/one', quick_name: 'Fast One', quick_effort: true, quick_hears: true });
+  const who = () => mock.ai.calls.filter(c => /decisions/.test(c.path));
+  const models = () => chats(mock).map(c => c.body.model);
+  await page.evaluate(() => says(800));
+  await expect.poll(models).toEqual(['fast/one']);
+  expect([who()[0].body.model, who()[0].body.state[0].type, Object.keys(who()[0].body.questions.who.criteria)]).toEqual(['~google/gemini-decision-latest', 'input_audio', ['quick', 'thinker', 'nobody']]);
+  await idle(page);
+  mock.ai.who = () => 'thinker';
+  await say(page, 'demuestra el teorema');
+  await expect.poll(models).toEqual(['fast/one', 'acme/see-1']);
+  expect([who()[1].body.model, who()[1].body.state[0]]).toEqual(['~typesafe/jev-latest', 'demuestra el teorema']);
+  await idle(page);
+  // The television: nothing is asked.
+  mock.ai.who = () => 'nobody';
+  await page.evaluate(() => says(800));
+  await expect.poll(() => who().length).toBe(3);
+  await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/);
+  await page.waitForTimeout(400);
+  expect(models()).toHaveLength(2);
+  // It fails: the quick one begins, and hands over what is too hard for it.
+  mock.ai.who = () => null;
+  mock.ai.answer = call => call.body.model === 'fast/one' ? '{"think": true}' : '{"items":[{"text":"largo","x":200,"y":400}]}';
+  await say(page, 'y esto otro');
+  await expect.poll(models).toEqual(['fast/one', 'acme/see-1', 'fast/one', 'acme/see-1']);
+  await idle(page);
+  // Switched off, there is one model.
+  await page.click('#agent-more');
+  await expect(page.locator('#agent-quick')).toContainText('Fast One');
+  await shot(page, 'card');
+  await page.locator('label[for=agent-pick-toggle]').click();
+  await expect(page.locator('#agent-quick')).toBeHidden();
+  await expect(page.locator('#agent-model')).toHaveText('ModelAcme: See 1');
+  mock.ai.answer = () => '{"items":[]}';
+  await say(page, 'nada más');
+  await expect.poll(models).toHaveLength(5);
+  expect([models()[4], who().length]).toEqual(['acme/see-1', 4]);
+});
+
+test('for a model that cannot hear, another one writes down what they say', async ({ page, context, mock }) => {
+  mock.ai.answer = call => call.body.model === 'google/gemini-3.5-flash-lite' ? '{"heard":"was ist das"}' : '{"items":[{"text":"ein Atom","x":200,"y":400}]}';
+  await records(page, context, mock);
+  await page.evaluate(() => says(900));
+  await written(page);
+  expect(chats(mock).map(c => c.body.model)).toEqual(['google/gemini-3.5-flash-lite', 'acme/see-1']);
+  expect(chats(mock)[0].body.messages[0].content[0].input_audio.format).toBe('wav');
+  expect(question(mock)).toContain('They have just said to you: "was ist das"');
+});
+
 test('what they always want: remembered for the account, asked on opening, written on every new page', async ({ page, context, mock }) => {
   await open(page, context, mock, { ...LINK, auto: false, mute: true });
   await page.click('#btn-agent');
   mock.ai.answer = () => '{"remember":{"text":"Escribir la fecha y la asignatura abajo en cada página","ask":"¿Te escribo la fecha como siempre?","same":true},"items":[]}';
   await say(page, 'en todas las libretas con esta plantilla quiero la fecha y la asignatura abajo, pregúntamelo al abrir');
   await expect(page.locator('#soon-toast')).toHaveText('Remembered.');
-  await page.click('#agent-more');
-  await expect(page.locator('.agent-note')).toHaveText(['Escribir la fecha y la asignatura abajo en cada página']);
-  await shot(page, 'memory');
   const again = async () => {
     await page.reload();
     await page.waitForFunction(() => window.__IHN_TEST_API__);
@@ -1135,10 +1248,9 @@ test('what they always want: remembered for the account, asked on opening, writt
   expect((await strokes(page)).at(-1)).toBeGreaterThan(8);
   expect(chats(mock)).toHaveLength(calls);
   // Forgotten, nothing is asked.
-  await page.click('#agent-more');
-  await expect(page.locator('.agent-note')).toHaveCount(2);
-  await page.locator('.agent-note button').first().click();
-  await expect(page.locator('.agent-note')).toHaveText(['Every page: {dd}/{mm}/{yyyy} Física']);
+  mock.ai.answer = () => '{"forget":[1],"items":[]}';
+  await say(page, 'olvida lo de la fecha');
+  await expect(page.locator('#soon-toast')).toHaveText('Forgotten.');
 });
 
 test('the microphone learns which language they speak from the model, once', async ({ page, context, mock }) => {
@@ -1151,7 +1263,6 @@ test('the microphone learns which language they speak from the model, once', asy
   await expect.poll(() => page.evaluate(() => ears.langs.at(-1))).toBe('es-ES');
   expect(question(mock)).toContain('does not know yet which language they speak');
   await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
-  await expect(page.locator('#agent-voice')).toHaveValue('es-ES');
   await idle(page);
   await page.evaluate(() => { hear('qué es esto'); rest(); });
   await expect.poll(() => question(mock)).toContain('"qué es esto"');
@@ -1179,7 +1290,7 @@ const inParts = page => page.addInitScript(() => {
 const model = (page, what, text) => page.evaluate(([w, t]) => window.__model[w](t), [what, text]);
 const asked = async (page, words) => {
   await page.evaluate(() => { window.__byHand = true; window.__model = null; });
-  await page.fill('#agent-say', words);
+  await type(page, words);
   await page.press('#agent-say', 'Enter');
   await page.waitForFunction(() => window.__model);
 };
@@ -1231,11 +1342,8 @@ test('an answer that breaks off keeps what came; one that they rub out does not 
   await asked(page, 'dos');
   await model(page, 'say', '{"items":[{"text":"fuera","x":200,"y":400},');
   await expect.poll(async () => (await agent(page)).answers).toBe(2);
-  await page.click('#agent-more');
-  await page.click('#agent-clear');
+  await wipe(page);
   expect((await agent(page)).ghosts).toBe(0);
-  await model(page, 'say', '{"text":"tampoco","x":200,"y":440}]}');
-  await model(page, 'end');
   await page.waitForTimeout(300);
   expect(await agent(page)).toMatchObject({ ghosts: 0, asking: false, arrives: false });
   // Nothing came at all: it is said, and their words come back.
@@ -1268,11 +1376,7 @@ test('what they work with is remembered by itself: the file and its page, its ow
   await asks('voy por el 12', 3);
   expect(told(chats(mock)[2])).toMatch(/Files they work with on this notebook[^]*\nexam \| Hoja 3.pdf \| PDF \| 1 \| 2\n/);
   expect(told(chats(mock)[2])).toContain('- exercise sheet: Hoja 3, 1-9 on page 2');
-  // A newer note about the same takes the place of the old one, and each can be forgotten.
-  await page.click('#agent-more');
-  await expect(page.locator('.agent-note span')).toHaveText(['Theory: tema 1', 'exercise sheet: Hoja 3, they are at 12']);
-  await page.locator('.agent-note button').first().click();
-  await expect(page.locator('.agent-note span')).toHaveText(['exercise sheet: Hoja 3, they are at 12']);
+  // A newer note about the same takes the place of the old one.
   // Another day: it opens the file without looking for it.
   await page.reload();
   await page.waitForFunction(() => window.__IHN_TEST_API__);
@@ -1289,7 +1393,7 @@ test('the statement of an exercise that they begin is offered, written after the
   await open(page, context, mock);
   mock.ai.answer = () => '{"read":"12)","offer":"¿Escribo el enunciado?","items":[{"text":"Calcula la derivada","x":420,"y":330}]}';
   await sum(page, 560, 250);
-  const box = page.locator('.agent-ask');
+  const box = page.locator('#agent-yes');
   await expect(page.locator('#agent-ask-text')).toHaveText('¿Escribo el enunciado?', { timeout: 15_000 });
   await expect(box).toBeVisible();
   // They write on: it goes, and nothing was written.
@@ -1315,9 +1419,7 @@ test('a 1 alone brings the statement: the file beside goes with the question', a
   await say(page, 'abre la hoja');
   await expect(page.locator('.beside-page')).toHaveCount(20, { timeout: 15_000 });
   await expect.poll(async () => (await agent(page)).asking).toBe(false);
-  await page.click('#agent-more');
-  await page.locator('#agent-auto-toggle').evaluate(e => e.click());
-  await page.keyboard.press('Escape');
+  await cmd(page, 'agent.auto');
   const at = [200, 300]; // the file is on the right
   await pen(page, [[at[0], at[1]], [at[0], at[1] + 6], [at[0], at[1] + 12]]);
   await expect(page.locator('#agent-ask-text')).toHaveText('¿Escribo el enunciado?', { timeout: 15_000 });
@@ -1348,7 +1450,7 @@ test('what it looks up for a statement goes on when the pen touches the page, an
   await sum(page, 560, 400);
   slow(); slow = null;
   await expect.poll(() => steps, { timeout: 15_000 }).toBeGreaterThan(4);
-  await expect(page.locator('.agent-ask')).toBeHidden();
+  await expect(page.locator('#agent-yes')).toBeHidden();
   slow?.();
 });
 
@@ -1396,7 +1498,6 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
   await page.click('#btn-agent');
   await page.click('#agent-more');
   // Nobody has to ask for it, and it does not say that it does so.
-  await expect(page.locator('#agent-hand-toggle')).toBeChecked();
   await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(page.locator('#agent-say')).not.toHaveAttribute('placeholder', /Learning/);
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand') || '{}').on), { timeout: 60_000 }).toBe(true);
@@ -1407,18 +1508,11 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
   if (process.env.IHN_SHOTS) for (const [i, c] of chats(mock).entries()) fs.writeFileSync(`${process.env.IHN_SHOTS}/hand-${i}.jpg`, Buffer.from(c.body.messages[0].content.find(p => p.image_url).image_url.url.split(',')[1], 'base64'));
   const hand = await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).hand);
   for (const c of 'aeioudlntcp') expect(hand).toContain(`\n${c} `);
-  await expect(page.locator('#agent-hand-toggle')).toBeChecked();
   // Nothing of it went into the notebook, and it writes with those letters.
   expect((await strokes(page))[0]).toBe(drawn);
   await say(page, 'suma');
   await written(page);
   if (process.env.IHN_SHOTS) await page.screenshot({ path: `${process.env.IHN_SHOTS}/hand-page.png` });
-  // Off and on again: it does not have to learn once more. The menu is still open.
-  await expect(page.locator('#agent-panel')).toHaveClass(/more/);
-  await page.locator('label[for=agent-hand-toggle]').click();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).on)).toBe(false);
-  await page.locator('label[for=agent-hand-toggle]').click();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')).on)).toBe(true);
   expect(seen).toHaveLength(3);
 });
 
@@ -1428,12 +1522,9 @@ test('their handwriting comes from the other notebooks of the device too; withou
   mock.ai.answer = () => '{"rows":[]}';
   await page.click('#btn-agent');
   await page.click('#agent-more');
-  await page.locator('label[for=agent-hand-toggle]').click();
-  await expect(page.locator('#agent-hand-toggle')).not.toBeChecked();
-  await page.locator('label[for=agent-hand-toggle]').click();
+  await cmd(page, 'agent.hand');
   await expect(page.locator('#soon-toast')).toContainText('Write a few more lines');
-  await expect(page.locator('#agent-hand-toggle')).toBeChecked();
-  await page.click('#agent-hide');
+  await page.click('#btn-agent');
   const cdp = await context.newCDPSession(page);
   const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado'];
   for (const [i, t] of texts.entries()) await handwrite(page, cdp, t, 420, 260 + i * 48);
@@ -1453,11 +1544,10 @@ test('their handwriting comes from the other notebooks of the device too; withou
   };
   await page.click('#btn-agent');
   await page.click('#agent-more');
-  await page.locator('label[for=agent-hand-toggle]').click();
-  await page.locator('label[for=agent-hand-toggle]').click();
+  await cmd(page, 'agent.hand');
   await expect.poll(() => rows.length, { timeout: 30_000 }).toBeGreaterThan(0);
-  // Turned off in the middle: nothing is kept.
-  await page.locator('label[for=agent-hand-toggle]').click();
+  // Called off in the middle: nothing is kept.
+  await cmd(page, 'agent.hand', 'off');
   await expect(page.locator('#agent-say')).not.toHaveAttribute('placeholder', /Learning/);
   const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent_hand')));
   expect(kept.on).toBe(false);
@@ -1512,8 +1602,7 @@ test('they write on the file beside the notebook with their own pen: only on the
   // The mouse writes too, a finger does not. "Clear" removes everything.
   await page.mouse.move(...at(0.2, 0.8)); await page.mouse.down(); await page.mouse.move(...at(0.4, 0.82), { steps: 5 }); await page.mouse.up();
   expect(await mine()).toBe(2);
-  await page.click('#agent-more');
-  await page.click('#agent-clear');
+  await wipe(page);
   expect([await mine(), (await beside(page)).notes]).toEqual([0, []]);
 });
 

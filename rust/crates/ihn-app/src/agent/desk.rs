@@ -123,15 +123,10 @@ pub fn note(host: &mut dyn Host, doc: &str, text: &str) {
     });
 }
 
-/// Forgets the note `i`.
-pub fn drop(host: &mut dyn Host, doc: &str, i: usize) {
-    change(host, doc, |d| if i < d.notes.len() { d.notes.remove(i); });
-}
-
 /// For the model: the files used here and lately on other notebooks, if it may read Drive, and its notes.
-pub fn told(d: &Desk, other: &[Used], drive: bool) -> String {
+pub fn told(d: &Desk, other: &[Used]) -> String {
     let mut t = String::new();
-    let mut files = |title: &str, files: &[Used]| if drive && !files.is_empty() {
+    let mut files = |title: &str, files: &[Used]| if !files.is_empty() {
         t += &format!(" {title}, as id | name | kind | times opened | page they were at; you can open them without a search:");
         for u in files {
             t += &format!("\n{} | {} | {} | {} | {}", u.file.id, u.file.name, super::files::kind(&u.file.mime), u.times, u.page);
@@ -187,9 +182,7 @@ mod tests {
         note(&mut h, "a", "He confuses\n sin and cos");
         note(&mut h, "a", "exercise sheet: they are at 15");
         assert_eq!(of(&mut h, "a").notes, ["He confuses sin and cos", "exercise sheet: they are at 15"]);
-        drop(&mut h, "a", 0);
-        drop(&mut h, "a", 7);
-        assert_eq!(of(&mut h, "a").notes.len(), 1);
+        assert_eq!(of(&mut h, "a").notes.len(), 2);
         for i in 0..30 {
             note(&mut h, "a", &format!("{i} {}", "x".repeat(400)));
         }

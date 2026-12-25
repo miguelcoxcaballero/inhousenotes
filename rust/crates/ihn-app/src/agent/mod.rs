@@ -22,6 +22,7 @@ mod deeds;
 mod desk;
 mod dots;
 mod draft;
+mod ear;
 mod files;
 mod ink;
 mod leaves;
@@ -57,10 +58,6 @@ use live::{Hit, Kind, Piece};
 use talk::{Ask, Item, Model, Provider};
 
 const L_BUTTON: u32 = tag(Mod::Agent, 1);
-const L_HIDE: u32 = tag(Mod::Agent, 2);
-const L_AUTO: u32 = tag(Mod::Agent, 3);
-const L_NOW: u32 = tag(Mod::Agent, 4);
-const L_CLEAR: u32 = tag(Mod::Agent, 5);
 const L_MODEL: u32 = tag(Mod::Agent, 6);
 const L_CLOSE: u32 = tag(Mod::Agent, 7);
 const L_OVERLAY: u32 = tag(Mod::Agent, 8);
@@ -76,12 +73,13 @@ const L_SAY: u32 = tag(Mod::Agent, 17);
 const L_SAY_KEY: u32 = tag(Mod::Agent, 18);
 const L_MIC: u32 = tag(Mod::Agent, 19);
 const L_MORE: u32 = tag(Mod::Agent, 20);
-const L_VOICE: u32 = tag(Mod::Agent, 21);
-const L_DRIVE: u32 = tag(Mod::Agent, 22);
 const L_YES: u32 = tag(Mod::Agent, 29);
 const L_NO: u32 = tag(Mod::Agent, 30);
-const L_MEMORY: u32 = tag(Mod::Agent, 31);
+const L_SEND: u32 = tag(Mod::Agent, 2);
+const L_PICK: u32 = tag(Mod::Agent, 3);
+const L_QUICK: u32 = tag(Mod::Agent, 4);
 const T_PAUSE: u32 = tag(Mod::Agent, 1);
+const T_REST: u32 = tag(Mod::Agent, 48);
 const T_EAR: u32 = tag(Mod::Agent, 40);
 const T_LEARN: u32 = tag(Mod::Agent, 47);
 const T_DUE: u32 = tag(Mod::Agent, 45);
@@ -89,13 +87,16 @@ const T_DOTS: u32 = tag(Mod::Agent, 46);
 const T_LEAF: u32 = tag(Mod::Agent, 41);
 const T_STUCK: u32 = tag(Mod::Agent, 42);
 pub(super) const T_STUDY: u32 = tag(Mod::Agent, 43);
-const L_HAND: u32 = tag(Mod::Agent, 37);
 /// How long the model may take over one reply, and everything else over one step, in milliseconds.
 const REPLY: f64 = 60_000.0;
 const STEP: f64 = 12_000.0;
 /// How long it may pause in the middle of an answer, and how long a whole answer may take.
 const SILENCE: f64 = 25_000.0;
 const ANSWER: f64 = 180_000.0;
+/// Words of a recogniser that change no more for this long are the whole sentence, whether it says so or not.
+const REST: f64 = 1300.0;
+/// How long it may take to choose who answers.
+const CHOICE: f64 = 2500.0;
 /// Words that follow this soon belong to the same question, for as long as `ADDED`.
 const SAME: f64 = 2500.0;
 const ADDED: f64 = 8000.0;
@@ -126,8 +127,9 @@ struct Link {
     mute: bool,
     /// The language they speak, as in `es-ES`; empty: the device's.
     voice: String,
-    /// It may read their Drive.
-    drive: bool,
+    /// The quick model, and whether another one chooses between it and `model` every time.
+    quick: Model,
+    pick: bool,
 }
 
 /// A canvas over a page with the companion's writing; `x0, y0` is its corner in page units.
@@ -158,6 +160,10 @@ struct Asking {
     files: files::Files,
     /// It has said that it answers.
     will: bool,
+    /// The question is ready, and who answers it is not known yet.
+    waits: bool,
+    /// The model that thinks for longer answers.
+    slow: bool,
     /// The page of the file beside goes with the question: the statement of what they begin is most often there.
     sheet: Option<(String, u32)>,
     /// Ink that they had written when it was asked.
@@ -220,6 +226,15 @@ pub struct State {
     said: Option<String>,
     /// What they said while the question before it was being answered, and since when they add to that one.
     later: Option<String>,
+    /// The same as recordings, for models that hear.
+    clips: Vec<String>,
+    later_clips: Vec<String>,
+    /// Recordings that are being turned into words, for the others.
+    unread: Vec<String>,
+    read_req: u32,
+    /// Who answers is being asked, and what was said to that.
+    who_req: u32,
+    who: Option<talk::Who>,
     begun: f64,
     asking: Option<Asking>,
     /// The provider refused the key, the credit or the model: no more automatic questions until something changes.
@@ -258,8 +273,6 @@ pub struct State {
     stamping: bool,
     /// This notebook was looked at for something to ask.
     greeted: bool,
-    /// The rows of the memory: the row, its button and the number of the rule, 0 for what goes on every page.
-    notes: Vec<(Node, Node, usize)>,
     // ---- its panel
     panel: bool,
     more: bool,
@@ -269,6 +282,13 @@ pub struct State {
     ear: Option<u32>,
     since: f64,
     heard: String,
+    /// Words of this sentence that were answered already.
+    taken: usize,
+    sound: ear::Ear,
+    /// They are speaking.
+    talking: bool,
+    /// This device cannot record: its own recogniser listens.
+    plain: bool,
     /// The microphone is really open.
     hearing: bool,
     /// It has been open since they turned it on.
@@ -276,6 +296,8 @@ pub struct State {
     /// Times in a row that it closed at once.
     tries: u32,
     settings: bool,
+    /// The quick model is being chosen there.
+    slot: bool,
     typed: String,
     /// The question on its way was spoken.
     spoken: bool,
@@ -318,17 +340,23 @@ fn read_link(app: &mut App, text: &str) {
     if key.is_empty() || j.text("model").is_empty() {
         return;
     }
-    let model = Model { id: j.text("model").into(), name: j.text("name").into(), price: String::new(), effort: j.get("effort").is_some_and(Json::truthy), room: j.get("room").and_then(Json::as_f64).map_or(0, |v| v as u32) };
-    app.st.agent.link = Some(Link { provider: Provider::parse(j.text("provider")), key, model, auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into(), drive: j.get("drive").is_some_and(Json::truthy) });
+    let of = |k: &str, id: &str, name: &str| Model { id: id.into(), name: name.into(), price: String::new(), effort: j.get(&format!("{k}effort")).is_some_and(Json::truthy), room: j.get(&format!("{k}room")).and_then(Json::as_f64).map_or(0, |v| v as u32), hears: j.get(&format!("{k}hears")).is_some_and(Json::truthy) };
+    let provider = Provider::parse(j.text("provider"));
+    let mut model = of("", j.text("model"), j.text("name"));
+    // Connected before it mattered: these all hear.
+    model.hears |= j.get("hears").is_none() && provider == Provider::OpenRouter && model.id.contains("google/gemini-");
+    let quick = if j.text("quick").is_empty() { talk::quick(provider) } else { of("quick_", j.text("quick"), j.text("quick_name")) };
+    app.st.agent.link = Some(Link { provider, key, model, quick, pick: j.get("pick").is_none_or(Json::truthy), auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into() });
 }
 
 fn link_text(l: &Link) -> String {
     format!(
-        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}}}",
+        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}{}}}",
         l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
         if l.model.room > 0 { format!(",\"room\":{}", l.model.room) } else { String::new() },
         if l.mute { ",\"mute\":true" } else { "" },
-        if l.drive { ",\"drive\":true" } else { "" },
+        if l.model.hears { ",\"hears\":true" } else { "" },
+        format!(",\"pick\":{},\"quick\":{},\"quick_name\":{},\"quick_effort\":{},\"quick_room\":{},\"quick_hears\":{}", l.pick, json_str(&l.quick.id), json_str(&l.quick.name), l.quick.effort, l.quick.room, l.quick.hears),
         if l.voice.is_empty() { String::new() } else { format!(",\"voice\":{}", json_str(&l.voice)) }
     )
 }
@@ -358,10 +386,12 @@ fn restore(app: &mut App, host: &mut dyn Host, text: &str) {
 fn show_link(app: &App, host: &mut dyn Host) {
     let link = app.st.agent.link.as_ref();
     let out = host.out();
-    out.prop(Ui::AGENT_AUTO_TOGGLE, "checked", Prop::Bool(link.is_some_and(|l| l.auto)));
-    out.prop(Ui::AGENT_DRIVE_TOGGLE, "checked", Prop::Bool(link.is_some_and(|l| l.drive)));
+    let pick = link.is_some_and(|l| l.pick);
+    out.prop(Ui::AGENT_PICK_TOGGLE, "checked", Prop::Bool(pick));
+    out.class(Ui::AGENT_PANEL, "picks", pick);
+    out.text(Ui::AGENT_MODEL_LABEL, if pick { "Thinking" } else { "Model" });
     out.text(Ui::AGENT_MODEL_NAME, link.map_or("", |l| &l.model.name));
-    out.prop(Ui::AGENT_VOICE, "value", Prop::Str(link.map_or("", |l| &l.voice)));
+    out.text(Ui::AGENT_QUICK_NAME, link.map_or("", |l| &l.quick.name));
 }
 
 // ---- when to look -----------------------------------------------------------------------------------------------
@@ -553,17 +583,128 @@ fn ask(app: &mut App, host: &mut dyn Host, words: String, spoken: bool) {
         app.st.agent.begun = now;
     }
     app.st.agent.granted = false;
+    let later = app.st.agent.later.take();
     stop_asking(app, host);
+    app.st.agent.later = later;
     let st = &mut app.st.agent;
+    st.clips.clear();
     // What they add at once goes with the question.
     let before = st.said.take().filter(|_| spoken).map_or(String::new(), |s| s + " ");
     st.said = Some((before + words).chars().take(2000).collect());
     (st.tapped, st.halted) = (true, false);
+    choose_who(app, host);
     if input::contact(app).is_some() { arm(app, host, 300.0) } else { look(app, host) }
+}
+
+/// Everything they say goes to the model itself, if all that may answer can hear.
+fn direct(app: &App) -> bool { app.st.agent.link.as_ref().is_some_and(|l| l.model.hears && (!l.pick || l.quick.hears)) }
+
+/// They have said something: here is the recording.
+#[inline(never)]
+fn ask_clip(app: &mut App, host: &mut dyn Host, clip: String) {
+    if view::read_only(app) || app.st.agent.link.is_none() || !app.st.agent.panel {
+        return;
+    }
+    if !direct(app) {
+        app.st.agent.unread.push(clip);
+        return dictate(app, host);
+    }
+    let now = host.now();
+    let begun = arrives(app);
+    if answers(app) && spoke(app) {
+        let st = &mut app.st.agent;
+        let sent = st.asking.as_ref().map_or(now, |a| a.at);
+        if begun || now - sent > SAME || now - st.begun > ADDED {
+            st.later_clips.push(clip);
+            return;
+        }
+    } else {
+        let st = &mut app.st.agent;
+        st.begun = now;
+        st.clips.clear();
+        st.said = None;
+    }
+    stop_asking(app, host);
+    let st = &mut app.st.agent;
+    st.clips.push(clip);
+    (st.spoken, st.tapped, st.halted, st.granted) = (true, true, false, false);
+    choose_who(app, host);
+    if input::contact(app).is_some() { arm(app, host, 300.0) } else { look(app, host) }
+}
+
+/// They said something, in words or as a recording.
+fn spoke(app: &App) -> bool { app.st.agent.said.is_some() || !app.st.agent.clips.is_empty() }
+
+fn post(app: &mut App, host: &mut dyn Host, url: &str, body: &str, deadline_ms: f64) -> u32 {
+    let req = app.req(Mod::Agent);
+    let Some(l) = &app.st.agent.link else { return 0 };
+    let headers = l.provider.headers(&l.key);
+    fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE, deadline_ms, body: Src::Bytes(body.as_bytes()), ..Fetch::default() });
+    req
+}
+
+/// Recordings become words first, for a model that cannot hear.
+#[inline(never)]
+fn dictate(app: &mut App, host: &mut dyn Host) {
+    let st = &mut app.st.agent;
+    if st.read_req != 0 || st.unread.is_empty() {
+        return;
+    }
+    let body = talk::dictation(&std::mem::take(&mut st.unread));
+    app.st.agent.read_req = post(app, host, Provider::OpenRouter.chat_url(), &body, 20_000.0);
+    show_state(app, host);
+}
+
+fn dictated(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
+    let json = if status > 0 { Json::parse(Response::parse(data).text()) } else { None }.unwrap_or(Json::Null);
+    if (200..300).contains(&status) && json.get("error").is_none() {
+        if let Some(words) = talk::sheet_answer(Provider::OpenRouter, &json).map(|j| j.text("heard").to_string()).filter(|w| !w.trim().is_empty()) {
+            ask(app, host, words, true);
+        }
+    } else {
+        shell::toast(app, host, &talk::failure(status, &json));
+    }
+    dictate(app, host);
+    show_state(app, host);
+}
+
+/// Another model chooses who answers what they said, while the picture is made.
+#[inline(never)]
+fn choose_who(app: &mut App, host: &mut dyn Host) {
+    app.st.agent.who = None;
+    let st = &app.st.agent;
+    // Claude alone has no such model: there the quick one hands over what is too hard for it, as it does here when
+    // the choice does not come in time.
+    if !st.link.as_ref().is_some_and(|l| l.pick && l.provider == Provider::OpenRouter) {
+        return;
+    }
+    let body = talk::who(st.said.as_deref(), &st.clips, st.spoken);
+    app.st.agent.who_req = post(app, host, talk::DECIDE, &body, CHOICE);
+}
+
+fn who_came(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
+    let json = if (200..300).contains(&status) { Json::parse(Response::parse(data).text()) } else { None };
+    let who = json.as_ref().and_then(talk::chosen);
+    app.st.agent.who = who;
+    if who == Some(talk::Who::Nobody) {
+        stop_asking(app, host);
+        let st = &mut app.st.agent;
+        st.tapped = false;
+        st.said = None;
+        st.clips.clear();
+        return show_state(app, host);
+    }
+    if app.st.agent.asking.as_mut().is_some_and(|a| std::mem::take(&mut a.waits)) {
+        think(app, host);
+    }
 }
 
 fn stop_asking(app: &mut App, host: &mut dyn Host) {
     app.st.agent.later = None;
+    let who = std::mem::take(&mut app.st.agent.who_req);
+    if who != 0 {
+        fx::fetch_abort(host.out(), who);
+    }
     let Some(a) = app.st.agent.asking.take() else { return };
     match (a.picture, a.leaves) {
         (Some(s), _) => {
@@ -586,7 +727,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
     letter::wear(app, host);
     let fresh = app.st.agent.fresh;
     let page = match fresh {
-        Some(f) if app.st.agent.said.is_none() && pages::active(app, f.0).is_some() => f.0,
+        Some(f) if !spoke(app) && pages::active(app, f.0).is_some() => f.0,
         _ if app.st.agent.tapped => pages::active_index(app).and_then(|i| pages::order(app).get(i).copied()).unwrap_or(Id::NONE),
         _ => return,
     };
@@ -644,16 +785,17 @@ fn look(app: &mut App, host: &mut dyn Host) {
         s
     });
     pages::flush(app, host);
-    let drive = app.st.agent.link.as_ref().is_some_and(|l| l.drive);
     let seen_page = beside::current(app, host);
-    let beside = app.st.agent.beside.as_ref().filter(|_| drive);
+    let beside = app.st.agent.beside.as_ref();
     let desk = desk::of(host, session::doc_id(app));
-    let other = if drive { desk::elsewhere(host, session::doc_id(app)) } else { Vec::new() };
-    let before = desk.files.iter().chain(&other).filter(|_| drive).map(|u| u.file.clone()).collect();
+    let other = desk::elsewhere(host, session::doc_id(app));
+    let before = desk.files.iter().chain(&other).map(|u| u.file.clone()).collect();
     let files = files::Files::with(beside.map(|b| (&b.file, b.pdf())), before);
     let open = beside.map(|b| (b.file.name.clone(), b.file.id.clone(), seen_page, b.pdf().map_or(1, |p| p.1)));
     let begins = match &app.st.agent.said {
         Some(s) => s.chars().any(|c| c.is_ascii_digit()),
+        // A recording: it may well be the number of an exercise.
+        None if !app.st.agent.clips.is_empty() => true,
         None => fresh.is_some_and(|f| f[3] - f[1] < 2.5 * hand::LINE * session::get(app).map_or(9.0, |s| ink::letter(&s.doc, page))),
     };
     let sheet = open.as_ref().filter(|_| begins && beside.is_some_and(|b| b.pdf().is_some())).map(|o| (o.1.clone(), o.2));
@@ -671,7 +813,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
     let size = s.map_or(9.0, |s| ink::letter(&s.doc, page));
     let next = s.map_or(Vec::new(), |s| ink::next(&s.doc, page, w, size));
     // Only who asks with words asks for a part of the page.
-    let lines = s.filter(|_| app.st.agent.said.is_some()).map_or(Vec::new(), |s| deeds::lines(&s.doc, page, size));
+    let lines = s.filter(|_| spoke(app)).map_or(Vec::new(), |s| deeds::lines(&s.doc, page, size));
     let ask = Ask {
         title: s.map_or(String::new(), |s| s.doc.name.v.chars().take(120).collect()),
         page: index + 1,
@@ -688,7 +830,8 @@ fn look(app: &mut App, host: &mut dyn Host) {
         letter: 0.97 * size * scale,
         tapped: app.st.agent.tapped,
         said: app.st.agent.said.clone(),
-        drive,
+        clips: app.st.agent.clips.clone(),
+        quick: app.st.agent.link.as_ref().is_some_and(|l| l.pick),
         beside: open,
         marks: beside.map_or(Vec::new(), |b| b.marks(seen_page)),
         memory,
@@ -698,12 +841,12 @@ fn look(app: &mut App, host: &mut dyn Host) {
         today,
         rules,
         every,
-        desk: desk::told(&desk, &other, drive),
+        desk: desk::told(&desk, &other),
         lines: lines.iter().map(|b| boxed(*b)).collect(),
         selected: selection::shown(app).filter(|s| s.0 == page).map(|s| boxed(s.1)),
-        unsure: app.st.agent.on && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
+        unsure: app.st.agent.on && app.st.agent.plain && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, will: false, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, waits: false, slow: false, files, will: false, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
     moves(app, host);
     show_state(app, host);
 }
@@ -740,13 +883,23 @@ fn think(app: &mut App, host: &mut dyn Host) {
     if let Some((id, page)) = app.st.agent.asking.as_ref().filter(|a| a.files.turns.is_empty() && a.check.is_none()).and_then(|a| a.sheet.clone()) {
         return files::start(app, host, &format!("{{\"open\":{},\"pages\":[{page}]}}", json_str(&id)), talk::Errand::Open(id, vec![page]));
     }
+    if app.st.agent.who_req != 0 {
+        if let Some(a) = app.st.agent.asking.as_mut() {
+            a.waits = true;
+        }
+        moves(app, host);
+        return show_state(app, host);
+    }
     let req = app.req(Mod::Agent);
     let st = &mut app.st.agent;
     let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
+    a.slow |= !l.pick || st.who.take() == Some(talk::Who::Thinker);
+    a.ask.quick = !a.slow;
+    let model = if a.slow { &l.model } else { &l.quick };
     a.req = req;
     a.heard = talk::Heard::default();
     let parts = a.check.is_none();
-    let body = talk::body(l.provider, &l.model, a.again, &a.ask, &a.image, &a.whole, &a.files.turns, parts);
+    let body = talk::body(l.provider, model, a.again, &a.ask, &a.image, &a.whole, &a.files.turns, parts);
     let headers = l.provider.headers(&l.key);
     let url = l.provider.chat_url();
     fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE | if parts { fetch_flag::PARTS } else { 0 }, deadline_ms: if parts { ANSWER } else { REPLY }, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
@@ -855,6 +1008,14 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         (a.again, a.shown) = (next, 0);
         return think(app, host);
     }
+    // Too hard for the quick one, or it is not there any more: the other one answers.
+    let text = if answer { talk::completion(provider, json).ok() } else { None };
+    if text.as_deref().map_or(matches!(status, 400 | 404), talk::harder) {
+        if let Some(a) = app.st.agent.asking.as_mut().filter(|a| !a.slow) {
+            (a.slow, a.again, a.shown) = (true, talk::Again::default(), 0);
+            return think(app, host);
+        }
+    }
     let text = if answer {
         talk::completion(provider, json).map_err(String::from).or_else(|e| talk::mend(provider, json).ok_or(e))
     } else {
@@ -862,7 +1023,7 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         Err(talk::failure(status, json))
     };
     if let Ok(t) = &text {
-        let (more, drive) = app.st.agent.asking.as_ref().map_or((false, false), |a| (a.files.turns.len() < files::STEPS, a.ask.drive));
+        let more = app.st.agent.asking.as_ref().is_some_and(|a| a.files.turns.len() < files::STEPS);
         let errand = talk::errand(t).filter(|_| more);
         if let (Some(_), Some(a)) = (&errand, app.st.agent.asking.as_mut()) {
             a.again.brief = false;
@@ -882,7 +1043,7 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
                 moves(app, host);
                 return show_state(app, host);
             }
-            Some(e) if drive => {
+            Some(e) => {
                 // It does not look for a file to say nothing.
                 if let Some(a) = app.st.agent.asking.as_mut() {
                     a.will = true;
@@ -890,7 +1051,7 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
                 files::start(app, host, t, e);
                 return show_state(app, host);
             }
-            _ => {}
+            None => {}
         }
     }
     done(app, host, text);
@@ -1000,6 +1161,7 @@ fn composed(app: &App, page: Id, (w, h): (f64, f64), items: &[Item], how: How, f
 /// The answer; then what they said meanwhile gets its turn.
 fn done(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     let later = app.st.agent.later.take();
+    let clips = std::mem::take(&mut app.st.agent.later_clips);
     let failed = text.is_err();
     finish(app, host, text);
     app.sched.timer(host.out(), T_LEARN, 9000.0);
@@ -1011,6 +1173,9 @@ fn done(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
         } else {
             ask(app, host, words, true);
         }
+    }
+    for clip in clips {
+        ask_clip(app, host, clip);
     }
 }
 
@@ -1050,7 +1215,21 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     if late {
         return;
     }
-    let said = app.st.agent.said.take();
+    let mut said = app.st.agent.said.take();
+    if !a.ask.clips.is_empty() {
+        app.st.agent.clips.clear();
+        let heard = reply.as_ref().map_or(String::new(), |r| r.heard.trim().to_string());
+        let idle = reply.as_ref().is_some_and(|r| r.items.is_empty() && r.acts.is_empty() && r.select.is_empty() && r.go.is_none() && r.erase == (false, false) && r.show.is_none());
+        // A yes, a no or "a little higher" is for the draft that waits; the rest of the orders only if the model did nothing.
+        if let Some(order) = words::order(&heard, app.st.agent.wait.is_some()).filter(|_| idle || app.st.agent.wait.is_some()) {
+            credits(app, host);
+            return draft::obey(app, host, order);
+        }
+        if idle && words::deeds(&heard, deeds::selected(app)).is_some_and(|d| deeds::obey(app, host, d)) {
+            return credits(app, host);
+        }
+        said = Some(said.map_or(String::new(), |s| s + " ") + if heard.is_empty() { "(something that you did not write down)" } else { &heard });
+    }
     let granted = std::mem::take(&mut app.st.agent.granted);
     credits(app, host);
     let reply = reply.unwrap_or_else(|| {
@@ -1101,9 +1280,6 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     }
     let quiet = !did.is_empty() || reply.erase != (false, false) || reply.mine.is_some() || reply.remember.is_some() || !reply.forget.is_empty() || !reply.note.is_empty();
     draft::learn(app, host, a.page, reply.remember, &reply.forget);
-    if !reply.note.is_empty() {
-        draft::list(app, host);
-    }
     let there = show.is_some() || app.st.agent.beside.is_some() && !reply.notes.is_empty();
     if there {
         let ink = pen(app);
@@ -1569,6 +1745,7 @@ fn reset(app: &mut App, host: &mut dyn Host) {
     st.fresh = None;
     st.tapped = false;
     st.said = None;
+    st.clips.clear();
     st.pen = None;
     (st.granted, st.stamping, st.greeted) = (false, false, false);
     if std::mem::take(&mut st.armed) {
@@ -1580,7 +1757,7 @@ fn reset(app: &mut App, host: &mut dyn Host) {
 
 fn button(app: &mut App, host: &mut dyn Host) {
     if app.st.agent.link.is_none() {
-        open_settings(app, host);
+        open_settings(app, host, false);
     } else if app.st.agent.panel {
         close_panel(app, host);
     } else {
@@ -1616,6 +1793,13 @@ fn close_panel(app: &mut App, host: &mut dyn Host) {
     }
     app.st.agent.on = false;
     hush(app, host);
+    app.st.agent.unread.clear();
+    app.st.agent.later_clips.clear();
+    app.st.agent.clips.clear();
+    let read = std::mem::take(&mut app.st.agent.read_req);
+    if read != 0 {
+        fx::fetch_abort(host.out(), read);
+    }
     // Closed, it writes nothing more; what is there stays, unless it is a draft.
     stop_asking(app, host);
     (app.st.agent.tapped, app.st.agent.said) = (false, None);
@@ -1632,10 +1816,8 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
     let out = host.out();
     out.class(Ui::AGENT_PANEL, "more", on);
     out.attr(Ui::AGENT_MORE, "aria-expanded", Some(if on { "true" } else { "false" }));
-    draft::list(app, host);
     if on {
         letter::wear(app, host);
-        letter::show(app, host);
     }
 }
 
@@ -1643,7 +1825,7 @@ fn show_more(app: &mut App, host: &mut dyn Host, on: bool) {
 fn show_state(app: &mut App, host: &mut dyn Host) {
     dots::refresh(app, host);
     let st = &app.st.agent;
-    let (thinking, listening) = (thinks(app), st.on && st.hearing);
+    let (thinking, listening) = (thinks(app) || st.read_req != 0, st.on && st.hearing);
     let out = host.out();
     out.class(Ui::BTN_AGENT, "thinking", thinking);
     out.attr(Ui::BTN_AGENT, "aria-busy", thinking.then_some("true"));
@@ -1653,12 +1835,13 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     out.class(Ui::AGENT_PANEL, "asks", st.wait.is_some());
     out.class(Ui::AGENT_PANEL, "thinking", thinking);
     out.class(Ui::AGENT_PANEL, "listening", listening);
+    out.class(Ui::AGENT_PANEL, "talking", listening && st.talking);
+    out.class(Ui::AGENT_PANEL, "words", matches!(st.wait, Some(draft::Wait::Greet(_))));
     out.attr(Ui::AGENT_MIC, "aria-pressed", Some(if st.on { "true" } else { "false" }));
     out.class(Ui::AGENT_MIC, "hidden", st.deaf);
     let doing = st.asking.as_ref().filter(|_| thinking).and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
     let learns = letter::doing(app).filter(|_| !thinking);
-    out.attr(Ui::AGENT_SAY, "placeholder", Some(if let Some(d) = doing.as_ref().or(learns.as_ref()) { d } else if thinking { "Thinking…" } else if listening { "Listening…" } else if st.on { "Opening the microphone…" } else { "Ask anything" }));
-    out.prop(Ui::AGENT_CLEAR, "disabled", Prop::Bool(st.ghosts.is_empty() && !st.beside.as_ref().is_some_and(beside::Beside::written)));
+    out.attr(Ui::AGENT_SAY, "placeholder", Some(doing.as_ref().or(learns.as_ref()).map_or("Ask anything", |d| d)));
 }
 
 fn turn_on(app: &mut App, host: &mut dyn Host) {
@@ -1674,12 +1857,15 @@ fn listen(app: &mut App, host: &mut dyn Host) {
     if !st.on || !st.panel || st.settings || st.ear.is_some() || app.cfg.has(mode::HIDDEN) {
         return;
     }
-    let voice = l.voice.clone();
+    // "*": the sound itself, in any language; Claude alone cannot hear and has nobody who writes it down.
+    let voice = if l.provider == Provider::OpenRouter && !st.plain { "*".into() } else { l.voice.clone() };
     let req = app.req(Mod::Agent);
     fx::listen(host.out(), req, &voice);
     app.st.agent.ear = Some(req);
     app.st.agent.since = host.now();
     app.st.agent.heard.clear();
+    app.st.agent.taken = 0;
+    app.st.agent.sound = ear::Ear::default();
     show_state(app, host);
 }
 
@@ -1687,7 +1873,6 @@ fn listen(app: &mut App, host: &mut dyn Host) {
 fn speak(app: &mut App, host: &mut dyn Host, language: &str) {
     let Some(l) = app.st.agent.link.as_mut() else { return };
     l.voice = language.into();
-    host.out().prop(Ui::AGENT_VOICE, "value", Prop::Str(language));
     save(app, host);
     if app.st.agent.ear.is_some() {
         hush(app, host);
@@ -1711,18 +1896,50 @@ fn go_on(app: &mut App, host: &mut dyn Host, well: bool) {
     show_state(app, host);
 }
 
-/// Closes the microphone, also for a while; the sentence that it was hearing is dropped.
+/// Closes the microphone, also for a while.
 fn hush(app: &mut App, host: &mut dyn Host) {
     let st = &mut app.st.agent;
-    st.hearing = false;
-    if st.ear.take().is_none() {
-        return show_state(app, host);
-    }
-    fx::hush(host.out());
-    if !std::mem::take(&mut st.heard).is_empty() {
-        host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(&app.st.agent.typed));
+    (st.hearing, st.talking) = (false, false);
+    st.heard.clear();
+    if st.ear.take().is_some() {
+        fx::hush(host.out());
     }
     show_state(app, host);
+}
+
+/// The same, and what they have said until now is answered: they wait for it.
+fn hear_out(app: &mut App, host: &mut dyn Host) {
+    let clip = app.st.agent.ear.and_then(|_| app.st.agent.sound.end());
+    let words = std::mem::take(&mut app.st.agent.heard);
+    hush(app, host);
+    if let Some(c) = clip {
+        ask_clip(app, host, ear::wav(&c));
+    } else if !words.trim().is_empty() {
+        ask(app, host, words, true);
+    }
+}
+
+/// The recogniser has not changed its words for a while: that was the sentence.
+fn rested_words(app: &mut App, host: &mut dyn Host) {
+    let words = std::mem::take(&mut app.st.agent.heard);
+    if words.trim().is_empty() {
+        return;
+    }
+    app.st.agent.taken += words.split_whitespace().count();
+    app.st.agent.talking = false;
+    ask(app, host, words, true);
+    show_state(app, host);
+}
+
+/// Sound from the microphone.
+fn sound(app: &mut App, host: &mut dyn Host, samples: impl Iterator<Item = i16>) {
+    for h in app.st.agent.sound.feed(samples) {
+        app.st.agent.talking = h == ear::Heard::Begins;
+        show_state(app, host);
+        if let ear::Heard::Ends(Some(clip)) = h {
+            ask_clip(app, host, ear::wav(&clip));
+        }
+    }
 }
 
 /// A message of the recogniser.
@@ -1731,7 +1948,16 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
     if app.st.agent.ear != Some(u32::from_le_bytes([*a, *b, *c, *d])) {
         return;
     }
+    let pair = |a: u8, b: u8| i16::from_le_bytes([a, b]);
+    if *what == 4 {
+        return sound(app, host, text.chunks_exact(2).map(|p| pair(p[0], p[1])));
+    }
     let text = std::str::from_utf8(text).unwrap_or("");
+    if *what == 5 {
+        // A byte in each character: the way from Android is for text only.
+        let b: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        return sound(app, host, b.chunks_exact(2).map(|p| pair(p[0], p[1])));
+    }
     if *what < 2 {
         app.st.agent.opened = true;
         if !std::mem::replace(&mut app.st.agent.hearing, true) {
@@ -1742,22 +1968,39 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
         return;
     }
     if *what == 1 {
-        app.st.agent.heard = text.into();
-        if app.st.agent.typed.is_empty() {
-            host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(text));
+        // What was answered already comes again with the rest of the sentence.
+        let st = &mut app.st.agent;
+        let words = text.split_whitespace().skip(st.taken).collect::<Vec<_>>().join(" ");
+        if words == st.heard {
+            return;
+        }
+        st.heard = words;
+        let talks = !std::mem::replace(&mut st.talking, true);
+        app.sched.timer(host.out(), T_REST, REST);
+        if talks {
+            show_state(app, host);
         }
         return;
     }
+    (app.st.agent.taken, app.st.agent.talking) = (0, false);
     let words = std::mem::take(&mut app.st.agent.heard);
     let some = !words.trim().is_empty();
     if some {
         ask(app, host, words, true);
     }
     if *what == 3 {
-        return; // The end of a sentence, not of the listening.
+        return show_state(app, host); // The end of a sentence, not of the listening.
+    }
+    // It closed in the middle of a sentence.
+    if let Some(c) = app.st.agent.sound.end() {
+        ask_clip(app, host, ear::wav(&c));
     }
     let st = &mut app.st.agent;
     st.ear = None;
+    if text == "no-recording" {
+        st.plain = true;
+        return listen(app, host);
+    }
     let well = some || st.hearing && host.now() - st.since > 1500.0;
     match text {
         "silent" if st.opened => return go_on(app, host, false),
@@ -1784,8 +2027,7 @@ fn heard(app: &mut App, host: &mut dyn Host, data: &[u8]) {
     show_state(app, host);
 }
 
-/// The microphone's button turns it on or off, also for the next time, and asks nothing: half a sentence stays in the
-/// field, where they can send it.
+/// The microphone's button turns it on or off, also for the next time. What they were saying is answered.
 fn mic(app: &mut App, host: &mut dyn Host) {
     let on = app.st.agent.on;
     if let Some(l) = app.st.agent.link.as_mut().filter(|l| l.mute != on) {
@@ -1795,19 +2037,18 @@ fn mic(app: &mut App, host: &mut dyn Host) {
     if !on {
         return turn_on(app, host);
     }
+    hear_out(app, host);
     app.st.agent.on = false;
-    let words = app.st.agent.heard.trim().to_string();
-    if !words.is_empty() && app.st.agent.typed.is_empty() {
-        app.st.agent.typed = words;
-    }
-    hush(app, host);
+    show_state(app, host);
 }
 
-/// A question that failed goes back to where it was typed, to be sent again.
+/// A question that failed goes back to where it was typed, to be sent again. What they said aloud is not shown.
 fn give_back(app: &mut App, host: &mut dyn Host) {
-    if let Some(words) = app.st.agent.said.take() {
-        host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(&words));
-        app.st.agent.typed = words;
+    let Some(words) = app.st.agent.said.take().filter(|_| !app.st.agent.spoken) else { return };
+    host.out().prop(Ui::AGENT_SAY, "value", Prop::Str(&words));
+    app.st.agent.typed = words;
+    if app.st.agent.panel {
+        show_more(app, host, true);
     }
 }
 
@@ -1817,7 +2058,6 @@ fn give_back(app: &mut App, host: &mut dyn Host) {
 fn credits(app: &mut App, host: &mut dyn Host) {
     let Some(l) = app.st.agent.link.as_ref().filter(|_| app.st.agent.panel) else { return };
     host.out().attr(Ui::AGENT_CREDIT, "href", Some(l.provider.credits_url()));
-    host.out().attr(Ui::AGENT_LEFT, "href", Some(l.provider.credits_url()));
     app.st.agent.credit = talk::Credit::Unknown;
     credit_step(app, host, 0);
 }
@@ -1843,21 +2083,20 @@ fn credit_came(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
 }
 
 fn show_credit(app: &mut App, host: &mut dyn Host) {
-    let (left, row) = match app.st.agent.credit {
-        talk::Credit::Left(v) => (talk::cents(v), format!("{} left", talk::cents(v))),
-        talk::Credit::Used(v) => (String::new(), format!("{} used", talk::cents(v))),
-        talk::Credit::Unknown => (String::new(), "View".into()),
+    let row = match app.st.agent.credit {
+        talk::Credit::Left(v) => talk::cents(v),
+        talk::Credit::Used(v) => format!("{} used", talk::cents(v)),
+        talk::Credit::Unknown => "View".into(),
     };
-    host.out().text(Ui::AGENT_LEFT, &left);
     host.out().text(Ui::AGENT_CREDIT_TEXT, &row);
 }
 
 // ---- settings ---------------------------------------------------------------------------------------------------
 
-fn open_settings(app: &mut App, host: &mut dyn Host) {
-    app.st.agent.settings = true;
+fn open_settings(app: &mut App, host: &mut dyn Host, slot: bool) {
+    (app.st.agent.settings, app.st.agent.slot) = (true, slot);
     if app.st.agent.link.is_none() { vault::look(app, host) }
-    hush(app, host);
+    hear_out(app, host);
     let st = &mut app.st.agent;
     let link = st.link.clone();
     (st.draft, st.key) = link.as_ref().map_or((Provider::OpenRouter, String::new()), |l| (l.provider, l.key.clone()));
@@ -1912,8 +2151,10 @@ fn pick_provider(app: &mut App, host: &mut dyn Host, p: Provider) {
 }
 
 fn show_models(app: &mut App, host: &mut dyn Host, on: bool) {
+    let st = &app.st.agent;
+    let title = if !on { "Connect AI" } else if st.slot { "Quick model" } else if st.link.as_ref().is_some_and(|l| l.pick) { "Thinking model" } else { "Model" };
     let out = host.out();
-    out.text(Ui::AGENT_TITLE, if on { "Model" } else { "Connect AI" });
+    out.text(Ui::AGENT_TITLE, title);
     out.class(Ui::AGENT_STEP_KEY, "hidden", on);
     out.class(Ui::AGENT_STEP_MODEL, "hidden", !on);
     out.class(Ui::BTN_AGENT_CONNECT, "hidden", on);
@@ -1989,7 +2230,7 @@ fn fill_models(app: &mut App, host: &mut dyn Host) {
         out.remove(n);
         out.release(n);
     }
-    let current = st.link.as_ref().filter(|l| l.provider == st.draft).and_then(|l| st.models.iter().position(|m| m.id == l.model.id));
+    let current = st.link.as_ref().filter(|l| l.provider == st.draft).and_then(|l| st.models.iter().position(|m| m.id == if st.slot { &l.quick.id } else { &l.model.id }[..]));
     let first = current.unwrap_or_else(|| talk::suggested(st.draft, &st.models));
     let words: Vec<String> = st.query.to_lowercase().split_whitespace().map(String::from).collect();
     let matches = |m: &Model| {
@@ -2000,7 +2241,7 @@ fn fill_models(app: &mut App, host: &mut dyn Host) {
     let shown: Vec<usize> = order.filter(|&i| st.models.get(i).is_some_and(matches)).take(60).collect();
     for i in shown {
         let m = &st.models[i];
-        let note = if current == Some(i) { "✓" } else if m.price == "free" { "Free" } else { "" };
+        let note = if current == Some(i) { "✓" } else if m.price == "free" { "Free" } else if m.hears { "Hears you" } else { "" };
         let html = format!("<button type=\"button\" class=\"agent-model{}\"><span>{}</span><small>{}</small></button>", if current == Some(i) { " active" } else { "" }, esc(&m.name), esc(note));
         st.rows.push((out.insert_html(Ui::AGENT_MODELS, Node::NONE, &html), i));
     }
@@ -2011,8 +2252,9 @@ fn choose(app: &mut App, host: &mut dyn Host, i: usize) {
     let Some(model) = st.models.get(i).cloned() else { return };
     let old = st.link.take();
     let first = old.is_none();
-    let old = old.unwrap_or(Link { auto: true, ..Link::default() });
-    st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, ..old });
+    let old = old.filter(|l| l.provider == st.draft).unwrap_or(Link { quick: talk::quick(st.draft), pick: true, ..Link::default() });
+    let (model, quick) = if st.slot { (old.model.clone(), model) } else { (model, old.quick.clone()) };
+    st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, quick, auto: true, ..old });
     st.halted = false;
     st.told.clear();
     save(app, host);
@@ -2052,19 +2294,14 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         (Ui::BTN_AGENT, "click", L_BUTTON),
         (Ui::AGENT_SAY, "input", L_SAY),
         (Ui::AGENT_SAY, "keydown", L_SAY_KEY),
-        (Ui::AGENT_HAND_TOGGLE, "change", L_HAND),
         (Ui::AGENT_MIC, "click", L_MIC),
         (Ui::AGENT_MORE, "click", L_MORE),
-        (Ui::AGENT_HIDE, "click", L_HIDE),
-        (Ui::AGENT_VOICE, "change", L_VOICE),
-        (Ui::AGENT_AUTO_TOGGLE, "change", L_AUTO),
-        (Ui::AGENT_DRIVE_TOGGLE, "change", L_DRIVE),
-        (Ui::AGENT_NOW, "click", L_NOW),
-        (Ui::AGENT_CLEAR, "click", L_CLEAR),
+        (Ui::AGENT_SEND, "click", L_SEND),
+        (Ui::AGENT_PICK_TOGGLE, "change", L_PICK),
+        (Ui::AGENT_QUICK, "click", L_QUICK),
         (Ui::AGENT_MODEL, "click", L_MODEL),
         (Ui::AGENT_YES, "click", L_YES),
         (Ui::AGENT_NO, "click", L_NO),
-        (Ui::AGENT_MEMORY, "click", L_MEMORY),
         (Ui::BTN_AGENT_CLOSE, "click", L_CLOSE),
         (Ui::MODAL_AGENT, "click", L_OVERLAY),
         (Ui::AGENT_PROVIDER_OPENROUTER, "click", L_OPENROUTER),
@@ -2094,61 +2331,39 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// What they typed; without a word: the page as it is.
+fn sent(app: &mut App, host: &mut dyn Host) {
+    let words = app.st.agent.typed.clone();
+    show_more(app, host, false);
+    host.out().blur(Ui::AGENT_SAY);
+    ask(app, host, words, false);
+}
+
 fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
     match d.listener {
         L_BUTTON => button(app, host),
-        L_AUTO => {
+        L_PICK => {
             if let Some(l) = app.st.agent.link.as_mut() {
-                l.auto = d.flags & ev::CHECKED != 0;
+                l.pick = d.flags & ev::CHECKED != 0;
                 app.st.agent.halted = false;
                 save(app, host);
+                vault::changed(app, host);
+                show_link(app, host);
             }
         }
-        L_SAY => {
-            app.st.agent.typed = d.value.into();
-            // They correct what it heard: the rest of that sentence would come with it once more.
-            if !std::mem::take(&mut app.st.agent.heard).is_empty() {
-                hush(app, host);
-                listen(app, host);
-            }
-        }
-        L_SAY_KEY if d.key == "Enter" => {
-            let heard = std::mem::take(&mut app.st.agent.heard);
-            if !heard.is_empty() {
-                hush(app, host);
-                listen(app, host);
-            }
-            let words = app.st.agent.typed.clone();
-            if words.is_empty() && !heard.is_empty() { ask(app, host, heard, true) } else { ask(app, host, words, false) }
-        }
-        L_SAY_KEY if d.key == "Escape" => close_panel(app, host),
+        L_SAY => app.st.agent.typed = d.value.into(),
+        L_SEND => sent(app, host),
+        L_SAY_KEY if d.key == "Enter" => sent(app, host),
+        L_SAY_KEY if d.key == "Escape" => show_more(app, host, false),
         L_MIC => mic(app, host),
         L_MORE => {
             let on = !app.st.agent.more;
             show_more(app, host, on);
         }
-        L_HIDE => close_panel(app, host),
-        L_VOICE => speak(app, host, d.value),
-        L_DRIVE => {
-            if let Some(l) = app.st.agent.link.as_mut() {
-                l.drive = d.flags & ev::CHECKED != 0;
-                save(app, host);
-            }
-        }
-        L_HAND => letter::toggled(app, host, d.flags),
         L_YES => draft::yes(app, host),
         L_NO => draft::drop(app, host),
-        L_MEMORY => draft::forget(app, host, &d.path),
-        L_NOW => {
-            show_more(app, host, false);
-            answer_now(app, host);
-        }
-        L_CLEAR => {
-            show_more(app, host, false);
-            clear(app, host);
-            beside::wipe(app, host, true);
-        }
-        L_MODEL => open_settings(app, host),
+        L_MODEL => open_settings(app, host, false),
+        L_QUICK => open_settings(app, host, true),
         L_CLOSE => close_settings(app, host),
         L_OVERLAY if d.flags & ev::EXACT != 0 && d.path.first() == Ui::MODAL_AGENT => close_settings(app, host),
         L_OPENROUTER | L_CLAUDE => {
@@ -2227,6 +2442,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         }
         Event::Timer(T_PAUSE) => rested(app, host),
         Event::Timer(T_EAR) => listen(app, host),
+        Event::Timer(T_REST) => rested_words(app, host),
         Event::Timer(T_LEARN) => letter::alone(app, host),
         Event::Timer(T_DUE) => deeds::due(app, host),
         Event::Timer(T_DOTS) => dots::step(app, host),
@@ -2253,6 +2469,12 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
             } else if st.list_req == io.req {
                 st.list_req = 0;
                 checked(app, host, io.status, io.data, true);
+            } else if st.who_req == io.req {
+                st.who_req = 0;
+                who_came(app, host, io.status, io.data);
+            } else if st.read_req == io.req {
+                st.read_req = 0;
+                dictated(app, host, io.status, io.data);
             } else if st.credit_req == io.req {
                 st.credit_req = 0;
                 credit_came(app, host, io.status, io.data);
@@ -2279,7 +2501,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
             if app.st.agent.link.is_some() { if m.data == b"read" { close_panel(app, host) } else { draft::greet(app, host); app.sched.timer(host.out(), T_LEARN, 20_000.0) } }
         }
         Event::Life(l) if l.code == life::RESIZE => beside::show(app, host),
-        Event::Life(l) if matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) => if app.cfg.has(mode::HIDDEN) { hush(app, host) } else { listen(app, host) },
+        Event::Life(l) if matches!(l.code, life::VISIBILITY | life::PAGEHIDE | life::PAGESHOW) => if app.cfg.has(mode::HIDDEN) { hear_out(app, host) } else { listen(app, host) },
         Event::Msg(m) if m.chan == sig::SIGNED_OUT => {
             vault::leave(app, host);
             disconnect(app, host);
@@ -2289,7 +2511,19 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
 }
 
 /// `agent.state` → `{ghosts, shown, points, color, asking, answers, page, box}`.
-pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, _args: &str) -> Option<String> {
+pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> Option<String> {
+    if name == "auto" {
+        app.st.agent.link.as_mut()?.auto = true;
+        return Some("true".into());
+    }
+    if name == "mic" {
+        mic(app, host);
+        return Some(app.st.agent.on.to_string());
+    }
+    if name == "hand" {
+        letter::want(app, host, !args.contains("off"));
+        return Some("true".into());
+    }
     if name == "beside" {
         return Some(beside::test_state(app, host));
     }

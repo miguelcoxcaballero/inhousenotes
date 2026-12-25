@@ -110,137 +110,133 @@ impl Ui {
     pub const ERASER_MENU: Node = Node(113);
     pub const ERASER_STROKE_TOGGLE: Node = Node(114);
     pub const AGENT_PANEL: Node = Node(115);
-    pub const AGENT_SAY: Node = Node(116);
-    pub const AGENT_LEFT: Node = Node(117);
-    pub const AGENT_MIC: Node = Node(118);
-    pub const AGENT_MORE: Node = Node(119);
-    pub const AGENT_HIDE: Node = Node(120);
-    pub const AGENT_ASK_TEXT: Node = Node(121);
-    pub const AGENT_NO: Node = Node(122);
-    pub const AGENT_YES: Node = Node(123);
-    pub const AGENT_MEMORY: Node = Node(124);
-    pub const AGENT_AUTO_TOGGLE: Node = Node(125);
-    pub const AGENT_DRIVE_TOGGLE: Node = Node(126);
-    pub const AGENT_HAND_TOGGLE: Node = Node(127);
-    pub const AGENT_NOW: Node = Node(128);
-    pub const AGENT_CLEAR: Node = Node(129);
-    pub const AGENT_VOICE: Node = Node(130);
-    pub const AGENT_CREDIT: Node = Node(131);
-    pub const AGENT_CREDIT_TEXT: Node = Node(132);
-    pub const AGENT_MODEL: Node = Node(133);
-    pub const AGENT_MODEL_NAME: Node = Node(134);
-    pub const MODAL_EXPORT_PDF: Node = Node(135);
-    pub const EXPORT_FILENAME: Node = Node(136);
-    pub const MODAL_EXPORT_CANCEL: Node = Node(137);
-    pub const MODAL_EXPORT_CONFIRM: Node = Node(138);
-    pub const MODAL_COVER_IMAGE: Node = Node(139);
-    pub const COVER_MODAL_TITLE: Node = Node(140);
-    pub const COVER_UPLOAD_DROPZONE: Node = Node(141);
-    pub const COVER_PREVIEW_STAGE: Node = Node(142);
-    pub const COVER_PREVIEW_EMPTY: Node = Node(143);
-    pub const COVER_PREVIEW_PAGE: Node = Node(144);
-    pub const COVER_PREVIEW_IMAGE: Node = Node(145);
-    pub const BTN_COVER_BROWSE: Node = Node(146);
-    pub const COVER_BROWSE_LABEL: Node = Node(147);
-    pub const COVER_LAYOUT_FIT: Node = Node(148);
-    pub const COVER_LAYOUT_PHOTO: Node = Node(149);
-    pub const COVER_MODAL_META: Node = Node(150);
-    pub const COVER_MODAL_CANCEL: Node = Node(151);
-    pub const COVER_MODAL_CONFIRM: Node = Node(152);
-    pub const DRIVE_CREATE_MENU: Node = Node(153);
-    pub const DRIVE_CREATE_PDF: Node = Node(154);
-    pub const DRIVE_UPLOAD_FILE: Node = Node(155);
-    pub const DRIVE_UPLOAD_INPUT: Node = Node(156);
-    pub const MODAL_FOLDER_PICKER: Node = Node(157);
-    pub const FOLDER_PICKER_TITLE: Node = Node(158);
-    pub const FOLDER_PICKER_SUBTITLE: Node = Node(159);
-    pub const FOLDER_PICKER_META: Node = Node(160);
-    pub const FOLDER_PICKER_FILE_NAME: Node = Node(161);
-    pub const FOLDER_PICKER_FILE_PATH: Node = Node(162);
-    pub const FOLDER_PICKER_BREADCRUMBS: Node = Node(163);
-    pub const FOLDER_PICKER_LIST: Node = Node(164);
-    pub const FOLDER_PICKER_EMPTY: Node = Node(165);
-    pub const FOLDER_PICKER_NAME_ROW: Node = Node(166);
-    pub const FOLDER_PICKER_NAME: Node = Node(167);
-    pub const FOLDER_PICKER_CANCEL: Node = Node(168);
-    pub const FOLDER_PICKER_CONFIRM: Node = Node(169);
-    pub const MODAL_NEW_FOLDER: Node = Node(170);
-    pub const NEW_FOLDER_NAME: Node = Node(171);
-    pub const NEW_FOLDER_CANCEL: Node = Node(172);
-    pub const NEW_FOLDER_CONFIRM: Node = Node(173);
-    pub const MODAL_AGENT: Node = Node(174);
-    pub const AGENT_TITLE: Node = Node(175);
-    pub const AGENT_STEP_KEY: Node = Node(176);
-    pub const AGENT_PROVIDER_OPENROUTER: Node = Node(177);
-    pub const AGENT_PROVIDER_CLAUDE: Node = Node(178);
-    pub const AGENT_KEY: Node = Node(179);
-    pub const AGENT_KEY_LINK: Node = Node(180);
-    pub const AGENT_STEP_MODEL: Node = Node(181);
-    pub const AGENT_SEARCH: Node = Node(182);
-    pub const AGENT_MODELS: Node = Node(183);
-    pub const AGENT_STATUS: Node = Node(184);
-    pub const BTN_AGENT_DISCONNECT: Node = Node(185);
-    pub const BTN_AGENT_CLOSE: Node = Node(186);
-    pub const BTN_AGENT_CONNECT: Node = Node(187);
-    pub const MODAL_CONFIRM_SLIDER: Node = Node(188);
-    pub const CONFIRM_SLIDER_TITLE: Node = Node(189);
-    pub const CONFIRM_SLIDER_MESSAGE: Node = Node(190);
-    pub const CONFIRM_SLIDER: Node = Node(191);
-    pub const CONFIRM_SLIDER_FILL: Node = Node(192);
-    pub const CONFIRM_SLIDER_TEXT: Node = Node(193);
-    pub const CONFIRM_SLIDER_HANDLE: Node = Node(194);
-    pub const CONFIRM_SLIDER_CANCEL: Node = Node(195);
-    pub const MODAL_TRASH_FILE: Node = Node(196);
-    pub const TRASH_FILE_NAME: Node = Node(197);
-    pub const TRASH_SLIDER: Node = Node(198);
-    pub const TRASH_SLIDER_FILL: Node = Node(199);
-    pub const TRASH_SLIDER_HANDLE: Node = Node(200);
-    pub const TRASH_FILE_CANCEL: Node = Node(201);
-    pub const MODAL_DRIVE_BIN: Node = Node(202);
-    pub const DRIVE_BIN_LOADING: Node = Node(203);
-    pub const DRIVE_BIN_LIST: Node = Node(204);
-    pub const DRIVE_BIN_EMPTY: Node = Node(205);
-    pub const DRIVE_BIN_CLOSE: Node = Node(206);
-    pub const PANEL_OVERLAY: Node = Node(207);
-    pub const PAGES_PANEL: Node = Node(208);
-    pub const PANEL_CLOSE: Node = Node(209);
-    pub const BTN_OPEN_TIMELINE: Node = Node(210);
-    pub const BTN_SET_COVER: Node = Node(211);
-    pub const BTN_SCAN_PAGE: Node = Node(212);
-    pub const BTN_IMPORT_PDF: Node = Node(213);
-    pub const BTN_EXPORT_PDF: Node = Node(214);
-    pub const PAGES_DEFAULT_SIZE: Node = Node(215);
-    pub const PAGES_LIST: Node = Node(216);
-    pub const MODAL_DOWNLOAD_APP: Node = Node(217);
-    pub const DOWNLOAD_APP_CLOSE: Node = Node(218);
-    pub const DOWNLOAD_APP_LINK: Node = Node(219);
-    pub const LOADING_OVERLAY: Node = Node(220);
-    pub const LOADING_TEXT: Node = Node(221);
-    pub const PDF_INPUT: Node = Node(222);
-    pub const COVER_IMAGE_INPUT: Node = Node(223);
-    pub const TIMELINE_PANEL: Node = Node(224);
-    pub const TIMELINE_PANEL_TITLE: Node = Node(225);
-    pub const BTN_CLOSE_TIMELINE: Node = Node(226);
-    pub const TIMELINE_PREVIEW_WRAP: Node = Node(227);
-    pub const TIMELINE_PREVIEW_EMPTY: Node = Node(228);
-    pub const TIMELINE_PREVIEW_META: Node = Node(229);
-    pub const BTN_REVERT_TO_VERSION: Node = Node(230);
-    pub const TIMELINE_EMPTY: Node = Node(231);
-    pub const TIMELINE_LIST: Node = Node(232);
-    pub const SHARE_MODAL_OVERLAY: Node = Node(233);
-    pub const SHARE_MODAL_TITLE: Node = Node(234);
-    pub const BTN_CLOSE_SHARE_MODAL: Node = Node(235);
-    pub const SHARE_MODAL_LOADING: Node = Node(236);
-    pub const SHARE_OWNER_INFO: Node = Node(237);
-    pub const SHARE_ACCESS_LIST: Node = Node(238);
-    pub const SHARE_INVITE_FORM: Node = Node(239);
-    pub const SHARE_EMAIL_INPUT: Node = Node(240);
-    pub const SHARE_ROLE_SELECT: Node = Node(241);
-    pub const BTN_SEND_SHARE: Node = Node(242);
-    pub const SHARE_LINK_ACCESS_SELECT: Node = Node(243);
-    pub const SHARE_LINK_ROLE_SELECT: Node = Node(244);
-    pub const BTN_COPY_SHARE_LINK: Node = Node(245);
-    pub const IDS: [&'static str; 230] = [
+    pub const AGENT_MORE: Node = Node(116);
+    pub const AGENT_ASK_TEXT: Node = Node(117);
+    pub const AGENT_NO: Node = Node(118);
+    pub const AGENT_YES: Node = Node(119);
+    pub const AGENT_MIC: Node = Node(120);
+    pub const AGENT_SAY: Node = Node(121);
+    pub const AGENT_SEND: Node = Node(122);
+    pub const AGENT_PICK_TOGGLE: Node = Node(123);
+    pub const AGENT_QUICK: Node = Node(124);
+    pub const AGENT_QUICK_NAME: Node = Node(125);
+    pub const AGENT_MODEL: Node = Node(126);
+    pub const AGENT_MODEL_LABEL: Node = Node(127);
+    pub const AGENT_MODEL_NAME: Node = Node(128);
+    pub const AGENT_CREDIT: Node = Node(129);
+    pub const AGENT_CREDIT_TEXT: Node = Node(130);
+    pub const MODAL_EXPORT_PDF: Node = Node(131);
+    pub const EXPORT_FILENAME: Node = Node(132);
+    pub const MODAL_EXPORT_CANCEL: Node = Node(133);
+    pub const MODAL_EXPORT_CONFIRM: Node = Node(134);
+    pub const MODAL_COVER_IMAGE: Node = Node(135);
+    pub const COVER_MODAL_TITLE: Node = Node(136);
+    pub const COVER_UPLOAD_DROPZONE: Node = Node(137);
+    pub const COVER_PREVIEW_STAGE: Node = Node(138);
+    pub const COVER_PREVIEW_EMPTY: Node = Node(139);
+    pub const COVER_PREVIEW_PAGE: Node = Node(140);
+    pub const COVER_PREVIEW_IMAGE: Node = Node(141);
+    pub const BTN_COVER_BROWSE: Node = Node(142);
+    pub const COVER_BROWSE_LABEL: Node = Node(143);
+    pub const COVER_LAYOUT_FIT: Node = Node(144);
+    pub const COVER_LAYOUT_PHOTO: Node = Node(145);
+    pub const COVER_MODAL_META: Node = Node(146);
+    pub const COVER_MODAL_CANCEL: Node = Node(147);
+    pub const COVER_MODAL_CONFIRM: Node = Node(148);
+    pub const DRIVE_CREATE_MENU: Node = Node(149);
+    pub const DRIVE_CREATE_PDF: Node = Node(150);
+    pub const DRIVE_UPLOAD_FILE: Node = Node(151);
+    pub const DRIVE_UPLOAD_INPUT: Node = Node(152);
+    pub const MODAL_FOLDER_PICKER: Node = Node(153);
+    pub const FOLDER_PICKER_TITLE: Node = Node(154);
+    pub const FOLDER_PICKER_SUBTITLE: Node = Node(155);
+    pub const FOLDER_PICKER_META: Node = Node(156);
+    pub const FOLDER_PICKER_FILE_NAME: Node = Node(157);
+    pub const FOLDER_PICKER_FILE_PATH: Node = Node(158);
+    pub const FOLDER_PICKER_BREADCRUMBS: Node = Node(159);
+    pub const FOLDER_PICKER_LIST: Node = Node(160);
+    pub const FOLDER_PICKER_EMPTY: Node = Node(161);
+    pub const FOLDER_PICKER_NAME_ROW: Node = Node(162);
+    pub const FOLDER_PICKER_NAME: Node = Node(163);
+    pub const FOLDER_PICKER_CANCEL: Node = Node(164);
+    pub const FOLDER_PICKER_CONFIRM: Node = Node(165);
+    pub const MODAL_NEW_FOLDER: Node = Node(166);
+    pub const NEW_FOLDER_NAME: Node = Node(167);
+    pub const NEW_FOLDER_CANCEL: Node = Node(168);
+    pub const NEW_FOLDER_CONFIRM: Node = Node(169);
+    pub const MODAL_AGENT: Node = Node(170);
+    pub const AGENT_TITLE: Node = Node(171);
+    pub const AGENT_STEP_KEY: Node = Node(172);
+    pub const AGENT_PROVIDER_OPENROUTER: Node = Node(173);
+    pub const AGENT_PROVIDER_CLAUDE: Node = Node(174);
+    pub const AGENT_KEY: Node = Node(175);
+    pub const AGENT_KEY_LINK: Node = Node(176);
+    pub const AGENT_STEP_MODEL: Node = Node(177);
+    pub const AGENT_SEARCH: Node = Node(178);
+    pub const AGENT_MODELS: Node = Node(179);
+    pub const AGENT_STATUS: Node = Node(180);
+    pub const BTN_AGENT_DISCONNECT: Node = Node(181);
+    pub const BTN_AGENT_CLOSE: Node = Node(182);
+    pub const BTN_AGENT_CONNECT: Node = Node(183);
+    pub const MODAL_CONFIRM_SLIDER: Node = Node(184);
+    pub const CONFIRM_SLIDER_TITLE: Node = Node(185);
+    pub const CONFIRM_SLIDER_MESSAGE: Node = Node(186);
+    pub const CONFIRM_SLIDER: Node = Node(187);
+    pub const CONFIRM_SLIDER_FILL: Node = Node(188);
+    pub const CONFIRM_SLIDER_TEXT: Node = Node(189);
+    pub const CONFIRM_SLIDER_HANDLE: Node = Node(190);
+    pub const CONFIRM_SLIDER_CANCEL: Node = Node(191);
+    pub const MODAL_TRASH_FILE: Node = Node(192);
+    pub const TRASH_FILE_NAME: Node = Node(193);
+    pub const TRASH_SLIDER: Node = Node(194);
+    pub const TRASH_SLIDER_FILL: Node = Node(195);
+    pub const TRASH_SLIDER_HANDLE: Node = Node(196);
+    pub const TRASH_FILE_CANCEL: Node = Node(197);
+    pub const MODAL_DRIVE_BIN: Node = Node(198);
+    pub const DRIVE_BIN_LOADING: Node = Node(199);
+    pub const DRIVE_BIN_LIST: Node = Node(200);
+    pub const DRIVE_BIN_EMPTY: Node = Node(201);
+    pub const DRIVE_BIN_CLOSE: Node = Node(202);
+    pub const PANEL_OVERLAY: Node = Node(203);
+    pub const PAGES_PANEL: Node = Node(204);
+    pub const PANEL_CLOSE: Node = Node(205);
+    pub const BTN_OPEN_TIMELINE: Node = Node(206);
+    pub const BTN_SET_COVER: Node = Node(207);
+    pub const BTN_SCAN_PAGE: Node = Node(208);
+    pub const BTN_IMPORT_PDF: Node = Node(209);
+    pub const BTN_EXPORT_PDF: Node = Node(210);
+    pub const PAGES_DEFAULT_SIZE: Node = Node(211);
+    pub const PAGES_LIST: Node = Node(212);
+    pub const MODAL_DOWNLOAD_APP: Node = Node(213);
+    pub const DOWNLOAD_APP_CLOSE: Node = Node(214);
+    pub const DOWNLOAD_APP_LINK: Node = Node(215);
+    pub const LOADING_OVERLAY: Node = Node(216);
+    pub const LOADING_TEXT: Node = Node(217);
+    pub const PDF_INPUT: Node = Node(218);
+    pub const COVER_IMAGE_INPUT: Node = Node(219);
+    pub const TIMELINE_PANEL: Node = Node(220);
+    pub const TIMELINE_PANEL_TITLE: Node = Node(221);
+    pub const BTN_CLOSE_TIMELINE: Node = Node(222);
+    pub const TIMELINE_PREVIEW_WRAP: Node = Node(223);
+    pub const TIMELINE_PREVIEW_EMPTY: Node = Node(224);
+    pub const TIMELINE_PREVIEW_META: Node = Node(225);
+    pub const BTN_REVERT_TO_VERSION: Node = Node(226);
+    pub const TIMELINE_EMPTY: Node = Node(227);
+    pub const TIMELINE_LIST: Node = Node(228);
+    pub const SHARE_MODAL_OVERLAY: Node = Node(229);
+    pub const SHARE_MODAL_TITLE: Node = Node(230);
+    pub const BTN_CLOSE_SHARE_MODAL: Node = Node(231);
+    pub const SHARE_MODAL_LOADING: Node = Node(232);
+    pub const SHARE_OWNER_INFO: Node = Node(233);
+    pub const SHARE_ACCESS_LIST: Node = Node(234);
+    pub const SHARE_INVITE_FORM: Node = Node(235);
+    pub const SHARE_EMAIL_INPUT: Node = Node(236);
+    pub const SHARE_ROLE_SELECT: Node = Node(237);
+    pub const BTN_SEND_SHARE: Node = Node(238);
+    pub const SHARE_LINK_ACCESS_SELECT: Node = Node(239);
+    pub const SHARE_LINK_ROLE_SELECT: Node = Node(240);
+    pub const BTN_COPY_SHARE_LINK: Node = Node(241);
+    pub const IDS: [&'static str; 226] = [
         "app-theme-color",
         "inhouse-app-version",
         "inhouse-native-assets",
@@ -341,25 +337,21 @@ impl Ui {
         "eraser-menu",
         "eraser-stroke-toggle",
         "agent-panel",
-        "agent-say",
-        "agent-left",
-        "agent-mic",
         "agent-more",
-        "agent-hide",
         "agent-ask-text",
         "agent-no",
         "agent-yes",
-        "agent-memory",
-        "agent-auto-toggle",
-        "agent-drive-toggle",
-        "agent-hand-toggle",
-        "agent-now",
-        "agent-clear",
-        "agent-voice",
+        "agent-mic",
+        "agent-say",
+        "agent-send",
+        "agent-pick-toggle",
+        "agent-quick",
+        "agent-quick-name",
+        "agent-model",
+        "agent-model-label",
+        "agent-model-name",
         "agent-credit",
         "agent-credit-text",
-        "agent-model",
-        "agent-model-name",
         "modal-export-pdf",
         "export-filename",
         "modal-export-cancel",

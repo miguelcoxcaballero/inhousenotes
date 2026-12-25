@@ -8092,12 +8092,10 @@
             /* The scroll handle travels down the whole right edge. */
             right: 40px;
             z-index: 2100;
-            width: min(380px, calc(100vw - 52px));
-            overflow: hidden;
-            border-radius: 26px;
-            background: var(--bg-secondary);
-            border: 1px solid rgba(128, 128, 128, 0.2);
-            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 8px;
             color: var(--text-primary);
             visibility: hidden;
             opacity: 0;
@@ -8106,18 +8104,26 @@
             transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1), visibility 0s linear 0.2s;
         }
         .agent-panel.visible { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
-        .agent-bar { display: flex; align-items: center; gap: 2px; height: 50px; padding: 0 7px 0 8px; }
+        .agent-bar, .agent-rows {
+            background: var(--bg-secondary);
+            border: 1px solid rgba(128, 128, 128, 0.2);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+        }
+        .agent-bar { display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 5px; border-radius: 26px; }
         .agent-orb {
             position: relative;
             flex: none;
             display: grid;
             place-items: center;
-            width: 34px;
-            height: 34px;
+            width: 40px;
+            height: 40px;
+            padding: 0;
+            border: none;
             border-radius: 50%;
             background: rgba(242, 169, 0, 0.14);
+            cursor: pointer;
         }
-        .agent-orb svg { width: 21px; height: 21px; }
+        .agent-orb svg { width: 23px; height: 23px; }
         .agent-orb::after {
             content: '';
             position: absolute;
@@ -8126,12 +8132,50 @@
             border: 2px solid #F2A900;
             opacity: 0;
         }
-        .agent-panel.listening .agent-orb::after { animation: agentListen 1.5s ease-out infinite; }
-        .agent-panel.thinking .agent-orb svg { animation: agentThink 1.1s ease-in-out infinite alternate; }
-        @keyframes agentListen {
-            from { opacity: 0.75; transform: scale(0.8); }
-            to { opacity: 0; transform: scale(1.3); }
+        .agent-panel.listening .agent-orb::after { opacity: 0.9; }
+        .agent-panel.thinking .agent-orb::after { opacity: 1; border-right-color: transparent; border-bottom-color: transparent; animation: agentTurn 0.9s linear infinite; }
+        @keyframes agentTurn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .agent-waves, .agent-dots { display: none; align-items: center; justify-content: center; gap: 4px; width: 34px; height: 24px; }
+        .agent-panel.listening .agent-waves { display: flex; }
+        .agent-panel.thinking .agent-waves, .agent-panel.asks .agent-waves, .agent-panel.asks .agent-dots { display: none; }
+        .agent-panel.thinking:not(.asks) .agent-dots { display: flex; }
+        .agent-waves i { width: 4px; height: 5px; border-radius: 2px; background: #F2A900; }
+        .agent-panel.talking .agent-waves i { height: 20px; animation: agentWave 0.5s ease-in-out infinite alternate; }
+        .agent-waves i:nth-child(2) { animation-delay: -0.3s; }
+        .agent-waves i:nth-child(3) { animation-delay: -0.15s; }
+        .agent-waves i:nth-child(4) { animation-delay: -0.4s; }
+        @keyframes agentWave { from { transform: scaleY(0.25); } to { transform: scaleY(1); } }
+        .agent-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.25; animation: agentDot 0.6s ease-in-out infinite alternate; }
+        .agent-dots i:nth-child(1) { margin-top: 4px; }
+        .agent-dots i:nth-child(2) { margin-top: -3px; animation-delay: -0.2s; }
+        .agent-dots i:nth-child(3) { margin-top: 2px; animation-delay: -0.4s; }
+        @keyframes agentDot { from { opacity: 0.2; } to { opacity: 0.9; } }
+        .agent-icon {
+            flex: none;
+            display: grid;
+            place-items: center;
+            width: 40px;
+            height: 40px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
         }
+        .agent-icon svg { width: 20px; height: 20px; }
+        .agent-icon:hover { background: rgba(128, 128, 128, 0.14); }
+        #agent-mic[aria-pressed="true"] { background: #F2A900; color: #1d1d1f; }
+        #agent-ask-text, #agent-no, #agent-yes { display: none; }
+        .agent-panel.asks #agent-no, .agent-panel.asks #agent-yes { display: grid; }
+        .agent-panel.asks #agent-mic { display: none; }
+        .agent-panel.asks.words #agent-ask-text { display: block; max-width: calc(100vw - 210px); font-size: 0.95rem; }
+        #agent-no { background: rgba(128, 128, 128, 0.14); }
+        #agent-yes { background: #F2A900; color: #1d1d1f; }
+        .agent-rows { display: none; box-sizing: border-box; width: min(300px, calc(100vw - 52px)); padding: 8px; border-radius: 22px; }
+        .agent-panel.more .agent-rows { display: block; }
+        .agent-panel:not(.picks) #agent-quick { display: none; }
+        .agent-field { display: flex; align-items: center; height: 44px; margin-bottom: 4px; padding: 0 2px 0 6px; border-radius: 22px; background: rgba(128, 128, 128, 0.12); }
         #agent-say {
             flex: 1;
             min-width: 0;
@@ -8145,49 +8189,9 @@
             font-size: 1rem;
         }
         #agent-say::placeholder { color: var(--text-secondary); opacity: 1; }
-        .agent-left { flex: none; padding: 10px 4px; font-size: 0.8rem; color: var(--text-secondary); text-decoration: none; }
-        .agent-left:empty { display: none; }
-        .agent-icon {
-            flex: none;
-            display: grid;
-            place-items: center;
-            width: 36px;
-            height: 40px;
-            padding: 0;
-            border: none;
-            border-radius: 12px;
-            background: transparent;
-            color: inherit;
-            cursor: pointer;
-        }
-        .agent-icon svg { width: 20px; height: 20px; }
-        .agent-icon:hover { background: rgba(128, 128, 128, 0.14); }
-        #agent-mic[aria-pressed="true"] { color: #B97C00; }
-        [data-theme="dark"] #agent-mic[aria-pressed="true"] { color: #F2A900; }
-        .agent-ask { display: none; align-items: center; gap: 6px; padding: 0 7px 9px 16px; font-size: 0.95rem; }
-        .agent-panel.asks .agent-ask { display: flex; }
-        #agent-ask-text { flex: 1; min-width: 0; }
-        .agent-ask .agent-icon { width: 44px; border-radius: 20px; background: rgba(128, 128, 128, 0.14); }
-        #agent-yes { background: #F2A900; color: #1d1d1f; }
-        .agent-note { padding-right: 2px; }
-        .agent-note span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .agent-rows { display: none; padding: 2px 8px 10px; }
-        .agent-panel.more .agent-rows { display: block; }
-        .agent-row select {
-            max-width: 60%;
-            border: none;
-            background: transparent;
-            color: var(--text-secondary);
-            font: inherit;
-            font-size: 0.8rem;
-            text-align-last: right;
-            cursor: pointer;
-        }
-        .agent-row option { background: var(--bg-secondary); color: var(--text-primary); }
         @media (prefers-reduced-motion: reduce) {
             .agent-panel { transition: none; }
-            .agent-panel.listening .agent-orb::after { animation: none; opacity: 0.75; }
-            .agent-panel.thinking .agent-orb svg { animation: none; opacity: 0.55; }
+            .agent-panel.thinking .agent-orb::after, .agent-panel.talking .agent-waves i, .agent-dots i { animation: none; }
         }
         .agent-row {
             display: flex;
@@ -9011,20 +9015,9 @@
 
             <div id="agent-panel" class="agent-panel" role="dialog" aria-label="AI" aria-hidden="true">
                 <div class="agent-bar">
-                    <span class="agent-orb"><svg viewBox="25 23.5 58 58" aria-hidden="true"><path d="M54 25C69 25 77 36 77 47C77 57 69 62 66 68H42C39 62 31 57 31 47C31 36 39 25 54 25Z" fill="#F2A900" stroke="#F2A900" stroke-width="2" stroke-linejoin="round" /><path d="M44 73H64M47 79H61" fill="none" stroke="#A97600" stroke-width="4.5" stroke-linecap="round" /><path d="M45 52.5L54 43.5L63 52.5" fill="none" stroke="#fff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
-                    <input type="text" id="agent-say" placeholder="Ask anything" aria-label="Ask the AI" autocomplete="off" enterkeyhint="send">
-                    <a id="agent-left" class="agent-left" target="_blank" rel="noopener noreferrer" title="Credit left"></a>
-                    <button type="button" class="agent-icon" id="agent-mic" title="Talk" aria-pressed="false">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></svg>
-                    </button>
-                    <button type="button" class="agent-icon" id="agent-more" title="More" aria-expanded="false">
-                        <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="18.5" cy="12" r="1.7" /></svg>
-                    </button>
-                    <button type="button" class="agent-icon" id="agent-hide" title="Close">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17" /></svg>
-                    </button>
-                </div>
-                <div class="agent-ask">
+                    <button type="button" class="agent-orb" id="agent-more" title="Write or change" aria-expanded="false"><svg viewBox="25 23.5 58 58" aria-hidden="true"><path d="M54 25C69 25 77 36 77 47C77 57 69 62 66 68H42C39 62 31 57 31 47C31 36 39 25 54 25Z" fill="#F2A900" stroke="#F2A900" stroke-width="2" stroke-linejoin="round" /><path d="M44 73H64M47 79H61" fill="none" stroke="#A97600" stroke-width="4.5" stroke-linecap="round" /><path d="M45 52.5L54 43.5L63 52.5" fill="none" stroke="#fff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+                    <span class="agent-waves" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                    <span class="agent-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                     <span id="agent-ask-text" aria-live="polite"></span>
                     <button type="button" class="agent-icon" id="agent-no" title="No">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17" /></svg>
@@ -9032,42 +9025,24 @@
                     <button type="button" class="agent-icon" id="agent-yes" title="Yes">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
                     </button>
+                    <button type="button" class="agent-icon" id="agent-mic" title="Talk" aria-pressed="false">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></svg>
+                    </button>
                 </div>
                 <div class="agent-rows">
-                    <div id="agent-memory"></div>
-                    <label class="agent-row" for="agent-auto-toggle">
-                        <span>Answer when I pause</span>
-                        <input type="checkbox" id="agent-auto-toggle">
+                    <div class="agent-field">
+                        <input type="text" id="agent-say" placeholder="Ask anything" aria-label="Ask the AI" autocomplete="off" enterkeyhint="send">
+                        <button type="button" class="agent-icon" id="agent-send" title="Send">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+                        </button>
+                    </div>
+                    <label class="agent-row" for="agent-pick-toggle">
+                        <span>Choose the model for me</span>
+                        <input type="checkbox" id="agent-pick-toggle">
                     </label>
-                    <label class="agent-row" for="agent-drive-toggle">
-                        <span>Read my Drive</span>
-                        <input type="checkbox" id="agent-drive-toggle">
-                    </label>
-                    <label class="agent-row" for="agent-hand-toggle">
-                        <span>Write like me</span>
-                        <input type="checkbox" id="agent-hand-toggle">
-                    </label>
-                    <button type="button" class="agent-row" id="agent-now">Answer now</button>
-                    <button type="button" class="agent-row" id="agent-clear">Clear</button>
-                    <label class="agent-row" for="agent-voice">
-                        <span>I speak</span>
-                        <select id="agent-voice">
-                            <option value="">Device language</option>
-                            <option value="en-US">English</option>
-                            <option value="es-ES">Español</option>
-                            <option value="de-DE">Deutsch</option>
-                            <option value="fr-FR">Français</option>
-                            <option value="it-IT">Italiano</option>
-                            <option value="pt-PT">Português</option>
-                            <option value="ca-ES">Català</option>
-                            <option value="gl-ES">Galego</option>
-                            <option value="eu-ES">Euskara</option>
-                            <option value="nl-NL">Nederlands</option>
-                            <option value="pl-PL">Polski</option>
-                        </select>
-                    </label>
+                    <button type="button" class="agent-row" id="agent-quick"><span>Quick</span><small id="agent-quick-name"></small></button>
+                    <button type="button" class="agent-row" id="agent-model"><span id="agent-model-label">Model</span><small id="agent-model-name"></small></button>
                     <a class="agent-row" id="agent-credit" target="_blank" rel="noopener noreferrer"><span>Credit</span><small id="agent-credit-text"></small></a>
-                    <button type="button" class="agent-row" id="agent-model"><span>Model</span><small id="agent-model-name"></small></button>
                 </div>
             </div>
 

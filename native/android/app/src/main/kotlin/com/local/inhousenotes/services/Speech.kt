@@ -4,7 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -24,15 +27,54 @@ import android.speech.SpeechRecognizer
  */
 class Speech(private val context: Context) {
     private var session: Session? = null
+    private var recording: Recording? = null
 
     fun start(language: String, tell: (Int, String) -> Unit) {
         stop()
+        if (language == "*") { recording = Recording(tell).also { it.start() }; return }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) return tell(2, "unsupported")
         session = Session(language, tell).also { it.open() }
     }
 
     /** Closes the microphone without another word. */
-    fun stop() { session?.let { session = null; it.close() } }
+    fun stop() {
+        session?.let { session = null; it.close() }
+        recording?.let { recording = null; it.alive = false }
+    }
+
+    /**
+     * The sound itself, 16 kHz in one channel, for a model that hears: message 5, with a byte in each character. What is
+     * said in it is found by the app (agent/ear.rs); silence never leaves the device.
+     */
+    private inner class Recording(private val tell: (Int, String) -> Unit) : Thread("microphone") {
+        @Volatile var alive = true
+        private val clock = Handler(Looper.getMainLooper())
+        private fun say(what: Int, text: String) { clock.post { if (alive) { if (what == 2) { alive = false; recording = null }; tell(what, text) } } }
+
+        @android.annotation.SuppressLint("MissingPermission")
+        override fun run() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            val least = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val mic = try {
+                AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(least, RATE))
+            } catch (_: RuntimeException) { null }
+            if (mic == null || mic.state != AudioRecord.STATE_INITIALIZED) { mic?.release(); return say(2, "no-recording") }
+            try {
+                mic.startRecording()
+                val data = ByteArray(RATE / 5)
+                var first = true
+                while (alive) {
+                    val n = mic.read(data, 0, data.size)
+                    if (n <= 0) return say(2, "aborted")
+                    if (first) { first = false; say(0, "") }
+                    say(5, String(data, 0, n and 1.inv(), Charsets.ISO_8859_1))
+                }
+            } catch (_: IllegalStateException) { say(2, "aborted") } finally {
+                try { mic.stop() } catch (_: IllegalStateException) {}
+                mic.release()
+            }
+        }
+    }
 
     private inner class Session(private val language: String, private val tell: (Int, String) -> Unit) : RecognitionListener {
         private val clock = Handler(Looper.getMainLooper())
@@ -163,6 +205,8 @@ class Speech(private val context: Context) {
     }
 
     companion object {
+        private const val RATE = 16_000
+
         fun reason(code: Int) = when (code) {
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
             SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER -> "network"
