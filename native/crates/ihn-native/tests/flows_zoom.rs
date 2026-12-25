@@ -232,7 +232,7 @@ fn the_work_of_each_frame() {
             let (mut each, from) = (vec![], std::time::Instant::now());
             while each.is_empty() || moving(&mut p) || from.elapsed().as_millis() < 100 {
                 let t = std::time::Instant::now();
-                let now = clock::monotonic_ms();
+                let now = ihn_native::clock::monotonic_ms();
                 p.e.frame(now);
                 let _ = p.e.stream();
                 each.push(t.elapsed().as_secs_f64() * 1e3);
