@@ -344,7 +344,7 @@ fn read_link(app: &mut App, text: &str) {
     let provider = Provider::parse(j.text("provider"));
     let mut model = of("", j.text("model"), j.text("name"));
     // Connected before it mattered: these all hear.
-    model.hears |= j.get("hears").is_none() && provider == Provider::OpenRouter && model.id.contains("google/gemini-");
+    model.hears |= j.get("hears").is_none() && provider == Provider::OpenRouter && model.id.trim_start_matches("~").starts_with("google/gemini-");
     let quick = if j.text("quick").is_empty() { talk::quick(provider) } else { of("quick_", j.text("quick"), j.text("quick_name")) };
     app.st.agent.link = Some(Link { provider, key, model, quick, pick: j.get("pick").is_none_or(Json::truthy), auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into() });
 }
