@@ -509,7 +509,7 @@ test('a PDF crosses the UI as one immutable Blob and survives an ETag retry', as
   expect((await container(pdf)).inked[0]).toBe(true);
 });
 
-test('a new pen contact stops an automatic PDF blocked inside synchronous worker code', async ({ browser, mock }) => {
+test('a new pen contact withdraws an automatic PDF and lets its worker finish for the next one', async ({ browser, mock }) => {
   addScene(mock, 'inline-images');
   const id = sceneId('inline-images');
   const A = await device(browser, mock, { init: () => {
@@ -533,8 +533,7 @@ test('a new pen contact stops an automatic PDF blocked inside synchronous worker
       }
     };
   } });
-  // A cancel message cannot run until synchronous PDF code returns. Hold
-  // only the first assembly (before the worker's own handler), then let the actual replacement build run.
+  // Hold only the first assembly (before the worker's own handler): the next one waits for it.
   await A.context.route('**/host/export-worker.js*', async route => {
     const response = await route.fetch();
     await route.fulfill({ response, body: `
@@ -552,8 +551,10 @@ test('a new pen contact stops an automatic PDF blocked inside synchronous worker
   await stroke(page, line(120, 240));
   await page.waitForFunction(() => !!window.busyPdf, null, { timeout: 20_000 });
   await stroke(page, line(130, 380));
-  expect(await page.evaluate(() => [!!window.interruptedPdf, !!window.obsoleteFinished])).toEqual([true, false]);
+  expect(await page.evaluate(() => !!window.obsoleteFinished)).toBe(false);
+  // The withdrawn file is never uploaded; the next one has both strokes and comes from the same worker.
   await expect.poll(() => uploads(mock, id).length, { timeout: 25_000 }).toBe(1);
+  expect(await page.evaluate(() => [!!window.interruptedPdf, !!window.obsoleteFinished])).toEqual([false, true]);
   const B = await device(browser, mock);
   await openDoc(B.page, id, { edit: false });
   expect((await session(B.page)).live).toBe(initial + 2);

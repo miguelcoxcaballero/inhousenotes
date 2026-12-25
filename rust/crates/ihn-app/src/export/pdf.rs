@@ -174,14 +174,12 @@ pub fn reconcile_desk(app: &mut App, host: &mut dyn Host, wanted: Option<u32>) {
     let stale = |p| matches!(p, Purpose::Desk(job) if Some(job) != wanted);
     st.queue.retain(|p| !stale(*p));
     let Some(j) = st.job.take_if(|j| stale(j.purpose)) else { return };
-    // A worker cannot read CANCEL while synchronous PDF generation is
-    // running. Stop that CPU work at contact unless an import or source
-    // rebuild shares the instance. Those must be allowed to finish.
-    if st.rebuild.is_some() || !crate::doc::v5open::interrupt_worker(app, host) {
-        let mut w = Writer::default();
-        header(&mut w, op::CANCEL, j.id);
-        post(app, host, 0, &w.buf);
-    }
+    // A build that runs already is not stopped: its worker keeps the file, and the next build takes the ink of every
+    // page that did not change from it (`assemble::LAST`). Up to 6.17.0 the worker was stopped here, so a large
+    // notebook whose first build takes longer than the pauses of its writer never got to Drive.
+    let mut w = Writer::default();
+    header(&mut w, op::CANCEL, j.id);
+    post(app, host, 0, &w.buf);
     start_next(app, host);
 }
 
@@ -798,7 +796,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_obsolete_automatic_builds_can_stop_an_exclusive_worker() {
+    fn only_obsolete_automatic_builds_are_withdrawn_and_their_worker_goes_on() {
         let mut app = App::new(Default::default());
         let mut host = crate::host::FakeHost::default();
         let job = |purpose| Job {
@@ -828,10 +826,8 @@ mod tests {
         assert!(!using_worker(&app));
         app.st.export_pdf.job = Some(job(Purpose::Desk(10)));
         reconcile_desk(&mut app, &mut host, None);
-        assert_eq!(&host.out().w.buf, &[fam::FX, fx::WORKER_STOP, 0, 0, 0, 0]);
-        host.out().w.buf.clear();
-        post(&mut app, &mut host, 0, &[]);
-        assert_eq!(host.out().w.buf[1], fx::WORKER_START);
+        assert_eq!((host.out().w.buf[1], host.out().w.buf[15]), (fx::WORKER_POST, op::CANCEL));
+        assert!(!host.out().w.buf.windows(2).any(|w| w == [fam::FX, fx::WORKER_STOP]));
     }
 
     /// A source that the export has as an attachment (`assemble::build`) is fetched, never rebuilt from its pages.
