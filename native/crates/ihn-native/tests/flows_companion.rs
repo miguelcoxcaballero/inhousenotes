@@ -658,6 +658,8 @@ fn it_learns_their_handwriting_and_writes_with_it() {
         }
     }
     net.eval(r#"mock.ai.answer = call => /Every numbered cell/.test(call.body.messages.at(-1).content.at(-1).text) ? '{"bad":[2]}' : JSON.stringify({ rows: ["la derivada de la suma", "un cuerpo cae del tejado", "calcula el tiempo que tarda", "no hay rozamiento en esto", "puntos medidos con cuidado"] })"#);
+    // It learns by itself from more lines than these; turned off and on, from what there is.
+    item(&mut p, "#agent-hand-toggle");
     item(&mut p, "#agent-hand-toggle");
     p.until_in(200, "it writes like them", |p| p.count("#soon-toast.visible") > 0);
     assert_eq!(p.text("#soon-toast"), "From now on the AI writes like you.");
@@ -672,4 +674,33 @@ fn it_learns_their_handwriting_and_writes_with_it() {
     p.edit_mode();
     more(&mut p);
     assert!(p.is("#agent-hand-toggle:checked"));
+}
+
+#[test]
+fn a_part_is_selected_changed_and_erased_with_words_and_pages_go_by() {
+    let (net, a) = (Net::with(""), Dir::new("ai-words"));
+    let mut p = phone(&net, &a);
+    connect(&mut p, false);
+    item(&mut p, "#agent-auto-toggle");
+    p.click("#agent-hide");
+    p.run(300);
+    sum(&mut p, 260.0, 520.0);
+    panel(&mut p);
+    let strokes = |p: &mut Phone| n(&p.state("editor.pen")["strokes"]);
+    let all = strokes(&mut p);
+    answers(&net, r#"(() => { const s = mock.ai.calls.at(-1).body.messages.at(-1).content[0].text; const b = [...s.split('The lines of what is on the page')[1].split('.')[0].matchAll(/\[(-?\d+), (-?\d+), (-?\d+), (-?\d+)\]/g)].at(-1).slice(1).map(Number); return JSON.stringify({ answer: true, select: [b], items: [] }); })()"#);
+    say(&mut p, "selecciona la suma");
+    p.until("it is selected", |p| !agent(p)["selected"].is_null());
+    let calls = asked(&net);
+    let was = agent(&mut p)["selected"][0].as_f64().unwrap();
+    say(&mut p, "muévelo a la derecha");
+    p.until("it moves", |p| agent(p)["selected"][0].as_f64().is_some_and(|x| x > was + 40.0));
+    say(&mut p, "bórralo");
+    p.until("it goes", |p| agent(p)["selected"].is_null());
+    let _ = all;
+    let y = |p: &mut Phone| p.state("editor.viewport")["panY"].as_f64().unwrap();
+    let top = y(&mut p);
+    say(&mut p, "baja un poco");
+    p.until("the page goes up", |p| y(p) < top - 60.0);
+    assert_eq!(asked(&net), calls);
 }
