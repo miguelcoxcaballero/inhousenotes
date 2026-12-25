@@ -1,10 +1,10 @@
 {
-  "version": "2.0.8",
-  "versionCode": 40,
+  "version": "2.0.9",
+  "versionCode": 41,
   "required": true,
   "apkSizeBytes": 33512646,
-  "apkSha256": "eb7dd08cd527e091d12adfff8cf4ff89f76da0a9d512ce1ba4b92780686f4e23",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.8/inhouse-notes-release-v2.0.8.apk",
-  "publishedAppVersion": "6.18.3",
-  "releaseNotes": "Carpetas en su sitio; la clave de la IA no se pierde"
+  "apkSha256": "9a6089cac1b4386ae0b9ec70012a97afa74dc510afd0ba2f8fbb171eca9d270b",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.9/inhouse-notes-release-v2.0.9.apk",
+  "publishedAppVersion": "6.19.0",
+  "releaseNotes": "La IA te ofrece el enunciado con solo poner el n\u00famero"
 }

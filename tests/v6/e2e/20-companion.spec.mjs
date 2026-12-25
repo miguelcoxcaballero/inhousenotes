@@ -1305,6 +1305,53 @@ test('the statement of an exercise that they begin is offered, written after the
   await expect.poll(async () => (await strokes(page))[0]).toBeGreaterThan(had + 5);
 });
 
+test('a 1 alone brings the statement: the file beside goes with the question', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, mute: true, drive: true, auto: false });
+  mock.drive.addFile({ id: 'exam', name: 'Hoja 3.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
+  const offer = '{"read":"1","offer":"¿Escribo el enunciado?","items":[{"text":"Calcula la derivada","x":420,"y":330}]}';
+  let steps = ['{"find":""}', '{"show":{"id":"exam","page":2},"items":[]}', offer];
+  mock.ai.answer = () => steps[chats(mock).length - 1] ?? '{"items":[]}';
+  await page.click('#btn-agent');
+  await say(page, 'abre la hoja');
+  await expect(page.locator('.beside-page')).toHaveCount(20, { timeout: 15_000 });
+  await expect.poll(async () => (await agent(page)).asking).toBe(false);
+  await page.click('#agent-more');
+  await page.locator('#agent-auto-toggle').evaluate(e => e.click());
+  await page.keyboard.press('Escape');
+  const at = [200, 300]; // the file is on the right
+  await pen(page, [[at[0], at[1]], [at[0], at[1] + 6], [at[0], at[1] + 12]]);
+  await expect(page.locator('#agent-ask-text')).toHaveText('¿Escribo el enunciado?', { timeout: 15_000 });
+  // One question was enough: the page that they see of the file was in it.
+  const sent = chats(mock);
+  expect(sent).toHaveLength(3);
+  const talk = sent[2].body.messages;
+  expect(talk[2]).toMatchObject({ role: 'assistant', content: '{"open":"exam","pages":[2]}' });
+  expect(talk[3].content[0].image_url.url).toMatch(/^data:image\/jpeg;base64,/);
+  expect(JSON.stringify(talk[3])).toContain('The pictures are its pages 2.');
+});
+
+test('what it looks up for a statement goes on when the pen touches the page, and is not offered to who wrote on', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  let steps = 0, slow;
+  const offer = '{"read":"12)","offer":"¿Escribo el enunciado?","items":[{"text":"Calcula la derivada","x":420,"y":330}]}';
+  mock.ai.answer = async () => { steps++; if (steps % 2) return '{"look":[1]}'; await new Promise(r => { slow = r; }); return offer; };
+  await sum(page, 560, 250);
+  await expect.poll(() => !!slow, { timeout: 15_000 }).toBe(true);
+  await pen(page, [[670, 262], [674, 262], [678, 262]]);
+  slow(); slow = null;
+  await expect(page.locator('#agent-ask-text')).toHaveText('¿Escribo el enunciado?', { timeout: 15_000 });
+  expect(steps).toBe(2);
+  // They write on, and then a lot while it looks again.
+  await pen(page, [[560, 330], [580, 340], [600, 330]]);
+  await expect.poll(() => !!slow, { timeout: 15_000 }).toBe(true);
+  await sum(page, 560, 360);
+  await sum(page, 560, 400);
+  slow(); slow = null;
+  await expect.poll(() => steps, { timeout: 15_000 }).toBeGreaterThan(4);
+  await expect(page.locator('.agent-ask')).toBeHidden();
+  slow?.();
+});
+
 /** Writes `text` at (x, y) with the pen, in the letters of hand.txt, `k` pixels to the unit. */
 const GLYPHS = new Map();
 for (const l of fs.readFileSync(new URL('../../../rust/crates/ihn-core/src/hand.txt', import.meta.url), 'utf8').split('\n').filter(Boolean)) {

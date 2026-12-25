@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.8",
-    "versionCode": 40,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.8/inhouse-notes-release-v2.0.8.apk",
-    "apkSha256": "eb7dd08cd527e091d12adfff8cf4ff89f76da0a9d512ce1ba4b92780686f4e23",
+    "version": "2.0.9",
+    "versionCode": 41,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.9/inhouse-notes-release-v2.0.9.apk",
+    "apkSha256": "9a6089cac1b4386ae0b9ec70012a97afa74dc510afd0ba2f8fbb171eca9d270b",
     "apkSizeBytes": 33512646,
-    "changelog": "Carpetas en su sitio; la clave de la IA no se pierde",
-    "releasedAt": "2026-12-25T10:18:40+00:00"
+    "changelog": "La IA te ofrece el enunciado con solo poner el número",
+    "releasedAt": "2026-12-25T13:39:28+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.9",
+      "versionCode": 41,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.9/inhouse-notes-release-v2.0.9.apk",
+      "apkSha256": "9a6089cac1b4386ae0b9ec70012a97afa74dc510afd0ba2f8fbb171eca9d270b",
+      "apkSizeBytes": 33512646,
+      "changelog": "La IA te ofrece el enunciado con solo poner el número",
+      "releasedAt": "2026-12-25T13:39:28+00:00"
+    },
     {
       "version": "2.0.8",
       "versionCode": 40,

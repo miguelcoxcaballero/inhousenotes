@@ -107,7 +107,7 @@ export function createMock(options = {}) {
         }
         if (this.delay) await new Promise(done => setTimeout(done, this.delay));
         if (this.fail) return send(this.fail.status, this.fail.body || {});
-        const said = this.answer(call), cut = typeof said === 'object', out = cut ? said.cut : said;
+        const said = await this.answer(call), cut = typeof said === 'object', out = cut ? said.cut : said;
         const stop = claude ? (cut ? 'max_tokens' : 'end_turn') : cut ? 'length' : 'stop';
         if (call.body?.stream) return { status: 200, headers: { ...cors, 'Content-Type': 'text/event-stream' }, body: sse(claude, out, stop) };
         return send(200, claude ? { stop_reason: stop, content: [{ type: 'text', text: out }] } : { choices: [{ finish_reason: stop, message: { role: 'assistant', content: out } }] });

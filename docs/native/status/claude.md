@@ -3,7 +3,7 @@
 Updated 2026-12-25 08:20 UTC.
 
 ## Live
-- Web **6.18.4**. Android channel A: **2.0.8 / 40**, fully native. B: 1.0.16.
+- Web **6.19.0**. Android channel A: **2.0.9 / 41**, fully native. B: 1.0.16.
 - Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
   simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
   Scores: `scores/latest.md`.
