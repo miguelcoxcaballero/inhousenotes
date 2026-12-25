@@ -164,6 +164,10 @@ async function run() {
     logger = watch(['logcat', '-b', 'events', '-b', 'crash', '-b', 'main', '-b', 'system', '-v', 'brief',
       'am_anr:I', 'am_crash:I', 'ActivityManager:E', 'AndroidRuntime:E', 'DEBUG:F', 'libc:F', 'ihn:E', '*:S'], observation.logcat);
     const launch = () => shell('am', 'start', '-W', '-n', pkg + '/.MainActivity', '--es', 'ihn.mock', 'http://10.0.2.2:' + port);
+    // The first start only stores the address of the mock, as in native/android/ci/device.sh.
+    assert.match(await launch(), /Status:\s*ok/);
+    await delay(software ? 5_000 : 2_000);
+    await shell('am', 'force-stop', pkg);
     assert.match(await launch(), /Status:\s*ok/);
     const until = Date.now() + (software ? 240_000 : 60_000);
     const listed = () => mock.calls.some(c => c.method === 'GET' && /\/drive\/v3\/files$/.test(c.path) && c.status === 200);
