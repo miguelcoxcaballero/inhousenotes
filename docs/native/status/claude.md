@@ -1,9 +1,9 @@
 # Status: Claude (lead, integration, releases)
 
-Updated 2026-12-25 08:20 UTC.
+Updated 2026-12-25 14:45 UTC.
 
 ## Live
-- Web **6.19.0**. Android channel A: **2.0.9 / 41**, fully native. B: 1.0.16.
+- Web **6.20.0**. Android channel A: **2.0.9 / 41** (2.0.10 building), fully native. B: 1.0.16.
 - Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
   simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
   Scores: `scores/latest.md`.
@@ -15,6 +15,10 @@ Updated 2026-12-25 08:20 UTC.
 - 2.0.8: layers of a list that no longer scrolls moved the cards of the new one (folders over the search box in Starred); fixed in
   `ihn-ui/src/paint.rs`, checked by `starred_folders_stay_in_their_place`. The companion's key has a copy in the person's Drive
   (`agent/vault.rs`, BEHAVIOUR-CHANGES section 10); tried with the simulated Drive only.
+
+- 6.20.0 / 2.0.10: a part is selected and changed with words (`agent/deeds.rs`, `words.rs`), pages by voice, dots while an
+  answer comes (`dots.rs`), rules of the paper (`ruling.rs`), their letter learnt by itself and made tidy (`letter.rs`,
+  `ihn-core/src/hand/style.rs`). Tried with a simulated model and Drive, and with the public handwriting of four people.
 
 ## Random input
 - `native/crates/ihn-native/tests/random.rs`: 75,000 random actions on the engine (3 seeds), no panic, worst step 49 ms.

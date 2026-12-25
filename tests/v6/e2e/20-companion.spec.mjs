@@ -1189,7 +1189,7 @@ test('an answer is written while it arrives, and what is there stays where it is
   await open(page, context, mock);
   await asked(page, 'cuenta');
   expect((await agent(page)).asking).toBe(true);
-  await model(page, 'say', '{"read":"","items":[{"text":"primero","x":200,"y":4');
+  await model(page, 'say', '{"read":"","items":[{"text":"primero","x":200,"y":6');
   await page.waitForTimeout(150);
   expect(await agent(page)).toMatchObject({ asking: true, arrives: false, ghosts: 0 });
   await model(page, 'say', '00},');
@@ -1199,7 +1199,7 @@ test('an answer is written while it arrives, and what is there stays where it is
   await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/);
   await expect.poll(async () => { const a = await agent(page); return a.points - a.shown; }).toBe(0);
   const first = await agent(page), canvas = await page.locator('canvas.agent-ink').evaluate(c => { window.__sheet = c; return c.style.cssText; });
-  await model(page, 'say', '{"text":"segundo","x":200,"y":440},{"circle":[260,470,60,2');
+  await model(page, 'say', '{"text":"segundo","x":200,"y":640},{"circle":[260,670,60,2');
   await expect.poll(async () => (await agent(page)).ghosts).toBeGreaterThan(first.ghosts);
   const second = await agent(page);
   expect(second.shown).toBeGreaterThanOrEqual(first.points); // the first is not written again
