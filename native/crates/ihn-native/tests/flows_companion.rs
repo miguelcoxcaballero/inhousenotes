@@ -119,8 +119,6 @@ fn a_bad_key_is_refused_and_a_good_one_lists_the_models_that_see() {
     p.edit_mode();
     more(&mut p);
     p.reads("#agent-model-name", "Acme: See 1");
-    assert!(p.is("#agent-pick-toggle:checked"), "another model chooses who answers");
-    p.reads("#agent-quick-name", "Google: Gemini 3.8 Flash");
     p.run(300);
     p.click("#agent-model");
     p.has("#modal-agent.visible");
@@ -144,7 +142,7 @@ fn claude_gets_the_key_in_its_header_and_the_picture_as_a_block() {
     sum(&mut p, 400.0, 300.0);
     written(&mut p);
     let call = net.eval("const c = mock.ai.calls.find(c => /messages/.test(c.path)); return { h: c.headers, m: c.body.model, s: c.body.messages[0].content[0].source, host: c.host }");
-    assert_eq!((&call["h"]["x-api-key"], &call["m"], &call["host"]), (&json!("sk-ant-good"), &json!("claude-haiku-5-5"), &json!("api.anthropic.com")));
+    assert_eq!((&call["h"]["x-api-key"], &call["m"], &call["host"]), (&json!("sk-ant-good"), &json!("claude-test"), &json!("api.anthropic.com")));
     assert_eq!(call["s"]["media_type"], "image/jpeg");
     assert!(call["s"]["data"].as_str().unwrap().starts_with("/9j/"));
 }
@@ -406,7 +404,7 @@ fn the_popup_can_be_read_at_night() {
         0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
     };
     let back = light("#agent-panel .agent-bar", "background-color");
-    for sel in ["#agent-say", "#agent-send", "#agent-model-name", "#agent-quick-name", "#agent-mic"] {
+    for sel in ["#agent-say", "#agent-send", "#agent-model-name", "#agent-mic"] {
         let ink = light(sel, "color");
         assert!((ink - back).abs() > 80.0, "{sel}: {ink} on {back}");
     }

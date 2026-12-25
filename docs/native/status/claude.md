@@ -3,7 +3,7 @@
 Updated 2026-12-25 14:45 UTC.
 
 ## Live
-- Web **6.22.0**. Android channel A: **2.0.12 / 44**, fully native. B: 1.0.16.
+- Web **6.23.0**. Android channel A: **2.0.13 / 45**, fully native. B: 1.0.16.
 - Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
   simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
   Scores: `scores/latest.md`.
@@ -16,6 +16,8 @@ Updated 2026-12-25 14:45 UTC.
   `ihn-ui/src/paint.rs`, checked by `starred_folders_stay_in_their_place`. The companion's key has a copy in the person's Drive
   (`agent/vault.rs`, BEHAVIOUR-CHANGES section 10); tried with the simulated Drive only.
 
+- 6.23.0 / 2.0.13: one model only; `agent/aurora.rs` draws the light behind the panel's buttons on a canvas, from the loudness
+  in `ear.rs` (a recogniser gives none: it is made up). Not yet seen on a real tablet.
 - 6.22.0 / 2.0.12: `agent/ear.rs` finds what they say in the sound of the microphone (web: message 4; Android: 5, a byte in
   each character); `talk::who` asks OpenRouter's decision models who answers. Tested against a mock only: no real key here.
 - 6.21.0 / 2.0.11: the learnt letter keeps the writer's proportions and shapes (`hand/style.rs`; measured with

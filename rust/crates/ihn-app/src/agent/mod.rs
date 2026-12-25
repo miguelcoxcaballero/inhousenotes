@@ -21,6 +21,7 @@ mod beside;
 mod deeds;
 mod desk;
 mod dots;
+mod aurora;
 mod draft;
 mod ear;
 mod files;
@@ -76,8 +77,6 @@ const L_MORE: u32 = tag(Mod::Agent, 20);
 const L_YES: u32 = tag(Mod::Agent, 29);
 const L_NO: u32 = tag(Mod::Agent, 30);
 const L_SEND: u32 = tag(Mod::Agent, 2);
-const L_PICK: u32 = tag(Mod::Agent, 3);
-const L_QUICK: u32 = tag(Mod::Agent, 4);
 const T_PAUSE: u32 = tag(Mod::Agent, 1);
 const T_REST: u32 = tag(Mod::Agent, 48);
 const T_EAR: u32 = tag(Mod::Agent, 40);
@@ -95,8 +94,6 @@ const SILENCE: f64 = 25_000.0;
 const ANSWER: f64 = 180_000.0;
 /// Words of a recogniser that change no more for this long are the whole sentence, whether it says so or not.
 const REST: f64 = 1300.0;
-/// How long it may take to choose who answers.
-const CHOICE: f64 = 2500.0;
 /// Words that follow this soon belong to the same question, for as long as `ADDED`.
 const SAME: f64 = 2500.0;
 const ADDED: f64 = 8000.0;
@@ -127,9 +124,6 @@ struct Link {
     mute: bool,
     /// The language they speak, as in `es-ES`; empty: the device's.
     voice: String,
-    /// The quick model, and whether another one chooses between it and `model` every time.
-    quick: Model,
-    pick: bool,
 }
 
 /// A canvas over a page with the companion's writing; `x0, y0` is its corner in page units.
@@ -160,10 +154,6 @@ struct Asking {
     files: files::Files,
     /// It has said that it answers.
     will: bool,
-    /// The question is ready, and who answers it is not known yet.
-    waits: bool,
-    /// The model that thinks for longer answers.
-    slow: bool,
     /// The page of the file beside goes with the question: the statement of what they begin is most often there.
     sheet: Option<(String, u32)>,
     /// Ink that they had written when it was asked.
@@ -232,9 +222,6 @@ pub struct State {
     /// Recordings that are being turned into words, for the others.
     unread: Vec<String>,
     read_req: u32,
-    /// Who answers is being asked, and what was said to that.
-    who_req: u32,
-    who: Option<talk::Who>,
     begun: f64,
     asking: Option<Asking>,
     /// The provider refused the key, the credit or the model: no more automatic questions until something changes.
@@ -285,6 +272,7 @@ pub struct State {
     /// Words of this sentence that were answered already.
     taken: usize,
     sound: ear::Ear,
+    aurora: aurora::State,
     /// They are speaking.
     talking: bool,
     /// This device cannot record: its own recogniser listens.
@@ -296,8 +284,6 @@ pub struct State {
     /// Times in a row that it closed at once.
     tries: u32,
     settings: bool,
-    /// The quick model is being chosen there.
-    slot: bool,
     typed: String,
     /// The question on its way was spoken.
     spoken: bool,
@@ -345,18 +331,16 @@ fn read_link(app: &mut App, text: &str) {
     let mut model = of("", j.text("model"), j.text("name"));
     // Connected before it mattered: these all hear.
     model.hears |= j.get("hears").is_none() && provider == Provider::OpenRouter && model.id.trim_start_matches("~").starts_with("google/gemini-");
-    let quick = if j.text("quick").is_empty() { talk::quick(provider) } else { of("quick_", j.text("quick"), j.text("quick_name")) };
-    app.st.agent.link = Some(Link { provider, key, model, quick, pick: j.get("pick").is_none_or(Json::truthy), auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into() });
+    app.st.agent.link = Some(Link { provider, key, model, auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into() });
 }
 
 fn link_text(l: &Link) -> String {
     format!(
-        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}{}}}",
+        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}}}",
         l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
         if l.model.room > 0 { format!(",\"room\":{}", l.model.room) } else { String::new() },
         if l.mute { ",\"mute\":true" } else { "" },
         if l.model.hears { ",\"hears\":true" } else { "" },
-        format!(",\"pick\":{},\"quick\":{},\"quick_name\":{},\"quick_effort\":{},\"quick_room\":{},\"quick_hears\":{}", l.pick, json_str(&l.quick.id), json_str(&l.quick.name), l.quick.effort, l.quick.room, l.quick.hears),
         if l.voice.is_empty() { String::new() } else { format!(",\"voice\":{}", json_str(&l.voice)) }
     )
 }
@@ -386,12 +370,7 @@ fn restore(app: &mut App, host: &mut dyn Host, text: &str) {
 fn show_link(app: &App, host: &mut dyn Host) {
     let link = app.st.agent.link.as_ref();
     let out = host.out();
-    let pick = link.is_some_and(|l| l.pick);
-    out.prop(Ui::AGENT_PICK_TOGGLE, "checked", Prop::Bool(pick));
-    out.class(Ui::AGENT_PANEL, "picks", pick);
-    out.text(Ui::AGENT_MODEL_LABEL, if pick { "Thinking" } else { "Model" });
     out.text(Ui::AGENT_MODEL_NAME, link.map_or("", |l| &l.model.name));
-    out.text(Ui::AGENT_QUICK_NAME, link.map_or("", |l| &l.quick.name));
 }
 
 // ---- when to look -----------------------------------------------------------------------------------------------
@@ -504,6 +483,7 @@ fn stuck(app: &mut App, host: &mut dyn Host) {
     }
     let checks = a.check.is_some();
     let sure = a.check.as_ref().is_some_and(|c| c.sure);
+    let later = app.st.agent.later.take();
     stop_asking(app, host);
     if checks {
         if sure {
@@ -512,6 +492,7 @@ fn stuck(app: &mut App, host: &mut dyn Host) {
     } else if std::mem::take(&mut app.st.agent.tapped) {
         shell::toast(app, host, "That took too long. Try again.");
         give_back(app, host);
+        go_on_with(app, host, later);
     }
     show_state(app, host);
 }
@@ -592,12 +573,11 @@ fn ask(app: &mut App, host: &mut dyn Host, words: String, spoken: bool) {
     let before = st.said.take().filter(|_| spoken).map_or(String::new(), |s| s + " ");
     st.said = Some((before + words).chars().take(2000).collect());
     (st.tapped, st.halted) = (true, false);
-    choose_who(app, host);
     if input::contact(app).is_some() { arm(app, host, 300.0) } else { look(app, host) }
 }
 
-/// Everything they say goes to the model itself, if all that may answer can hear.
-fn direct(app: &App) -> bool { app.st.agent.link.as_ref().is_some_and(|l| l.model.hears && (!l.pick || l.quick.hears)) }
+/// Everything they say goes to the model itself, if it can hear.
+fn direct(app: &App) -> bool { app.st.agent.link.as_ref().is_some_and(|l| l.model.hears) }
 
 /// They have said something: here is the recording.
 #[inline(never)]
@@ -628,7 +608,6 @@ fn ask_clip(app: &mut App, host: &mut dyn Host, clip: String) {
     let st = &mut app.st.agent;
     st.clips.push(clip);
     (st.spoken, st.tapped, st.halted, st.granted) = (true, true, false, false);
-    choose_who(app, host);
     if input::contact(app).is_some() { arm(app, host, 300.0) } else { look(app, host) }
 }
 
@@ -668,43 +647,8 @@ fn dictated(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
     show_state(app, host);
 }
 
-/// Another model chooses who answers what they said, while the picture is made.
-#[inline(never)]
-fn choose_who(app: &mut App, host: &mut dyn Host) {
-    app.st.agent.who = None;
-    let st = &app.st.agent;
-    // Claude alone has no such model: there the quick one hands over what is too hard for it, as it does here when
-    // the choice does not come in time.
-    if !st.link.as_ref().is_some_and(|l| l.pick && l.provider == Provider::OpenRouter) {
-        return;
-    }
-    let body = talk::who(st.said.as_deref(), &st.clips, st.spoken);
-    app.st.agent.who_req = post(app, host, talk::DECIDE, &body, CHOICE);
-}
-
-fn who_came(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
-    let json = if (200..300).contains(&status) { Json::parse(Response::parse(data).text()) } else { None };
-    let who = json.as_ref().and_then(talk::chosen);
-    app.st.agent.who = who;
-    if who == Some(talk::Who::Nobody) {
-        stop_asking(app, host);
-        let st = &mut app.st.agent;
-        st.tapped = false;
-        st.said = None;
-        st.clips.clear();
-        return show_state(app, host);
-    }
-    if app.st.agent.asking.as_mut().is_some_and(|a| std::mem::take(&mut a.waits)) {
-        think(app, host);
-    }
-}
-
 fn stop_asking(app: &mut App, host: &mut dyn Host) {
     app.st.agent.later = None;
-    let who = std::mem::take(&mut app.st.agent.who_req);
-    if who != 0 {
-        fx::fetch_abort(host.out(), who);
-    }
     let Some(a) = app.st.agent.asking.take() else { return };
     match (a.picture, a.leaves) {
         (Some(s), _) => {
@@ -831,7 +775,6 @@ fn look(app: &mut App, host: &mut dyn Host) {
         tapped: app.st.agent.tapped,
         said: app.st.agent.said.clone(),
         clips: app.st.agent.clips.clone(),
-        quick: app.st.agent.link.as_ref().is_some_and(|l| l.pick),
         beside: open,
         marks: beside.map_or(Vec::new(), |b| b.marks(seen_page)),
         memory,
@@ -846,7 +789,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         selected: selection::shown(app).filter(|s| s.0 == page).map(|s| boxed(s.1)),
         unsure: app.st.agent.on && app.st.agent.plain && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, waits: false, slow: false, files, will: false, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, will: false, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
     moves(app, host);
     show_state(app, host);
 }
@@ -883,23 +826,13 @@ fn think(app: &mut App, host: &mut dyn Host) {
     if let Some((id, page)) = app.st.agent.asking.as_ref().filter(|a| a.files.turns.is_empty() && a.check.is_none()).and_then(|a| a.sheet.clone()) {
         return files::start(app, host, &format!("{{\"open\":{},\"pages\":[{page}]}}", json_str(&id)), talk::Errand::Open(id, vec![page]));
     }
-    if app.st.agent.who_req != 0 {
-        if let Some(a) = app.st.agent.asking.as_mut() {
-            a.waits = true;
-        }
-        moves(app, host);
-        return show_state(app, host);
-    }
     let req = app.req(Mod::Agent);
     let st = &mut app.st.agent;
     let (Some(a), Some(l)) = (st.asking.as_mut(), st.link.as_ref()) else { return };
-    a.slow |= !l.pick || st.who.take() == Some(talk::Who::Thinker);
-    a.ask.quick = !a.slow;
-    let model = if a.slow { &l.model } else { &l.quick };
     a.req = req;
     a.heard = talk::Heard::default();
     let parts = a.check.is_none();
-    let body = talk::body(l.provider, model, a.again, &a.ask, &a.image, &a.whole, &a.files.turns, parts);
+    let body = talk::body(l.provider, &l.model, a.again, &a.ask, &a.image, &a.whole, &a.files.turns, parts);
     let headers = l.provider.headers(&l.key);
     let url = l.provider.chat_url();
     fx::fetch(host.out(), req, &Fetch { method: "POST", url, headers: &headers, flags: fetch_flag::OMIT_CREDENTIALS | fetch_flag::NO_STORE | if parts { fetch_flag::PARTS } else { 0 }, deadline_ms: if parts { ANSWER } else { REPLY }, idle_ms: 0.0, body: Src::Bytes(body.as_bytes()) });
@@ -1007,14 +940,6 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
         // What came stays until the next one has something.
         (a.again, a.shown) = (next, 0);
         return think(app, host);
-    }
-    // Too hard for the quick one, or it is not there any more: the other one answers.
-    let text = if answer { talk::completion(provider, json).ok() } else { None };
-    if text.as_deref().map_or(matches!(status, 400 | 404), talk::harder) {
-        if let Some(a) = app.st.agent.asking.as_mut().filter(|a| !a.slow) {
-            (a.slow, a.again, a.shown) = (true, talk::Again::default(), 0);
-            return think(app, host);
-        }
     }
     let text = if answer {
         talk::completion(provider, json).map_err(String::from).or_else(|e| talk::mend(provider, json).ok_or(e))
@@ -1158,25 +1083,36 @@ fn composed(app: &App, page: Id, (w, h): (f64, f64), items: &[Item], how: How, f
     ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: pen(app).1, seed: how.seed, draft: how.draft, exact: how.exact, from, kept: (kept, app.st.agent.pieces.iter().filter(|_| from > 0).map(|p| p.area).collect()), map: map(app, page) }, items)
 }
 
+/// What they said while something else was being answered.
+fn go_on_with(app: &mut App, host: &mut dyn Host, words: Option<String>) {
+    if app.st.agent.halted {
+        app.st.agent.later_clips.clear();
+        return;
+    }
+    if let Some(w) = words {
+        ask(app, host, w, true);
+    }
+    for clip in std::mem::take(&mut app.st.agent.later_clips) {
+        ask_clip(app, host, clip);
+    }
+}
+
 /// The answer; then what they said meanwhile gets its turn.
 fn done(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     let later = app.st.agent.later.take();
-    let clips = std::mem::take(&mut app.st.agent.later_clips);
     let failed = text.is_err();
     finish(app, host, text);
     app.sched.timer(host.out(), T_LEARN, 9000.0);
-    if let Some(words) = later {
-        if failed {
+    let spoken = app.st.agent.spoken;
+    if failed && !spoken {
+        if let Some(words) = later {
             let typed = std::mem::take(&mut app.st.agent.typed);
             app.st.agent.said = Some(if typed.is_empty() { words } else { typed + " " + &words });
             give_back(app, host);
-        } else {
-            ask(app, host, words, true);
+            return;
         }
     }
-    for clip in clips {
-        ask_clip(app, host, clip);
-    }
+    go_on_with(app, host, later);
 }
 
 #[inline(never)]
@@ -1737,6 +1673,7 @@ fn rub(app: &mut App, host: &mut dyn Host, path: &[f64], r: f64, all: bool) {
 
 /// The notebook was closed.
 fn reset(app: &mut App, host: &mut dyn Host) {
+    aurora::close(app, host);
     stop_asking(app, host);
     clear(app, host);
     beside::close(app, host);
@@ -1757,7 +1694,7 @@ fn reset(app: &mut App, host: &mut dyn Host) {
 
 fn button(app: &mut App, host: &mut dyn Host) {
     if app.st.agent.link.is_none() {
-        open_settings(app, host, false);
+        open_settings(app, host);
     } else if app.st.agent.panel {
         close_panel(app, host);
     } else {
@@ -1842,6 +1779,7 @@ fn show_state(app: &mut App, host: &mut dyn Host) {
     let doing = st.asking.as_ref().filter(|_| thinking).and_then(|a| files::doing(&a.files).or(a.leaves.as_ref().and_then(leaves::doing)));
     let learns = letter::doing(app).filter(|_| !thinking);
     out.attr(Ui::AGENT_SAY, "placeholder", Some(doing.as_ref().or(learns.as_ref()).map_or("Ask anything", |d| d)));
+    aurora::wake(app, host);
 }
 
 fn turn_on(app: &mut App, host: &mut dyn Host) {
@@ -2093,8 +2031,8 @@ fn show_credit(app: &mut App, host: &mut dyn Host) {
 
 // ---- settings ---------------------------------------------------------------------------------------------------
 
-fn open_settings(app: &mut App, host: &mut dyn Host, slot: bool) {
-    (app.st.agent.settings, app.st.agent.slot) = (true, slot);
+fn open_settings(app: &mut App, host: &mut dyn Host) {
+    app.st.agent.settings = true;
     if app.st.agent.link.is_none() { vault::look(app, host) }
     hear_out(app, host);
     let st = &mut app.st.agent;
@@ -2151,8 +2089,7 @@ fn pick_provider(app: &mut App, host: &mut dyn Host, p: Provider) {
 }
 
 fn show_models(app: &mut App, host: &mut dyn Host, on: bool) {
-    let st = &app.st.agent;
-    let title = if !on { "Connect AI" } else if st.slot { "Quick model" } else if st.link.as_ref().is_some_and(|l| l.pick) { "Thinking model" } else { "Model" };
+    let title = if on { "Model" } else { "Connect AI" };
     let out = host.out();
     out.text(Ui::AGENT_TITLE, title);
     out.class(Ui::AGENT_STEP_KEY, "hidden", on);
@@ -2230,7 +2167,7 @@ fn fill_models(app: &mut App, host: &mut dyn Host) {
         out.remove(n);
         out.release(n);
     }
-    let current = st.link.as_ref().filter(|l| l.provider == st.draft).and_then(|l| st.models.iter().position(|m| m.id == if st.slot { &l.quick.id } else { &l.model.id }[..]));
+    let current = st.link.as_ref().filter(|l| l.provider == st.draft).and_then(|l| st.models.iter().position(|m| m.id == l.model.id));
     let first = current.unwrap_or_else(|| talk::suggested(st.draft, &st.models));
     let words: Vec<String> = st.query.to_lowercase().split_whitespace().map(String::from).collect();
     let matches = |m: &Model| {
@@ -2252,9 +2189,8 @@ fn choose(app: &mut App, host: &mut dyn Host, i: usize) {
     let Some(model) = st.models.get(i).cloned() else { return };
     let old = st.link.take();
     let first = old.is_none();
-    let old = old.filter(|l| l.provider == st.draft).unwrap_or(Link { quick: talk::quick(st.draft), pick: true, ..Link::default() });
-    let (model, quick) = if st.slot { (old.model.clone(), model) } else { (model, old.quick.clone()) };
-    st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, quick, auto: true, ..old });
+    let old = old.filter(|l| l.provider == st.draft).unwrap_or_default();
+    st.link = Some(Link { provider: st.draft, key: st.key.clone(), model, auto: true, ..old });
     st.halted = false;
     st.told.clear();
     save(app, host);
@@ -2297,8 +2233,6 @@ pub fn init(app: &mut App, host: &mut dyn Host) {
         (Ui::AGENT_MIC, "click", L_MIC),
         (Ui::AGENT_MORE, "click", L_MORE),
         (Ui::AGENT_SEND, "click", L_SEND),
-        (Ui::AGENT_PICK_TOGGLE, "change", L_PICK),
-        (Ui::AGENT_QUICK, "click", L_QUICK),
         (Ui::AGENT_MODEL, "click", L_MODEL),
         (Ui::AGENT_YES, "click", L_YES),
         (Ui::AGENT_NO, "click", L_NO),
@@ -2342,15 +2276,6 @@ fn sent(app: &mut App, host: &mut dyn Host) {
 fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
     match d.listener {
         L_BUTTON => button(app, host),
-        L_PICK => {
-            if let Some(l) = app.st.agent.link.as_mut() {
-                l.pick = d.flags & ev::CHECKED != 0;
-                app.st.agent.halted = false;
-                save(app, host);
-                vault::changed(app, host);
-                show_link(app, host);
-            }
-        }
         L_SAY => app.st.agent.typed = d.value.into(),
         L_SEND => sent(app, host),
         L_SAY_KEY if d.key == "Enter" => sent(app, host),
@@ -2362,8 +2287,7 @@ fn dom(app: &mut App, host: &mut dyn Host, d: &crate::DomEvent) {
         }
         L_YES => draft::yes(app, host),
         L_NO => draft::drop(app, host),
-        L_MODEL => open_settings(app, host, false),
-        L_QUICK => open_settings(app, host, true),
+        L_MODEL => open_settings(app, host),
         L_CLOSE => close_settings(app, host),
         L_OVERLAY if d.flags & ev::EXACT != 0 && d.path.first() == Ui::MODAL_AGENT => close_settings(app, host),
         L_OPENROUTER | L_CLAUDE => {
@@ -2436,6 +2360,7 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
         Event::Dom(d) => dom(app, host, d),
         Event::Frame(t) => {
             frame(app, host, *t);
+            aurora::frame(app, host, *t);
             play(app, host, *t);
             beside::frame(app, host, *t);
             deeds::frame(app, host, *t);
@@ -2469,9 +2394,6 @@ fn act(app: &mut App, host: &mut dyn Host, event: &Event) {
             } else if st.list_req == io.req {
                 st.list_req = 0;
                 checked(app, host, io.status, io.data, true);
-            } else if st.who_req == io.req {
-                st.who_req = 0;
-                who_came(app, host, io.status, io.data);
             } else if st.read_req == io.req {
                 st.read_req = 0;
                 dictated(app, host, io.status, io.data);
@@ -2523,6 +2445,9 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
     if name == "hand" {
         letter::want(app, host, !args.contains("off"));
         return Some("true".into());
+    }
+    if name == "aurora" {
+        return Some(aurora::told(app));
     }
     if name == "beside" {
         return Some(beside::test_state(app, host));

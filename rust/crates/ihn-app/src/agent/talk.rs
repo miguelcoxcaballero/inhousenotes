@@ -87,61 +87,18 @@ pub struct Model {
     pub hears: bool,
 }
 
-/// The model for what needs no thinking over, until they choose another.
-pub fn quick(provider: Provider) -> Model {
-    let (id, name) = match provider {
-        Provider::OpenRouter => ("google/gemini-3.8-flash", "Google: Gemini 3.8 Flash"),
-        Provider::Claude => ("claude-haiku-5-5", "Claude Haiku 5.5"),
-    };
-    Model { id: id.into(), name: name.into(), price: String::new(), effort: true, room: 0, hears: provider == Provider::OpenRouter }
-}
+// ---- their voice ------------------------------------------------------------------------------------------------
 
-// ---- which model ------------------------------------------------------------------------------------------------
-
-/// Models that write nothing: they choose one of the answers they are given, in a moment and for next to nothing.
-pub const DECIDE: &str = "https://openrouter.ai/api/v1/decisions";
-const JUDGE: &str = "~typesafe/jev-latest";
-/// The one that hears.
-const LISTENER: &str = "~google/gemini-decision-latest";
 /// Writes down what they say for a model that cannot hear.
 const WRITER: &str = "google/gemini-3.5-flash-lite";
 
-/// Who answers.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Who { Quick, Thinker, Nobody }
-
 fn clip(wav: &str) -> String { format!("{{\"type\":\"input_audio\",\"input_audio\":{{\"data\":\"{wav}\",\"format\":\"wav\"}}}}") }
-
-/// Asks who is to answer these words or recordings. `open`: they come from the microphone, which hears others too.
-pub fn who(words: Option<&str>, clips: &[String], open: bool) -> String {
-    let mut state: Vec<String> = clips.iter().map(|c| clip(c)).collect();
-    state.extend(words.map(json_str));
-    let nobody = if open { ",\"nobody\":\"There are no words in it, or it is certain that they speak with another person or that it is television, music or a video.\"" } else { "" };
-    format!("{{\"model\":\"{}\",\"state\":[{}],\"questions\":{{\"who\":{{\"type\":\"choice\",\"instructions\":\"Somebody who writes in a notebook on a tablet says this, in any language, to the study assistant that lives in it. Who should answer?\",\"criteria\":{{\"quick\":\"The quick one: short or ordinary questions, simple calculations, definitions, yes or no, looking for or opening a file, copying a statement, writing, moving, erasing or drawing something simple, small talk.\",\"thinker\":\"The one that thinks for longer: a hard problem or one with many steps, a proof, checking long work, a plan, a long explanation or a detailed drawing.\"{nobody}}}}}}}}}", if clips.is_empty() { JUDGE } else { LISTENER }, state.join(","))
-}
-
-/// Silence only when it is sure of it.
-pub fn chosen(body: &Json) -> Option<Who> {
-    let a = body.get("answers")?.get("who")?;
-    let of = |k: &str| a.get("probabilities").and_then(|p| p.get(k)).and_then(Json::as_f64).unwrap_or(if a.text("choice") == k { 1.0 } else { 0.0 });
-    a.get("choice")?;
-    Some(if of("nobody") > 0.85 { Who::Nobody } else if of("thinker") > of("quick") { Who::Thinker } else { Who::Quick })
-}
 
 /// Asks what they said.
 pub fn dictation(clips: &[String]) -> String {
     let clips: String = clips.iter().map(|c| clip(c) + ",").collect();
     format!("{{\"model\":\"{WRITER}\",\"max_tokens\":2000,\"reasoning\":{{\"effort\":\"low\"}},\"messages\":[{{\"role\":\"user\",\"content\":[{clips}{{\"type\":\"text\",\"text\":\"Write down what is said, word for word and in the language it is said in, with mathematics as it is said. Reply with a JSON object and nothing else: {{\\\"heard\\\": \\\"…\\\"}}. Leave it empty if there are no words.\"}}]}}]}}")
 }
-
-/// The model wants somebody who thinks for longer.
-pub fn harder(text: &str) -> bool {
-    let object = text.find('{').zip(text.rfind('}')).and_then(|(a, b)| Json::parse(text.get(a..=b)?));
-    object.is_some_and(|j| j.get("think").is_some_and(Json::truthy) && j.get("items").is_none())
-}
-
-/// Said to the quick one.
-const HARDER: &str = " You are the quick one of two. If this needs long or careful reasoning (a hard problem, a proof, many steps, a detailed drawing), do not try: reply {\"think\": true} alone, at once, and the other one, who thinks for longer, answers.";
 
 /// How long an answer may be, thinking included: the first time and when that was not enough.
 const ROOM: [u32; 2] = [16_000, 32_000];
@@ -403,8 +360,6 @@ pub struct Ask {
     pub desk: String,
     /// Recordings of what they have just said, in base64.
     pub clips: Vec<String>,
-    /// Another model thinks for longer than this one.
-    pub quick: bool,
     /// The microphone is on and expects the language of the device, which need not be theirs.
     pub unsure: bool,
 }
@@ -484,9 +439,6 @@ impl Ask {
         }
         if !self.every.is_empty() {
             t += &format!(" The app writes this on every new page of this notebook: {}.", self.every);
-        }
-        if self.quick {
-            t += HARDER;
         }
         if !self.clips.is_empty() {
             t += &self.said.as_ref().map_or(String::new(), |s| format!(" They have said to you: \"{s}\""));
@@ -989,21 +941,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn another_model_chooses_who_answers() {
-        let j = Json::parse(&who(Some("¿\"qué\" es?"), &[], false)).unwrap();
-        assert_eq!((j.text("model"), j.get("state").unwrap().items()[0].as_str()), (JUDGE, Some("¿\"qué\" es?")));
-        let of = |j: &Json, k: &str| j.get("questions").and_then(|q| q.get("who")?.get("criteria")?.get(k).cloned()).is_some();
-        assert!(of(&j, "quick") && of(&j, "thinker") && !of(&j, "nobody"));
-        let j = Json::parse(&who(None, &["UklG".into()], true)).unwrap();
-        assert_eq!((j.text("model"), j.get("state").unwrap().items()[0].get("input_audio").unwrap().text("data"), of(&j, "nobody")), (LISTENER, "UklG", true));
-        let said = |t: &str| chosen(&Json::parse(&format!("{{\"answers\":{{\"who\":{t}}}}}")).unwrap());
-        assert_eq!(said(r#"{"choice":"thinker","probabilities":{"quick":0.4,"thinker":0.6}}"#), Some(Who::Thinker));
-        // Silence needs to be sure.
-        assert_eq!(said(r#"{"choice":"nobody","probabilities":{"quick":0.2,"thinker":0.1,"nobody":0.7}}"#), Some(Who::Quick));
-        assert_eq!(said(r#"{"choice":"nobody","probabilities":{"quick":0.02,"thinker":0.0,"nobody":0.98}}"#), Some(Who::Nobody));
-        assert_eq!(said(r#"{"type":"refusal"}"#), None);
-        assert!(Json::parse(&dictation(&["UklG".into()])).is_some());
-        assert!(harder("{\"think\": true}") && !harder("{\"answer\": true, \"items\": []}"));
+    fn what_they_say_is_written_down_for_a_model_that_cannot_hear() {
+        let j = Json::parse(&dictation(&["UklG".into()])).unwrap();
+        assert_eq!((j.text("model"), j.get("messages").unwrap().items()[0].get("content").unwrap().items()[0].get("input_audio").unwrap().text("data")), (WRITER, "UklG"));
     }
 
     #[test]

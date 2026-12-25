@@ -8,7 +8,7 @@ test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
 
 const cmd = (page, name, args) => page.evaluate(([n, a]) => window.__IHN_TEST_API__.cmd(n, a), [name, args]);
 const agent = page => cmd(page, 'agent.state');
-const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true, pick: false };
+const LINK = { provider: 'openrouter', key: 'sk-or-v1-good', model: 'acme/see-1', name: 'Acme: See 1', effort: true, auto: true };
 
 async function open(page, context, mock, link = LINK, query = '', scene = 'template') {
   await seedSession(context, mock);
@@ -77,7 +77,7 @@ test('connecting a model: a bad key is refused, a good one lists the models that
   await page.fill('#agent-search', '');
   await page.locator('.agent-model', { hasText: 'See 1' }).click();
   await expect(page.locator('#modal-agent')).not.toHaveClass(/visible/);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')))).toEqual({ ...LINK, pick: true, quick: 'google/gemini-3.8-flash', quick_name: 'Google: Gemini 3.8 Flash', quick_effort: true, quick_room: 0, quick_hears: true });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('inhouse_agent')))).toEqual(LINK);
   expect(await page.inputValue('#agent-key')).toBe('');
   // Connected: its panel opens by itself. Disconnecting forgets the key.
   await expect(page.locator('#agent-panel')).toHaveClass(/visible/);
@@ -101,7 +101,7 @@ test('Claude: the key goes in its header and the picture as an image block', asy
   await written(page);
   const { body, headers } = chats(mock)[0];
   expect(headers['anthropic-dangerous-direct-browser-access']).toBe('true');
-  expect(body.model).toBe('claude-haiku-5-5'); // the quick one, until something is too hard for it
+  expect(body.model).toBe('claude-test');
   expect(body.messages[0].content[0].source.media_type).toBe('image/jpeg');
 });
 
@@ -1165,44 +1165,84 @@ test('a model that hears gets what they say as a small recording, without silenc
   await expect(panel).not.toHaveClass(/asks/);
 });
 
-test('another model chooses who answers, and never makes them wait for it', async ({ page, context, mock }) => {
+test('one model answers everything, whatever was chosen before', async ({ page, context, mock }) => {
   mock.ai.answer = () => '{"answer":true,"heard":"algo","items":[{"text":"vale","x":200,"y":400}]}';
   await records(page, context, mock, { hears: true, pick: true, quick: 'fast/one', quick_name: 'Fast One', quick_effort: true, quick_hears: true });
-  const who = () => mock.ai.calls.filter(c => /decisions/.test(c.path));
-  const models = () => chats(mock).map(c => c.body.model);
   await page.evaluate(() => says(800));
-  await expect.poll(models).toEqual(['fast/one']);
-  expect([who()[0].body.model, who()[0].body.state[0].type, Object.keys(who()[0].body.questions.who.criteria)]).toEqual(['~google/gemini-decision-latest', 'input_audio', ['quick', 'thinker', 'nobody']]);
+  await expect.poll(() => chats(mock).length).toBe(1);
   await idle(page);
-  mock.ai.who = () => 'thinker';
   await say(page, 'demuestra el teorema');
-  await expect.poll(models).toEqual(['fast/one', 'acme/see-1']);
-  expect([who()[1].body.model, who()[1].body.state[0]]).toEqual(['~typesafe/jev-latest', 'demuestra el teorema']);
+  await expect.poll(() => chats(mock).map(c => c.body.model)).toEqual(['acme/see-1', 'acme/see-1']);
+  expect(mock.ai.calls.filter(c => /decisions/.test(c.path))).toEqual([]);
   await idle(page);
-  // The television: nothing is asked.
-  mock.ai.who = () => 'nobody';
-  await page.evaluate(() => says(800));
-  await expect.poll(() => who().length).toBe(3);
-  await expect(page.locator('#agent-panel')).not.toHaveClass(/thinking/);
-  await page.waitForTimeout(400);
-  expect(models()).toHaveLength(2);
-  // It fails: the quick one begins, and hands over what is too hard for it.
-  mock.ai.who = () => null;
-  mock.ai.answer = call => call.body.model === 'fast/one' ? '{"think": true}' : '{"items":[{"text":"largo","x":200,"y":400}]}';
-  await say(page, 'y esto otro');
-  await expect.poll(models).toEqual(['fast/one', 'acme/see-1', 'fast/one', 'acme/see-1']);
-  await idle(page);
-  // Switched off, there is one model.
   await page.click('#agent-more');
-  await expect(page.locator('#agent-quick')).toContainText('Fast One');
-  await shot(page, 'card');
-  await page.locator('label[for=agent-pick-toggle]').click();
-  await expect(page.locator('#agent-quick')).toBeHidden();
   await expect(page.locator('#agent-model')).toHaveText('ModelAcme: See 1');
-  mock.ai.answer = () => '{"items":[]}';
-  await say(page, 'nada más');
-  await expect.poll(models).toHaveLength(5);
-  expect([models()[4], who().length]).toEqual(['acme/see-1', 4]);
+  await expect(page.locator('#agent-panel .agent-rows .agent-row:visible')).toHaveCount(2);
+  await shot(page, 'card');
+});
+
+test('it listens while it thinks, and a golden light follows their voice', async ({ page, context, mock }) => {
+  let free;
+  const wait = new Promise(done => { free = done; });
+  let first = true;
+  mock.ai.answer = async () => { if (first) { first = false; await wait; } return '{"answer":true,"heard":"algo","items":[{"text":"vale","x":200,"y":400}]}'; };
+  await records(page, context, mock, { hears: true });
+  const panel = page.locator('#agent-panel');
+  const light = () => cmd(page, 'agent.aurora');
+  /** Mean opacity of the light over the lamp's half and the microphone's, and its mean colour. */
+  const seen = () => page.evaluate(() => {
+    const c = document.querySelector('#agent-aurora'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const side = [0, 0], rgb = [0, 0, 0];
+    for (let i = 0; i < d.length; i += 4) { side[(i / 4) % c.width < c.width / 2 ? 0 : 1] += d[i + 3]; for (let k = 0; k < 3; k++) rgb[k] += d[i + k] * d[i + 3]; }
+    const all = side[0] + side[1];
+    return { lamp: side[0] / (c.width * c.height / 2) / 255, mic: side[1] / (c.width * c.height / 2) / 255, rgb: rgb.map(v => Math.round(v / (all || 1))) };
+  });
+  const buttons = () => page.locator('#agent-panel .agent-bar button:visible').evaluateAll(all => all.map(b => b.id));
+  expect([await buttons(), (await light()).on]).toEqual([['agent-more', 'agent-mic'], false]);
+  const speak = async ms => { for (let i = 0; i < ms / 100; i++) { await page.evaluate(() => utter(100)); await page.waitForTimeout(100); } };
+  await speak(900);
+  await expect(panel).toHaveClass(/talking/);
+  const loud = await seen();
+  expect((await light()).level).toBeGreaterThan(0.6);
+  expect(loud.mic).toBeGreaterThan(0.4);
+  expect(loud.lamp).toBeGreaterThan(0.2);
+  expect(loud.rgb[0]).toBeGreaterThan(230);
+  expect(loud.rgb[1] - loud.rgb[2]).toBeGreaterThan(60); // gold, not white
+  await shot(page, 'aurora-light');
+  await page.evaluate(() => utter(1200, false));
+  await expect(panel).toHaveClass(/thinking/);
+  await expect(panel).toHaveClass(/listening/);
+  await expect.poll(async () => (await light()).on).toBe(false);
+  expect((await seen()).mic).toBe(0);
+  await shot(page, 'aurora-thinks');
+  // It thinks and hears the next thing, which is answered after this one.
+  await page.waitForTimeout(2600);
+  await speak(700);
+  await expect(panel).toHaveClass(/thinking/);
+  await expect(panel).toHaveClass(/talking/);
+  expect((await light()).on).toBe(true);
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await speak(300);
+  await shot(page, 'aurora-dark');
+  await page.evaluate(() => utter(1200, false));
+  expect(chats(mock)).toHaveLength(1);
+  free();
+  await expect.poll(() => chats(mock).length).toBe(2);
+  expect(await buttons()).toEqual(['agent-more', 'agent-mic']);
+});
+
+test('what they say while a question fails is still answered', async ({ page, context, mock }) => {
+  let free;
+  const wait = new Promise(done => { free = done; });
+  let n = 0;
+  mock.ai.answer = async () => { if (++n === 1) { await wait; return 'nothing that can be read'; } return '{"answer":true,"heard":"algo","items":[{"text":"vale","x":200,"y":400}]}'; };
+  await records(page, context, mock, { hears: true });
+  await page.evaluate(() => says(800));
+  await expect.poll(() => chats(mock).length).toBe(1);
+  await page.waitForTimeout(2600);
+  await page.evaluate(() => says(800));
+  free();
+  await written(page);
 });
 
 test('for a model that cannot hear, another one writes down what they say', async ({ page, context, mock }) => {

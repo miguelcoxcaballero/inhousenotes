@@ -35,6 +35,8 @@ pub struct Ear {
     voiced: usize,
     quiet: usize,
     talking: bool,
+    /// How loud the last step was, from 0 to 1.
+    pub level: Option<f64>,
 }
 
 impl Ear {
@@ -51,6 +53,7 @@ impl Ear {
 
     fn step(&mut self, out: &mut Vec<Heard>) {
         let power = self.rest.iter().map(|s| (*s as f64 / 32768.0) * (*s as f64 / 32768.0)).sum::<f64>() / STEP as f64;
+        self.level = Some(((power.sqrt().sqrt() - 0.1) / 0.36).clamp(0.0, 1.0));
         self.kept.append(&mut self.rest);
         if self.room.len() < ROOM { self.room.push(power) } else { self.room[self.at % ROOM] = power }
         self.at += 1;
