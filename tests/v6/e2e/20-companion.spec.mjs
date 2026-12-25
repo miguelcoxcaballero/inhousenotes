@@ -1201,7 +1201,7 @@ test('an answer is written while it arrives, and what is there stays where it is
   await expect.poll(async () => (await agent(page)).ghosts).toBeGreaterThan(first.ghosts);
   const second = await agent(page);
   expect(second.shown).toBeGreaterThanOrEqual(first.points); // the first is not written again
-  expect(second.box[0]).toBeCloseTo(first.box[0], 0);
+  expect(Math.abs(second.box[0] - first.box[0])).toBeLessThan(4); // no two lines of a hand begin at the same point
   expect(second.box[1]).toBeCloseTo(first.box[1], 0);
   expect(await page.locator('canvas.agent-ink').evaluate(c => [c === window.__sheet, c.style.cssText])).toEqual([true, canvas]); // near it: no new canvas
   // Words said around them meanwhile do not break it off.

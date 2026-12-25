@@ -177,6 +177,9 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | W10-22 | "Thinking…" also showed while the companion looked at new writing by itself, and after turning the microphone off or on. | It shows only while it answers something that they asked. The microphone's button asks nothing: half a sentence stays in the field. | Requested. | yes |
 | W10-23 | Every sentence heard started the question again, and a step that never ended left it "thinking" for good. | What is said later than 2.5 s after a question waits for its answer. A step without progress is given up (12 s; the model has 60 s) and the question returns to its field. | Requested. | yes |
 | W10-24 | The companion guessed positions by eye and the app moved its text to a free place. | Its pictures have rulers, it is told the measures and the print of the paper, it can enlarge a part, and it can write exactly inside a box or at even distances. What must be in an exact place is checked once in the background. | Requested. | yes |
+| W10-25 | The companion's answer appeared when all of it had arrived. | Every item is written as soon as it is complete, while the rest is still on its way (`talk::Heard`). A draft and what goes with a file still wait for the end. An answer that breaks off keeps what came. | Requested: faster. | yes |
+| W10-26 | It forgot which files they work with, and what it had found out, when the conversation got long. | It remembers by itself, on this device, the files opened beside each notebook with their page and how often, and takes short notes for itself (`agent/desk.rs`). The notes are in its menu, each with a button to forget it; all go with the connection to the model. | Requested. | yes |
+| W10-27 | They had to copy the statement of an exercise. | When they begin an exercise whose statement it can find in a file or another page, it offers it as a draft with ✓ and ✗. Never by itself, never from memory; writing on drops the offer. | Requested. | yes |
 | W8-1 | On phones a document card reserves the full 40 px menu target, so "Shared plan" breaks inside a word ("Share / d plan") and dates lose their day. | The label uses 12 px of the empty side of the target and words never break inside when they fit a line. The menu target keeps its size. | Polish; same look. |  |
 
 ## 8. Saving (`docs/native/SYNC-AUDIT.md`)
@@ -194,3 +197,4 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | Id | 6.10.1 | Now | Why | Visible |
 |---|---|---|---|---|
 | O-1 | A notebook opened at the top of its first page. | It opens where it was left on this device (`notebook-places-v1`), with its zoom. One left at its top opens there. | Requested. | yes |
+| O-2 | A change of the size of the window while a notebook opened put it back at its top. | It stays where it was left. | Defect. | yes |
