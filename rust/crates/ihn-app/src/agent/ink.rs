@@ -131,7 +131,8 @@ impl Taken {
 
 /// The nearest place to `(x, y)` where a `w` × `h` block covers nothing, or covers least: its corner and the cost.
 /// `next`: where they go on writing, which is better than on ink and worse than any other place.
-fn place(taken: &Taken, next: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64), on: &dyn Fn(f64) -> f64) -> (f64, f64, f64) {
+/// `mark`: what it is about; the arrow from there should cross nothing either.
+fn place(taken: &Taken, next: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64), mark: Option<(f64, f64)>, on: &dyn Fn(f64) -> f64) -> (f64, f64, f64) {
     const EDGE: f64 = 10.0;
     let clamp = |x: f64, y: f64| (x.min(page.0 - w - EDGE).max(EDGE), y.min(page.1 - h - EDGE).max(EDGE));
     let (x0, y0) = clamp(x, y);
@@ -146,7 +147,12 @@ fn place(taken: &Taken, next: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, 
             if far >= best.2 {
                 continue;
             }
-            let cost = far + taken.count(px, py, w, h) as f64 * 60.0 + next.count(px, py, w, h) as f64 * 15.0;
+            let mut cost = far + taken.count(px, py, w, h) as f64 * 60.0 + next.count(px, py, w, h) as f64 * 15.0;
+            if let Some(m) = mark.filter(|_| cost < best.2) {
+                let (tx, ty) = (m.0.clamp(px, px + w), m.1.clamp(py, py + h));
+                let steps = ((tx - m.0).abs().max((ty - m.1).abs()) / CELL).ceil().clamp(1.0, 80.0);
+                cost += (0..steps as i32).map(|i| i as f64 / steps).map(|k| taken.count(m.0 + (tx - m.0) * k, m.1 + (ty - m.1) * k, 0.5, 0.5)).sum::<u32>() as f64 * 14.0;
+            }
             if cost < best.2 {
                 best = (px, py, cost);
             }
@@ -243,7 +249,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
     let mut out: Vec<Ghost> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     let limit = |v: f64, max: f64| v.clamp(2.0, (max - 2.0).max(2.0));
-    let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(..) | Item::Around(..) | Item::Live(_)));
+    let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(..) | Item::Around(..) | Item::Under(..) | Item::Live(_)));
     // The text before, where it was wanted and where it ended: what follows it stays below it, and what is said at the
     // end of an arrow stays there.
     let mut last: Option<(f64, f64, f64)> = None;
@@ -253,7 +259,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
         let pointed = i > 0 && matches!(&items[i - 1], Item::Path { head: true, .. });
         let piece = |kind: Kind, area: [f64; 4]| Piece { group, kind, area, size: paper.size, pen: paper.pen, seed, left: 0.0 };
         let color = both(match item {
-            Item::Text { tint, .. } | Item::Path { tint, .. } | Item::Circle(_, tint) | Item::Around(_, tint) | Item::Cover { tint, .. } => *tint,
+            Item::Text { tint, .. } | Item::Path { tint, .. } | Item::Circle(_, tint) | Item::Around(_, tint) | Item::Under(_, tint) | Item::Link(_, tint) | Item::Cover { tint, .. } => *tint,
             Item::Live(l) => l.tint,
         });
         let mut push = |s: hand::Stroke| {
@@ -277,7 +283,8 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 let room = fit.map_or((paper.w - x - 14.0).max((paper.w - 28.0).min(170.0)), |f| f.w);
                 let exact = paper.exact || fit.is_some();
                 // A label stands where the drawing is.
-                let label = drawn && text.chars().count() < 14;
+                let mark = match items.get(i + 1) { Some(Item::Link(r, _)) => Some(((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)), _ => None };
+                let label = drawn && mark.is_none() && text.chars().count() < 14;
                 let y = if pointed || drawn { y } else { last.filter(|l| (l.0 - x).abs() < 60.0 && *y0 >= l.1).map_or(y, |l| y.max(l.2)) };
                 let rules = ruled(paper, (x, y), room).filter(|_| !label);
                 let (size, step) = rules.map_or((paper.size, 0.0), |r| (r.1, r.2));
@@ -291,7 +298,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                     // It stands a hair over the rule.
                     let on = |y: f64| rules.map_or(y, |r| r.0.near(y + written.base) - 0.8 - written.base);
                     // A narrower block costs its extra lines.
-                    let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&taken, if pointed { &free } else { &next }, (paper.w, paper.h), (x, y), (written.w, written.h), &on) };
+                    let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&taken, if pointed { &free } else { &next }, (paper.w, paper.h), (x, y), (written.w, written.h), mark, &on) };
                     let cost = at.2 + (1.0 - share) * 40.0;
                     if best.as_ref().is_none_or(|b| cost < b.1 .2) {
                         best = Some((written, (at.0, at.1, cost)));
@@ -315,18 +322,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             }
             Item::Path { points, smooth, head, .. } => {
                 let points: Vec<(f64, f64)> = points.iter().map(|p| (limit(p.0, paper.w), limit(p.1, paper.h))).collect();
-                let line = hand::trace(&points, *smooth, seed);
-                let n = line.xy.len();
-                let tip = (line.xy.get(n.wrapping_sub(2)).copied().unwrap_or(0.0), line.xy.get(n.wrapping_sub(1)).copied().unwrap_or(0.0));
-                // The direction over the last few units of the shaft.
-                let from = line.xy.chunks_exact(2).rev().map(|q| (tip.0 - q[0], tip.1 - q[1])).find(|d| (d.0 * d.0 + d.1 * d.1).sqrt() > 9.0);
-                push(line);
-                if let (true, Some((dx, dy))) = (*head, from) {
-                    let k = paper.size * 1.05 / (dx * dx + dy * dy).sqrt();
-                    let (dx, dy) = (dx * k, dy * k);
-                    let (a, b) = ((tip.0 - dx * 0.85 - dy * 0.55, tip.1 - dy * 0.85 + dx * 0.55), (tip.0 - dx * 0.85 + dy * 0.55, tip.1 - dy * 0.85 - dx * 0.55));
-                    push(hand::trace(&[a, tip, b], false, seed ^ 3));
-                }
+                shaft(&points, *smooth, *head, paper.size, seed).into_iter().for_each(push);
             }
             Item::Live(live) => {
                 let mut l: Live = live.clone();
@@ -336,7 +332,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 l.measure(paper.size);
                 taken.sum();
                 let (w, h) = l.size();
-                let at = place(&taken, &next, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h), &|y| y);
+                let at = place(&taken, &next, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h), None, &|y| y);
                 (l.x, l.y) = (at.0, at.1);
                 let area = [l.x, l.y, l.x + w, l.y + h];
                 taken.area(area);
@@ -350,7 +346,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 let (under, over) = (hand::write(text, paper.size, room - 12.0, seed), hand::write(label, paper.size, room - 24.0, seed ^ 11));
                 let (bw, bh) = (over.w + 18.0, over.h + 6.0);
                 taken.sum();
-                let at = place(&taken, &next, (paper.w, paper.h), (x, y), (under.w.max(bw), under.h.max(bh)), &|y| y);
+                let at = place(&taken, &next, (paper.w, paper.h), (x, y), (under.w.max(bw), under.h.max(bh)), None, &|y| y);
                 let move_to = |written: hand::Written, dx: f64, dy: f64| -> Vec<Ghost> {
                     written.strokes.into_iter().filter(|s| s.xy.len() >= 4).map(|mut s| {
                         for q in s.xy.chunks_exact_mut(2) {
@@ -369,12 +365,92 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             Item::Around(r, _) => {
                 let [l, t, r, b] = paper.doc.and_then(|(doc, page)| within(doc, page, *r)).unwrap_or(*r);
                 let room = paper.size * 0.55;
-                push(hand::oval(limit((l + r) / 2.0, paper.w), limit((t + b) / 2.0, paper.h), ((r - l) * 0.58 + room).min(paper.w / 2.0), ((b - t) * 0.58 + room).min(paper.h / 2.0), seed));
+                let ring = hand::oval(limit((l + r) / 2.0, paper.w), limit((t + b) / 2.0, paper.h), ((r - l) * 0.58 + room).min(paper.w / 2.0), ((b - t) * 0.58 + room).min(paper.h / 2.0), seed);
+                taken.line(&ring.xy);
+                push(ring);
+            }
+            Item::Under(r, _) => {
+                let [l, _, r, b] = paper.doc.and_then(|(doc, page)| within(doc, page, *r)).unwrap_or(*r);
+                let (l, r, y) = (limit(l - 2.0, paper.w), limit(r + 2.0, paper.w), limit(b + paper.size * 0.4, paper.h));
+                let line = hand::trace(&[(l, y), ((l + r) / 2.0, y + 0.8), (r, y - 0.6)], true, seed);
+                taken.line(&line.xy);
+                push(line);
+            }
+            Item::Link(r, _) => {
+                // The arrow is drawn before the words it leads to.
+                let mut first = out.len();
+                while first > 0 && out[first - 1].group + 1 == group {
+                    first -= 1;
+                }
+                let words = if first < out.len() { bounds(&out[first..]) } else { bounds(&paper.kept.0.iter().filter(|g| g.group + 1 == group).cloned().collect::<Vec<_>>()) };
+                let b = paper.doc.and_then(|(doc, page)| within(doc, page, *r)).unwrap_or(*r);
+                let ring = !matches!(i.checked_sub(2).and_then(|k| items.get(k)), Some(Item::Under(..)));
+                taken.sum();
+                if let Some(points) = leads(&taken, b, words, ring, paper.size) {
+                    let lines: Vec<Ghost> = shaft(&points, true, true, paper.size, seed).into_iter().filter(|s| s.xy.len() >= 4).map(|s| Ghost { group, xy: s.xy, p: s.p, width: paper.pen, color: color.clone(), shown: 0 }).collect();
+                    lines.iter().for_each(|g| taken.line(&g.xy));
+                    out.splice(first..first, lines);
+                }
             }
             Item::Circle([x, y, a, b], _) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
         }
     }
     (out, pieces, spots)
+}
+
+/// A line through the points, with a head at its end or not.
+fn shaft(points: &[(f64, f64)], smooth: bool, head: bool, size: f64, seed: u64) -> Vec<hand::Stroke> {
+    let line = hand::trace(points, smooth, seed);
+    let n = line.xy.len();
+    let tip = (line.xy.get(n.wrapping_sub(2)).copied().unwrap_or(0.0), line.xy.get(n.wrapping_sub(1)).copied().unwrap_or(0.0));
+    // The direction over the last few units of the shaft.
+    let from = line.xy.chunks_exact(2).rev().map(|q| (tip.0 - q[0], tip.1 - q[1])).find(|d| (d.0 * d.0 + d.1 * d.1).sqrt() > 9.0);
+    let mut out = vec![line];
+    if let (true, Some((dx, dy))) = (head, from) {
+        let k = size * 1.05 / (dx * dx + dy * dy).sqrt();
+        let (dx, dy) = (dx * k, dy * k);
+        let (a, b) = ((tip.0 - dx * 0.85 - dy * 0.55, tip.1 - dy * 0.85 + dx * 0.55), (tip.0 - dx * 0.85 + dy * 0.55, tip.1 - dy * 0.85 - dx * 0.55));
+        out.push(hand::trace(&[a, tip, b], false, seed ^ 3));
+    }
+    out
+}
+
+/// The way of an arrow from what is marked on the page (`ring`: with a circle round it) to the words about it, bent
+/// away from other ink. `None`: they are side by side.
+fn leads(taken: &Taken, mark: [f64; 4], words: [f64; 4], ring: bool, size: f64) -> Option<Vec<(f64, f64)>> {
+    let (cx, cy) = ((mark[0] + mark[2]) / 2.0, (mark[1] + mark[3]) / 2.0);
+    let near = |v: f64, lo: f64, hi: f64| { let edge = 14.0f64.min((hi - lo) / 2.0); v.clamp(lo + edge, hi - edge) };
+    let (tx, ty) = (near(cx, words[0], words[2]), near(cy, words[1], words[3]));
+    // Out of the mark, towards the words.
+    let (dx, dy) = (tx - cx, ty - cy);
+    let far = ihn_core::jsmath::hypot(dx, dy);
+    if far.is_nan() || far < 1.0 {
+        return None;
+    }
+    let (rx, ry) = ((mark[2] - mark[0]) * 0.58 + size * 0.55, (mark[3] - mark[1]) * 0.58 + size * 0.55);
+    let out = if ring { 1.0 / ihn_core::jsmath::hypot(dx / rx, dy / ry) } else { (rx / dx.abs()).min((ry + size * 0.3) / dy.abs()) };
+    let from = (cx + dx * out, cy + dy * out);
+    // To the edge of the words, with a little air.
+    let air = size * 0.45;
+    let edge = [words[0] - air, words[1] - air, words[2] + air, words[3] + air];
+    let enters = |lo: f64, hi: f64, p: f64, d: f64| if d.abs() < 1e-6 { f64::NEG_INFINITY } else { ((lo - p) / d).min((hi - p) / d) };
+    let into = enters(edge[0], edge[2], from.0, dx).max(enters(edge[1], edge[3], from.1, dy));
+    let to = (from.0 + dx * into, from.1 + dy * into);
+    let long = into * far;
+    if !into.is_finite() || long < size * 1.3 {
+        return None;
+    }
+    let (nx, ny) = (-dy / far, dx / far);
+    let bent = |k: f64| {
+        let m = (from.0 + (to.0 - from.0) / 2.0 + nx * long * k, from.1 + (to.1 - from.1) / 2.0 + ny * long * k);
+        vec![from, m, to]
+    };
+    let cost = |k: f64| {
+        let p = bent(k);
+        let at = |t: f64| { let (a, b, c) = ((1.0 - t) * (1.0 - 2.0 * t), 4.0 * t * (1.0 - t), t * (2.0 * t - 1.0)); (p[0].0 * a + p[1].0 * b + p[2].0 * c, p[0].1 * a + p[1].1 * b + p[2].1 * c) };
+        (2..=22).map(|i| at(i as f64 / 24.0)).map(|q| taken.count(q.0 - 2.0, q.1 - 2.0, 4.0, 4.0) as f64).sum::<f64>() + k.abs() * 3.0
+    };
+    [0.12, -0.12, 0.24, -0.24, 0.4, -0.4].into_iter().map(|k| (cost(k), k)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| bent(b.1))
 }
 
 /// A text for a box with several rules is written on them from the top, if it goes in.
@@ -460,6 +536,32 @@ mod tests {
             full[i as usize] = true;
         }
         assert_eq!(full, [true, true, false, true, true, true]);
+    }
+
+    #[test]
+    fn an_arrow_goes_from_what_is_marked_to_the_words_wherever_they_are() {
+        let doc = Doc::default();
+        let mark = [300.0, 400.0, 340.0, 420.0];
+        for (x, y, n) in [(480.0, 400.0, 4), (300.0, 520.0, 4), (90.0, 300.0, 4), (420.0, 250.0, 4)] {
+            let items = [Item::Around(mark, None), Item::Text { text: "sale de aquí".into(), x, y, fit: None, tint: None }, Item::Link(mark, None)];
+            let g = compose(&paper(&doc), &items).0;
+            let words = bounds(&g.iter().filter(|s| s.group == 1).cloned().collect::<Vec<_>>());
+            let arrow: Vec<&Ghost> = g.iter().filter(|s| s.group == 2).collect();
+            assert_eq!(arrow.len(), 2, "a shaft and its head for {x}, {y}");
+            // It is drawn between the circle and the words.
+            let order: Vec<usize> = g.iter().map(|s| s.group).collect();
+            assert_eq!(order[..n], [0, 2, 2, 1]);
+            let xy = &arrow[0].xy;
+            let apart = |b: [f64; 4], x: f64, y: f64| ihn_core::jsmath::hypot((b[0] - x).max(x - b[2]).max(0.0), (b[1] - y).max(y - b[3]).max(0.0));
+            assert!((1.0..22.0).contains(&apart(mark, xy[0], xy[1])), "it starts at the circle: {:?}", &xy[..2]);
+            let end = &xy[xy.len() - 2..];
+            assert!(apart(words, end[0], end[1]) < 9.0, "it ends at the words: {end:?} {words:?}");
+            assert!(apart(words, end[0], end[1]) > 0.0 || apart(words, xy[0], xy[1]) > 10.0);
+        }
+        // Side by side they need none.
+        let items = [Item::Around(mark, None), Item::Text { text: "no".into(), x: 356.0, y: 402.0, fit: None, tint: None }, Item::Link(mark, None)];
+        let g = compose(&paper(&doc), &items).0;
+        assert!(g.iter().filter(|s| s.group == 2).count() == 0 || bounds(&g.iter().filter(|s| s.group == 1).cloned().collect::<Vec<_>>())[0] > 370.0);
     }
 
     #[test]

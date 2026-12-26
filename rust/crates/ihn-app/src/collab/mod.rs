@@ -944,6 +944,9 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
             }
             shell::sig::VIEW if m.data != b"editor" => leave(app, host),
             shell::sig::SIGNED_OUT => stop(app, host),
+            // A token again: polls that failed without one do not wait for their turn.
+            shell::sig::AUTH if crate::auth::token(app).is_some() && !crate::auth::reconnecting(app)
+                && app.st.collab.run.as_ref().is_some_and(|r| r.sync.core.poll_fails > 0) => io(app, host, SyncIo::Lifecycle(Lifecycle::Look)),
             shell::sig::NETWORK => io(app, host, SyncIo::Lifecycle(if m.data == b"1" { Lifecycle::Online } else { Lifecycle::Offline })),
             chan::PEER => peer_message(app, host, m.data),
             _ => {}
@@ -957,6 +960,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 }
                 io(app, host, SyncIo::Lifecycle(if hide { Lifecycle::PageHide } else { Lifecycle::Visible }))
             }
+            life::FOCUS => io(app, host, SyncIo::Lifecycle(Lifecycle::Look)),
             life::ONLINE => io(app, host, SyncIo::Lifecycle(Lifecycle::Online)),
             life::OFFLINE => io(app, host, SyncIo::Lifecycle(Lifecycle::Offline)),
             _ => {}

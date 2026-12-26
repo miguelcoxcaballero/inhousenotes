@@ -17,6 +17,9 @@ pub(crate) const DISCOVERY_POLL_MS: f64 = 2_800.0;
 pub(crate) const FIRST_FLUSH_MS: f64 = 350.0;
 pub const RECORD_REFRESH_MS: f64 = 60_000.0;
 pub const ALONE_IDLE_AFTER_MS: f64 = 300_000.0;
+/// A lone device on a document that other devices have written to: its poll, and for how long after the last input.
+pub(crate) const READER_POLL_MS: f64 = 10_000.0;
+pub(crate) const READER_MS: f64 = 1_800_000.0;
 pub const HIDDEN_SUSPEND_MS: f64 = 60_000.0;
 
 /// SYNC §9.2 (and §12.1 for viewers).

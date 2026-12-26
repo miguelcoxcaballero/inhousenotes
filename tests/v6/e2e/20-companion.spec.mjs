@@ -1920,7 +1920,7 @@ test('asked whether it is right, it corrects in red on their own writing: a circ
     const w = r - l;
     // The first number, with a box that is a little off.
     return JSON.stringify({ answer: true, read: '2 + 2 =', items: [
-      { around: [l + 3, t + 3, l + w * 0.2, b + 4], color: 'red' }, { arrow: [[l + w * 0.09, b + 12], [l + w * 0.2, b + 60]], color: 'red' }, { text: 'aquí era un 3', x: l + w * 0.22, y: b + 56, color: 'red' }] });
+      { text: 'aquí era un 3', about: [l + 3, t + 3, l + w * 0.2, b + 4], mark: 'circle', x: l + w * 0.22, y: b + 56, color: 'red' }] });
   };
   await sum(page, 560, 300);
   await written(page);
@@ -1928,6 +1928,52 @@ test('asked whether it is right, it corrects in red on their own writing: a circ
   expect(s.colors).toEqual(['#f48888']);
   expect(ask(chats(mock)[0])).toContain('The lines of what is on the page');
   await shot(page, 'correction');
+  expect((await agent(page)).parts).toEqual(['a circle', '"aquí era un 3"', 'an arrow']);
+  // One question is one call: the marks are fitted to the ink here, the model need not look again.
+  await page.waitForTimeout(1500);
+  expect(chats(mock)).toHaveLength(1);
+  expect(chats(mock)[0].body.session_id).toBe('inhouse-notes');
+});
+
+test('asked where something comes from, it underlines the source, circles what came of it and develops it from there', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  mock.ai.answer = call => {
+    const [l, r, t, b] = /between x (\d+) and (\d+), y (\d+) and (\d+)/.exec(call.body.messages[1].content[0].text).slice(1).map(Number);
+    const w = r - l;
+    return JSON.stringify({ answer: true, read: '¿de dónde sale?', items: [
+      { text: 'dos veces el 2', about: [l, t, l + w * 0.6, b], mark: 'underline', color: 'blue' },
+      { text: '$2 \\cdot 2 = 4$', about: [l + w * 0.8, t, r, b], mark: 'circle', x: l + w * 0.5, y: b + 80, color: 'red' }] });
+  };
+  await sum(page, 480, 300);
+  await written(page);
+  expect((await agent(page)).parts).toEqual(['a line under something', '"dos veces el 2"', 'an arrow', 'a circle', expect.stringContaining('cdot 2 = 4$'), 'an arrow']);
+  await shot(page, 'developed');
+});
+
+test('one question, one answer: what they write while it answers does not bring the same again', async ({ page, context, mock }) => {
+  await inParts(page);
+  await open(page, context, mock);
+  await page.evaluate(() => { window.__byHand = true; window.__model = null; });
+  await sum(page, 560, 300);
+  await page.waitForFunction(() => window.__model);
+  await model(page, 'say', '{"answer":true,"read":"2 + 2 =","items":[{"text":"4","x":700,"y":330},');
+  await expect.poll(async () => (await agent(page)).answers).toBe(1);
+  // They go on with something else below while the rest arrives.
+  await page.evaluate(() => { window.__byHand = false; });
+  mock.ai.answer = () => '{"answer":false,"items":[]}';
+  const before = chats(mock).length;
+  await sum(page, 560, 460);
+  await model(page, 'say', '{"text":"bien","x":700,"y":380}]}');
+  await model(page, 'end');
+  await expect.poll(() => chats(mock).length, { timeout: 8000 }).toBe(before + 1);
+  const text = chats(mock).at(-1).body.messages[1].content[0].text;
+  const [top, bottom] = /y (\d+) and (\d+)/.exec(text).slice(1).map(Number);
+  // Only the new writing, not both.
+  expect(bottom - top).toBeLessThan(90);
+  expect(text).toContain('What your last answer says already is not said again');
+  await page.waitForTimeout(2500);
+  expect(chats(mock).length).toBe(before + 1);
+  expect((await agent(page)).answers).toBe(1);
 });
 
 test('a new answer takes the place of the last one, and leaves it only for what is written elsewhere', async ({ page, context, mock }) => {

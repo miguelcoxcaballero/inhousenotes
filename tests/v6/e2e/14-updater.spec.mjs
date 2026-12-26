@@ -108,13 +108,20 @@ test('release watcher: the running version and an open editor never reload', asy
   expect(navigations).toBe(1);
   expect(await page.evaluate(() => sessionStorage.getItem('ihn-release-reload'))).toBeNull();
 
-  // With a document open the user is never reloaded.
+  // Opened straight into a document that nobody has touched yet, the newer release takes over.
   await page.unroute('**/service-worker.js?release-check=*');
   await publish(page, '999.0.0');
   await page.addInitScript(() => {
     const show = () => window.__IHN_TEST_API__ ? window.__IHN_TEST_API__.ready().then(() => window.__IHN_TEST_API__.cmd('shell.show', { view: 'editor' })) : setTimeout(show, 10);
     show();
   });
+  navigations = 0;
+  await page.goto('/?e2e=1');
+  await expect.poll(() => navigations, { timeout: 10000 }).toBe(2);
+
+  // Once the user has touched it they are never reloaded.
+  await page.evaluate(() => sessionStorage.removeItem('ihn-release-reload'));
+  await page.addInitScript(() => window.addEventListener('load', () => window.dispatchEvent(new Event('pointerdown'))));
   navigations = 0;
   await page.goto('/?e2e=1');
   await expect(page.locator('#editor-view')).toBeVisible();
@@ -138,6 +145,7 @@ test('release check yields when a document opens during a worker update', async 
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
   await page.goto('/?e2e=1');
   await page.waitForFunction(() => window.completeUpdate);
+  await page.evaluate(() => window.dispatchEvent(new Event('pointerdown'))); // the tap that opens it
   await page.evaluate(() => window.__IHN_TEST_API__.cmd('shell.show', {view: 'editor'}));
   await expect(page.locator('#editor-view')).toBeVisible();
   await page.evaluate(() => window.completeUpdate());

@@ -1150,3 +1150,60 @@ fn b48_a_full_list_of_missing_images_does_not_make_a_dot_green() {
     go(&mut sim, 300_000.0);
     assert!(green(&sim, 0) && puts(&sim) == written);
 }
+
+fn meta(r: &HttpReq) -> bool { matches!(r, HttpReq::Meta { .. }) }
+
+/// A document that was read here, then written to elsewhere; the writer is gone. → (writer, reader, its last batch).
+fn left_behind() -> (Sim, String, EncodedBatch) {
+    let (mut sim, doc) = world(2, true);
+    sim.open(1, &doc);
+    go(&mut sim, 3_000.0);
+    sim.io(1, SyncIo::Lifecycle(Lifecycle::Leave));
+    assert!(until(&mut sim, 60_000.0, |s| s.phase(1) == Phase::Closed));
+    sim.open(0, &doc);
+    let b = sim.edit(0);
+    assert!(until(&mut sim, 120_000.0, |s| green(s, 0)));
+    sim.io(0, SyncIo::Lifecycle(Lifecycle::Leave));
+    assert!(until(&mut sim, 60_000.0, |s| s.phase(0) == Phase::Closed));
+    (sim, doc, b)
+}
+
+/// Whatever goes wrong with the first questions to Drive, an old copy is replaced within seconds. (Until 6.25.3 one
+/// lost answer meant 20 s, two of them 50 s.)
+#[test]
+fn an_old_copy_never_waits_for_a_slow_round() {
+    for fails in 0..=3 {
+        let (mut sim, doc, b) = left_behind();
+        if fails > 0 {
+            sim.drive.inject(meta, 503, "backendError", fails);
+        }
+        sim.open(1, &doc);
+        assert!(until(&mut sim, 12_000.0, |s| has(s, 1, &b)), "{fails} lost answers");
+    }
+}
+
+/// Only the PDF has the strokes (the writer's relay file cannot be read): it is fetched almost at once.
+#[test]
+fn an_old_copy_does_not_wait_for_a_relay_file_that_never_comes() {
+    let (mut sim, doc, b) = left_behind();
+    sim.drive.inject(|r| matches!(r, HttpReq::Media { .. }), 500, "backendError", 50);
+    sim.open(1, &doc);
+    assert!(until(&mut sim, 5_000.0, |s| has(s, 1, &b)));
+}
+
+/// The window gets the focus again on a document that was only being read: not after the idle minute.
+#[test]
+fn looking_at_a_document_again_asks_drive_at_once() {
+    let (mut sim, doc) = world(1, false);
+    sim.open(0, &doc);
+    go(&mut sim, 700_000.0);
+    for _ in 0..3 {
+        go(&mut sim, 7_000.0);
+        let t = sim.now - T0;
+        for _ in 0..5 {
+            sim.io(0, SyncIo::Lifecycle(Lifecycle::Look));
+            go(&mut sim, 100.0);
+        }
+        assert_eq!(sim.drive.count(0, "meta", t, f64::MAX), 1, "once, however often the focus changes");
+    }
+}

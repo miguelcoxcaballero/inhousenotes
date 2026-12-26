@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "assets": {
     "/boot.js": {
-      "sha256": "ff177b3c701d231a5631ea5255f2c54fa14fc2735f836ffb07dc578ef0740c0c",
-      "size": 11403,
+      "sha256": "515bddff2af5d79d511fb8dcb471f18c4cae10a36399216639247929337a3b8c",
+      "size": 11770,
       "mime": "application/javascript"
     },
     "/host/canvas.js": {
@@ -1027,13 +1027,13 @@
       "mime": "font/ttf"
     },
     "/wasm/ihn-2.wasm": {
-      "sha256": "e5f5c0a152e7c0368a729934aa09491649f4ed153d6a5163734d17cc556d2d58",
-      "size": 1481944,
+      "sha256": "b1b17f0fa7a6a36b180ddefb3a9efae09c47b7fc08874d3db2e3ee9a2069b344",
+      "size": 1493265,
       "mime": "application/wasm"
     },
     "/wasm/ihn.wasm": {
-      "sha256": "9ff7948101d3ef9ebce06281d0100a12b2d4e072d0667f3e72dc1333cd6e2c9b",
-      "size": 767951,
+      "sha256": "509a0c363c5ac0ec7a6667f40d986765405dce90a60cb655afaf79e172843e5e",
+      "size": 771466,
       "mime": "application/wasm"
     }
   }

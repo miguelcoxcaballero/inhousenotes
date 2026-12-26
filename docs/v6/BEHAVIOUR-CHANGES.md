@@ -246,3 +246,13 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | C-9 | It learnt letters only from lines of text, so that digits kept the drawn form. | Sums and equations in one line teach it their digits and signs. | Requested. | yes |
 | C-10 | The model was told that simple formulas need no LaTeX, and sent most of them as text. | It is told to use LaTeX from the first time, and a formula that comes as text (`(a + 1)/2`, `sqrt(x)`, `x^2`) is written as one; units, dates and words stay. | Defect. | yes |
 | C-11 | On an exercise it often wrote all the steps. | One step, the next one, unless all of it is asked for. | Requested. | yes |
+| C-12 | An explanation was text beside the page. | It is written on what is there (`about`): the app circles or underlines their ink, finds a free place for the words and draws the arrow to them, clear of other ink. | Requested. | yes |
+| C-13 | What was answered already could be answered again: writing that came while the answer arrived was asked together with the old one, a sentence that ended then was a new question, and marks got a second look that could rewrite the answer. | Only the new writing is asked; the model is told what was said meanwhile and what it has answered; only words in a box get a second look, and it cannot change them. | Defect. | yes |
+| C-14 | Every question could go to another provider, which read all the instructions at full price; a mark on the page cost a second question; writing down a recording had the model think first. | One `session_id` keeps the provider and its cache; one question for an answer with marks; the recording is written down without thinking. | Cost. | no |
+
+## 13. Opening and releases (6.26.0)
+
+| Id | 6.25.4 | Now | Why | Visible |
+|---|---|---|---|---|
+| O-1 | A notebook with an old copy showed it for up to a minute when a request failed or was slow, and for ever when the session had run out and Google's script was still loading. | See SYNC.md §9.2; a request before the script waits for it (20 s at most). | Defect. | yes |
+| O-2 | Opened straight into a notebook, a new release was not taken until going Home. | It is, while nobody has touched the page. | Requested. | yes |

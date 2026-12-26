@@ -459,7 +459,7 @@ The popup (`Actividad del documento`) transport line uses 5.18.0's texts: `This 
 
 | Mode | Condition | Poll | Relay flush delay | Record refresh |
 |---|---|---|---|---|
-| **Alone** | no other present editor, no peers | 20 s; 60 s after 5 min without local input | 1.5 s after the last batch, ≤ 15 s while writing | none (written with flushes) |
+| **Alone** | no other present editor, no peers | 20 s; 60 s after 5 min without local input. 10 s when another device has written to the document before (20 s after 30 min) | 1.5 s after the last batch, ≤ 15 s while writing | none (written with flushes) |
 | **Company** | ≥ 1 present editor without an open channel, or a handshake in progress | 500 ms | 150 ms | every 60 s |
 | **Linked** | every present editor has an open channel | 10 s | 2 s idle, ≤ 10 s while writing | every 60 s |
 | **Relay-only pair** | a present editor is P2P-unreachable (§10.4) and no other reason for Company | 1 s | 150 ms | every 60 s |
@@ -479,6 +479,12 @@ write cap, retries, explicit saves and exit handling still apply.
 write for this deadline. A second device sees the writer's old record and may be looking for updates even
 when the writer itself sees no other device. No extra reads or writes on open. Without a prior record or
 sharing hint, a passive reader still uses the normal solo poll.
+
+**Never an old copy for a slow round (6.26.0).** A poll without an answer is repeated after 1, 2, 4 … 30 s in every
+mode (401, 403 and 429 keep the mode's own pace), and gives up after 8 s, then 15 s, then 30 s: a connection can die
+while a computer sleeps. Opening, becoming visible, `online`, the focus of the window and a new token after failed
+polls ask at once, and abandon a question that has had no answer for 2 s. For 10 s after the first answer (and after
+coming back) the graces of an unknown or uncovered head (§14.3) are 1.5 s instead of 6 s and 10 s.
 
 **Discovery on save (6.2.45).** A visible solo writer asks Drive for `version` and `properties` alongside the id
 in its normal record PATCH. A newer response, or the PDF preflight, can reveal a changed record for another

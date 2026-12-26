@@ -219,6 +219,9 @@ pub enum Lifecycle {
     Offline,
     /// Connection change (§9.3): poll now, probe channels.
     NetChange,
+    /// Someone is looking at the document (the window has the focus again), or Drive answers again (a fresh token):
+    /// what is on screen must be what Drive has. Poll now, unless that was just done.
+    Look,
     /// `pagehide`: only keepalive requests can still leave.
     PageHide,
     /// Home / close.
@@ -519,7 +522,11 @@ pub struct Core {
     tabs_wait: bool,
     tabs_head: String,
     polled_at: f64,
-    poll_fails: u32,
+    /// When the poll in flight, or the last one, was sent.
+    asked_at: f64,
+    /// Until then the document counts as just opened (or come back to): what others wrote before is still being read.
+    arriving_until: f64,
+    pub poll_fails: u32,
     /// Consecutive 404 answers of the poll.
     gone: u32,
     discovery_left: u8,
@@ -528,6 +535,12 @@ pub struct Core {
 }
 
 const SELF: u8 = u8::MAX;
+/// [`Core::arriving`] lasts this long after the first answer of Drive.
+const ARRIVING_MS: f64 = 10_000.0;
+/// A poll without an answer for this long does not hold back the next one of someone who comes back.
+const STUCK_POLL_MS: f64 = 2_000.0;
+/// Between two polls, however often the window gets the focus.
+const LOOK_EVERY_MS: f64 = 1_500.0;
 const LEAVE_LIMIT_MS: f64 = 30_000.0;
 /// This many 404 answers in a row close the document.
 const GONE_POLLS: u32 = 3;
@@ -661,7 +674,24 @@ impl Core {
             Mode::Viewer => self.presence.last_change().unwrap_or(f64::NEG_INFINITY),
             _ => self.last_input_at,
         };
-        Cadence::of(self.mode, self.now - since)
+        let idle = self.now - since;
+        let mut c = Cadence::of(self.mode, idle);
+        // Another device has written here before: whoever only reads must not wait a minute for its next strokes.
+        if self.mode == Mode::Alone && !self.presence.remotes.is_empty() {
+            c.poll = if idle < mode::READER_MS { mode::READER_POLL_MS } else { c.poll.min(20_000.0) };
+        }
+        c
+    }
+    /// The document was opened, or come back to, a moment ago.
+    pub fn arriving(&self) -> bool { self.now < self.arriving_until }
+    /// [`Core::poll_now`] of someone who comes back. A question sent before (a sleeping computer, a dead connection)
+    /// may never be answered: it is asked again.
+    fn look(&mut self) {
+        self.arriving_until = self.now + ARRIVING_MS;
+        if self.now - self.asked_at > STUCK_POLL_MS {
+            self.poll = None;
+        }
+        self.poll_now();
     }
     /// Batches of this actor are written to our relay file: the tabs of this installation and its migration actor.
     pub fn relays(&self, actor: ActorId) -> bool { actor == self.migration || (!actor.is_import() && actor.inst() == self.inst) }
@@ -842,6 +872,8 @@ impl Sync {
             tabs_wait: false,
             tabs_head: String::new(),
             polled_at: f64::NEG_INFINITY,
+            asked_at: f64::NEG_INFINITY,
+            arriving_until: f64::INFINITY,
             poll_fails: 0,
             gone: 0,
             discovery_left: 0,
@@ -892,13 +924,13 @@ impl Sync {
                 Change::Hidden
             }
             Lifecycle::Visible if !c.visible => {
-                (c.visible, c.suspended) = (true, false);
-                c.poll_now();
+                (c.visible, c.suspended, c.poll_fails) = (true, false, 0);
+                c.look();
                 Change::Visible
             }
             Lifecycle::Online if !c.online => {
                 (c.online, c.catching_up, c.poll_fails) = (true, c.polled && c.leader, 0);
-                c.poll_now();
+                c.look();
                 Change::Online
             }
             Lifecycle::Offline if c.online => {
@@ -909,6 +941,12 @@ impl Sync {
             Lifecycle::NetChange => {
                 c.poll_now();
                 Change::NetChange
+            }
+            Lifecycle::Look => {
+                if c.visible && now - c.asked_at >= LOOK_EVERY_MS {
+                    c.look();
+                }
+                return;
             }
             Lifecycle::PageHide => {
                 c.discovery_left = 0;
@@ -970,7 +1008,10 @@ impl Sync {
             c.discovery_left = 0;
             c.poll_fails += 1;
             let poll = c.cadence().poll;
-            c.poll_at = c.now + c.backoff(poll.max(1000.0), 30_000.0f64.max(poll), c.poll_fails);
+            // One lost answer must not leave an old copy on screen until the next round of a slow cadence. Only when
+            // Drive asks for calm, or nobody is signed in, asking again at once is of no use.
+            let base = if matches!(status, 401 | 403 | 429) { poll.max(1000.0) } else { 1000.0 };
+            c.poll_at = c.now + c.backoff(base, 30_000.0f64.max(poll), c.poll_fails);
             return;
         };
         c.gone = 0;
@@ -996,6 +1037,7 @@ impl Sync {
             c.discovery_left = mode::DISCOVERY_READS;
         }
         (c.polled, c.catching_up, c.poll_fails, c.polled_at) = (true, false, 0, c.now);
+        c.arriving_until = c.arriving_until.min(c.now + ARRIVING_MS);
         let can_edit = meta.can_edit;
         c.see_head(&meta.head);
         c.meta = Some((meta, etag));
@@ -1162,6 +1204,7 @@ impl Sync {
             } else if c.discovery_left == 0 || !c.contact || c.catching_up || c.mode != Mode::Alone {
                 let file = c.doc_id.clone();
                 c.poll = Some(c.http(HttpReq::Meta { file }));
+                c.asked_at = now;
             }
         }
         self.each(|p, cx| p.tick(cx, r));

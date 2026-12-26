@@ -1577,7 +1577,8 @@ mod tests {
         // Back to the Alone cadence, and no more record writes.
         let t = sim.now - T0;
         sim.run(60_000.0);
-        assert!((1..=3).contains(&sim.drive.count(a, "meta", t, t + 60_000.0)));
+        // (The one of a document that other devices have written to.)
+        assert!((5..=7).contains(&sim.drive.count(a, "meta", t, t + 60_000.0)));
         assert_eq!(sim.drive.count(a, "props", t, t + 60_000.0), 0);
         // Records never exceed Drive's limits.
         assert!(sim.drive.log.iter().all(|l| l.status == 200));
