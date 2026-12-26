@@ -1,0 +1,10 @@
+{
+  "version": "2.0.18",
+  "versionCode": 50,
+  "required": true,
+  "apkSizeBytes": 34241734,
+  "apkSha256": "b0f778c539e952b425c64a528bce1b3283192f67f9e25684577ba982def624bb",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.18/inhouse-notes-release-v2.0.18.apk",
+  "publishedAppVersion": "6.27.0",
+  "releaseNotes": "La IA escribe en orden y dentro de la hoja"
+}

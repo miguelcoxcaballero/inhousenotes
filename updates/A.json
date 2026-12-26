@@ -1,0 +1,348 @@
+{
+  "schemaVersion": 1,
+  "channel": "A",
+  "latest": {
+    "version": "2.0.18",
+    "versionCode": 50,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.18/inhouse-notes-release-v2.0.18.apk",
+    "apkSha256": "b0f778c539e952b425c64a528bce1b3283192f67f9e25684577ba982def624bb",
+    "apkSizeBytes": 34241734,
+    "changelog": "La IA escribe en orden y dentro de la hoja",
+    "releasedAt": "2026-12-26T15:06:16+00:00"
+  },
+  "releases": [
+    {
+      "version": "2.0.18",
+      "versionCode": 50,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.18/inhouse-notes-release-v2.0.18.apk",
+      "apkSha256": "b0f778c539e952b425c64a528bce1b3283192f67f9e25684577ba982def624bb",
+      "apkSizeBytes": 34241734,
+      "changelog": "La IA escribe en orden y dentro de la hoja",
+      "releasedAt": "2026-12-26T15:06:16+00:00"
+    },
+    {
+      "version": "2.0.17",
+      "versionCode": 49,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.17/inhouse-notes-release-v2.0.17.apk",
+      "apkSha256": "5d1275067fbe276e3124a181c16013a3282cd5c76240619e067ed24ef555dc4b",
+      "apkSizeBytes": 34172102,
+      "changelog": "La IA explica sobre tu letra y las libretas abren al día",
+      "releasedAt": "2026-12-26T13:13:33+00:00"
+    },
+    {
+      "version": "2.0.16",
+      "versionCode": 48,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.16/inhouse-notes-release-v2.0.16.apk",
+      "apkSha256": "4537232db65f46b50750d69050457164759f488358e25c88cf6582c45b8dc3a8",
+      "apkSizeBytes": 34114758,
+      "changelog": "Ecuaciones en LaTeX a la primera, solo el paso siguiente y tus números",
+      "releasedAt": "2026-12-26T12:30:36+00:00"
+    },
+    {
+      "version": "2.0.15",
+      "versionCode": 47,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.15/inhouse-notes-release-v2.0.15.apk",
+      "apkSha256": "5bc619f3f4e9d1d87100b9b9c04d728180bcacd66e86e930a20edfed43ca7d1f",
+      "apkSizeBytes": 34061510,
+      "changelog": "La IA responde corto, corrige en rojo y copia mejor tu letra",
+      "releasedAt": "2026-12-26T11:49:42+00:00"
+    },
+    {
+      "version": "2.0.14",
+      "versionCode": 46,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.14/inhouse-notes-release-v2.0.14.apk",
+      "apkSha256": "8b8d2f775ff9cf72f9283e4fe23ebaab8434b3e8fea222b0abb499a9224374e0",
+      "apkSizeBytes": 33983686,
+      "changelog": "Personas conectadas más limpias; muestra la versión 6.24",
+      "releasedAt": "2026-12-26T11:14:28+00:00"
+    },
+    {
+      "version": "2.0.13",
+      "versionCode": 45,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.13/inhouse-notes-release-v2.0.13.apk",
+      "apkSha256": "8a34ecb86c6409b08e8f8adf23f7d9b3671cbe72c900dbe7493126b8ecb255d8",
+      "apkSizeBytes": 34069702,
+      "changelog": "Aurora dorada al hablar, un solo modelo y siempre escuchando",
+      "releasedAt": "2026-12-25T23:19:28+00:00"
+    },
+    {
+      "version": "2.0.12",
+      "versionCode": 44,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.12/inhouse-notes-release-v2.0.12.apk",
+      "apkSha256": "00e250b36ca08493a9ac218b17aca631460375af7d4a60dce47e8c2140e39fea",
+      "apkSizeBytes": 34073798,
+      "changelog": "La IA te escucha directamente, elige modelo y siempre responde",
+      "releasedAt": "2026-12-25T22:18:25+00:00"
+    },
+    {
+      "version": "2.0.11",
+      "versionCode": 43,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.11/inhouse-notes-release-v2.0.11.apk",
+      "apkSha256": "81e9e5af8de8e50ac608c235afa6e15843d38db1e94e2e150af28c3bbf4c3b73",
+      "apkSizeBytes": 34036934,
+      "changelog": "La IA escribe con una letra mucho más parecida a la tuya",
+      "releasedAt": "2026-12-25T15:53:24+00:00"
+    },
+    {
+      "version": "2.0.10",
+      "versionCode": 42,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.10/inhouse-notes-release-v2.0.10.apk",
+      "apkSha256": "c2c609a2b200eb9b47c73d42fb45f674bfec08a976c8b992b2ddb874f428aa39",
+      "apkSizeBytes": 33979590,
+      "changelog": "La IA edita con tu voz y escribe con tu letra sobre las líneas",
+      "releasedAt": "2026-12-25T14:38:06+00:00"
+    },
+    {
+      "version": "2.0.9",
+      "versionCode": 41,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.9/inhouse-notes-release-v2.0.9.apk",
+      "apkSha256": "9a6089cac1b4386ae0b9ec70012a97afa74dc510afd0ba2f8fbb171eca9d270b",
+      "apkSizeBytes": 33512646,
+      "changelog": "La IA te ofrece el enunciado con solo poner el número",
+      "releasedAt": "2026-12-25T13:39:28+00:00"
+    },
+    {
+      "version": "2.0.8",
+      "versionCode": 40,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.8/inhouse-notes-release-v2.0.8.apk",
+      "apkSha256": "eb7dd08cd527e091d12adfff8cf4ff89f76da0a9d512ce1ba4b92780686f4e23",
+      "apkSizeBytes": 33512646,
+      "changelog": "Carpetas en su sitio; la clave de la IA no se pierde",
+      "releasedAt": "2026-12-25T10:18:40+00:00"
+    },
+    {
+      "version": "2.0.7",
+      "versionCode": 39,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.7/inhouse-notes-release-v2.0.7.apk",
+      "apkSha256": "aaace8d177075b0297cb471c3b662aa5e6d96fbce75667bf8aa2d1fb5d997dab",
+      "apkSizeBytes": 33463494,
+      "changelog": "Carpetas más fluidas y guardado más fiable",
+      "releasedAt": "2026-12-25T07:18:49+00:00"
+    },
+    {
+      "version": "2.0.6",
+      "versionCode": 38,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.6/inhouse-notes-release-v2.0.6.apk",
+      "apkSha256": "869690e879167663b78fc28cde9be83617b32653927596739bc7f7f66e4d0464",
+      "apkSizeBytes": 33451206,
+      "changelog": "La IA imita tu letra y puedes escribir sobre el PDF de al lado",
+      "releasedAt": "2026-12-25T04:24:49+00:00"
+    },
+    {
+      "version": "2.0.5",
+      "versionCode": 37,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.5/inhouse-notes-release-v2.0.5.apk",
+      "apkSha256": "c87721874ec90b4aaebb34317e4b3946a0e05247f4e03b11b2b08fd00053b6e4",
+      "apkSizeBytes": 32955590,
+      "changelog": "La IA escribe mientras piensa y recuerda tus archivos",
+      "releasedAt": "2026-12-25T02:58:20+00:00"
+    },
+    {
+      "version": "2.0.4",
+      "versionCode": 36,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.4/inhouse-notes-release-v2.0.4.apk",
+      "apkSha256": "8d70eb67bf631b98d883c3465be74c40d6ee862522e65ca448c381bc2d9a397c",
+      "apkSizeBytes": 32812230,
+      "changelog": "La IA escribe justo donde toca",
+      "releasedAt": "2026-12-24T23:36:24+00:00"
+    },
+    {
+      "version": "2.0.3",
+      "versionCode": 35,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.3/inhouse-notes-release-v2.0.3.apk",
+      "apkSha256": "3f9d07c1d8822c9c3d495cd513bbd9814d8f1966364c33139a0a6b88bf1b4578",
+      "apkSizeBytes": 32726214,
+      "changelog": "Sin barra de estado, carpetas fluidas y IA más rápida",
+      "releasedAt": "2026-12-24T22:04:15+00:00"
+    },
+    {
+      "version": "2.0.2",
+      "versionCode": 34,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.2/inhouse-notes-release-v2.0.2.apk",
+      "apkSha256": "d60c0c247c2c35c68b22a15ddcd86d13bfc7f31fed225c72550b98b5e9f6e868",
+      "apkSizeBytes": 32668870,
+      "changelog": "Ink stays the same when you lift the pen.",
+      "releasedAt": "2026-12-24T21:24:53+00:00"
+    },
+    {
+      "version": "2.0.1",
+      "versionCode": 33,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.1/inhouse-notes-release-v2.0.1.apk",
+      "apkSha256": "50d0d689fd3c2c9f9dcbc25565cda8d5b110f726f052b0051510d1c2c91b51bd",
+      "apkSizeBytes": 32648390,
+      "changelog": "The AI asks before writing; the microphone stays on.",
+      "releasedAt": "2026-12-24T20:36:36+00:00"
+    },
+    {
+      "version": "2.0.0",
+      "versionCode": 32,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.0/inhouse-notes-release-v2.0.0.apk",
+      "apkSha256": "5fa9f34916613dc87f608aaebc194acdf37f94d7937e08b4580e403c628eb9b7",
+      "apkSizeBytes": 32341190,
+      "changelog": "Fully native app: faster, same notebooks.",
+      "releasedAt": "2026-12-24T20:01:51+00:00"
+    },
+    {
+      "version": "1.0.30",
+      "versionCode": 31,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.30/inhouse-notes-release-v1.0.30.apk",
+      "apkSha256": "1bd3e0eb0d75f8bcd363c0455e684fbe00775a31fe4adfb2c135706144d4c3d0",
+      "apkSizeBytes": 6691622,
+      "changelog": "Talk to the AI with your voice.",
+      "releasedAt": "2026-12-24T17:31:40+00:00"
+    },
+    {
+      "version": "1.0.29",
+      "versionCode": 30,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.29/inhouse-notes-release-v1.0.29.apk",
+      "apkSha256": "11263a277e03941cb884cea8a1e079b42a4d94a3fc98cbe11de3c25bad30efcc",
+      "apkSizeBytes": 6593065,
+      "changelog": "Shared Google login across apps.",
+      "releasedAt": "2026-11-15T13:44:12+00:00"
+    },
+    {
+      "version": "1.0.28",
+      "versionCode": 29,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.28/inhouse-notes-release-v1.0.28.apk",
+      "apkSha256": "ac3e141b753b8eb17ed56627bfdbb0c577d626158c9817a60b251f833b89cec7",
+      "apkSizeBytes": 6815752,
+      "changelog": "Test the in-app updater.",
+      "releasedAt": "2026-10-20T14:36:40+00:00"
+    },
+    {
+      "version": "1.0.27",
+      "versionCode": 28,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.27/inhouse-notes-release-v1.0.27.apk",
+      "apkSha256": "1bbb32b4d90152972b68f5ef41b3a0b9f3ee7e8ae556907c8238a1a0b0e318f3",
+      "apkSizeBytes": 6815752,
+      "changelog": "Fix in-app update installation.",
+      "releasedAt": "2026-10-20T12:51:35+00:00"
+    },
+    {
+      "version": "1.0.26",
+      "versionCode": 27,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.26/inhouse-notes-release-v1.0.26.apk",
+      "apkSha256": "6321dfc8b02fef4f82ec107c82adb8834db0cb42c6baa0f9ce7be7d5d8276c4d",
+      "apkSizeBytes": 6816204,
+      "changelog": "Test the in-app updater.",
+      "releasedAt": "2026-10-20T12:16:23+00:00"
+    },
+    {
+      "version": "1.0.25",
+      "versionCode": 26,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.25/inhouse-notes-release-v1.0.25.apk",
+      "apkSha256": "c4fd960e3398d5d414a6b54e43d612bbb6eef1def2fde6a6428eb73020f37bdf",
+      "apkSizeBytes": 6815988,
+      "changelog": "New Inhouse Notes logo inside the app.",
+      "releasedAt": "2026-10-20T11:32:43+00:00"
+    },
+    {
+      "version": "1.0.24",
+      "versionCode": 25,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.24/inhouse-notes-release-v1.0.24.apk",
+      "apkSha256": "878a450607df8695dc71b9dc9ec2a00e870a850a935f8ca1bd25911e22522fd6",
+      "apkSizeBytes": 6815896,
+      "changelog": "Fix in-app update installation.",
+      "releasedAt": "2026-10-20T11:07:48+00:00"
+    },
+    {
+      "version": "1.0.23",
+      "versionCode": 24,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.23/inhouse-notes-release-v1.0.23.apk",
+      "apkSha256": "a6d0394588ad98a068d008294ab976c849ac521c6b1b70d25e76ee21760a707c",
+      "apkSizeBytes": 6815876,
+      "changelog": "New Inhouse Notes app icon.",
+      "releasedAt": "2026-10-20T00:38:01+00:00"
+    },
+    {
+      "version": "1.0.21",
+      "versionCode": 22,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.21/inhouse-notes-release-v1.0.21.apk",
+      "apkSha256": "190ef811a74cafee4041b34a30cacb406258b29c2939be31e744a29bd1d63509",
+      "apkSizeBytes": 6798264,
+      "changelog": "Reliable in-app Android installation.",
+      "releasedAt": "2026-10-16T12:44:26+00:00"
+    },
+    {
+      "version": "1.0.19",
+      "versionCode": 20,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.19/inhouse-notes-release-v1.0.19.apk",
+      "apkSha256": "02297827f49af1dd9ada88359cba8e318a38cc23bd2a6abe63e27391d70ebbdb",
+      "apkSizeBytes": 6793608,
+      "changelog": "Local resources and smoother previews.",
+      "releasedAt": "2026-10-16T12:06:23+00:00"
+    },
+    {
+      "version": "1.0.18",
+      "versionCode": 19,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.18/inhouse-notes-release-v1.0.18.apk",
+      "apkSha256": "f3ee11a515d00b76277a64965caf4444f3edf81e3c641e025d0597be65621ad4",
+      "apkSizeBytes": 3501180,
+      "changelog": "Reliable installer and APK recovery.",
+      "releasedAt": "2026-10-14T12:53:37+00:00"
+    },
+    {
+      "version": "1.0.17",
+      "versionCode": 18,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.17/inhouse-notes-release-v1.0.17.apk",
+      "apkSha256": "91384a7ab7a377fe44f3dbb7991a915efa13f533236801efff74c21b98bcab35",
+      "apkSizeBytes": 3500244,
+      "changelog": "Offline documents and background sync.",
+      "releasedAt": "2026-10-14T11:59:09+00:00"
+    },
+    {
+      "version": "1.0.16",
+      "versionCode": 17,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.16/inhouse-notes-release-v1.0.16.apk",
+      "apkSha256": "3e43caf063905f7e7473d6b70d6939f96d5e01c1f5511c6df504543d4eaffa85",
+      "apkSizeBytes": 3175615,
+      "changelog": "Reliable Android update results.",
+      "releasedAt": "2026-10-11T22:04:02+00:00"
+    },
+    {
+      "version": "1.0.15",
+      "versionCode": 16,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.15/inhouse-notes-release-v1.0.15.apk",
+      "apkSha256": "1793fa2144867fe1aaa510390ea029bac53510319ce1a2249ab0e51873dcced8",
+      "apkSizeBytes": 3171863,
+      "changelog": "Neutral updater colors.",
+      "releasedAt": "2026-10-11T21:56:26+00:00"
+    },
+    {
+      "version": "1.0.14",
+      "versionCode": 15,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.14/inhouse-notes-release-v1.0.14.apk",
+      "apkSha256": "5ae9c0d0b98440a650b7f40f9906acf59e8d3b62eb14f62ede1c8a3b4b26345c",
+      "apkSizeBytes": 3171863,
+      "changelog": "Live camera and simpler save status.",
+      "releasedAt": "2026-10-11T21:37:17+00:00"
+    },
+    {
+      "version": "1.0.13",
+      "versionCode": 14,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.13/inhouse-notes-release-v1.0.13.apk",
+      "apkSha256": "f8e667c3c9c5fa5009c0f2f31e6b35107ad1ab3334b6c6b71d9fd43c68874686",
+      "apkSizeBytes": 3171735,
+      "changelog": "Updated Inhouse services updater.",
+      "releasedAt": "2026-10-11T21:16:03+00:00"
+    },
+    {
+      "version": "1.0.12",
+      "versionCode": 13,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.12/inhouse-notes-release-v1.0.12.apk",
+      "apkSha256": "f1b649180f59a1fde142d6255cb91b7385bfc7ae0a878600370be9fc1da76546",
+      "apkSizeBytes": 3171735,
+      "changelog": "Reviewed default and safer development opt-in.",
+      "releasedAt": "2026-10-11T16:51:38+00:00"
+    },
+    {
+      "version": "1.0.11",
+      "versionCode": 12,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v1.0.11/inhouse-notes-release-v1.0.11.apk",
+      "apkSha256": "72fa07c65cfaaaf24665029cba0a1a5971c74e466645eaeaeca55166fa8fec26",
+      "apkSizeBytes": 3171655,
+      "changelog": "Canales A/B y recordatorio opcional.",
+      "releasedAt": "2026-10-11T15:27:38+00:00"
+    }
+  ]
+}

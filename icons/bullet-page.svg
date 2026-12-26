@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="794" height="1123" viewBox="0 0 2100 2970.151134" preserveAspectRatio="none">
+  <!-- Placeholder geometry follows Templates::bullet at 100 units per centimetre. -->
+  <defs>
+    <radialGradient id="dot">
+      <stop offset="27.2727%" stop-color="#a8a8a8"/>
+      <stop offset="100%" stop-color="#a8a8a8" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" patternUnits="userSpaceOnUse" x="175" y="168" width="50" height="50">
+      <circle cx="25" cy="25" r="5.5" fill="url(#dot)"/>
+    </pattern>
+    <pattern id="ticks" patternUnits="userSpaceOnUse" width="50" height="50" x="225">
+      <path d="M25 0V50" stroke="#f0db4c" stroke-width="6"/>
+    </pattern>
+  </defs>
+  <rect width="2100" height="2971" fill="white"/>
+  <rect x="175" y="168" width="1750" height="2550" fill="url(#grid)"/>
+  <g stroke="#f0db4c" stroke-width="6" fill="none">
+    <rect x="150" y="143" width="1800" height="2700" rx="3"/>
+    <rect x="200" y="2743" width="800" height="50" rx="3" fill="url(#ticks)"/>
+    <rect x="1100" y="2743" width="800" height="50" rx="3" fill="url(#ticks)"/>
+    <circle cx="1012.5" cy="2768" r="12.5" fill="red"/>
+    <circle cx="1037.5" cy="2768" r="12.5" fill="black"/>
+    <circle cx="1062.5" cy="2768" r="12.5" fill="blue"/>
+    <circle cx="1087.5" cy="2768" r="12.5" fill="#6eff12"/>
+  </g>
+</svg>
