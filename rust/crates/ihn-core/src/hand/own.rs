@@ -1027,6 +1027,37 @@ mod tests {
     }
 
     #[test]
+    fn digits_are_learnt_from_sums() {
+        const SUMS: [&str; 10] = ["12 + 47 = 59", "74 - 19 = 55", "3x + 2 = 17", "91 + 14 = 105", "7 + 4 = 11", "2x = 74", "x = 37", "49 - 17 = 32", "14 + 71 = 85", "19 + 27 = 46"];
+        let g = |advance: f64, strokes: Vec<Vec<(f64, f64)>>| Glyph { advance, strokes: strokes.into_iter().map(|s| s.into_iter().map(|p| (p.0, p.1, true)).collect()).collect(), joins: (None, None) };
+        // A 1 with a long flag, a crossed 7, an open 4, a 9 with a straight leg that begins at its top.
+        let odd = [
+            ('1', g(56.0, vec![vec![(0.0, 78.0), (50.0, 160.0), (50.0, 0.0)]])),
+            ('7', g(80.0, vec![vec![(0.0, 160.0), (80.0, 160.0), (24.0, 0.0)], vec![(12.0, 84.0), (76.0, 84.0)]])),
+            ('4', g(84.0, vec![vec![(14.0, 160.0), (0.0, 60.0), (84.0, 60.0)], vec![(58.0, 130.0), (58.0, 0.0)]])),
+            ('9', g(70.0, vec![vec![(66.0, 160.0), (6.0, 150.0), (6.0, 96.0), (66.0, 90.0), (68.0, 160.0), (68.0, 0.0)]])),
+        ];
+        let mut glyphs: BTreeMap<char, Vec<Glyph>> = alphabet().iter().map(|(c, g)| (*c, g.clone())).collect();
+        for (c, o) in &odd {
+            glyphs.insert(*c, vec![o.clone()]);
+        }
+        super::super::WORN.with(|w| *w.borrow_mut() = Some(std::rc::Rc::new(Hand { glyphs, slant: 0.1, gap: 24.0, space: 90.0, size: 1.0 })));
+        let ink: Vec<Vec<f64>> = SUMS.iter().enumerate().flat_map(|(i, t)| super::super::write(t, 9.0, 1e4, i as u64 * 31 + 7).strokes.into_iter().map(move |s| s.xy.chunks_exact(2).flat_map(|p| [p[0] + 40.0, p[1] + 60.0 + i as f64 * 40.0]).collect())).collect();
+        super::super::wear(None);
+        let found = lines(&ink.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        assert_eq!(found.len(), SUMS.len());
+        let hand = learn(&found.into_iter().zip(SUMS.map(String::from)).collect::<Vec<_>>());
+        let worn = hand.styled();
+        for (c, o) in &odd {
+            let real = look(ink_of(o).iter().map(Vec::as_slice));
+            let far = |h: &Hand| { let l = h.looks(*c); l.iter().map(|l| l.unlike(&real)).sum::<f64>() / l.len().max(1) as f64 };
+            assert!(hand.has(*c), "{c}: {:?}", hand.letters().collect::<Vec<_>>());
+            println!("{c}: {} forms, learnt {:.2} worn {:.2} drawn {:.2}", hand.glyphs[c].len(), far(&hand), far(&worn), unlike_drawn(*c, &real));
+            assert!(far(&hand) < 0.25 && far(&worn) < 0.25);
+        }
+    }
+
+    #[test]
     fn a_wrong_text_teaches_nothing() {
         let page = page();
         let all: Vec<(Line, String)> = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>()).into_iter().zip(["QWKZ XBGHF 48 KXWQ", "ZZXW 77 HKWB QXZ", "XKQW BBZ 9384 HWGF"].map(String::from)).collect();

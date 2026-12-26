@@ -262,7 +262,7 @@ fn finish(c: char, first: &Glyph, all: &[Vec<Vec<P>>], boxes: &[[f64; 4]], model
         fit(&k.iter().map(|s| smooth(s, 1)).collect::<Vec<_>>(), target)
     };
     // As much of theirs as can be read.
-    let clear = CLEAR + 0.04 * (n - 1.0).min(3.0);
+    let clear = CLEAR + 0.08 * (n - 1.0).min(3.0);
     let mut by = SHAPE[(all.len() - 1).min(3)];
     while all.len() < 3 && doubt(c, &look(done(&mean, by).iter().map(Vec::as_slice))) > clear {
         by += 0.12;

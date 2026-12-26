@@ -243,3 +243,4 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | C-6 | Each answer replaced all of the last one. | The model keeps the parts that still help on the same matter (`keep`), and its answers are a line or two unless more is asked for. | Requested. | yes |
 | C-7 | A circle or an oval was drawn as a slanted line. | It is round. | Defect. | yes |
 | C-8 | A letter that they make very differently was thrown away when learning, or pulled to the drawn one. | Three sure ones that look like each other are how they make it, and it is written so; the notebooks are read once more. | Requested. | yes |
+| C-9 | It learnt letters only from lines of text, so that digits kept the drawn form. | Sums and equations in one line teach it their digits and signs. | Requested. | yes |

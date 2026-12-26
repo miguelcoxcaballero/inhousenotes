@@ -22,7 +22,7 @@ use ihn_core::render::cmd::{Cap, Surf};
 /// `{on, at: ms of the last time, hand: text of `Hand`, seen: marks of the lines read}`
 const LS: &str = "inhouse_agent_hand";
 /// Goes up when it learns better, so that their notebooks are read again.
-const WAY: f64 = 2.0;
+const WAY: f64 = 3.0;
 /// The first pressure of what the companion writes in a notebook: it does not learn from its own writing.
 pub const NOT_THEIRS: f32 = 0.437_219;
 const ROWS: usize = 14;
@@ -190,7 +190,7 @@ fn gather(doc: &Doc, to: &mut Vec<own::Line>, seen: &[u32]) {
             Body::Stroke { tool: Tool::Pen, xy, p, .. } if xy.len() >= 2 && p.as_ref().and_then(|p| p.first()) != Some(&NOT_THEIRS) => Some(&xy[..]),
             _ => None,
         }).collect();
-        // A word or two tell little; a sum is not text.
+        // A word or two tell little; a sum tells how they make their digits.
         to.extend(own::lines(&strokes).into_iter().filter(|l| { let b = l.bounds(); (l.strokes.len() >= 5 || b[2] - b[0] > 5.0 * (b[3] - b[1])) && !seen.contains(&l.mark()) }));
         if to.len() - from >= FROM_ONE {
             return to.truncate(from + FROM_ONE);
@@ -321,7 +321,7 @@ fn draw(app: &mut App, host: &mut dyn Host) {
     pages::flush(app, host);
 }
 
-const READ: &str = "Each numbered row of the picture is one line of somebody's handwriting. Give the exact text of every row, character by character as it is written: their own capitals, accents, punctuation and mistakes, with a space between words. Give an empty string for a row with fractions, roots or other things that are not in one line, a drawing, crossed out words, or anything that you cannot read with certainty: a wrong text is worse than none. Answer only with JSON, with one string for each row in their order: {\"rows\":[\"…\",\"…\"]}";
+const READ: &str = "Each numbered row of the picture is one line of somebody's handwriting. Give the exact text of every row, character by character as it is written: their own capitals, accents, punctuation and mistakes, with a space between words. A sum or an equation in one line is text too: give its digits, letters and signs as they are, such as 3x + 2 = 17. Give an empty string for a row with fractions, roots, powers or other things that are not in one line, a drawing, crossed out words, or anything that you cannot read with certainty: a wrong text is worse than none. Answer only with JSON, with one string for each row in their order: {\"rows\":[\"…\",\"…\"]}";
 const JUDGE: &str = "Every numbered cell of the picture has a printed character and, at its right, the same character cut out of somebody's handwriting. Find the cells where it was cut out badly: a part of it is missing, it has a piece of its neighbour, or a reader would take it for another character. A peculiar form that can be read is right, and so is one that several cells of the same character share: that is how they make it. Answer only with JSON, with the numbers of the bad cells: {\"bad\":[3,17]}";
 
 #[inline(never)]
@@ -413,7 +413,7 @@ fn answered(app: &mut App, host: &mut dyn Host, io: &Io) {
         let from = s.sheet * ROWS;
         for (i, t) in j.get("rows").map(Json::items).unwrap_or_default().iter().enumerate().take(ROWS) {
             let text = t.as_str().unwrap_or("").trim();
-            if let Some(l) = s.lines.get(from + i).filter(|_| text.chars().filter(|c| c.is_alphabetic()).count() >= 3 && !text.contains(['\\', '$', '\n'])) {
+            if let Some(l) = s.lines.get(from + i).filter(|_| tells(text) && !text.contains(['\\', '$', '\n'])) {
                 s.read.push((l.clone(), text.chars().take(120).collect()));
             }
         }
@@ -423,6 +423,12 @@ fn answered(app: &mut App, host: &mut dyn Host, io: &Io) {
     s.seen.extend(read);
     s.sheet += 1;
     go(app, host);
+}
+
+/// Text, or a sum with some digits.
+fn tells(t: &str) -> bool {
+    let n = |is: fn(char) -> bool| t.chars().filter(|c| is(*c)).count();
+    n(char::is_alphabetic) >= 3 || n(|c| c.is_ascii_digit()) >= 2 && n(|c| !c.is_whitespace()) >= 4
 }
 
 fn from_row(s: &Study) -> usize { s.sheet * ROWS }
