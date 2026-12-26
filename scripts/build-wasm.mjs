@@ -52,7 +52,8 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.22.0: hearing them, choosing who answers (+5 kB in ihn-2).
 // 6.21.0: how they write is measured, and half letters are told from whole ones (+3.5 KB, second part +5.7 KB).
 // 6.25.0: colours, corrections, parts of an answer that stay (+2.5 KB, second part +10 KB).
-const LIMITS = { wasm: 769000, wasmGzip: 346500, wasm2: 1480000, wasm2Gzip: 668000, js: 127382 };
+// 6.25.3: formulas typed as text are read (second part +13 KB).
+const LIMITS = { wasm: 769000, wasmGzip: 346500, wasm2: 1490000, wasm2Gzip: 673000, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set

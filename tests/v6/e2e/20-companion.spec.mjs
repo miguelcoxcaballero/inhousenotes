@@ -1874,6 +1874,20 @@ test('it chooses its colours, up to three pens in one answer, and a draft keeps 
   expect(await inked(0, 0x2f, 0xd9)).toBeGreaterThan(40);
 });
 
+test('an equation that comes as plain text is written as a formula, and it is told to use LaTeX', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
+  await page.click('#btn-agent');
+  mock.ai.answer = () => JSON.stringify({ answer: true, items: [{ text: 'x = (-b + sqrt(b^2 - 4ac))/(2a)', x: 300, y: 480, color: 'blue' }, { text: 'v = 20 m/s', x: 300, y: 640, color: 'red' }] });
+  await type(page, 'la formula?');
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(async () => (await agent(page)).answers).toBeGreaterThan(0);
+  await written(page);
+  await shot(page, 'typed-formula');
+  const told = JSON.stringify(chats(mock).at(-1).body.messages[0]);
+  expect(told).toContain('goes in LaTeX from the first time');
+  expect(told).toContain('only the one step that comes next');
+});
+
 test('what still helps of its last answer stays with the next one', async ({ page, context, mock }) => {
   await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   await page.click('#btn-agent');
