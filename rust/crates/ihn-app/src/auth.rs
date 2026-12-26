@@ -72,6 +72,9 @@ pub struct State {
 const fn id(n: u32) -> u32 { tag(Mod::Auth, n) }
 const T_RETRY: u32 = id(1);
 const T_REFRESH: u32 = id(2);
+/// Requests that wait for Google's script do not wait for ever.
+const T_SCRIPT: u32 = id(3);
+const SCRIPT_MS: f64 = 20_000.0;
 const L_GIS_SCRIPT: u32 = id(4);
 /// Waiters of this module's own `ensure_token` calls.
 const W_SIGN_IN: u32 = id(10);
@@ -245,12 +248,24 @@ pub fn ensure_token(app: &mut App, host: &mut dyn Host, interactive: bool, waite
     // A running request is shared. An interactive caller lets a silent request finish first and, if Google
     // rejects it, is upgraded to one interactive request (see `finish`).
     if st.request.is_none() {
-        if let Err(message) = request_token(app, host, interactive) {
+        // Google's script is still on its way: a session that needs renewing is not a lost one.
+        if !interactive && !app.cfg.has(mode::APP) && !app.st.auth.gis_ready && app.st.auth.script_waits(host) {
+            if app.st.auth.waiters.is_empty() {
+                app.sched.timer(host.out(), T_SCRIPT, SCRIPT_MS);
+            }
+        } else if let Err(message) = request_token(app, host, interactive) {
             return Token::Failed(message);
         }
     }
     app.st.auth.waiters.push((waiter, interactive));
     Token::Pending
+}
+
+impl State {
+    /// They were signed in here, and the script may still come.
+    fn script_waits(&self, host: &mut dyn Host) -> bool {
+        !self.needs_reconnect && host.ls(LsOp::Get, REMEMBER_KEY, None).as_deref() == Some("1")
+    }
 }
 
 // v5: app-v5.js:requestDriveToken
@@ -565,6 +580,13 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 init_drive_auth(app, host);
             }
         }
+        Event::Timer(T_SCRIPT) => {
+            if app.st.auth.request.is_none() && !app.st.auth.gis_ready {
+                for (waiter, _) in std::mem::take(&mut app.st.auth.waiters) {
+                    settle(app, host, waiter, Err("Drive auth not ready"));
+                }
+            }
+        }
         // Silently refresh the token.
         Event::Timer(T_REFRESH) => {
             let _ = ensure_token(app, host, false, W_IGNORE);
@@ -587,6 +609,12 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                         Token::Failed(message) => settle(app, host, W_BOOT, Err(&message)),
                         Token::Pending => {}
                     }
+                }
+                // What was asked before the script was there, or given up because of it.
+                let st = &app.st.auth;
+                let lost = st.token.is_none() && !st.signed_out && host.ls(LsOp::Get, REMEMBER_KEY, None).as_deref() == Some("1");
+                if app.st.auth.request.is_none() && (!app.st.auth.waiters.is_empty() || lost) {
+                    begin_request(app, host, false, false);
                 }
             } else if st.request.as_ref().is_some_and(|r| r.req == io.req) {
                 let Some(request) = st.request.take() else { return 0 };
@@ -792,6 +820,25 @@ mod tests {
         // Without a token a Drive request fails with the auth error and no network call.
         app.st.auth.gis_ready = false;
         client::request(&mut app, &mut host, Mod::Shell, client::Req::get("https://www.googleapis.com/drive/v3/files"));
+        assert_eq!(results(&mut app), [(client::err::AUTH, "Drive auth not ready".to_string())]);
+    }
+
+    /// A notebook opened before Google's script has loaded, with a session that ran out: it waits for the script.
+    #[test]
+    fn a_request_before_the_script_waits_for_it() {
+        let (mut app, mut host) = boot(fx::BOOT_SIGNED_IN, |h| { h.local.insert(REMEMBER_KEY.into(), "1".into()); });
+        let text = out(&mut host);
+        client::request(&mut app, &mut host, Mod::Shell, client::Req::get("https://www.googleapis.com/drive/v3/files"));
+        assert_eq!(results(&mut app), []);
+        assert!(!reconnecting(&app));
+        io(&mut app, &mut host, req_of(&text, "gis_init"), 0, b"");
+        let req = req_of(&out(&mut host), "oauth_request");
+        io(&mut app, &mut host, req, 0, TOKEN_JSON.as_bytes());
+        assert!(out(&mut host).contains("/drive/v3/files\" \"Authorization: Bearer tok-1"));
+        // A script that never comes does not hold it for ever.
+        let (mut app, mut host) = boot(fx::BOOT_SIGNED_IN, |h| { h.local.insert(REMEMBER_KEY.into(), "1".into()); });
+        client::request(&mut app, &mut host, Mod::Shell, client::Req::get("https://www.googleapis.com/drive/v3/files"));
+        timer(&mut app, &mut host, T_SCRIPT);
         assert_eq!(results(&mut app), [(client::err::AUTH, "Drive auth not ready".to_string())]);
     }
 

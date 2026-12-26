@@ -26,6 +26,9 @@ pub const UNKNOWN_HEAD_GRACE_MS: f64 = 6_000.0;
 
 /// A described head whose batches still have not arrived by the relay or a peer is downloaded after this.
 pub const GAP_GRACE_MS: f64 = 10_000.0;
+/// Both graces on a document that was just opened or come back to: an old copy is on screen, and what its writer left
+/// in the relay is read within this time.
+pub const ARRIVING_GRACE_MS: f64 = 1_500.0;
 /// An editor whose image is not in Drive uploads the PDF itself, elected or not. Whoever lacks that image waits
 /// this long before it writes a PDF without it.
 pub const LACK_WAIT_MS: f64 = 120_000.0;
@@ -558,7 +561,9 @@ impl Export {
             None => self.gap = None,
             _ => {}
         }
-        let gap_due = self.gap.as_ref().map(|g| g.1 + GAP_GRACE_MS);
+        let grace = |usual: f64| if cx.arriving() { ARRIVING_GRACE_MS } else { usual };
+        let (gap_grace, unknown_grace) = (grace(GAP_GRACE_MS), grace(UNKNOWN_HEAD_GRACE_MS));
+        let gap_due = self.gap.as_ref().map(|g| g.1 + gap_grace);
         // Images travel only inside the PDF: a new revision may bring one we show a gap for.
         let said = Self::lack_said(cx).is_some();
         if let Some(h) = head.as_ref().filter(|h| (self.looked.0 != **h || (self.looked.1, self.looked.2) != (self.seen, said)) && !cx.contact && cx.known(h).is_some()) {
@@ -569,7 +574,7 @@ impl Export {
             self.wanted_at = wanted.then(|| self.wanted_at.unwrap_or(f64::INFINITY).min(cx.now + wait));
         }
         let assets_due = self.wanted_at;
-        let unknown_due = self.unknown.as_ref().filter(|(h, _)| Some(h) == head.as_ref() && Self::known(cx, h).is_none()).map(|(_, at)| at + UNKNOWN_HEAD_GRACE_MS);
+        let unknown_due = self.unknown.as_ref().filter(|(h, _)| Some(h) == head.as_ref() && Self::known(cx, h).is_none()).map(|(_, at)| at + unknown_grace);
         if cx.need_export || [unknown_due, gap_due, assets_due].into_iter().flatten().any(|at| cx.now >= at) {
             if let Some(head) = head.clone() {
                 self.why = Why::Fetch;
@@ -609,7 +614,7 @@ impl Export {
             }
             // Nor over one that has strokes we do not: the relay brings them soon, else they are in the PDF.
             if let (Some(gap), Some(head)) = (self.gap.clone(), Self::head(cx)) {
-                if cx.now < gap.1 + GAP_GRACE_MS && !cx.export.force && !self.leaving {
+                if cx.now < gap.1 + gap_grace && !cx.export.force && !self.leaving {
                     return;
                 }
                 let modified = cx.meta.as_ref().map_or(0, |m| m.0.modified_ms);

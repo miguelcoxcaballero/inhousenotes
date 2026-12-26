@@ -520,7 +520,11 @@ fn advance(app: &mut App, host: &mut dyn Host) {
         }
         return;
     }
-    let known = session::get(app).is_some_and(|s| !meta.head.is_empty() && (s.record.exports.iter().any(|e| e.0 == meta.head) || s.record.last_export.as_ref().is_some_and(|l| l.head == meta.head)));
+    // Known, and here: a revision that another device only described may hold strokes this copy still lacks.
+    let known = session::get(app).is_some_and(|s| {
+        let of = |head: &str, vv: &[u8]| head == meta.head && VersionVector::from_bytes(vv).is_some_and(|vv| s.doc.vv.covers(&vv));
+        !meta.head.is_empty() && (s.record.exports.iter().any(|e| of(&e.0, &e.1)) || s.record.last_export.as_ref().is_some_and(|l| of(&l.head, &l.vv)))
+    });
     if local && known {
         // Nothing new in Drive: refresh the Drive facts (a permission may have changed) and stop.
         apply_meta(app, host, &meta, None);

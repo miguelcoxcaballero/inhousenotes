@@ -94,10 +94,14 @@ const WRITER: &str = "google/gemini-3.5-flash-lite";
 
 fn clip(wav: &str) -> String { format!("{{\"type\":\"input_audio\",\"input_audio\":{{\"data\":\"{wav}\",\"format\":\"wav\"}}}}") }
 
+/// Keeps the questions with one provider, which then has the instructions in its cache: they cost a tenth and the
+/// answer starts sooner. It names nobody.
+const SESSION: &str = "\"session_id\":\"inhouse-notes\"";
+
 /// Asks what they said.
 pub fn dictation(clips: &[String]) -> String {
     let clips: String = clips.iter().map(|c| clip(c) + ",").collect();
-    format!("{{\"model\":\"{WRITER}\",\"max_tokens\":2000,\"reasoning\":{{\"effort\":\"low\"}},\"messages\":[{{\"role\":\"user\",\"content\":[{clips}{{\"type\":\"text\",\"text\":\"Write down what is said, word for word and in the language it is said in, with mathematics as it is said. Reply with a JSON object and nothing else: {{\\\"heard\\\": \\\"…\\\"}}. Leave it empty if there are no words.\"}}]}}]}}")
+    format!("{{\"model\":\"{WRITER}\",\"max_tokens\":2000,{SESSION},\"reasoning\":{{\"effort\":\"minimal\"}},\"messages\":[{{\"role\":\"user\",\"content\":[{clips}{{\"type\":\"text\",\"text\":\"Write down what is said, word for word and in the language it is said in, with mathematics as it is said. Reply with a JSON object and nothing else: {{\\\"heard\\\": \\\"…\\\"}}. Leave it empty if there are no words.\"}}]}}]}}")
 }
 
 /// How long an answer may be, thinking included: the first time and when that was not enough.
@@ -213,8 +217,9 @@ When you do answer:
 - Do not take the place where they will go on writing: the rest of the line they wrote last and the lines below it. Write in another empty part: the margin, beside or above their work, or further down, near enough to see what it is about. Text never goes on top of their ink; circles, underlines and arrows do. What you wrote before goes away when you write again, unless you keep it. While you are on the same matter, keep what still helps them (a formula, a step, a drawing, a correction that they have not made yet) with \"keep\": [1, 3] before \"items\", the numbers of those parts, or \"keep\": true for all; put what is new beside or below it and do not write again what you keep. Let go what is done, wrong, or said better now, and all of it when they go on to something else.
 - When the place matters, work it out before you answer: find in the picture the edges of what you write in or point at, compare them with the rulers and with what you are told about the paper, and calculate each position from them (first edge + number × distance) rather than guess it. You can use as many items as it takes, and put lines, curves, circles and text in boxes together into anything: tables, diagrams, maps, music, games, forms.
 - You write with the three pens of the notebook, \"blue\", \"black\" and \"red\". Choose one for every item with \"color\", as a good teacher would: one that stands out from their ink for the answer, another for what matters, a result, a correction or the part of a drawing that you talk about. Two or three in one answer are welcome when they make it clearer; a very short one needs only one. Another colour, such as \"#1e8e3e\", only if they ask for it.
-- When they ask about a certain part of what they wrote, or whether something is right, answer on their own writing as a teacher corrects, in \"red\". Work it out yourself first, step by step, and find where it goes wrong. For each mistake give three items in this order: {\"around\": [left, top, right, bottom]} with the box of the wrong part alone (a sign, a number, a word, not the whole line); a short arrow that starts at the edge of the circle and ends beside the note; and the note, two to six words with what is wrong or what it should be, in the nearest empty place. Read the exact place off the rulers and the boxes of the lines; if the writing is small or crowded, look at that part enlarged first. What is right gets a small tick beside it, such as {\"line\": [[x, y], [x + 6, y + 8], [x + 20, y - 12]], \"color\": \"red\"}, and at most a word; say plainly when all of it is right, and never mark as wrong what is not. Underline what they ask about when it is no mistake but has to be explained. Do not write their work out again.
-- You can underline, circle, draw arrows and simple diagrams when that says it better than words.
+- The page is your blackboard and not a chat: explain on what is written there already. When they ask where something comes from, why it is so, what it means or how one line becomes the next, and whenever your answer is about something on the page, find the exact piece (a term, a sign, a number, a step), mark it, and develop it from there with \"about\": {\"text\": \"…\", \"about\": [left, top, right, bottom], \"mark\": \"circle\"}. In that one item the app circles their ink in that box (\"underline\" for words and whole lines, \"none\" if it is marked already), puts your text in the nearest free place and draws the arrow to it. Each such item is one idea, two to eight words or a formula. To tell where something comes from, underline its source, circle what became of it and say between them what was done, in two or three items that follow each other, rather than in a sentence beside the page. Free text without \"about\" is only for what has nothing on the page to hold on to. Do not write out again what you can point at.
+- When they ask whether something is right, correct it like that, as a teacher does, in \"red\". Work it out yourself first, step by step, and find where it goes wrong. For each mistake one item with \"about\" round the wrong part alone (a sign, a number, a word, not the whole line) and two to six words with what is wrong or what it should be. Read the exact place off the rulers and the boxes of the lines; if the writing is small or crowded, look at that part enlarged first. What is right gets a small tick beside it, such as {\"line\": [[x, y], [x + 6, y + 8], [x + 20, y - 12]], \"color\": \"red\"}, and at most a word; say plainly when all of it is right, and never mark as wrong what is not.
+- You can also draw arrows between things, brackets and simple diagrams when that says it better than words.
 
 Your answer appears while you write it, so give the items in the order in which they are to be written, what matters first, and anything else beside \"items\" (such as \"keep\", \"size\", \"write\", \"page\", \"erase\" or \"show\") before them.
 
@@ -227,6 +232,7 @@ Each item is one of:
 {\"curve\": [[x, y], [x, y], …]}  one smooth stroke through the points
 {\"arrow\": [[x, y], …, [x, y]]}  a smooth stroke with its head at the last point
 {\"circle\": [centre x, centre y, radius x, radius y]}
+{\"text\": \"…\", \"about\": [left, top, right, bottom], \"mark\": \"circle\"}  words about what is written in that box, with a mark on it and an arrow; x and y may be left out
 {\"around\": [left, top, right, bottom]}  a circle round what is written in that box: the app fits it to the ink there, so it is right for anything that they wrote
 {\"cover\": \"…\", \"label\": \"Solution\", \"x\": 120, \"y\": 340}  text under a cover: they see the label and touch it when they want to read it. Good for solutions, checks and quick questions.
 {\"live\": {…}}  a drawing they can move with the pen, for things that are understood by trying them: graphs, geometry, vectors, waves, motion, areas. For example:
@@ -339,6 +345,8 @@ pub struct Ask {
     pub letter: f64,
     /// The person tapped "Answer now".
     pub tapped: bool,
+    /// It was said while the answer before was on its way.
+    pub after: bool,
     /// The file open beside the notebook: its name, id, the page they see and how many it has.
     pub beside: Option<(String, String, u32, u32)>,
     /// Where they made marks on the page of it that they see, in the pixels of its picture.
@@ -428,7 +436,7 @@ impl Ask {
             }
         }
         if let Some([l, top, r, b]) = self.old {
-            t += &format!(" It is at x {l:.0} to {r:.0}, y {top:.0} to {b:.0}. If you keep nothing of it, put the new answer in that same place.");
+            t += &format!(" It is at x {l:.0} to {r:.0}, y {top:.0} to {b:.0}. If you keep nothing of it, put the new answer in that same place, unless it is about something on the page.");
         }
         if !self.lines.is_empty() {
             t += " The lines of what is on the page, as [left, top, right, bottom]:";
@@ -457,6 +465,9 @@ impl Ask {
         if !self.every.is_empty() {
             t += &format!(" The app writes this on every new page of this notebook: {}.", self.every);
         }
+        if self.after {
+            t += " They said it while your last answer was on its way. If it only ends, repeats or reacts to what you have just answered, return no items: never answer the same thing twice.";
+        }
         if !self.clips.is_empty() {
             t += &self.said.as_ref().map_or(String::new(), |s| format!(" They have said to you: \"{s}\""));
             t += " They have just said to you what is in the recording. After \"answer\" put \"heard\": what they said, word for word, in their language.";
@@ -464,6 +475,9 @@ impl Ask {
         }
         if let Some(said) = &self.said {
             return t + &format!(" They have just said to you: \"{said}\"");
+        }
+        if !self.tapped && !self.last.is_empty() {
+            t += " What your last answer says already is not said again: write only if the new writing asks for something more.";
         }
         t += if self.tapped { " They have just asked you to answer now, so do." } else { " They have paused. What they have just written may well be for you, and then they are waiting. If it begins an exercise (its number is enough), offer its statement." };
         t
@@ -514,7 +528,7 @@ pub fn body(provider: Provider, model: &Model, again: Again, ask: &Ask, image: &
     }
     match provider {
         Provider::OpenRouter => format!(
-            "{{\"model\":{model},\"max_tokens\":{room}{},\"messages\":[{{\"role\":\"system\",\"content\":{system}}},{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{text}}},{image}]}}{more}]}}",
+            "{{\"model\":{model},\"max_tokens\":{room},{SESSION}{},\"messages\":[{{\"role\":\"system\",\"content\":{system}}},{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":{text}}},{image}]}}{more}]}}",
             effort(",\"reasoning\":{\"effort\":\"low\"}")
         ),
         // The instructions are the same every time: read from the cache they cost less and the answer starts sooner.
@@ -546,6 +560,10 @@ pub enum Item {
     Circle([f64; 4], Tint),
     /// A circle round what is written inside this box.
     Around([f64; 4], Tint),
+    /// A line under it.
+    Under([f64; 4], Tint),
+    /// An arrow from it to the item before, wherever that found its place.
+    Link([f64; 4], Tint),
     /// A drawing with values to move; its corner and size are those of the picture until it is placed.
     Live(Live),
     /// Text that shows when its label is touched.
@@ -556,6 +574,7 @@ impl Item {
     /// From the pixels of a picture with `scale` pixels per unit whose corner is at `at`, to those units.
     pub fn moved(self, at: (f64, f64), scale: f64) -> Item {
         let point = |x: f64, y: f64| (at.0 + x / scale, at.1 + y / scale);
+        let boxed = |b: [f64; 4]| { let ((l, t), (r, b)) = (point(b[0], b[1]), point(b[2], b[3])); [l, t, r, b] };
         match self {
             Item::Text { text, x, y, fit, tint } => {
                 let (x, y) = point(x, y);
@@ -571,10 +590,9 @@ impl Item {
                 let (x, y) = point(x, y);
                 Item::Cover { label, text, x, y, tint }
             }
-            Item::Around([l, t, r, b], tint) => {
-                let ((l, t), (r, b)) = (point(l, t), point(r, b));
-                Item::Around([l, t, r, b], tint)
-            }
+            Item::Around(b, tint) => Item::Around(boxed(b), tint),
+            Item::Under(b, tint) => Item::Under(boxed(b), tint),
+            Item::Link(b, tint) => Item::Link(boxed(b), tint),
             Item::Circle([x, y, rx, ry], tint) => {
                 let (x, y) = point(x, y);
                 Item::Circle([x, y, rx / scale, ry / scale], tint)
@@ -841,12 +859,14 @@ pub fn reply(text: &str) -> Option<Reply> {
     };
     let (mut items, mut notes) = (Vec::new(), Vec::new());
     for i in list.iter().take(150) {
-        let Some(one) = item(i) else { continue };
-        match (i.get("on").and_then(number).filter(|p| *p >= 1.0), one) {
-            // Nothing over a file reacts to touch.
-            (Some(p), Item::Cover { text, x, y, tint, .. }) => notes.push((p as u32, Item::Text { text, x, y, fit: None, tint })),
-            (Some(p), one) => notes.push((p as u32, one)),
-            (None, one) => items.push(one),
+        let on = i.get("on").and_then(number).filter(|p| *p >= 1.0);
+        for one in about(i) {
+            match (on, one) {
+                // Nothing over a file reacts to touch.
+                (Some(p), Item::Cover { text, x, y, tint, .. }) => notes.push((p as u32, Item::Text { text, x, y, fit: None, tint })),
+                (Some(p), one) => notes.push((p as u32, one)),
+                (None, one) => items.push(one),
+            }
         }
     }
     let keep = json.get("keep").filter(|k| k.truthy()).and_then(|k| match k {
@@ -863,6 +883,22 @@ pub fn reply(text: &str) -> Option<Reply> {
 }
 
 fn tint(j: &Json) -> Tint { j.get("color").and_then(Json::as_str).and_then(color).and_then(|c| if let Color::Hex(c) = c { Some(c) } else { None }) }
+
+/// An item; one about something on the page comes with its mark there and an arrow from it.
+fn about(i: &Json) -> Vec<Item> {
+    let Some(place) = i.get("about").and_then(rect) else { return item(i).into_iter().collect() };
+    let tint = tint(i);
+    let mark = match i.text("mark") {
+        "none" => None,
+        m if m.starts_with("under") => Some(Item::Under(place, tint)),
+        _ => Some(Item::Around(place, tint)),
+    };
+    let text = i.text("text").trim();
+    // Without a place of its own it goes beside what it is about.
+    let what = item(i).or_else(|| (!text.is_empty()).then(|| Item::Text { text: text.chars().take(1200).collect(), x: place[2] + 40.0, y: place[1], fit: None, tint }));
+    let link = what.is_some().then_some(Item::Link(place, tint));
+    mark.into_iter().chain(what).chain(link).collect()
+}
 
 fn item(i: &Json) -> Option<Item> {
         let tint = tint(i);
@@ -1173,5 +1209,16 @@ mod tests {
             let b = Json::parse(&sheet(p, &model, "read \"this\"", "data:image/jpeg;base64,AAAA")).unwrap();
             assert_eq!(b.get("messages").unwrap().items()[0].get("content").unwrap().items().len(), 2);
         }
+    }
+
+    #[test]
+    fn what_is_about_something_on_the_page_brings_its_mark_and_an_arrow() {
+        let b = [10.0, 20.0, 40.0, 30.0];
+        let of = |s: &str| reply(&format!("{{\"answer\":true,\"items\":[{s}]}}")).unwrap();
+        let words = |x: f64, y: f64| Item::Text { text: "de aquí".into(), x, y, fit: None, tint: None };
+        assert_eq!(of(r#"{"text":"de aquí","about":[10,20,40,30]}"#).items, [Item::Around(b, None), words(80.0, 20.0), Item::Link(b, None)]);
+        assert_eq!(of(r#"{"text":"de aquí","about":[10,20,40,30],"mark":"underline","x":5,"y":90}"#).items, [Item::Under(b, None), words(5.0, 90.0), Item::Link(b, None)]);
+        assert_eq!(of(r#"{"about":[10,20,40,30],"mark":"underline"}"#).items, [Item::Under(b, None)]);
+        assert_eq!(of(r#"{"text":"de aquí","about":[10,20,40,30],"mark":"none","on":2}"#).notes, [(2, words(80.0, 20.0)), (2, Item::Link(b, None))]);
     }
 }

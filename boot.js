@@ -132,11 +132,18 @@
         const RELOAD_KEY = 'ihn-release-reload';
         let checking = false;
         let lastCheck = 0;
+        // Opened straight into a notebook, the new release may still take
+        // over while nobody has touched anything.
+        let touched = false;
+        for (const type of ['pointerdown', 'keydown']) {
+            root.addEventListener(type, () => { touched = true; }, { once: true, capture: true });
+        }
 
         const isEditing = () => {
             const editor = documentRef.getElementById('editor-view');
             return !!editor && !editor.classList.contains('hidden');
         };
+        const isBusy = () => isEditing() && touched;
 
         // The app objects to closing while the document just left is still on
         // its way to Drive. Ask it the way the browser does, without a dialog.
@@ -160,7 +167,7 @@
             // The registration can take seconds. Never discard an offline
             // fallback or interrupt a document opened during that wait.
             // A manual or programmatic reload revalidates the HTML anyway.
-            if (isEditing() || root.navigator.onLine === false) return;
+            if (isBusy() || root.navigator.onLine === false) return;
             try {
                 root.sessionStorage.setItem(RELOAD_KEY, published);
             } catch (error) {
@@ -177,7 +184,7 @@
                 const response = await root.fetch(`/service-worker.js?release-check=${Date.now()}`, { cache: 'no-store' });
                 if (!response.ok) return;
                 const published = (await response.text()).match(/const VERSION='(\d+\.\d+\.\d+)'/)?.[1] || '';
-                if (published && compareVersions(published, running) > 0 && !isEditing()) await reloadInto(published);
+                if (published && compareVersions(published, running) > 0 && !isBusy()) await reloadInto(published);
             } catch (error) {
                 // Offline or blocked: keep the running release.
             } finally {
@@ -196,7 +203,7 @@
                 wasEditing = now;
             }).observe(editor, { attributes: true, attributeFilter: ['class'] });
         };
-        const start = () => { watchEditor(); setTimeout(check, 1200); };
+        const start = () => { watchEditor(); setTimeout(check, 300); };
         if (documentRef.readyState === 'complete') start();
         else root.addEventListener('load', start, { once: true });
         documentRef.addEventListener('visibilitychange', () => {

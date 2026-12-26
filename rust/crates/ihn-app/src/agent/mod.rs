@@ -214,6 +214,10 @@ pub struct State {
     // ---- when to look
     /// New writing since the last look: its page and box, and how much ink.
     fresh: Option<(Id, [f64; 4], f64)>,
+    /// The part of it that came after the picture of the question that is being answered.
+    newer: Option<(Id, [f64; 4], f64)>,
+    /// They said it while the question before was being answered.
+    after: bool,
     last: f64,
     armed: bool,
     /// Questions in a row about new writing that had no answer: they are taking notes.
@@ -435,10 +439,12 @@ pub fn stroke_done(app: &mut App, host: &mut dyn Host, page: Id, item: Id) {
     let now = host.now();
     let st = &mut app.st.agent;
     st.last = now;
-    st.fresh = Some(match st.fresh {
+    let with = |old: Option<(Id, [f64; 4], f64)>| Some(match old {
         Some((p, o, n)) if p == page => (page, [o[0].min(b[0]), o[1].min(b[1]), o[2].max(b[2]), o[3].max(b[3])], n + ink),
         _ => (page, b, ink),
     });
+    st.fresh = with(st.fresh);
+    st.newer = with(st.newer);
     if auto(app) {
         arm(app, host, PAUSE);
     }
@@ -766,6 +772,8 @@ fn look(app: &mut App, host: &mut dyn Host) {
     };
     let sheet = open.as_ref().filter(|_| begins && beside.is_some_and(|b| b.pdf().is_some())).map(|o| (o.1.clone(), o.2));
     let ink = app.st.agent.fresh.map_or(0.0, |f| f.2);
+    app.st.agent.newer = None;
+    let after = std::mem::take(&mut app.st.agent.after);
     let past = past::of(host, session::doc_id(app));
     let number = |id: &str| app.st.editor_pages.rows.iter().position(|r| r.id.hex() == id).map_or(0, |i| i + 1);
     let here = page.hex();
@@ -795,6 +803,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         line: map(app, page).and_then(|m| ink::lined(m, size, (seen[0], (seen[1] + seen[3]) / 2.0), w)).map_or(hand::LINE * size, |r| r.2) * scale,
         letter: 0.97 * size * scale,
         tapped: app.st.agent.tapped,
+        after,
         said: app.st.agent.said.clone(),
         clips: app.st.agent.clips.clone(),
         beside: open,
@@ -1099,6 +1108,12 @@ fn looked(app: &mut App, host: &mut dyn Host, text: Option<&str>) {
             let items: Vec<Item> = r.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
             let c = Check { how: How { exact: true, size: r.size, ..c.how }, every: c.every || r.every, ..c };
             if !c.how.draft {
+                // Other words would be a second answer to the same question.
+                let names = |i: &mut dyn Iterator<Item = String>| { let mut v: Vec<String> = i.collect(); v.sort_unstable(); v };
+                let st = &app.st.agent;
+                if names(&mut items.iter().map(part_name)) != names(&mut st.parts.iter().filter(|p| p.0 >= st.base).map(|p| p.1.clone())) {
+                    return;
+                }
                 write(app, host, a.page, &items, c.how);
                 return;
             }
@@ -1114,7 +1129,8 @@ fn offer(app: &mut App, host: &mut dyn Host, a: Asking, text: &str, items: Vec<I
     let (page, scale) = (a.page, a.scale);
     let Some(shown) = draft::propose(app, host, page, items, &c.question, c.every, c.how) else { return };
     app.st.agent.offered = c.offer;
-    if c.seen < CHECKS {
+    // A statement on the lines of the page needs no second look.
+    if c.seen < CHECKS && !(c.offer && loose(&shown)) {
         check(app, host, a, text, page, scale, &shown, Check { seen: c.seen + 1, ..c });
     } else if c.sure {
         draft::yes(app, host);
@@ -1145,12 +1161,14 @@ fn go_on_with(app: &mut App, host: &mut dyn Host, words: Option<String>) {
         app.st.agent.later_clips.clear();
         return;
     }
+    app.st.agent.after = true;
     if let Some(w) = words {
         ask(app, host, w, true);
     }
     for clip in std::mem::take(&mut app.st.agent.later_clips) {
         ask_clip(app, host, clip);
     }
+    app.st.agent.after &= spoke(app) && app.st.agent.asking.is_none();
 }
 
 /// The answer; then what they said meanwhile gets its turn.
@@ -1202,7 +1220,11 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     let late = reply.as_ref().is_some_and(|r| r.offer) && st.last > a.at && st.fresh.is_some_and(|f| f.0 != a.page || f.2 - a.ink > MORE);
     if st.last <= a.at {
         st.fresh = None;
-    } else if auto(app) {
+    } else if reply.as_ref().is_some_and(|r| !r.items.is_empty() || !r.notes.is_empty()) {
+        // What it has answered is not asked again with what they wrote meanwhile.
+        st.fresh = st.newer.take();
+    }
+    if app.st.agent.fresh.is_some() && auto(app) {
         arm(app, host, PAUSE); // they went on writing while it was thinking
     }
     if late {
@@ -1309,8 +1331,9 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     let Some(question) = write_it else {
         let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
         write(app, host, a.page, &items, how);
-        // Things whose place matters get a second look, which nobody waits for; plain notes do not.
-        if items.iter().any(|i| matches!(i, Item::Text { fit: Some(_), .. } | Item::Path { .. } | Item::Circle(..) | Item::Around(..))) && !app.st.agent.ghosts.is_empty() {
+        // Words in a box or a gap get a second look, which nobody waits for. It costs as much as the question: marks
+        // are fitted to the ink by the app, and notes find their own place.
+        if items.iter().any(|i| matches!(i, Item::Text { fit: Some(_), .. })) && !app.st.agent.ghosts.is_empty() {
             let (page, scale) = (a.page, a.scale);
             a.files.turns = turns;
             check(app, host, a, &text, page, scale, &items, Check { how, seen: CHECKS, question: String::new(), every: false, sure: false, offer: false });
@@ -1377,7 +1400,8 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     let by = if how.exact || how.draft { (0.0, 0.0) } else { app.st.agent.by };
     let moved: Vec<Item>;
     let items = if by == (0.0, 0.0) { items } else {
-        moved = items.iter().cloned().map(|i| if loose(std::slice::from_ref(&i)) { i.moved(by, 1.0) } else { i }).collect();
+        let about = |n: usize| matches!(items.get(n + 1), Some(Item::Link(..)));
+        moved = items.iter().cloned().enumerate().map(|(n, i)| if loose(std::slice::from_ref(&i)) && !about(n) { i.moved(by, 1.0) } else { i }).collect();
         &moved
     };
     let st = &mut app.st.agent;
@@ -1508,7 +1532,8 @@ fn part_name(i: &Item) -> String {
         Item::Cover { label, .. } => format!("the cover {}", words(label)),
         Item::Live(_) => "a drawing to move".into(),
         Item::Circle(..) | Item::Around(..) => "a circle".into(),
-        Item::Path { head: true, .. } => "an arrow".into(),
+        Item::Under(..) => "a line under something".into(),
+        Item::Path { head: true, .. } | Item::Link(..) => "an arrow".into(),
         Item::Path { .. } => "a line".into(),
     }
 }
@@ -2592,7 +2617,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
     (name == "state").then(|| {
         let b = if st.ghosts.is_empty() { [0.0; 4] } else { ink::bounds(&st.ghosts) };
         format!(
-            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"arrives\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"dots\":{},\"colors\":[{}],\"selected\":{},\"pieces\":[{}]}}",
+            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"arrives\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"dots\":{},\"colors\":[{}],\"parts\":[{}],\"selected\":{},\"pieces\":[{}]}}",
             st.ghosts.len(), st.ghosts.iter().map(|g| g.shown).sum::<usize>(), st.ghosts.iter().map(|g| g.p.len()).sum::<usize>(),
             st.color.as_ref().map_or(String::new(), Color::css), thinks(app), st.wait.is_some(), st.answers, arrives(app),
             b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1,
@@ -2602,7 +2627,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
                     if !all.contains(&c) { all.push(c); }
                 }
                 all.join(",")
-            }, selection::shown(app).map_or("null".into(), |s| format!("[{:.1},{:.1},{:.1},{:.1}]", s.1[0], s.1[1], s.1[2], s.1[3])),
+            }, st.parts.iter().map(|p| json_str(&p.1)).collect::<Vec<_>>().join(","), selection::shown(app).map_or("null".into(), |s| format!("[{:.1},{:.1},{:.1},{:.1}]", s.1[0], s.1[1], s.1[2], s.1[3])),
             st.pieces.iter().map(|p| {
                 let values: Vec<String> = match &p.kind { Kind::Live(l) => l.vars.iter().map(|v| num(v.value)).collect(), Kind::Cover(_) => Vec::new() };
                 format!("{{\"area\":[{:.1},{:.1},{:.1},{:.1}],\"values\":[{}],\"moving\":{}}}", p.area[0], p.area[1], p.area[2], p.area[3], values.join(","), p.left > 0.0)

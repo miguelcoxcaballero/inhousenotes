@@ -113,11 +113,18 @@ pub fn exec(app: &mut App, host: &mut dyn Host, gen: u32, id: u32, req: HttpReq,
     }
     let folder = &folder[..];
     let mut step = Step::Plain;
+    // After sleep a connection can be dead without anyone knowing: the first poll does not wait long for it. A slow
+    // connection gets more time with every attempt.
+    let patience = match collab::with_sync(app, |s| s.core.poll_fails) {
+        Some(0) => 8000.0,
+        Some(1) => 15000.0,
+        _ => 30000.0,
+    };
     let pdf = matches!(req, HttpReq::Pdf { .. });
     let r = match req {
         HttpReq::Meta { file } => {
             step = Step::Meta;
-            Req { url: format!("{API}/{}?fields={}", fx::url_encode(&file), fx::url_encode(META_FIELDS)), headers: "Cache-Control: no-cache\n".into(), accept: ACCEPT, timeout_ms: 30000.0, ..Req::default() }
+            Req { url: format!("{API}/{}?fields={}", fx::url_encode(&file), fx::url_encode(META_FIELDS)), headers: "Cache-Control: no-cache\n".into(), accept: ACCEPT, timeout_ms: patience, ..Req::default() }
         }
         HttpReq::Pdf { file, rev } if !rev.is_empty() => {
             step = Step::Pdf;
@@ -293,6 +300,9 @@ fn done(app: &mut App, host: &mut dyn Host, io: &crate::Io) {
         (io.status as u16, r.header("etag").unwrap_or("").into(), r.body.to_vec())
     } else if io.status <= -100 {
         ((-io.status) as u16, String::new(), io.data.to_vec())
+    } else if io.status == client::err::AUTH && matches!(p.step, Step::Meta) {
+        // Nobody is signed in: the poll waits for a token (`sig::AUTH`) instead of asking for one again and again.
+        (401, String::new(), Vec::new())
     } else {
         (0, String::new(), Vec::new())
     };

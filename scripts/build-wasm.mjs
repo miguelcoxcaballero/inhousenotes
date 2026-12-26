@@ -53,7 +53,7 @@ const EXPORTS = ['memory', 'ihn_abi', 'ihn_alloc', 'ihn_free', 'ihn_init', 'ihn_
 // 6.21.0: how they write is measured, and half letters are told from whole ones (+3.5 KB, second part +5.7 KB).
 // 6.25.0: colours, corrections, parts of an answer that stay (+2.5 KB, second part +10 KB).
 // 6.25.3: formulas typed as text are read (second part +13 KB).
-const LIMITS = { wasm: 769000, wasmGzip: 346500, wasm2: 1490000, wasm2Gzip: 673000, js: 127382 };
+const LIMITS = { wasm: 773000, wasmGzip: 348000, wasm2: 1495000, wasm2Gzip: 673000, js: 127382 };
 
 function run(command, args, env = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env, CARGO_TARGET_DIR: join(root, 'rust/target') } }); // where `linked` reads it, whatever the caller set
@@ -172,6 +172,7 @@ if (PROFILE) prod.second = new Uint8Array(0);
 
 const gzip = gzipSync(wasm, { level: 9 }).length;
 const gzip2 = gzipSync(prod.second, { level: 9 }).length;
+// 6.26.0: arrows from what they wrote to what is said about it, one answer for a question, sign-in that waits (+3 kB).
 // IHN_SIZE_REPORT_ONLY=1 (local test builds only, never CI): the budgets are reported instead of enforced (W3.1);
 // the same applies when wasm-opt was skipped.
 const sizeError = message => { if (process.env.IHN_SIZE_REPORT_ONLY === '1' || !optimised) console.warn(`SIZE BUDGET EXCEEDED (reported only): ${message}`); else throw new Error(message); };
