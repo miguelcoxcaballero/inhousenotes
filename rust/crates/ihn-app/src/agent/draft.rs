@@ -4,7 +4,7 @@
 
 use super::ink::{self, Ghost};
 use super::rules::{self, Rule, Stamp};
-use super::talk::{Fit, Item};
+use super::talk::{Fit, Item, Tint};
 use super::words::Order;
 use super::{beside, clear, look, How, open_panel, page_shown, past, pen, shift, show_state, stop_asking, write};
 use crate::abi::mode;
@@ -18,7 +18,7 @@ use ihn_core::op::{Background, Body, Color, Tool};
 /// What the panel asks.
 pub enum Wait {
     /// Whether the draft goes into the document. `every`: also on every new page, with these texts at their places.
-    Draft { every: bool, size: f64, texts: Vec<(String, f64, f64, Option<Fit>)> },
+    Draft { every: bool, size: f64, texts: Vec<(String, f64, f64, Option<Fit>, Tint)> },
     /// Whether to do what they always want.
     Greet(String),
     /// Whether to do this to what is selected.
@@ -73,7 +73,7 @@ pub fn drop(app: &mut App, host: &mut dyn Host) {
 /// Nothing in a document reacts to touch.
 pub fn plain(items: Vec<Item>) -> Vec<Item> {
     items.into_iter().map(|i| match i {
-        Item::Cover { text, x, y, .. } => Item::Text { text, x, y, fit: None },
+        Item::Cover { text, x, y, tint, .. } => Item::Text { text, x, y, fit: None, tint },
         i => i,
     }).collect()
 }
@@ -82,7 +82,7 @@ pub fn plain(items: Vec<Item>) -> Vec<Item> {
 pub fn filled(host: &mut dyn Host, items: &[Item], every: bool) -> Vec<Item> {
     let date = today(host);
     items.iter().map(|i| match i {
-        Item::Text { text, x, y, fit } if every => Item::Text { text: rules::dated(text, date), x: *x, y: *y, fit: *fit },
+        Item::Text { text, x, y, fit, tint } if every => Item::Text { text: rules::dated(text, date), x: *x, y: *y, fit: *fit, tint: *tint },
         i => i.clone(),
     }).collect()
 }
@@ -96,7 +96,7 @@ pub fn propose(app: &mut App, host: &mut dyn Host, page: Id, items: Vec<Item>, q
     if app.st.agent.ghosts.is_empty() {
         return None;
     }
-    let texts = raw.into_iter().filter_map(|i| if let Item::Text { text, fit, .. } = i { Some((text, fit)) } else { None }).zip(spots).map(|(t, at)| (t.0, at.0, at.1, t.1)).collect();
+    let texts = raw.into_iter().filter_map(|i| if let Item::Text { text, fit, tint, .. } = i { Some((text, fit, tint)) } else { None }).zip(spots).map(|(t, at)| (t.0, at.0, at.1, t.1, t.2)).collect();
     let question = if question.trim().is_empty() { "Write it?" } else { question.trim() };
     wait(app, host, question, Wait::Draft { every, size: how.size, texts });
     Some(shown)
@@ -196,14 +196,14 @@ fn commit(app: &mut App, host: &mut dyn Host, page: Id, ghosts: &[Ghost]) {
     if view::read_only(app) || ghosts.is_empty() {
         return;
     }
-    let color: Color = pen(app).0;
+    let theirs: Color = pen(app).0;
     let Some(e) = session::edit(app, host, |tx| {
         for g in ghosts {
             let mut p = g.p.clone();
             if let Some(first) = p.first_mut() {
                 *first = super::letter::NOT_THEIRS;
             }
-            tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: color.clone(), width: g.width, xy: g.xy.clone(), p: Some(p) });
+            tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: g.color.as_ref().map_or(&theirs, |c| &c.0).clone(), width: g.width, xy: g.xy.clone(), p: Some(p) });
         }
     }) else { return };
     history::record(app, host, page, e.inverse, ghosts.iter().map(|g| g.p.len()).sum());
@@ -228,17 +228,17 @@ fn stamp(app: &mut App, host: &mut dyn Host, page: Id) {
     let mut seed = [0u8; 8];
     host.random(&mut seed);
     let mut ghosts: Vec<Ghost> = Vec::new();
-    for (i, (text, x, y, fit)) in s.texts.iter().enumerate() {
+    for (i, (text, x, y, fit, tint)) in s.texts.iter().enumerate() {
         if let Some(f) = fit {
             let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true, from: 0, kept: Default::default(), map: None };
             let (strokes, width) = ink::fitted(&rules::dated(text, date), (*x, *y), f, &paper, u64::from_le_bytes(seed) ^ i as u64);
-            ghosts.extend(strokes.into_iter().map(|t| Ghost { group: i, xy: t.xy, p: t.p, width, shown: 0 }));
+            ghosts.extend(strokes.into_iter().map(|t| Ghost { group: i, xy: t.xy, p: t.p, width, color: ink::both(*tint), shown: 0 }));
             continue;
         }
         let (x, y) = (x.min(w - 60.0).max(4.0), y.min(h - 20.0).max(4.0));
         let written = ihn_core::hand::write(&rules::dated(text, date), s.size, w - x - 4.0, u64::from_le_bytes(seed) ^ i as u64);
         for t in written.strokes.into_iter().filter(|t| t.xy.len() >= 4) {
-            let mut g = Ghost { group: i, xy: t.xy, p: t.p, width, shown: 0 };
+            let mut g = Ghost { group: i, xy: t.xy, p: t.p, width, color: ink::both(*tint), shown: 0 };
             shift(&mut g, (-x, -y));
             ghosts.push(g);
         }

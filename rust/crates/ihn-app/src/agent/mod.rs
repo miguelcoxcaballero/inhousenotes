@@ -152,8 +152,8 @@ struct Asking {
     cut: bool,
     leaves: Option<leaves::Leaves>,
     files: files::Files,
-    /// It has said that it answers.
-    will: bool,
+    /// It has said that it answers, or that it does not.
+    will: Option<bool>,
     /// The page of the file beside goes with the question: the statement of what they begin is most often there.
     sheet: Option<(String, u32)>,
     /// Ink that they had written when it was asked.
@@ -189,6 +189,12 @@ struct How { seed: u64, draft: bool, exact: bool, size: f64 }
 /// Drafts that the model looks at.
 const CHECKS: u8 = 2;
 
+/// What they write further away than this from the last answer is about something else.
+const NEAR: f64 = 260.0;
+
+/// The same failure of questions that nobody asked with words is not told more often.
+const TOLD: f64 = 60_000.0;
+
 /// A pointer on a part of the answer.
 struct Held {
     pointer: i32,
@@ -210,6 +216,15 @@ pub struct State {
     fresh: Option<(Id, [f64; 4], f64)>,
     last: f64,
     armed: bool,
+    /// Questions in a row about new writing that had no answer: they are taking notes.
+    notes: u8,
+    /// Where the last answer was when it was asked again, and how far the new one is moved to stand there.
+    old: Option<(Id, [f64; 4])>,
+    by: (f64, f64),
+    /// The answer on the page is only text that may stand anywhere.
+    loose: bool,
+    /// When a failure was last told.
+    told_at: f64,
     /// They asked for an answer, with words or with "Answer now", and have none yet.
     tapped: bool,
     /// Their words.
@@ -331,13 +346,13 @@ fn read_link(app: &mut App, text: &str) {
     let mut model = of("", j.text("model"), j.text("name"));
     // Connected before it mattered: these all hear.
     model.hears |= j.get("hears").is_none() && provider == Provider::OpenRouter && model.id.trim_start_matches("~").starts_with("google/gemini-");
-    app.st.agent.link = Some(Link { provider, key, model, auto: j.get("auto").is_none_or(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into() });
+    app.st.agent.link = Some(Link { provider, key, model, auto: !j.get("quiet").is_some_and(Json::truthy), mute: j.get("mute").is_some_and(Json::truthy), voice: j.text("voice").into() });
 }
 
 fn link_text(l: &Link) -> String {
     format!(
-        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":{}{}{}{}{}}}",
-        l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, l.auto,
+        "{{\"provider\":\"{}\",\"key\":{},\"model\":{},\"name\":{},\"effort\":{},\"auto\":true{}{}{}{}{}}}",
+        l.provider.name(), json_str(&l.key), json_str(&l.model.id), json_str(&l.model.name), l.model.effort, if l.auto { "" } else { ",\"quiet\":true" },
         if l.model.room > 0 { format!(",\"room\":{}", l.model.room) } else { String::new() },
         if l.mute { ",\"mute\":true" } else { "" },
         if l.model.hears { ",\"hears\":true" } else { "" },
@@ -686,6 +701,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
     }
     ruling::see(app, host, page);
     let fresh = fresh.filter(|f| f.0 == page).map(|f| f.1);
+    app.st.agent.old = None;
     let (mut y0, mut y1) = (0.0, h);
     let mut seen = [0.0, 0.0, w, h];
     if let Some(r) = pages::page_rect(app, host, page).filter(|r| r.w > 0.0 && r.h > 0.0) {
@@ -702,6 +718,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
     if y1 - y0 < h * 0.5 {
         (y0, y1) = if y0 <= 0.0 { (0.0, h * 0.5) } else { (h * 0.5, h) };
     }
+    app.st.agent.old = place(app, page, fresh, seen).map(|b| (page, b));
     let rh = y1 - y0;
     let k = px.0 as f64 / w;
     let scale = (PICTURE / w.max(rh)).min(k);
@@ -756,8 +773,8 @@ fn look(app: &mut App, host: &mut dyn Host) {
     let s = session::get(app);
     let size = s.map_or(9.0, |s| ink::letter(&s.doc, page));
     let next = s.map_or(Vec::new(), |s| ink::next(&s.doc, page, w, size));
-    // Only who asks with words asks for a part of the page.
-    let lines = s.filter(|_| spoke(app)).map_or(Vec::new(), |s| deeds::lines(&s.doc, page, size));
+    // For a part of the page to select, and to put a correction exactly on it.
+    let lines = s.map_or(Vec::new(), |s| deeds::lines(&s.doc, page, size));
     let ask = Ask {
         title: s.map_or(String::new(), |s| s.doc.name.v.chars().take(120).collect()),
         page: index + 1,
@@ -780,6 +797,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         memory,
         last,
         shown: (!app.st.agent.ghosts.is_empty() && app.st.agent.page == page, app.st.agent.beside.as_ref().is_some_and(beside::Beside::noted)),
+        old: app.st.agent.old.map(|o| boxed(o.1)),
         draft: draft::drafting(app),
         today,
         rules,
@@ -789,10 +807,34 @@ fn look(app: &mut App, host: &mut dyn Host) {
         selected: selection::shown(app).filter(|s| s.0 == page).map(|s| boxed(s.1)),
         unsure: app.st.agent.on && app.st.agent.plain && app.st.agent.link.as_ref().is_some_and(|l| l.voice.is_empty()),
     };
-    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, will: false, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
+    app.st.agent.asking = Some(Asking { page, req, picture: Some(picture), x: -edge / scale, y: y0 - edge / scale, scale, at: host.now(), moved: host.now(), ask, image: String::new(), whole: String::new(), cut: rh < h * 0.97, leaves: None, files, will: None, sheet, ink, again: talk::Again::default(), check: None, heard: talk::Heard::default(), shown: 0 });
     moves(app, host);
     show_state(app, host);
 }
+
+/// Where the last answer stands, if the next one can go there: on the screen, not a drawing over their work, and near
+/// what they have written since.
+fn place(app: &App, page: Id, fresh: Option<[f64; 4]>, seen: [f64; 4]) -> Option<[f64; 4]> {
+    let st = &app.st.agent;
+    if !st.loose || st.ghosts.is_empty() || st.page != page || draft::drafting(app) {
+        return None;
+    }
+    let mut b = ink::bounds(&st.ghosts);
+    (b[0], b[1], b[2], b[3]) = (b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1);
+    let apart = |a0: f64, a1: f64, b0: f64, b1: f64| (b0 - a1).max(a0 - b1).max(0.0);
+    let near = spoke(app) || fresh.is_none_or(|f| apart(b[1], b[3], f[1], f[3]) < NEAR);
+    (near && b[0] < seen[2] && b[2] > seen[0] && b[1] < seen[3] - 20.0 && b[1] > seen[1] - 10.0).then_some(b)
+}
+
+/// How far a new answer goes to stand where the last one was: its first text decides, near enough stays.
+fn back(old: [f64; 4], items: &[Item]) -> (f64, f64) {
+    let Some((x, y)) = items.iter().find_map(|i| match i { Item::Text { x, y, fit: None, .. } | Item::Cover { x, y, .. } => Some((*x, *y)), _ => None }) else { return (0.0, 0.0) };
+    let by = (old[0] - x, old[1] - y);
+    if by.0.abs() < 12.0 && by.1.abs() < 12.0 { (0.0, 0.0) } else { by }
+}
+
+/// Text that stands where there is room, not something about a certain place of the page.
+fn loose(items: &[Item]) -> bool { items.iter().all(|i| matches!(i, Item::Text { fit: None, .. } | Item::Cover { .. })) }
 
 /// The print of the paper and its measures, for the model: it need not guess from a picture what the app knows.
 #[inline(never)]
@@ -851,16 +893,17 @@ fn arrived(app: &mut App, host: &mut dyn Host, data: &[u8]) {
     if a.check.is_some() || !a.heard.feed(l.provider, data) {
         return;
     }
-    if !a.will && yes(&a.heard.text) {
-        a.will = true;
+    if a.will.is_none() {
+        a.will = says(&a.heard.text);
         dots::refresh(app, host);
     }
     arrived_items(app, host, from);
 }
 
 /// It begins its answer with whether there is one.
-fn yes(text: &str) -> bool {
-    text.find("\"answer\"").is_some_and(|i| text[i + 8..].trim_start().strip_prefix(':').is_some_and(|t| t.trim_start().starts_with("true")))
+fn says(text: &str) -> Option<bool> {
+    let t = text[text.find("\"answer\"")? + 8..].trim_start().strip_prefix(':')?.trim_start();
+    if t.starts_with("true") { Some(true) } else { t.starts_with("false").then_some(false) }
 }
 
 fn arrived_items(app: &mut App, host: &mut dyn Host, from: usize) {
@@ -931,7 +974,11 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
     // Cut off, empty or longer than the credit allows: it is asked once more before anybody hears of it.
     let again = app.st.agent.asking.as_ref().map(|a| a.again).unwrap_or_default();
     let next = if answer {
-        let nothing = talk::completion(provider, json).is_err_and(|e| e == talk::SHORT || e == talk::EMPTY);
+        let nothing = match talk::completion(provider, json) {
+            Err(e) => e == talk::SHORT || e == talk::EMPTY,
+            // Something that begins as an answer and cannot be read.
+            Ok(t) => t.contains('{') && talk::reply(&t).is_none() && talk::errand(&t).is_none(),
+        };
         (nothing && !again.brief && !rubbed(app)).then_some(talk::Again { brief: true, ..again })
     } else {
         talk::afford(json).filter(|_| again.afford.is_none()).map(|n| talk::Again { afford: Some(n), ..again })
@@ -944,7 +991,7 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
     let text = if answer {
         talk::completion(provider, json).map_err(String::from).or_else(|e| talk::mend(provider, json).ok_or(e))
     } else {
-        app.st.agent.halted = matches!(status, 401..=404);
+        app.st.agent.halted = matches!(status, 401 | 402 | 404);
         Err(talk::failure(status, json))
     };
     if let Ok(t) = &text {
@@ -971,7 +1018,7 @@ fn answered(app: &mut App, host: &mut dyn Host, status: i32, data: &[u8]) {
             Some(e) => {
                 // It does not look for a file to say nothing.
                 if let Some(a) = app.st.agent.asking.as_mut() {
-                    a.will = true;
+                    a.will = Some(true);
                 }
                 files::start(app, host, t, e);
                 return show_state(app, host);
@@ -1130,9 +1177,10 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
         Ok(t) => t,
         Err(why) => {
             // An automatic question that fails says so once.
-            let long = why == talk::SHORT || why == talk::EMPTY;
-            if tapped || !long && app.st.agent.told != why {
+            let now = host.now();
+            if tapped || app.st.agent.told != why || now - app.st.agent.told_at > TOLD {
                 shell::toast(app, host, &why);
+                app.st.agent.told_at = now;
             }
             app.st.agent.told = why;
             give_back(app, host);
@@ -1172,7 +1220,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
         // Plain words instead of the asked form: below the writing they answer.
         let at = a.ask.fresh.map_or((a.ask.w as f64 * 0.1, a.ask.h as f64 * 0.4), |f| (f[0], f[3] + a.ask.line * 0.4));
         let plain: String = text.trim().chars().take(400).collect();
-        let items = if text.contains('{') { Vec::new() } else { vec![Item::Text { text: plain, x: at.0, y: at.1, fit: None }] };
+        let items = if text.contains('{') { Vec::new() } else { vec![Item::Text { text: plain, x: at.0, y: at.1, fit: None, tint: None }] };
         talk::Reply { items, ..talk::Reply::default() }
     });
     let mut answer = told(&reply.items);
@@ -1231,6 +1279,12 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     if gone && reply.write.is_none() {
         return;
     }
+    if !tapped {
+        let none = reply.items.is_empty() && !there && !quiet;
+        app.st.agent.notes = if none { app.st.agent.notes.saturating_add(1) } else { 0 };
+    } else {
+        app.st.agent.notes = 0;
+    }
     if reply.items.is_empty() {
         // The microphone also hears what is not for it.
         if tapped && !there && !quiet && !app.st.agent.spoken {
@@ -1246,7 +1300,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
         let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
         write(app, host, a.page, &items, how);
         // Things whose place matters get a second look, which nobody waits for; plain notes do not.
-        if items.iter().any(|i| matches!(i, Item::Text { fit: Some(_), .. } | Item::Path { .. } | Item::Circle(_))) && !app.st.agent.ghosts.is_empty() {
+        if items.iter().any(|i| matches!(i, Item::Text { fit: Some(_), .. } | Item::Path { .. } | Item::Circle(..) | Item::Around(..))) && !app.st.agent.ghosts.is_empty() {
             let (page, scale) = (a.page, a.scale);
             a.files.turns = turns;
             check(app, host, a, &text, page, scale, &items, Check { how, seen: CHECKS, question: String::new(), every: false, sure: false, offer: false });
@@ -1296,7 +1350,16 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     let from = if !how.draft && st.page == page && st.how == how && !st.ghosts.is_empty() { st.items } else { 0 };
     if from == 0 {
         clear(app, host);
+        let old = app.st.agent.old.take().filter(|o| o.0 == page && !how.draft && !how.exact);
+        app.st.agent.by = old.filter(|_| loose(items)).map_or((0.0, 0.0), |o| back(o.1, items));
     }
+    let by = if how.exact || how.draft { (0.0, 0.0) } else { app.st.agent.by };
+    let moved: Vec<Item>;
+    let items = if by == (0.0, 0.0) { items } else {
+        moved = items.iter().cloned().map(|i| if loose(std::slice::from_ref(&i)) { i.moved(by, 1.0) } else { i }).collect();
+        &moved
+    };
+    app.st.agent.loose = !how.draft && loose(items);
     let Some(paper) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return Vec::new() };
     let color = pen(app).0;
     let old = app.st.agent.origin;
@@ -1564,7 +1627,7 @@ fn drop_sheet(app: &mut App, host: &mut dyn Host) {
 }
 
 fn stroke<'a>(g: &'a Ghost, color: &'a Color, points: usize) -> StrokeRef<'a> {
-    StrokeRef { tool: Tool::Pen, color, width: g.width, xy: &g.xy[..2 * points], p: Some(&g.p[..points]), bounds: [0.0; 4], key: None }
+    StrokeRef { tool: Tool::Pen, color: g.color.as_ref().map_or(color, |c| &c.1), width: g.width, xy: &g.xy[..2 * points], p: Some(&g.p[..points]), bounds: [0.0; 4], key: None }
 }
 
 fn redraw(app: &mut App, host: &mut dyn Host) {
@@ -1713,6 +1776,8 @@ fn open_panel(app: &mut App, host: &mut dyn Host) {
     out.class(Ui::AGENT_PANEL, "visible", true);
     out.attr(Ui::AGENT_PANEL, "aria-hidden", Some("false"));
     app.st.agent.panel = true;
+    // What stopped it may be solved by now.
+    (app.st.agent.halted, app.st.agent.notes) = (false, 0);
     if !app.st.agent.link.as_ref().is_some_and(|l| l.mute) {
         turn_on(app, host);
     }
@@ -2456,11 +2521,17 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
     (name == "state").then(|| {
         let b = if st.ghosts.is_empty() { [0.0; 4] } else { ink::bounds(&st.ghosts) };
         format!(
-            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"arrives\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"dots\":{},\"selected\":{},\"pieces\":[{}]}}",
+            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"arrives\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"dots\":{},\"colors\":[{}],\"selected\":{},\"pieces\":[{}]}}",
             st.ghosts.len(), st.ghosts.iter().map(|g| g.shown).sum::<usize>(), st.ghosts.iter().map(|g| g.p.len()).sum::<usize>(),
             st.color.as_ref().map_or(String::new(), Color::css), thinks(app), st.wait.is_some(), st.answers, arrives(app),
             b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1,
-            dots::count(app), selection::shown(app).map_or("null".into(), |s| format!("[{:.1},{:.1},{:.1},{:.1}]", s.1[0], s.1[1], s.1[2], s.1[3])),
+            dots::count(app), {
+                let mut all: Vec<String> = Vec::new();
+                for c in st.ghosts.iter().filter_map(|g| g.color.as_ref()).map(|c| json_str(&c.1.css())) {
+                    if !all.contains(&c) { all.push(c); }
+                }
+                all.join(",")
+            }, selection::shown(app).map_or("null".into(), |s| format!("[{:.1},{:.1},{:.1},{:.1}]", s.1[0], s.1[1], s.1[2], s.1[3])),
             st.pieces.iter().map(|p| {
                 let values: Vec<String> = match &p.kind { Kind::Live(l) => l.vars.iter().map(|v| num(v.value)).collect(), Kind::Cover(_) => Vec::new() };
                 format!("{{\"area\":[{:.1},{:.1},{:.1},{:.1}],\"values\":[{}],\"moving\":{}}}", p.area[0], p.area[1], p.area[2], p.area[3], values.join(","), p.left > 0.0)

@@ -271,7 +271,7 @@ test('an answer on the page is there without a second question to the model', as
 });
 
 test('with the switch off it only answers when asked, and an unconnected companion never calls', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   mock.ai.answer = () => 'Plain words, no JSON';
   await sum(page, 560, 250);
   await page.waitForTimeout(3200);
@@ -329,7 +329,7 @@ test('the panel at the top right listens, shows the words, answers on the page a
   mock.ai.credits = { total_credits: 10, total_usage: 7.5 };
   mock.ai.delay = 400;
   mock.ai.answer = () => '{"read":"-","items":[{"text":"Son 4","x":200,"y":300}]}';
-  await open(page, context, mock, { ...LINK, auto: false, voice: 'es-ES' });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, voice: 'es-ES' });
   await page.click('#btn-agent');
   const panel = page.locator('#agent-panel');
   await expect(panel).toHaveClass(/listening/);
@@ -373,7 +373,7 @@ test('the panel at the top right listens, shows the words, answers on the page a
 test('the microphone stays on until they turn it off: silences, answers, typing, another tab, a lost connection', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   mock.ai.answer = () => '{"read":"-","items":[]}';
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   const panel = page.locator('#agent-panel'), say = page.locator('#agent-say'), toast = page.locator('#soon-toast');
   const starts = () => page.evaluate(() => ears.on ? ears.starts : 0);
   await page.click('#btn-agent');
@@ -491,7 +491,7 @@ test('the microphone\'s button never makes it think, what was said is always ans
 
 test('a question that gets nowhere is given up and comes back to its field', async ({ page, context, mock }) => {
   test.setTimeout(60_000);
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = function () {}; HTMLCanvasElement.prototype.toDataURL = function () { return new Promise(() => {}); }; });
   await page.click('#btn-agent');
   await type(page, 'qué es esto');
@@ -503,7 +503,7 @@ test('a question that gets nowhere is given up and comes back to its field', asy
 });
 
 test('it is told what is on the paper, sees a part from near with rulers, and writes exactly where it says', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   const shot = async (url, name) => { if (process.env.IHN_SHOTS) fs.writeFileSync(`${process.env.IHN_SHOTS}/${name}.jpg`, Buffer.from(url.split(',')[1], 'base64')); };
   let box = null, near = null, told = '';
   const pieces = [];
@@ -555,7 +555,7 @@ test('it is told what is on the paper, sees a part from near with rulers, and wr
 
 test('it says that it listens only when the microphone is open, and asks for it first', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   const panel = page.locator('#agent-panel'), say = page.locator('#agent-say');
   await page.evaluate(() => { ears.refuse = true; });
   await page.click('#btn-agent');
@@ -577,7 +577,7 @@ test('it says that it listens only when the microphone is open, and asks for it 
 
 test('the popup can be read at night', async ({ page, context, mock }) => {
   await context.addInitScript(() => localStorage.setItem('inhouse-theme', 'dark'));
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
   await page.click('#btn-agent');
   await page.click('#agent-more');
@@ -598,7 +598,7 @@ test('it can be typed to; a failed question comes back; a refused microphone and
   await context.addInitScript(EARS);
   mock.ai.keyInfo = { limit: 5, limit_remaining: 4.25, usage: 0.75 };
   mock.ai.answer = () => '{"read":"-","items":[{"text":"vale","x":200,"y":300}]}';
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   await page.click('#btn-agent');
   await page.evaluate(() => quiet('not-allowed'));
   await expect(page.locator('#soon-toast')).toHaveText('Allow the microphone to talk.');
@@ -633,7 +633,7 @@ test('in the Android app the device listens: permission, words, the question; an
     window.device = (what, words = '') => window.InhouseSpeech.onmessage({ data: `${window.asked.findLast(it => it.startsWith('listen')).split(' ')[1]} ${what} ${words}` });
   });
   mock.ai.answer = () => '{"read":"-","items":[{"text":"cuatro","x":200,"y":300}]}';
-  await open(page, context, mock, { ...LINK, auto: false, voice: 'es-ES' }, '&inhouse_app=1');
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, voice: 'es-ES' }, '&inhouse_app=1');
   await page.click('#btn-agent');
   await expect.poll(() => page.evaluate(() => window.asked)).toEqual([expect.stringMatching(/^listen \d+ es-ES$/)]);
   await expect(page.locator('#agent-panel')).not.toHaveClass(/listening/);
@@ -661,7 +661,7 @@ test('in the Android app the device listens: permission, words, the question; an
 });
 
 test('allowed to read Drive, it finds a file, looks at its pages and only ever reads', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   mock.drive.addFile({ id: 'doc-physics', name: "Newton's laws", mimeType: 'application/vnd.google-apps.document', owner: ANA }).exported = v5Fixture('structure-changed').pdf;
   mock.drive.addFile({ id: 'pdf-physics', name: 'Newton exam.pdf', owner: ANA, data: v5Fixture('template').pdf });
   mock.drive.addFile({ id: 'txt-notes', name: 'Newton notes.txt', mimeType: 'text/plain', owner: ANA, data: Buffer.from('F = m·a') });
@@ -700,7 +700,7 @@ const PARABOLA = '{"read":"-","items":[{"text":"Mueve a","x":620,"y":330},{"live
 
 test('a drawing with values moves under the pen, a finger or by itself, and a cover opens; nothing is saved', async ({ page, context, mock }) => {
   mock.ai.answer = () => PARABOLA;
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   const before = await cmd(page, 'doc.session.state');
   await page.click('#btn-agent');
   await type(page, 'explícame la parábola');
@@ -752,7 +752,7 @@ const idle = page => expect.poll(async () => (await agent(page)).asking).toBe(fa
 const shot = (page, name) => process.env.IHN_SHOTS && page.screenshot({ path: `${process.env.IHN_SHOTS}/${name}.png` });
 
 test('a file of Drive opens beside the notebook, and the notes over its pages are never saved', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true });
   mock.drive.addFile({ id: 'doc-physics', name: "Newton's laws", mimeType: 'application/vnd.google-apps.document', owner: ANA }).exported = v5Fixture('dense-20').pdf;
   mock.drive.addFile({ id: 'txt-notes', name: 'Newton notes.txt', mimeType: 'text/plain', owner: ANA, data: Buffer.from('F = m·a <b>x</b>') });
   mock.drive.addFile({ id: 'pic', name: 'Newton.png', mimeType: 'image/png', owner: ANA, data: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACgAAABQCAIAAADk7aCWAAABMUlEQVR42sXNYWeCAQAA4ZcRI0bEGBERMWKMGBEjYowRETEixhgjIiIixoiIMcYYESPGiBGzEWOMUUaMiP2H3b84nvt8wdsiUNCGgnFIwXhTwTisYLylYBxRMI4qGG8rGO8oGMcUjOMKxgkF46SCcUrBeFfBOK1gvKdgvK9gnFEwPlAwzioY5xSMDxWM8wrGBQXjIwXjYwXjEwXjooJxScG4rGBcUTA+VTCuKhjXFIzPFIzPFYwvFIwvFYzrCsYNBeOmgnFLwbitYNxRMO4qGF8pGF8rGPcUjPsKxgMF4xsF41sF4zsF43sF4wcF46GC8UjB+FHBeKxg/KRg/KxgPFEwflEwnioYvyoYvysYzxSMPxSMPxWMvxSMvxWM5wrGPwrGSwXjXwXjlYLxWsH4T/EPJX5Mx3kc1r0AAAAASUVORK5CYII=', 'base64') });
@@ -831,7 +831,7 @@ test('a file of Drive opens beside the notebook, and the notes over its pages ar
 });
 
 test('the bar shares the room between the file and the notebook, a button changes sides, and both are remembered', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true });
   mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
   mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : '{"show":{"id":"exam","page":5},"items":[{"text":"Aquí","x":100,"y":100,"on":5}]}';
   const box = s => page.locator(s).first().boundingBox();
@@ -886,7 +886,7 @@ test('the bar shares the room between the file and the notebook, a button change
 });
 
 test('the conversation belongs to the notebook: closed and opened again, it goes on', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   mock.ai.answer = () => '{"items":[{"text":"Un átomo tiene núcleo","x":200,"y":300}]}';
   await page.click('#btn-agent');
   await say(page, 'qué es un átomo');
@@ -911,7 +911,7 @@ test('the conversation belongs to the notebook: closed and opened again, it goes
 });
 
 test('it looks at any page of the notebook by itself and keeps its own exercise word for word', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   const pages = (await cmd(page, 'doc.v5open.doc')).pages.length;
   const exercise = 'Un tren sale de Madrid a las 9:00 a 80 km/h y otro sale de Sevilla a las 10:30 a 120 km/h por la misma vía. '.repeat(5) + '¿A qué hora se cruzan si hay 530 km?';
   const steps = [
@@ -944,7 +944,7 @@ test('it looks at any page of the notebook by itself and keeps its own exercise 
 
 test('on a phone the file goes below the notebook; one that cannot be read says so', async ({ page, context, mock }) => {
   await page.setViewportSize({ width: 390, height: 780 });
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true });
   mock.drive.addFile({ id: 'exam', name: 'Examen de física del curso pasado con soluciones.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
   mock.drive.addFile({ id: 'broken', name: 'Roto.pdf', owner: ANA, data: Buffer.from('no') });
   const steps = ['{"find":""}', '{"show":{"id":"exam","page":2},"items":[{"text":"Empieza por aquí","x":100,"y":100,"on":2}]}', '{"find":""}', '{"show":{"id":"broken"},"items":[]}'];
@@ -997,7 +997,7 @@ test('it writes on the page only while its panel is open; closed, it is quiet an
 });
 
 test('into the notebook only when told to, as a draft first, moved with words, and after their yes', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   await page.click('#btn-agent');
   const draft = '{"write":"¿Lo escribo?","items":[{"text":"Hola mundo","x":200,"y":300}]}';
   mock.ai.answer = () => draft;
@@ -1037,7 +1037,7 @@ test('into the notebook only when told to, as a draft first, moved with words, a
 });
 
 test('"borra todo" always works, also on the file, and pages of the file can be made larger', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true });
   mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
   const both = '{"show":{"id":"exam","page":5},"items":[{"text":"Aquí","x":300,"y":300,"on":5},{"text":"Mira","x":300,"y":300}]}';
   mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : both;
@@ -1117,7 +1117,7 @@ const SOUND = () => {
 };
 const records = async (page, context, mock, link) => {
   await context.addInitScript(SOUND);
-  await open(page, context, mock, { ...LINK, auto: false, ...link });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, ...link });
   await page.click('#btn-agent');
   await expect.poll(() => page.evaluate(() => open_())).toBe(true);
   await page.evaluate(() => utter(600, false));
@@ -1256,7 +1256,7 @@ test('for a model that cannot hear, another one writes down what they say', asyn
 });
 
 test('what they always want: remembered for the account, asked on opening, written on every new page', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   await page.click('#btn-agent');
   mock.ai.answer = () => '{"remember":{"text":"Escribir la fecha y la asignatura abajo en cada página","ask":"¿Te escribo la fecha como siempre?","same":true},"items":[]}';
   await say(page, 'en todas las libretas con esta plantilla quiero la fecha y la asignatura abajo, pregúntamelo al abrir');
@@ -1296,7 +1296,7 @@ test('what they always want: remembered for the account, asked on opening, writt
 test('the microphone learns which language they speak from the model, once', async ({ page, context, mock }) => {
   await context.addInitScript(EARS);
   mock.ai.answer = () => '{"language":"es-ES","items":[]}';
-  await open(page, context, mock, { ...LINK, auto: false });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true });
   await page.click('#btn-agent');
   await expect(page.locator('#agent-panel')).toHaveClass(/listening/);
   await page.evaluate(() => { hear('ola ke tall'); rest(); });
@@ -1403,7 +1403,7 @@ test('an answer that breaks off keeps what came; one that they rub out does not 
 });
 
 test('what they work with is remembered by itself: the file and its page, its own notes; also after closing', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true });
   mock.drive.addFile({ id: 'exam', name: 'Hoja 3.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
   const told = call => call.body.messages[1].content[0].text;
   const steps = ['{"find":""}', '{"show":{"id":"exam","page":2},"note":"exercise sheet: Hoja 3, 1-9 on page 2","items":[]}', '{"note":["Theory: tema 1","exercise sheet: Hoja 3, they are at 12"],"items":[{"text":"Vale","x":200,"y":500}]}', '{"open":"exam","pages":[1]}', '{"items":[{"text":"Por el 12","x":200,"y":500}]}'];
@@ -1450,7 +1450,7 @@ test('the statement of an exercise that they begin is offered, written after the
 });
 
 test('a 1 alone brings the statement: the file beside goes with the question', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, mute: true, drive: true, auto: false });
+  await open(page, context, mock, { ...LINK, mute: true, drive: true, auto: false, quiet: true });
   mock.drive.addFile({ id: 'exam', name: 'Hoja 3.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
   const offer = '{"read":"1","offer":"¿Escribo el enunciado?","items":[{"text":"Calcula la derivada","x":420,"y":330}]}';
   let steps = ['{"find":""}', '{"show":{"id":"exam","page":2},"items":[]}', offer];
@@ -1519,7 +1519,7 @@ async function handwrite(page, cdp, text, x, y, k = 0.11) {
 
 test('it learns their handwriting from what they wrote in their notebooks and writes with it', async ({ page, context, mock }) => {
   test.slow();
-  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true }, '', 'plain');
   await expect(page.locator('#agent-panel')).toBeHidden();
   const texts = ['la derivada de la suma', 'un cuerpo cae del tejado', 'calcula el tiempo que tarda', 'no hay rozamiento en esto', 'puntos medidos con cuidado',
     'la suma de las derivadas', 'son planos paralelos entre si', 'todos los puntos medidos', 'cuando cae desde el tejado', 'el tiempo del cuerpo'];
@@ -1558,7 +1558,7 @@ test('it learns their handwriting from what they wrote in their notebooks and wr
 
 test('their handwriting comes from the other notebooks of the device too; without enough of it, it says so', async ({ page, context, mock }) => {
   test.slow();
-  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true }, '', 'plain');
   mock.ai.answer = () => '{"rows":[]}';
   await page.click('#btn-agent');
   await page.click('#agent-more');
@@ -1595,7 +1595,7 @@ test('their handwriting comes from the other notebooks of the device too; withou
 });
 
 test('they write on the file beside the notebook with their own pen: only on the screen', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true });
   const data = v5Fixture('dense-20').pdf;
   mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data });
   mock.ai.answer = () => chats(mock).length % 2 ? '{"find":""}' : '{"show":{"id":"exam","page":1},"items":[{"text":"Aquí","x":300,"y":300,"on":1}]}';
@@ -1696,7 +1696,7 @@ test('somebody else\'s file never brings a key', async ({ page, context, mock })
 });
 
 test('a part is selected with words, shown, and moved, coloured, made larger and erased by them', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true }, '', 'plain');
   await sum(page, 480, 300);
   await sum(page, 480, 420);
   await page.click('#btn-agent');
@@ -1750,7 +1750,7 @@ test('a part is selected with words, shown, and moved, coloured, made larger and
 });
 
 test('what it would erase is shown first, and goes after their yes', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true }, '', 'plain');
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true }, '', 'plain');
   await sum(page, 480, 300);
   await page.click('#btn-agent');
   const count = async () => (await cmd(page, 'doc.v5open.doc')).pages[0].strokes.length;
@@ -1768,7 +1768,7 @@ test('what it would erase is shown first, and goes after their yes', async ({ pa
 });
 
 test('the pages go by with words, in the notebook and in the file beside it', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true, drive: true }, '', 'dense-20');
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true, drive: true }, '', 'dense-20');
   mock.drive.addFile({ id: 'exam', name: 'Examen.pdf', owner: ANA, data: v5Fixture('dense-20').pdf });
   await page.click('#btn-agent');
   const at = async () => (await cmd(page, 'editor.pages.state')).active;
@@ -1797,32 +1797,122 @@ test('the pages go by with words, in the notebook and in the file beside it', as
   expect(chats(mock)).toHaveLength(asked);
 });
 
-test('three dots after the last words say that an answer comes, only when there will be one', async ({ page, context, mock }) => {
+test('three dots after what they wrote say that it thinks, and go when nothing comes; not at every note', async ({ page, context, mock }) => {
   await inParts(page);
   await open(page, context, mock);
-  await page.evaluate(() => { window.__byHand = true; window.__model = null; });
-  await sum(page, 560, 300);
-  await page.waitForFunction(() => window.__model, null, { timeout: 8000 });
-  await page.waitForTimeout(500);
-  expect((await agent(page)).dots).toBe(0);
-  await model(page, 'say', '{"answer": true, "read":"2+2');
-  await expect.poll(async () => (await agent(page)).dots).toBe(3);
+  const asked = async y => {
+    await page.evaluate(() => { window.__byHand = true; window.__model = null; });
+    await sum(page, 560, y);
+    await page.waitForFunction(() => window.__model, null, { timeout: 8000 });
+  };
+  const dots = async () => (await agent(page)).dots;
+  await asked(300);
+  // At once, before the model has said a word.
+  await expect.poll(dots).toBe(3);
   await expect(page.locator('.agent-dot.on')).toHaveCount(3);
   await shot(page, 'dots');
   const [a, b, c] = await page.locator('.agent-dot').evaluateAll(d => d.map(e => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.style.top]));
   expect(b[0]).toBeGreaterThan(a[0]);
   expect(c[0]).toBeGreaterThan(b[0]);
   expect(new Set([a[3], b[3], c[3]]).size).toBe(3);
+  // One, two, three, and again.
   await expect(page.locator('.agent-dot.on')).toHaveCount(0);
-  await model(page, 'say', '=","items":[{"text":"4","x":400,"y":300}]}');
+  await model(page, 'say', '{"answer": true, "read":"2+2=","items":[{"text":"4","x":400,"y":300}]}');
   await model(page, 'end');
-  await expect.poll(async () => (await agent(page)).dots).toBe(0);
+  await expect.poll(dots).toBe(0);
   await expect(page.locator('.agent-dot')).toHaveCount(0);
   await written(page);
+  // Notes: they go when it says that it has nothing to say, and after a few of those they do not come any more …
+  for (const y of [420, 500]) {
+    await asked(y);
+    await expect.poll(dots).toBe(3);
+    await model(page, 'say', '{"answer": false, ');
+    await expect.poll(dots).toBe(0);
+    await model(page, 'say', '"read":"notes","items":[]}');
+    await model(page, 'end');
+    await page.waitForTimeout(200);
+  }
+  await asked(580);
+  await page.waitForTimeout(500);
+  expect(await dots()).toBe(0);
+  // … until it is certain that it answers.
+  await model(page, 'say', '{"answer": true, "read":"2+2');
+  await expect.poll(dots).toBe(3);
+  await model(page, 'say', '=","items":[{"text":"4","x":400,"y":300}]}');
+  await model(page, 'end');
+  await expect.poll(dots).toBe(0);
+});
+
+test('it chooses its colours, up to three pens in one answer, and a draft keeps them in the notebook', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
+  await page.click('#btn-agent');
+  mock.ai.answer = () => JSON.stringify({ answer: true, items: [
+    { text: 'Primero suma', x: 300, y: 300, color: 'black' }, { text: 'después multiplica', x: 300, y: 380, color: 'blue' },
+    { text: '¡ojo!', x: 300, y: 460, color: 'red' }, { text: 'como tu boli', x: 300, y: 540 }] });
+  await type(page, 'cómo se hace');
+  await page.press('#agent-say', 'Enter');
+  await written(page);
+  expect((await agent(page)).colors).toEqual(['#a6a6a6', '#8097ec', '#f48888']);
+  await shot(page, 'colours');
+  const text = JSON.stringify(chats(mock).at(-1).body);
+  expect(text).toContain('three pens of the notebook');
+  // In the notebook: the full colour of each.
+  mock.ai.answer = () => JSON.stringify({ answer: true, write: '¿Lo escribo?', items: [{ text: 'rojo', x: 300, y: 600, color: 'red' }, { text: 'mío', x: 300, y: 680 }] });
+  await type(page, 'escríbelo en mi libreta, el título en rojo');
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(async () => (await agent(page)).waits).toBe(true);
+  await type(page, 'sí');
+  await page.press('#agent-say', 'Enter');
+  await expect.poll(async () => (await agent(page)).ghosts).toBe(0);
+  const doc = JSON.stringify(await cmd(page, 'doc.v5open.doc')).toLowerCase();
+  expect(doc).toContain('e81010');
+  expect(doc).toContain('002fd9');
+});
+
+test('asked whether it is right, it corrects in red on their own writing: a circle, an arrow and a note', async ({ page, context, mock }) => {
+  await open(page, context, mock);
+  const ask = call => call.body.messages[1].content[0].text;
+  mock.ai.answer = call => {
+    const [l, r, t, b] = /between x (\d+) and (\d+), y (\d+) and (\d+)/.exec(ask(call)).slice(1).map(Number);
+    const w = r - l;
+    // The first number, with a box that is a little off.
+    return JSON.stringify({ answer: true, read: '2 + 2 =', items: [
+      { around: [l + 3, t + 3, l + w * 0.2, b + 4], color: 'red' }, { arrow: [[l + w * 0.09, b + 12], [l + w * 0.2, b + 60]], color: 'red' }, { text: 'aquí era un 3', x: l + w * 0.22, y: b + 56, color: 'red' }] });
+  };
+  await sum(page, 560, 300);
+  await written(page);
+  const s = await agent(page);
+  expect(s.colors).toEqual(['#f48888']);
+  expect(ask(chats(mock)[0])).toContain('The lines of what is on the page');
+  await shot(page, 'correction');
+});
+
+test('a new answer takes the place of the last one, and leaves it only for what is written elsewhere', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
+  await page.click('#btn-agent');
+  const say = async (items, words = 'y esto?') => {
+    const before = (await agent(page)).answers;
+    mock.ai.answer = () => JSON.stringify({ answer: true, items });
+    await type(page, words);
+    await page.press('#agent-say', 'Enter');
+    await expect.poll(async () => (await agent(page)).answers).toBeGreaterThan(before);
+    await written(page);
+    return (await agent(page)).box;
+  };
+  const first = await say([{ text: 'La primera respuesta que da', x: 300, y: 300 }]);
+  // The model goes elsewhere, as it does when it sees its own ink there.
+  const second = await say([{ text: 'Otra cosa', x: 500, y: 560 }, { text: 'y algo más debajo', x: 500, y: 620 }]);
+  expect(chats(mock).at(-1).body.messages[1].content[0].text).toContain('put the new answer in that same place');
+  expect(Math.abs(second[0] - first[0])).toBeLessThan(25);
+  expect(Math.abs(second[1] - first[1])).toBeLessThan(25);
+  await shot(page, 'same-place');
+  // What points at something of the page stays where it was put.
+  const third = await say([{ circle: [600, 640, 60, 40] }]);
+  expect(third[1]).toBeGreaterThan(second[1] + 60);
 });
 
 test('what it writes stands on the dots of the page', async ({ page, context, mock }) => {
-  await open(page, context, mock, { ...LINK, auto: false, mute: true });
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
   mock.ai.answer = () => '{"answer":true,"items":[{"text":"una nueva suma\\nen una mesa con vino\\nen un arca rosa","x":120,"y":407}]}';
   await page.click('#btn-agent');
   await page.waitForTimeout(800);

@@ -2,7 +2,7 @@
 
 use super::live::{Kind, Live, Piece};
 use super::ruling::{Map, Rules};
-use super::talk::{Fit, Item};
+use super::talk::{Fit, Item, Tint};
 use ihn_core::doc::Doc;
 use ihn_core::hand;
 use ihn_core::id::Id;
@@ -16,9 +16,14 @@ pub struct Ghost {
     pub xy: Vec<f64>,
     pub p: Vec<f32>,
     pub width: f64,
+    /// Its own colour, in full and as it is seen before it is on paper; `None`: their pen's.
+    pub color: Option<(Color, Color)>,
     /// Points already written.
     pub shown: usize,
 }
+
+/// The two colours of a stroke that the model chose one for.
+pub fn both(tint: Tint) -> Option<(Color, Color)> { tint.map(|c| (Color::Hex(c), tone(&Color::Hex(c)))) }
 
 /// The pen's colour, half way to white.
 pub fn tone(pen: &Color) -> Color {
@@ -184,6 +189,25 @@ pub struct Paper<'a> {
     pub map: Option<&'a Map>,
 }
 
+/// The box of the strokes that are mostly inside `r`, or of the nearest one if it missed them by a little.
+fn within(doc: &Doc, page: Id, r: [f64; 4]) -> Option<[f64; 4]> {
+    const MISS: f64 = 24.0;
+    let share = |lo: f64, hi: f64, from: f64, to: f64| (hi.min(to) - lo.max(from)).max(0.0) / (hi - lo);
+    let apart = |lo: f64, hi: f64, from: f64, to: f64| (from - hi).max(lo - to).max(0.0);
+    let (mut all, mut near): (Option<[f64; 4]>, (f64, Option<[f64; 4]>)) = (None, (MISS, None));
+    for b in doc.draw_list(page).strokes.iter().filter(|s| is_pen(doc, s.id)).map(|s| s.bounds) {
+        if share(b[0] - 1.0, b[2] + 1.0, r[0], r[2]) * share(b[1] - 1.0, b[3] + 1.0, r[1], r[3]) >= 0.5 {
+            all = Some(all.map_or(b, |a| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]));
+        }
+        let d = apart(b[0], b[2], r[0], r[2]) + apart(b[1], b[3], r[1], r[3]);
+        if d < near.0 {
+            near = (d, Some(b));
+        }
+    }
+    // What it touched and is far larger than the box, such as a long line, is not what it meant.
+    all.or(near.1.filter(|b| b[2] - b[0] < 3.0 * (r[2] - r[0]) + 20.0 && b[3] - b[1] < 3.0 * (r[3] - r[1]) + 20.0))
+}
+
 /// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
 pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
     let (ghosts, pieces, _) = compose_at(paper, items);
@@ -216,25 +240,29 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
     let mut out: Vec<Ghost> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     let limit = |v: f64, max: f64| v.clamp(2.0, (max - 2.0).max(2.0));
-    let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(_) | Item::Live(_)));
+    let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(..) | Item::Around(..) | Item::Live(_)));
     for (group, item) in items.iter().enumerate().skip(paper.from) {
         let seed = paper.seed.wrapping_add(group as u64 * 7919);
         let piece = |kind: Kind, area: [f64; 4]| Piece { group, kind, area, size: paper.size, pen: paper.pen, seed, left: 0.0 };
+        let color = both(match item {
+            Item::Text { tint, .. } | Item::Path { tint, .. } | Item::Circle(_, tint) | Item::Around(_, tint) | Item::Cover { tint, .. } => *tint,
+            Item::Live(l) => l.tint,
+        });
         let mut push = |s: hand::Stroke| {
             if s.xy.len() >= 4 {
-                out.push(Ghost { group, xy: s.xy, p: s.p, width: paper.pen, shown: 0 });
+                out.push(Ghost { group, xy: s.xy, p: s.p, width: paper.pen, color: color.clone(), shown: 0 });
             }
         };
         match item {
-            Item::Text { text, x, y, fit: Some(f) } if !(f.step == 0.0 && f.w > 110.0 && flows(paper, text, (*x, *y), f)) => {
+            Item::Text { text, x, y, fit: Some(f), .. } if !(f.step == 0.0 && f.w > 110.0 && flows(paper, text, (*x, *y), f)) => {
                 spots.push((*x, *y));
                 let (strokes, width) = fitted(text, (*x, *y), f, paper, seed);
                 for s in strokes {
                     taken.line(&s.xy);
-                    out.push(Ghost { group, xy: s.xy, p: s.p, width, shown: 0 });
+                    out.push(Ghost { group, xy: s.xy, p: s.p, width, color: color.clone(), shown: 0 });
                 }
             }
-            Item::Text { text, x, y, fit } => {
+            Item::Text { text, x, y, fit, .. } => {
                 taken.sum();
                 let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
                 let room = fit.map_or((paper.w - x - 14.0).max((paper.w - 28.0).min(170.0)), |f| f.w);
@@ -274,7 +302,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                     push(s);
                 }
             }
-            Item::Path { points, smooth, head } => {
+            Item::Path { points, smooth, head, .. } => {
                 let points: Vec<(f64, f64)> = points.iter().map(|p| (limit(p.0, paper.w), limit(p.1, paper.h))).collect();
                 let line = hand::trace(&points, *smooth, seed);
                 let n = line.xy.len();
@@ -305,7 +333,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 out.extend(p.strokes());
                 pieces.push(p);
             }
-            Item::Cover { label, text, x, y } => {
+            Item::Cover { label, text, x, y, .. } => {
                 let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
                 let room = (paper.w - x - 14.0).max((paper.w - 28.0).min(200.0));
                 let (under, over) = (hand::write(text, paper.size, room - 12.0, seed), hand::write(label, paper.size, room - 24.0, seed ^ 11));
@@ -318,7 +346,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                             q[0] += dx;
                             q[1] += dy;
                         }
-                        Ghost { group, xy: s.xy, p: s.p, width: paper.pen, shown: 0 }
+                        Ghost { group, xy: s.xy, p: s.p, width: paper.pen, color: color.clone(), shown: 0 }
                     }).collect()
                 };
                 taken.area([at.0, at.1, at.0 + under.w.max(bw), at.1 + under.h.max(bh)]);
@@ -327,7 +355,12 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 out.extend(move_to(over, at.0 + 9.0, at.1 + 3.0));
                 pieces.push(piece(Kind::Cover(move_to(under, at.0, at.1)), [x0, y0, x1, y1]));
             }
-            Item::Circle([x, y, a, b]) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
+            Item::Around(r, _) => {
+                let [l, t, r, b] = paper.doc.and_then(|(doc, page)| within(doc, page, *r)).unwrap_or(*r);
+                let room = paper.size * 0.55;
+                push(hand::oval(limit((l + r) / 2.0, paper.w), limit((t + b) / 2.0, paper.h), ((r - l) * 0.58 + room).min(paper.w / 2.0), ((b - t) * 0.58 + room).min(paper.h / 2.0), seed));
+            }
+            Item::Circle([x, y, a, b], _) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
         }
     }
     (out, pieces, spots)
@@ -399,7 +432,7 @@ mod tests {
     #[test]
     fn a_text_with_a_box_goes_in_its_middle_and_nowhere_else() {
         let doc = Doc::default();
-        let of = |text: &str, x: f64, y: f64, fit: Fit| compose(&paper(&doc), &[Item::Text { text: text.into(), x, y, fit: Some(fit) }]).0;
+        let of = |text: &str, x: f64, y: f64, fit: Fit| compose(&paper(&doc), &[Item::Text { text: text.into(), x, y, fit: Some(fit), tint: None }]).0;
         let ink = |g: &[Ghost]| { let b = bounds(g); let pad = g[0].width + 2.0; [b[0] + pad, b[1] + pad, b[2] - pad, b[3] - pad] };
         for (text, w, h) in [("7", 19.0, 19.0), ("Física", 60.0, 18.0), ("una frase que necesita varias líneas", 90.0, 60.0), ("$\\frac{1}{2}$", 24.0, 24.0), ("W", 5.0, 5.0)] {
             let b = ink(&of(text, 300.0, 700.0, Fit { w, h, step: 0.0 }));
@@ -427,8 +460,8 @@ mod tests {
     #[test]
     fn text_stays_on_the_page_and_off_other_text() {
         let doc = Doc::default();
-        let text = |x, y| Item::Text { text: "Restas 12 en los dos lados y divides entre tres".into(), x, y, fit: None };
-        let g = compose(&paper(&doc), &[text(700.0, 1110.0), text(700.0, 1110.0), Item::Path { points: vec![(10.0, 10.0), (100.0, 40.0)], smooth: true, head: true }, Item::Circle([100.0, 100.0, 40.0, 20.0])]).0;
+        let text = |x, y| Item::Text { text: "Restas 12 en los dos lados y divides entre tres".into(), x, y, fit: None, tint: None };
+        let g = compose(&paper(&doc), &[text(700.0, 1110.0), text(700.0, 1110.0), Item::Path { points: vec![(10.0, 10.0), (100.0, 40.0)], smooth: true, head: true, tint: None }, Item::Circle([100.0, 100.0, 40.0, 20.0], None)]).0;
         for s in &g {
             let b = ihn_core::geom::bounds(&s.xy);
             assert!(b[0] > -2.0 && b[1] > -4.0 && b[2] < 796.0 && b[3] < 1127.0, "{b:?}");
@@ -464,7 +497,7 @@ mod tests {
         let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, kept: Default::default(), map: None };
         // Right after the line and just below it, where a model likes to write.
         for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
-            let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y, fit: None }]).0);
+            let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y, fit: None, tint: None }]).0);
             for n in &next {
                 assert!(b[0] + 6.0 > n[2] || b[2] - 6.0 < n[0] || b[1] + 6.0 > n[3] || b[3] - 6.0 < n[1], "{b:?} in {n:?}");
             }
@@ -481,7 +514,7 @@ mod tests {
         let paper = |exact: bool| Paper { doc: None, w: 794.0, h: 1123.0, size: 9.0, pen: 1.0, seed: 5, draft: exact, exact, from: 0, kept: Default::default(), map: Some(&map) };
         let text = "nueve vasos rosas en una mesa con vino moscovi en un arca";
         for (exact, y, fit) in [(false, 300.0, None), (true, 311.0, None), (true, 402.0, Some(Fit { w: 260.0, h: 90.0, step: 0.0 }))] {
-            let ghosts = compose(&paper(exact), &[Item::Text { text: text.into(), x: 100.0, y, fit }]).0;
+            let ghosts = compose(&paper(exact), &[Item::Text { text: text.into(), x: 100.0, y, fit, tint: None }]).0;
             // The feet of the letters, without what hangs below.
             let mut off: Vec<f64> = ghosts.iter().map(|g| ihn_core::geom::bounds(&g.xy)).filter(|b| b[3] - b[1] > 4.0).map(|b| { let d = (b[3] - 5.0).rem_euclid(18.9); if d > 9.45 { d - 18.9 } else { d } }).collect();
             ihn_core::sort::by(&mut off, f64::total_cmp);

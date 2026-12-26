@@ -3,6 +3,7 @@
 //! never sends code. Like the rest of its ink they are drawn by hand and live only in memory.
 
 use super::ink::Ghost;
+use super::talk::Tint;
 use ihn_core::hand;
 use ihn_core::jsmath;
 use std::f64::consts::{E, PI};
@@ -303,6 +304,9 @@ pub struct Live {
     /// Room for the names and numbers beside the rows ([`Live::measure`]).
     pub names: f64,
     pub shapes: Vec<Shape>,
+    /// The colour of all of it and those of its shapes, where they have another.
+    pub tint: Tint,
+    pub tints: Vec<Tint>,
 }
 
 /// Height of a value's row, and the space of its play sign and of its name.
@@ -399,9 +403,10 @@ impl Live {
     pub fn strokes(&self, group: usize, size: f64, pen: f64, seed: u64, playing: bool) -> Vec<Ghost> {
         let mut out: Vec<Ghost> = Vec::new();
         let mut n = 0u64;
+        let color = std::cell::RefCell::new(super::ink::both(self.tint));
         let mut push = |s: hand::Stroke, width: f64| {
             if s.xy.len() >= 4 {
-                out.push(Ghost { group, xy: s.xy, p: s.p, width, shown: 0 });
+                out.push(Ghost { group, xy: s.xy, p: s.p, width, color: color.borrow().clone(), shown: 0 });
             }
         };
         let mut next = || {
@@ -462,7 +467,8 @@ impl Live {
             }
         }
         let mut vals = self.values();
-        for shape in &self.shapes {
+        for (i, shape) in self.shapes.iter().enumerate() {
+            *color.borrow_mut() = super::ink::both(self.tints.get(i).copied().flatten().or(self.tint));
             match shape {
                 Shape::Plot(f) => {
                     let steps = (self.w / 2.5).clamp(20.0, 400.0) as usize;
@@ -525,6 +531,7 @@ impl Live {
                 }
             }
         }
+        *color.borrow_mut() = super::ink::both(self.tint);
         for (i, v) in self.vars.iter().enumerate() {
             let (a, b, y) = self.row(i);
             push(hand::trace(&[(a, y), (b, y)], false, next()), pen * 0.7);
@@ -659,6 +666,8 @@ mod tests {
                 Shape::Plot(e("a*x^2")), Shape::Plot(e("1/x")), Shape::Trace(e("cos(s)"), e("sin(s)"), 0.0, 6.3), Shape::Circle([e("a"), e("9"), e("1"), e("1")]),
                 Shape::Path { points: vec![(e("0"), e("0")), (e("a"), e("99"))], smooth: false, head: true }, Shape::Text(parts("area {a*2} {zzz}", &["x", "s", "a"]), e("4.9"), e("a")),
             ],
+            tint: None,
+            tints: Vec::new(),
         }
     }
 

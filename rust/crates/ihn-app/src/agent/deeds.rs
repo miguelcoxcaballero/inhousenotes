@@ -415,6 +415,26 @@ mod tests {
     }
 
     #[test]
+    fn a_circle_goes_round_the_ink_that_was_meant() {
+        // A sign between two numbers, and a long line under them all.
+        let (doc, page, _) = page(&[&[100.0, 100.0, 108.0, 116.0], &[120.0, 108.0, 130.0, 108.0], &[125.0, 103.0, 125.0, 113.0], &[142.0, 100.0, 150.0, 116.0], &[80.0, 124.0, 400.0, 124.0]]);
+        let paper = |doc| super::super::ink::Paper { doc, w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, kept: Default::default(), map: None };
+        let round = |r: [f64; 4]| {
+            let g = super::super::ink::compose(&paper(Some((&doc, page))), &[super::super::talk::Item::Around(r, Some(0xe81010))]).0;
+            assert_eq!(g[0].color.as_ref().map(|c| c.0.clone()), Some(Color::Hex(0xe81010)));
+            ihn_core::geom::bounds(&g[0].xy)
+        };
+        // Also when the box is a little off.
+        for r in [[119.0, 102.0, 131.0, 114.0], [122.0, 105.0, 136.0, 118.0], [133.0, 104.0, 139.0, 112.0]] {
+            let b = round(r);
+            assert!(b[0] > 108.0 && b[0] < 121.0 && b[2] > 129.0 && b[2] < 143.0 && b[1] < 105.0 && b[3] > 111.0 && b[3] < 124.0, "{r:?}: {b:?}");
+        }
+        // Where there is nothing it goes where it was told.
+        let b = round([500.0, 500.0, 540.0, 520.0]);
+        assert!(b[0] > 480.0 && b[2] < 560.0 && b[1] > 480.0 && b[3] < 540.0, "{b:?}");
+    }
+
+    #[test]
     fn whole_words_and_lines_are_taken() {
         // Two words on a line, one below; the second word has a dot over it.
         let (doc, p, ids) = page(&[&[100.0, 100.0, 108.0, 112.0], &[112.0, 101.0, 118.0, 112.0], &[140.0, 100.0, 150.0, 112.0], &[145.0, 95.0, 146.0, 96.0], &[100.0, 140.0, 130.0, 152.0]]);

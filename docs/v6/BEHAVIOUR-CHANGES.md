@@ -230,3 +230,13 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 | P-1 | A photo per device, with save rings, a pulse while linking, and device and link badges. | A photo per person, up to three and "+n". It fades in and out once; nothing moves in between. | Requested. | yes |
 | P-2 | The popup listed accounts, e-mails, places, times, link and save states, with a title and a close button. | A name and its devices per person. Any touch or Escape closes it. The own device is not listed; the own account is "You" when it is open elsewhere. | Requested. | yes |
 | P-3 | An open window heard of a release when it started or was shown again on Home. | Also four seconds after leaving a notebook, and never before its export to Drive has ended. | A device that lives in the editor stayed on the old release. | yes |
+
+## 12. What the companion writes (6.25.0)
+
+| Id | 6.24.1 | Now | Why | Visible |
+|---|---|---|---|---|
+| C-1 | All its ink had the colour of the pen used last. | The model gives each item, and each part of a drawing, one of the three pens (`color`); without one it is still the pen's. A draft keeps its colours in the notebook. | Requested. | yes |
+| C-2 | The three dots after the writing came only once the model had said that it answers, which is just before the text. | They come as soon as the question is sent and go when the model says no. After two notes in a row without an answer they wait for its yes again. | Requested. | yes |
+| C-3 | The model was told to stay silent unless something was asked; answers that could not be read, failures of a kind told before, and a setting that no longer has a switch left writing without an answer in silence. | It answers whatever can be meant for it. An unreadable answer is asked once more, a failure is told once a minute, opening the panel starts afresh, and the old `auto: false` is ignored. | Requested. | yes |
+| C-4 | A new answer avoided the pale ink of the last one, which then went away and left a gap. | It takes that place, if it is on the screen and near what was written since. Drawings, boxes and circles stay where they belong. | Requested. | yes |
+| C-5 | Asked whether something is right, it answered beside it. | It corrects on the writing in red: a circle that the app fits to the ink (`around`), an arrow and a short note. | Requested. | yes |

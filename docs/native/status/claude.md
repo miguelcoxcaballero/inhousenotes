@@ -3,7 +3,7 @@
 Updated 2026-12-25 14:45 UTC.
 
 ## Live
-- Web **6.24.1**. Android channel A: **2.0.14 / 46**, fully native. B: 1.0.16.
+- Web **6.25.0**. Android channel A: **2.0.15 / 47**, fully native. B: 1.0.16.
 - Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
   simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
   Scores: `scores/latest.md`.
@@ -16,6 +16,8 @@ Updated 2026-12-25 14:45 UTC.
   `ihn-ui/src/paint.rs`, checked by `starred_folders_stay_in_their_place`. The companion's key has a copy in the person's Drive
   (`agent/vault.rs`, BEHAVIOUR-CHANGES section 10); tried with the simulated Drive only.
 
+- 6.25.0 / 2.0.15: the companion chooses the colour of each thing it writes, corrects in red on the writing, shows three
+  dots while it thinks, answers handwriting far more readily and puts a new answer where the last one was.
 - 6.24.0 / 2.0.14: the header shows a photo per person, without rings, badges or link states, and a touch lists names and
   devices. The web looks for a release on the way back Home, once the exit export has ended. **Order of a release:** run
   `release.mjs` first and build the APK from that commit. 2.0.13 was built before it and called itself 6.22.0.

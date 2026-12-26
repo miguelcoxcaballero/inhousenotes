@@ -1,5 +1,5 @@
-//! Three dots of ink after their last words while an answer is on its way: one, two, three, and again. Only once it is
-//! sure that something will be written: notes that need no answer are left in peace.
+//! Three dots of ink after their last words while an answer is on its way: one, two, three, and again. While they take
+//! notes, which need no answer, they come only once it is sure that something will be written.
 
 use super::{ink, T_DOTS};
 use crate::doc::session;
@@ -18,11 +18,14 @@ pub struct State {
     seed: u32,
 }
 
-/// Whether the model has said that it answers, or they asked by hand and wait.
+/// Questions about new writing without an answer after which it is taken for notes.
+const NOTES: u8 = 2;
+
+/// Whether an answer is on its way, as far as one can tell: the model has said so, or they wrote and wait.
 fn due(app: &App) -> Option<Id> {
     let st = &app.st.agent;
     let a = st.asking.as_ref().filter(|a| a.check.is_none() && a.shown == 0)?;
-    (a.will || st.tapped && !st.spoken).then_some(a.page)
+    a.will.unwrap_or(if a.ask.tapped { !st.spoken } else { st.notes < NOTES }).then_some(a.page)
 }
 
 /// Somewhere between -1 and 1, another for each `i`.
@@ -51,7 +54,12 @@ pub fn refresh(app: &mut App, host: &mut dyn Host) {
     let Some(s) = session::get(app) else { return };
     let size = ink::letter(&s.doc, page);
     let next = ink::next(&s.doc, page, w, size);
-    let [rest, below] = next[..] else { return };
+    let (rest, below) = match (&next[..], app.st.agent.fresh) {
+        ([rest, below], _) => (*rest, *below),
+        // Too tall for a line of writing: beside all that is new.
+        (_, Some((p, b, _))) if p == page => ([b[2], b[1], w, b[3]], [b[0], b[3], w, b[3] + 60.0]),
+        _ => return,
+    };
     // After the last word, or at the beginning of the next line when there is no room.
     let (x, y) = if rest[0] + size * 4.5 < w { (rest[0] + size * 0.9, rest[3] - 3.0) } else { (below[0] + 12.0, below[1] + size * 1.8) };
     let (color, width) = super::pen(app);
