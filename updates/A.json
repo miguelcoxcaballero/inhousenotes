@@ -2,15 +2,24 @@
   "schemaVersion": 1,
   "channel": "A",
   "latest": {
-    "version": "2.0.15",
-    "versionCode": 47,
-    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.15/inhouse-notes-release-v2.0.15.apk",
-    "apkSha256": "5bc619f3f4e9d1d87100b9b9c04d728180bcacd66e86e930a20edfed43ca7d1f",
-    "apkSizeBytes": 34061510,
-    "changelog": "La IA responde corto, corrige en rojo y copia mejor tu letra",
-    "releasedAt": "2026-12-26T11:49:42+00:00"
+    "version": "2.0.16",
+    "versionCode": 48,
+    "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.16/inhouse-notes-release-v2.0.16.apk",
+    "apkSha256": "4537232db65f46b50750d69050457164759f488358e25c88cf6582c45b8dc3a8",
+    "apkSizeBytes": 34114758,
+    "changelog": "Ecuaciones en LaTeX a la primera, solo el paso siguiente y tus números",
+    "releasedAt": "2026-12-26T12:30:36+00:00"
   },
   "releases": [
+    {
+      "version": "2.0.16",
+      "versionCode": 48,
+      "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.16/inhouse-notes-release-v2.0.16.apk",
+      "apkSha256": "4537232db65f46b50750d69050457164759f488358e25c88cf6582c45b8dc3a8",
+      "apkSizeBytes": 34114758,
+      "changelog": "Ecuaciones en LaTeX a la primera, solo el paso siguiente y tus números",
+      "releasedAt": "2026-12-26T12:30:36+00:00"
+    },
     {
       "version": "2.0.15",
       "versionCode": 47,
