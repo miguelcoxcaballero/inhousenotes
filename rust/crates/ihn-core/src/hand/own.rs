@@ -519,6 +519,8 @@ struct Sample {
     joins: (Option<usize>, Option<usize>),
     /// Space to the next letter of the word, when there was one.
     gap: Option<f64>,
+    /// The letters at both sides are where they should be, so that this one is what the text says, whatever it looks like.
+    sure: bool,
 }
 
 /// The text of a line without its spaces: each character, and whether a space follows.
@@ -624,7 +626,11 @@ impl Reading {
             if text[h.c].1 {
                 spaces.extend(next);
             }
-            Sample { id: (0, i), c: text[h.c].0, look, ink, joins, gap: next.filter(|_| !text[h.c].1) }
+            let before = i.checked_sub(1).and_then(|i| hits.get(i)).filter(|b| b.to == h.from && b.c + 1 == h.c);
+            let after = hits.get(i + 1).filter(|n| n.from == h.to && n.c == h.c + 1);
+            let ends = (h.c == 0 && h.from == 0, h.c + 1 == text.len() && h.to == p.len());
+            let sure = (ends.0 || before.is_some_and(|b| b.cost < BESIDE)) && (ends.1 || after.is_some_and(|n| n.cost < BESIDE)) && !(ends.0 && ends.1);
+            Sample { id: (0, i), c: text[h.c].0, look, ink, joins, gap: next.filter(|_| !text[h.c].1), sure }
         }).collect();
         Some(Read { line: 0, frame, samples, spaces })
     }
@@ -638,6 +644,10 @@ const KEPT: usize = 8;
 const ALONE: f64 = 0.36;
 /// The same when several of theirs are alike.
 const TOGETHER: f64 = 0.5;
+/// How unlike to theirs the letters beside one may be for it to be sure.
+const BESIDE: f64 = 0.4;
+/// So many alike, all sure, are how they make a letter, even if nobody else does.
+const USUAL: usize = 3;
 
 /// Their handwriting. [`Hand::text`] keeps it in the format of `hand.txt`, after a line with its measures.
 #[derive(Default)]
@@ -825,14 +835,20 @@ fn group(reads: &[Read], drawn: &Forms) -> BTreeMap<char, Vec<Sample>> {
         // A speck that the letter does not have is from something else.
         let specks = |ink: &[Vec<P>]| ink.iter().filter(|s| { let b = span(s); (b[2] - b[0]).max(b[3] - b[1]) < 0.3 }).count();
         let most = alphabet().get(&c).map_or(2, |gs| gs.iter().map(|g| specks(&ink_of(g))).max().unwrap_or(0));
-        let list: Vec<(&Sample, f64)> = list.into_iter().filter(|s| specks(&s.ink) <= most).map(|s| (s, plain(s))).filter(|(s, d)| *d < TOGETHER && own(s, *d)).collect();
+        // Those that they make in a way of their own: sure ones that look like each other.
+        let sure: Vec<&Sample> = list.iter().copied().filter(|s| s.sure).collect();
+        let peculiar = |s: &Sample| s.sure && sure.iter().filter(|o| s.look.unlike(&o.look) < 0.27).count() >= USUAL;
+        let (theirs, list): (Vec<&Sample>, Vec<&Sample>) = list.into_iter().partition(|s| peculiar(s));
+        let list: Vec<(&Sample, f64)> = list.into_iter().filter(|s| specks(&s.ink) <= most).map(|s| (s, plain(s))).filter(|(s, d)| *d < TOGETHER && own(s, *d)).chain(theirs.iter().map(|s| (*s, plain(s)))).collect();
         let mut good: Vec<(&Sample, f64)> = list.iter().filter_map(|(s, d)| {
             let mut near: Vec<f64> = list.iter().filter(|o| !std::ptr::eq(o.0, *s)).map(|o| s.look.unlike(&o.0.look)).collect();
             crate::sort::by(&mut near, f64::total_cmp);
             let friends = near.iter().filter(|n| **n < 0.3).count();
             // Mean of the distance to its nearest and to the drawn form.
             let kin = near.iter().take(3).sum::<f64>() / near.len().clamp(1, 3) as f64;
-            (friends >= 1 || *d < ALONE).then(|| (*s, if near.is_empty() { *d } else { kin * 0.7 + d * 0.3 }))
+            // What they do most comes first, and only then what is like the drawn one.
+            let often = friends as f64 / list.len() as f64;
+            (friends >= 1 || *d < ALONE).then(|| (*s, if near.is_empty() { *d } else { kin * 0.8 + d * 0.2 - often * 0.3 }))
         }).collect();
         crate::sort::by(&mut good, |a, b| a.1.total_cmp(&b.1));
         let own: Vec<Sample> = good.into_iter().take(KEPT).map(|g| g.0.clone()).collect();
@@ -864,10 +880,10 @@ impl Hand {
             let all = self.glyphs.entry(c).or_default();
             all.extend(forms);
             while all.len() > REMEMBERED {
-                // The odd one goes, or else the oldest.
+                // The odd one goes, or else the oldest: how they write now counts more.
                 let looks: Vec<Look> = all.iter().map(|g| { let ink = ink_of(g); look(ink.iter().map(Vec::as_slice)) }).collect();
                 let odd = |i: usize| looks.iter().map(|o| looks[i].unlike(o)).sum::<f64>() / (looks.len() - 1) as f64;
-                let worst = (0..looks.len()).map(|i| (i, odd(i))).fold((0, 0.3), |w, o| if o.1 > w.1 { o } else { w }).0;
+                let worst = (0..looks.len()).filter(|&i| looks.iter().filter(|o| looks[i].unlike(o) < 0.3).count() < 1 + USUAL).map(|i| (i, odd(i))).fold((0, 0.3), |w, o| if o.1 > w.1 { o } else { w }).0;
                 all.remove(worst);
             }
         }
@@ -981,6 +997,33 @@ mod tests {
         super::super::wear(None);
         assert!(!own.strokes.is_empty() && own != plain);
         assert_eq!(super::super::write("la suma", 9.0, 1e4, 3), plain);
+    }
+
+    #[test]
+    fn a_letter_made_in_a_way_of_their_own_is_learnt_as_it_is() {
+        // Their r is a tall hook, their e a small Greek one, and their s goes under the line.
+        let g = |advance: f64, strokes: Vec<Vec<(f64, f64)>>| Glyph { advance, strokes: strokes.into_iter().map(|s| s.into_iter().map(|p| (p.0, p.1, false)).collect()).collect(), joins: (None, None) };
+        let odd = [
+            ('r', g(62.0, vec![vec![(0.0, 150.0), (30.0, 160.0), (58.0, 130.0), (30.0, 96.0), (6.0, 60.0), (30.0, 10.0), (62.0, 0.0)]])),
+            ('e', g(58.0, vec![vec![(56.0, 86.0), (30.0, 100.0), (6.0, 80.0), (30.0, 54.0), (4.0, 28.0), (26.0, 0.0), (58.0, 14.0)]])),
+            ('s', g(40.0, vec![vec![(40.0, 96.0), (12.0, 90.0), (20.0, 40.0), (24.0, -30.0), (0.0, -60.0)]])),
+        ];
+        let mut glyphs: BTreeMap<char, Vec<Glyph>> = alphabet().iter().map(|(c, g)| (*c, g.clone())).collect();
+        for (c, o) in &odd {
+            glyphs.insert(*c, vec![o.clone()]);
+        }
+        super::super::WORN.with(|w| *w.borrow_mut() = Some(std::rc::Rc::new(Hand { glyphs, slant: 0.1, gap: 24.0, space: 90.0, size: 1.0 })));
+        let page = page();
+        super::super::wear(None);
+        let all: Vec<(Line, String)> = lines(&page.iter().map(Vec::as_slice).collect::<Vec<_>>()).into_iter().zip(TEXTS.map(String::from)).collect();
+        let hand = learn(&all);
+        let worn = hand.styled();
+        for (c, o) in &odd {
+            let real = look(ink_of(o).iter().map(Vec::as_slice));
+            let far = |h: &Hand| { let l = h.looks(*c); l.iter().map(|l| l.unlike(&real)).sum::<f64>() / l.len().max(1) as f64 };
+            assert!(hand.glyphs.get(c).is_some_and(|g| g.len() >= USUAL), "{c}: {:?}", hand.letters().collect::<Vec<_>>());
+            assert!(far(&hand) < 0.3 && far(&worn) < 0.3, "{c}: learnt {} worn {} drawn {}", far(&hand), far(&worn), unlike_drawn(*c, &real));
+        }
     }
 
     #[test]

@@ -21,6 +21,8 @@ use ihn_core::render::cmd::{Cap, Surf};
 
 /// `{on, at: ms of the last time, hand: text of `Hand`, seen: marks of the lines read}`
 const LS: &str = "inhouse_agent_hand";
+/// Goes up when it learns better, so that their notebooks are read again.
+const WAY: f64 = 2.0;
 /// The first pressure of what the companion writes in a notebook: it does not learn from its own writing.
 pub const NOT_THEIRS: f32 = 0.437_219;
 const ROWS: usize = 14;
@@ -83,17 +85,19 @@ struct Kept {
 
 fn stored(host: &mut dyn Host) -> Kept {
     let Some(j) = host.ls(LsOp::Get, LS, None).and_then(|s| Json::parse(&s)) else { return Kept { on: true, ..Kept::default() } };
+    // What was read by an older way of learning is read once more.
+    let same = j.get("way").and_then(Json::as_f64) == Some(WAY);
     Kept {
         on: j.get("on").is_some_and(Json::truthy),
-        at: j.get("at").and_then(Json::as_f64).unwrap_or(0.0),
+        at: j.get("at").and_then(Json::as_f64).filter(|_| same).unwrap_or(0.0),
         hand: own::Hand::parse(j.text("hand")).unwrap_or_default(),
-        seen: j.text("seen").split(' ').filter_map(|s| u32::from_str_radix(s, 16).ok()).collect(),
+        seen: j.text("seen").split(' ').filter(|_| same).filter_map(|s| u32::from_str_radix(s, 16).ok()).collect(),
     }
 }
 
 fn keep(host: &mut dyn Host, k: &Kept) {
     let seen: Vec<String> = k.seen[k.seen.len().saturating_sub(SEEN)..].iter().map(|s| format!("{s:x}")).collect();
-    host.ls(LsOp::Set, LS, Some(&format!("{{\"on\":{},\"at\":{:.0},\"hand\":{},\"seen\":\"{}\"}}", k.on, k.at, json_str(&k.hand.text()), seen.join(" "))));
+    host.ls(LsOp::Set, LS, Some(&format!("{{\"way\":{WAY},\"on\":{},\"at\":{:.0},\"hand\":{},\"seen\":\"{}\"}}", k.on, k.at, json_str(&k.hand.text()), seen.join(" "))));
 }
 
 /// There is enough of it to write with.
@@ -318,7 +322,7 @@ fn draw(app: &mut App, host: &mut dyn Host) {
 }
 
 const READ: &str = "Each numbered row of the picture is one line of somebody's handwriting. Give the exact text of every row, character by character as it is written: their own capitals, accents, punctuation and mistakes, with a space between words. Give an empty string for a row with fractions, roots or other things that are not in one line, a drawing, crossed out words, or anything that you cannot read with certainty: a wrong text is worse than none. Answer only with JSON, with one string for each row in their order: {\"rows\":[\"…\",\"…\"]}";
-const JUDGE: &str = "Every numbered cell of the picture has a printed character and, at its right, the same character cut out of somebody's handwriting. Find the cells where it was cut out badly: a part of it is missing, it has a piece of its neighbour, or a reader would take it for another character. A peculiar form that can be read is right. Answer only with JSON, with the numbers of the bad cells: {\"bad\":[3,17]}";
+const JUDGE: &str = "Every numbered cell of the picture has a printed character and, at its right, the same character cut out of somebody's handwriting. Find the cells where it was cut out badly: a part of it is missing, it has a piece of its neighbour, or a reader would take it for another character. A peculiar form that can be read is right, and so is one that several cells of the same character share: that is how they make it. Answer only with JSON, with the numbers of the bad cells: {\"bad\":[3,17]}";
 
 #[inline(never)]
 pub fn io(app: &mut App, host: &mut dyn Host, io: &Io) -> bool {

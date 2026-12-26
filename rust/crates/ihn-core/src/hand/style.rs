@@ -198,14 +198,20 @@ fn doubt(c: char, l: &Look) -> f64 {
 fn letter(c: char, forms: &[Glyph], how: &Manner) -> Vec<Glyph> {
     let drawn = alphabet().get(&c).map_or(&[][..], Vec::as_slice);
     let models: Vec<Vec<Vec<P>>> = drawn.iter().map(|g| ink_of(&how.draw(c, g)).iter().map(|s| even(s)).collect()).collect();
-    let good: Vec<Glyph> = forms.iter().filter_map(|g| alone(c, g)).collect();
+    let mut good: Vec<Glyph> = forms.iter().filter_map(|g| alone(c, g)).collect();
+    // Hardly ever whole: that is how they make it.
+    if forms.len() > 3 && good.len() * 4 < forms.len() {
+        good = forms.to_vec();
+    }
     let mut best = f64::MAX;
     let mut left: Vec<(&Glyph, Vec<Vec<P>>)> = good.iter().map(|g| (g, ink_of(g).iter().map(|s| even(s)).collect::<Vec<_>>())).filter(|k| !k.1.is_empty()).collect();
     let mut out = Vec::new();
     while !left.is_empty() && (out.is_empty() || left.len() > 1 && left.len() * 3 >= forms.len()) {
         let looks: Vec<_> = left.iter().map(|k| look(k.1.iter().map(Vec::as_slice))).collect();
         // The most typical one, and those that are made as it is.
-        let cost = |i: usize| looks.iter().map(|o| looks[i].unlike(o)).sum::<f64>() / looks.len() as f64 + doubt(c, &looks[i]);
+        // With enough of them, what they do most counts more than what is easy to read.
+        let trust = if left.len() > 3 { 0.2 } else { 1.0 };
+        let cost = |i: usize| looks.iter().map(|o| looks[i].unlike(o)).sum::<f64>() / looks.len() as f64 + doubt(c, &looks[i]) * trust;
         let first = (0..left.len()).min_by(|&a, &b| cost(a).total_cmp(&cost(b))).unwrap_or(0);
         let hard = doubt(c, &looks[first]);
         let (g, ink) = left.swap_remove(first);
@@ -220,7 +226,7 @@ fn letter(c: char, forms: &[Glyph], how: &Manner) -> Vec<Glyph> {
             _ => true,
         });
         // The other way is theirs too if it is as clear as this one; if not, it may be half a letter.
-        if out.is_empty() || all.len() > 1 && hard < best + 0.05 {
+        if out.is_empty() || all.len() > 1 && (hard < best + 0.05 || all.len() > 2) {
             best = best.min(hard);
             out.extend(finish(c, g, &all, &boxes, &models));
         }
@@ -246,8 +252,11 @@ fn finish(c: char, first: &Glyph, all: &[Vec<Vec<P>>], boxes: &[[f64; 4]], model
     let own = usual(2);
     let wide = (own + (to[2] - to[0] - own) * WIDE).clamp((to[2] - to[0]) * 0.55, ((to[2] - to[0]) * 1.7).max(0.2));
     // On the line they stand all.
-    let foot = if to[1] > -0.2 { 0.75 } else { LEVEL };
-    let target = [0.0, usual(1) + (to[1] - usual(1)) * foot, wide, usual(3) + (to[3] - usual(3)) * LEVEL];
+    // What they always make in a way of their own is left as it is.
+    let theirs = all.len() > 2 && near.1.is_none();
+    let (foot, level) = if theirs { (if usual(1) < -0.2 { 0.0 } else { 0.5 }, 0.15) } else { (if to[1] > -0.2 { 0.75 } else { LEVEL }, LEVEL) };
+    let wide = if theirs { own } else { wide };
+    let target = [0.0, usual(1) + (to[1] - usual(1)) * foot, wide, usual(3) + (to[3] - usual(3)) * level];
     let done = |k: &[Vec<P>], by: f64| -> Vec<Vec<P>> {
         let k = match &near.1 { Some(m) => blend(k, m, by), None => k.to_vec() };
         fit(&k.iter().map(|s| smooth(s, 1)).collect::<Vec<_>>(), target)
@@ -255,7 +264,7 @@ fn finish(c: char, first: &Glyph, all: &[Vec<Vec<P>>], boxes: &[[f64; 4]], model
     // As much of theirs as can be read.
     let clear = CLEAR + 0.04 * (n - 1.0).min(3.0);
     let mut by = SHAPE[(all.len() - 1).min(3)];
-    while doubt(c, &look(done(&mean, by).iter().map(Vec::as_slice))) > clear {
+    while all.len() < 3 && doubt(c, &look(done(&mean, by).iter().map(Vec::as_slice))) > clear {
         by += 0.12;
         if near.1.is_none() || by > 0.75 {
             return Vec::new();
