@@ -1,10 +1,10 @@
 {
-  "version": "2.0.17",
-  "versionCode": 49,
+  "version": "2.0.18",
+  "versionCode": 50,
   "required": true,
-  "apkSizeBytes": 34172102,
-  "apkSha256": "5d1275067fbe276e3124a181c16013a3282cd5c76240619e067ed24ef555dc4b",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.17/inhouse-notes-release-v2.0.17.apk",
-  "publishedAppVersion": "6.26.0",
-  "releaseNotes": "La IA explica sobre tu letra y las libretas abren al d\u00eda"
+  "apkSizeBytes": 34241734,
+  "apkSha256": "b0f778c539e952b425c64a528bce1b3283192f67f9e25684577ba982def624bb",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.18/inhouse-notes-release-v2.0.18.apk",
+  "publishedAppVersion": "6.27.0",
+  "releaseNotes": "La IA escribe en orden y dentro de la hoja"
 }
