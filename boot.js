@@ -138,6 +138,14 @@
             return !!editor && !editor.classList.contains('hidden');
         };
 
+        // The app objects to closing while the document just left is still on
+        // its way to Drive. Ask it the way the browser does, without a dialog.
+        const isSaving = () => {
+            const leaving = new Event('beforeunload', { cancelable: true });
+            root.dispatchEvent(leaving);
+            return leaving.defaultPrevented;
+        };
+
         const reloadInto = async (published) => {
             try {
                 if (root.sessionStorage.getItem(RELOAD_KEY) === published) return;
@@ -148,6 +156,7 @@
                 const registration = await root.navigator.serviceWorker?.getRegistration();
                 await registration?.update();
             } catch (error) { /* the reload below still revalidates the page */ }
+            while (isSaving()) await new Promise(resolve => setTimeout(resolve, 2000));
             // The registration can take seconds. Never discard an offline
             // fallback or interrupt a document opened during that wait.
             // A manual or programmatic reload revalidates the HTML anyway.
@@ -176,7 +185,18 @@
             }
         };
 
-        const start = () => setTimeout(check, 1200);
+        // Whoever stays in one notebook after another hears of a release on
+        // the way back Home, once what they wrote has had time to be saved.
+        const watchEditor = () => {
+            const editor = documentRef.getElementById('editor-view');
+            let wasEditing = isEditing();
+            if (editor) new MutationObserver(() => {
+                const now = isEditing();
+                if (wasEditing && !now) setTimeout(check, 4000);
+                wasEditing = now;
+            }).observe(editor, { attributes: true, attributeFilter: ['class'] });
+        };
+        const start = () => { watchEditor(); setTimeout(check, 1200); };
         if (documentRef.readyState === 'complete') start();
         else root.addEventListener('load', start, { once: true });
         documentRef.addEventListener('visibilitychange', () => {

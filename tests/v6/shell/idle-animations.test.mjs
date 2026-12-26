@@ -82,8 +82,8 @@ test('an infinite animation only moves transform or opacity, so it never repaint
   assert.deepEqual(offenders, []);
 });
 
-test('placeholder shimmers and the peer search pulse are bounded', () => {
-  const bounded = ['drive-skeleton-shimmer', 'drive-skeleton-slide', 'presence-peer-connecting', 'presence-peer-connecting-scale', 'presence-peer-connecting-glow'];
+test('placeholder shimmers are bounded', () => {
+  const bounded = ['drive-skeleton-shimmer', 'drive-skeleton-slide'];
   let seen = 0;
   for (const rule of rules) {
     const d = decls(rule.body);
@@ -92,36 +92,19 @@ test('placeholder shimmers and the peer search pulse are bounded', () => {
       if (!bounded.includes(name)) continue;
       seen++;
       const n = count ?? (counts.length ? Number(counts[0]) : 1);
-      // The pulse and halo take their shared 2.6s duration from the rule above them.
-      const cycle = seconds ?? 2.6;
+      const cycle = seconds;
       assert.ok(Number.isFinite(n) && n >= 1 && n * cycle <= 61, `${rule.selector}: ${name} runs ${n} x ${cycle}s`);
     }
   }
-  // Pulse (::before ring, ::after halo), the Home placeholders and the
-  // share placeholders all declare one.
-  assert.ok(seen >= 8, `found ${seen} bounded shimmer/pulse declarations`);
-  const pulse = rules.find(r => r.selector.includes('.presence-avatar-wrapper.p2p-connecting::before,') && !r.media);
-  assert.ok(pulse, 'shared pulse timing rule');
-  const d = decls(pulse.body);
-  assert.equal(d.get('animation-iteration-count'), '23');
-  assert.equal(d.get('animation-duration'), '2.6s');
-  assert.equal(d.get('animation-fill-mode'), 'forwards');
+  // The Home placeholders and the share placeholders all declare one.
+  assert.ok(seen >= 5, `found ${seen} bounded shimmer/pulse declarations`);
 });
 
-test('the peer search pulse runs on the compositor and keeps its static reduced-motion look', () => {
-  for (const name of ['presence-peer-connecting', 'presence-peer-connecting-scale', 'presence-peer-connecting-glow']) {
+test('the people in the header move once, on the compositor, when they come and go', () => {
+  for (const name of ['presenceIn', 'presencePopup']) {
     for (const p of animatedProperties(name)) assert.ok(COMPOSITOR.has(p), `${name} animates ${p}`);
   }
-  const ring = rules.find(r => r.selector === '.presence-avatar-wrapper.p2p-connecting::before' && !r.media);
-  assert.equal(decls(ring.body).get('animation-name'), 'presence-peer-connecting');
-  assert.equal(decls(ring.body).get('will-change'), undefined, 'no permanent layer hint');
-  const halo = rules.find(r => r.selector === '.presence-avatar-wrapper.p2p-connecting::after' && !r.media);
-  assert.equal(decls(halo.body).get('animation-name'), 'presence-peer-connecting-scale, presence-peer-connecting-glow');
-  const reduced = rules.filter(r => r.media.includes('prefers-reduced-motion') && r.selector.includes('p2p-connecting'));
-  const reducedRing = decls(reduced.find(r => r.selector.endsWith('::before')).body);
-  assert.equal(reducedRing.get('animation'), 'none');
-  assert.match(reducedRing.get('box-shadow'), /0 0 9px rgba\(66, 133, 244, 0\.42\)/);
-  assert.equal(decls(reduced.find(r => r.selector.endsWith('::after')).body).get('content'), 'none');
+  assert.doesNotMatch(rules.filter(r => /presence/.test(r.selector)).map(r => r.body).join(' '), /infinite/);
 });
 
 test('the pull-to-refresh spinner spins only while it can be seen', () => {

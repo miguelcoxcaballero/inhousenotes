@@ -748,7 +748,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
         }
         Event::Frame(_) if std::mem::take(&mut app.st.shell.blur) => {
             let out = host.out();
-            let pressed = out.query(Node::DOCUMENT, "button:focus, .btn:focus, .tool-btn:focus, .drive-profile-btn:focus, .presence-popup-close:focus");
+            let pressed = out.query(Node::DOCUMENT, "button:focus, .btn:focus, .tool-btn:focus, .drive-profile-btn:focus");
             out.blur(pressed);
             out.release(pressed);
         }

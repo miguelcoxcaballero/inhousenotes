@@ -114,20 +114,11 @@ test('(a) two devices over P2P: live ink, concurrent strokes and erases converge
   // A device alone writes nothing until it edits (SYNC §9.2): A's first stroke publishes its record.
   await stroke(A.page, cdpA, line(100, 200));
   await expect.poll(async () => (await collab(A.page)).unsealed, { timeout: 20_000 }).toBe(0);
-  await B.context.addInitScript(() => addEventListener('DOMContentLoaded', () => {
-    window.__seen = new Set();
-    const row = document.getElementById('presence-avatars');
-    new MutationObserver(() => row.querySelectorAll('.presence-avatar-wrapper').forEach(w => window.__seen.add(w.className))).observe(row, { childList: true, subtree: true, attributes: true });
-  }));
   await openDoc(B.page);
   // Presence: the newcomer sees A at once, writes its record (Company) and the handshake starts.
-  await expect(B.page.locator('#presence-avatars .presence-avatar-wrapper')).toHaveCount(1, { timeout: 10_000 });
-  await expect(A.page.locator('#presence-avatars .presence-avatar-wrapper')).toHaveCount(1, { timeout: 30_000 });
-  await expect(A.page.locator('#presence-avatars .presence-avatar-wrapper.p2p-connected')).toHaveCount(1, { timeout: 40_000 });
-  await expect(B.page.locator('#presence-avatars .presence-avatar-wrapper.p2p-connected')).toHaveCount(1, { timeout: 10_000 });
-  await expect(A.page.locator('#presence-avatars .presence-peer-badge')).toHaveCount(1);
-  expect(await B.page.evaluate(() => [...window.__seen])).toEqual(expect.arrayContaining(['presence-avatar-wrapper p2p-connecting', 'presence-avatar-wrapper p2p-connected']));
-  expect((await collab(A.page)).mode).toBe('Linked');
+  await expect(B.page.locator('#presence-avatars .presence-face')).toHaveCount(1, { timeout: 10_000 });
+  await expect(A.page.locator('#presence-avatars .presence-face')).toHaveCount(1, { timeout: 30_000 });
+  for (const d of [A, B]) await expect.poll(async () => (await collab(d.page)).mode, { timeout: 40_000 }).toBe('Linked');
 
   // Live ink: while A's pen is down, B holds the stroke in its overlay table.
   const cdpB = await B.context.newCDPSession(B.page);
@@ -180,11 +171,17 @@ test('(a) two devices over P2P: live ink, concurrent strokes and erases converge
   const records = Object.keys(mock.drive.file('v6-doc').properties).filter(k => k.startsWith('ihn6_'));
   expect(records.length).toBe(2);
 
-  // Popup: own device first, the other device over peer-to-peer.
+  // The other device, in a line. A touch anywhere closes it.
   await A.page.click('#presence-avatars');
   await expect(A.page.locator('#presence-popup')).not.toHaveClass(/hidden/);
-  await expect(A.page.locator('.presence-device-connection')).toHaveCount(2);
-  await expect(A.page.locator('.presence-device-connection').nth(1)).toContainText('Peer-to-peer');
+  await expect(A.page.locator('.presence-person')).toHaveCount(1);
+  await expect(A.page.locator('.presence-person b')).toHaveText('You');
+  await expect(A.page.locator('.presence-person small')).toHaveText(/\S/);
+  if (process.env.IHN_SHOTS) { await A.page.waitForTimeout(400); await A.page.screenshot({ path: `${process.env.IHN_SHOTS}/people-one.png` }); }
+  await A.page.click('#presence-popup');
+  await expect(A.page.locator('#presence-popup')).toHaveClass(/hidden/);
+  await A.page.click('#presence-avatars');
+  await expect(A.page.locator('#presence-popup')).not.toHaveClass(/hidden/);
   await A.page.keyboard.press('Escape');
   await expect(A.page.locator('#presence-popup')).toHaveClass(/hidden/);
   expect([...A.problems, ...B.problems, ...problems]).toEqual([]);
@@ -203,10 +200,10 @@ test('(b) relay only, and a viewer of another account that never writes or conne
   await openDoc(B.page);
   await openDoc(V.page, { edit: false });
   expect((await session(V.page)).writable).toBe(false);
-  await expect(B.page.locator('#presence-avatars .presence-avatar-wrapper')).toHaveCount(1, { timeout: 10_000 });
-  await expect(A.page.locator('#presence-avatars .presence-avatar-wrapper')).toHaveCount(1, { timeout: 30_000 });
+  await expect(B.page.locator('#presence-avatars .presence-face')).toHaveCount(1, { timeout: 10_000 });
+  await expect(A.page.locator('#presence-avatars .presence-face')).toHaveCount(1, { timeout: 30_000 });
   // The viewer shows both editors and is shown by nobody.
-  await expect(V.page.locator('#presence-avatars .presence-avatar-wrapper')).toHaveCount(2, { timeout: 30_000 });
+  await expect(V.page.locator('#presence-avatars .presence-face')).toHaveCount(2, { timeout: 30_000 });
   expect(['Company', 'RelayOnly']).toContain((await collab(A.page)).mode);
   const cdpB = await B.context.newCDPSession(B.page);
   const base = (await session(A.page)).live;
@@ -221,8 +218,15 @@ test('(b) relay only, and a viewer of another account that never writes or conne
   }
   await same(A.page, B.page, 15_000);
   await same(A.page, V.page, 15_000);
-  // Relay-only presence: no P2P classes.
-  await expect(A.page.locator('#presence-avatars .presence-avatar-wrapper.p2p-connected')).toHaveCount(0);
+  if (process.env.IHN_SHOTS) {
+    await V.page.click('#presence-avatars');
+    await V.page.waitForTimeout(400);
+    await V.page.screenshot({ path: `${process.env.IHN_SHOTS}/people-two.png` });
+    await V.page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await V.page.waitForTimeout(300);
+    await V.page.screenshot({ path: `${process.env.IHN_SHOTS}/people-dark.png` });
+    await V.page.keyboard.press('Escape');
+  }
   expect(V.writes).toEqual([]);
   expect(Object.keys(mock.drive.file('v6-doc').properties).filter(k => k.startsWith('ihn6_')).length).toBe(2);
   samples.sort((x, y) => x - y);

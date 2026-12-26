@@ -37,9 +37,8 @@ use ihn_sync::{ArchiveRef, AssetRef, Channel, Config, Dest, Lifecycle, LockEvent
 
 const T_TICK: u32 = tag(Mod::Collab, 1);
 const T_LOCK: u32 = tag(Mod::Collab, 2);
-pub(crate) const T_RING: u32 = tag(Mod::Collab, 3);
+pub(crate) const T_GONE: u32 = tag(Mod::Collab, 3);
 pub(crate) const L_AVATARS: u32 = tag(Mod::Collab, 4);
-pub(crate) const L_POPUP_CLOSE: u32 = tag(Mod::Collab, 5);
 pub(crate) const L_DOC_CLICK: u32 = tag(Mod::Collab, 6);
 pub(crate) const L_DOC_KEY: u32 = tag(Mod::Collab, 7);
 
@@ -303,16 +302,6 @@ fn wire_label(label: &str) -> String {
         out.push(c);
     }
     out.replace('|', "")
-}
-
-/// 5.18.0 `detectPresenceLocationLabel()`: `REGION · tz`, the time zone, the region, or `Unknown`.
-pub fn location_label(app: &App) -> String {
-    match (app.cfg.region.as_str(), app.cfg.time_zone.as_str()) {
-        ("", "") => "Unknown".into(),
-        (r, "") => r.into(),
-        ("", tz) => tz.into(),
-        (r, tz) => format!("{r} · {tz}"),
-    }
 }
 
 fn channel_name(account: &str, doc: &str) -> String { format!("ihn6:{:016x}:{doc}", fnv1a64(account.as_bytes())) }
@@ -984,7 +973,7 @@ pub fn event(app: &mut App, host: &mut dyn Host, event: &Event) -> u32 {
                 app.sched.timer(host.out(), T_LOCK, 500.0);
             }
         }
-        Event::Timer(T_RING) => presence::update(app, host),
+        Event::Timer(T_GONE) => presence::gone(app, host),
         Event::Frame(_) => paint_overlays(app, host),
         Event::Io(io_ev) if io_ev.req == app.st.collab.kv_req.0 && io_ev.req != 0 => {
             app.st.collab.kv_req.0 = 0;
@@ -1047,7 +1036,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_label_and_location_follow_5_18() {
+    fn device_label_follows_5_18() {
         const LINUX: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
         const ANDROID: &str = "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36";
         const IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
@@ -1064,14 +1053,6 @@ mod tests {
         assert_eq!(label_of("x", "", b't'), "Tablet");
         assert_eq!(wire_label("  A very long platform|name  "), "A very long plat");
         assert_eq!(wire_label("Open|BSD"), "OpenBSD");
-        let mut app = App::new(crate::shell::testkit::config(0, "http://127.0.0.1/?e2e=1"));
-        assert_eq!(location_label(&app), "Unknown");
-        app.cfg.time_zone = "UTC".into();
-        assert_eq!(location_label(&app), "UTC");
-        app.cfg.region = "US".into();
-        assert_eq!(location_label(&app), "US · UTC");
-        app.cfg.time_zone.clear();
-        assert_eq!(location_label(&app), "US");
     }
 
     #[test]

@@ -235,7 +235,7 @@ fn people_see_each_other_and_a_reader_writes_nothing() {
     assert!(!r.visible("#mode-toggle-btn"));
     p.ink(200.0);
     let base = p.live();
-    let faces = "#presence-avatars .presence-avatar-wrapper";
+    let faces = "#presence-avatars .presence-face";
     p.with(&mut q, "they see each other", |p, q| {
         r.run(5);
         p.count(faces) == 1 && q.count(faces) == 1 && q.live() == base

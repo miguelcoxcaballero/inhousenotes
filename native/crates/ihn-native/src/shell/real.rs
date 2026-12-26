@@ -112,7 +112,7 @@ pub fn back(ui: &mut Ui) -> bool {
     }
     let close = find(
         ui,
-        ".save-debug-backdrop.visible .save-debug-close, #presence-popup:not(.hidden) .presence-popup-close, #pages-panel.visible #panel-close, #timeline-panel.visible #btn-close-timeline",
+        ".save-debug-backdrop.visible .save-debug-close, #presence-popup:not(.hidden), #pages-panel.visible #panel-close, #timeline-panel.visible #btn-close-timeline",
     );
     if some(close) {
         click(ui, close);

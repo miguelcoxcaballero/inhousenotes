@@ -53,7 +53,7 @@ function bindAndroidBack(channel) {
       modal.querySelector('[id$="-cancel"], .panel-close, #btn-close-share-modal, #drive-bin-close')?.click();
       return;
     }
-    const close = document.querySelector('.save-debug-backdrop.visible .save-debug-close, #presence-popup:not(.hidden) .presence-popup-close, #pages-panel.visible #panel-close, #timeline-panel.visible #btn-close-timeline');
+    const close = document.querySelector('.save-debug-backdrop.visible .save-debug-close, #presence-popup:not(.hidden), #pages-panel.visible #panel-close, #timeline-panel.visible #btn-close-timeline');
     if (close) return close.click();
     if (document.querySelector('.drive-profile-menu:not(.hidden), .drive-card-dropdown:not(.hidden), .drive-color-popup')) {
       document.body.click();

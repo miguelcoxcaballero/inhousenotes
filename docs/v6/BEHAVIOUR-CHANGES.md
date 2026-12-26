@@ -222,3 +222,11 @@ Differences from the published 6.0.0 (`488f6d7`). Details and tuning: `docs/v6/N
 |---|---|---|---|---|
 | K-1 | The key and the chosen model were only on the device: signing out or installing again lost them. | A copy is in the `appProperties` of an empty file of the person's own Drive ("Inhouse Notes – AI connection"), which Drive shows to this app alone. A device without a connection takes it after signing in. Never in the sync folder, which is shared by link; files of other people are not looked at. | Requested. | yes |
 | K-2 | "Disconnect" forgot the key on the device. | It also takes it out of the Google account and bins the file. Signing out only clears the device. | K-1 | no |
+
+## 11. Who else is here (6.24.0)
+
+| Id | 6.23.0 | Now | Why | Visible |
+|---|---|---|---|---|
+| P-1 | A photo per device, with save rings, a pulse while linking, and device and link badges. | A photo per person, up to three and "+n". It fades in and out once; nothing moves in between. | Requested. | yes |
+| P-2 | The popup listed accounts, e-mails, places, times, link and save states, with a title and a close button. | A name and its devices per person. Any touch or Escape closes it. The own device is not listed; the own account is "You" when it is open elsewhere. | Requested. | yes |
+| P-3 | An open window heard of a release when it started or was shown again on Home. | Also four seconds after leaving a notebook, and never before its export to Drive has ended. | A device that lives in the editor stayed on the old release. | yes |

@@ -120,6 +120,10 @@ test('release watcher: the running version and an open editor never reload', asy
   await expect(page.locator('#editor-view')).toBeVisible();
   await page.waitForTimeout(3000);
   expect(navigations).toBe(1);
+
+  // Back on Home it hears of the release without closing the app.
+  await page.evaluate(() => window.__IHN_TEST_API__.cmd('shell.show', { view: 'home' }));
+  await expect.poll(() => navigations, { timeout: 12000 }).toBe(2);
 });
 
 test('release check yields when a document opens during a worker update', async ({ page }) => {
