@@ -1982,7 +1982,7 @@ test('a long answer is one column in its order, inside the frame and off what is
   // One under another, and nothing between the lines of another one.
   const boxes = state.boxes.slice(1);
   expect(boxes.length).toBe(5);
-  for (const [i, b] of boxes.entries()) for (const c of boxes.slice(0, i)) expect(b[1] + 16 > c[3] || b[0] + 8 > c[2], JSON.stringify(boxes)).toBe(true);
+  for (const [i, b] of boxes.entries()) for (const c of boxes.slice(0, i)) expect(b[1] + 13 > c[3] || b[0] + 8 > c[2], JSON.stringify(boxes)).toBe(true);
   // One block, and not in two parts round their writing.
   for (const [i, b] of boxes.entries()) if (i) expect(b[1] - boxes[i - 1][3], JSON.stringify(boxes)).toBeLessThan(30);
   // The frame and the strips of the template.

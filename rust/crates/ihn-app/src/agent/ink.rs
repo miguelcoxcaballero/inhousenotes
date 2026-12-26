@@ -318,6 +318,12 @@ fn within(doc: &Doc, page: Id, r: [f64; 4]) -> Option<[f64; 4]> {
     all.or(near.1.filter(|b| b[2] - b[0] < 3.0 * (r[2] - r[0]) + 20.0 && b[3] - b[1] < 3.0 * (r[3] - r[1]) + 20.0))
 }
 
+/// The distance between lines where there is little room: as near to each other as they can be without touching.
+fn near(size: f64, rule: f64) -> f64 { (size * 2.35 / rule).ceil().max(1.0) * rule }
+
+/// How far the last line of a text reaches over the next one, with lines at `step`.
+fn tight(size: f64, step: f64) -> f64 { if step > 0.0 { ((hand::ASCENT + hand::DESCENT) * size - step).max(0.0) } else { 0.0 } }
+
 /// What a text takes: its box, whose last bit is the air above the next line.
 fn under(b: [f64; 4]) -> [f64; 4] { [b[0], b[1], b[2], (b[3] - CELL - 6.0).max(b[1] + 1.0)] }
 
@@ -365,7 +371,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
         // The strokes end at the feet of the letters or at what hangs below them; the box is the whole last line.
         let size = paper.size * small;
         let bottom = match paper.map.and_then(|m| m.rules([b[0], b[3] - 90.0, b[2].max(b[0] + 160.0), b[3] + 90.0], false)) {
-            Some(r) => { let near = r.near(b[3] - 2.0); near - if near > b[3] { r.step } else { 0.0 } + hand::DESCENT * size }
+            Some(r) => { let near = r.near(b[3] - 2.0); near - if near > b[3] { r.step } else { 0.0 } + hand::DESCENT * size - if small < 0.99 { tight(size, self::near(size, r.step)) } else { 0.0 } }
             None => b[3] - 4.0 + 0.4 * size,
         };
         let b = [b[0] + 4.0, b[1] + 4.0, b[2] - 4.0, bottom.max(b[3] - 4.0)];
@@ -421,6 +427,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 let room = fit.map_or((area[2] - x).max((area[2] - area[0]).min(170.0)), |f| f.w).min(before.map_or(f64::INFINITY, |l| l.room));
                 let after = |px: f64, py: f64| before.map_or(0.0, |l| (px - x).abs() * 2.0 + if py < l.b[3] - 6.0 && px < l.b[2] + 8.0 { 600.0 } else { 0.0 });
                 let mut best: Option<(hand::Written, (f64, f64, f64), f64)> = None;
+                let mut tighter = 0.0;
                 // What is still to come of the answer stands below the first of its texts.
                 let rest: Vec<&str> = if last.is_some() || alone || exact || drawn { Vec::new() } else {
                     items.iter().enumerate().skip(i + 1).filter(|(j, _)| !matches!(items.get(j + 1), Some(Item::Link(..)))).filter_map(|(_, t)| if let Item::Text { text, fit: None, .. } = t { Some(text.as_str()) } else { None }).collect()
@@ -435,9 +442,8 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                         break;
                     }
                     let rules = paper.map.filter(|_| !label).and_then(|m| lined(m, paper.size * small, (x, y), room)).map(|(r, size, step)| {
-                        // Where there is little room the lines are as near to each other as they can be read.
-                        let near = (size * 1.75 / r.step).ceil().max(1.0) * r.step;
-                        (r, size, if small < 1.0 { step.min(near) } else { step })
+                        let step = if small < 1.0 { step.min(near(size, r.step)) } else { step };
+                        (r, size, step)
                     });
                     let (size, step) = rules.map_or((paper.size * small, 0.0), |r| (r.1, r.2));
                     for share in [1.0, 0.7, 0.45] {
@@ -449,13 +455,14 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                         // It stands a hair over the rule.
                         let on = |y: f64| rules.map_or(y, |r| r.0.near(y + written.base) - 0.8 - written.base);
                         let want = Want { taken: &taken, next: if pointed { &free } else { &next }, area, mark, seen: paper.seen, on: &on, after: &after };
-                        let block = rest.iter().map(|t| hand::write_on(t, size, max, seed, step)).fold((written.w, written.h), |b, r| (b.0.max(r.w), b.1 + rules.map_or(r.h, |u| ihn_core::jsmath::round(r.h / u.0.step).max(1.0) * u.0.step)));
+                        let block = rest.iter().map(|t| hand::write_on(t, size, max, seed, step)).fold((written.w, written.h), |b, r| (b.0.max(r.w), b.1 + rules.map_or(r.h, |u| ((r.h - tight(size, step)) / u.0.step - 0.1).ceil().max(1.0) * u.0.step)));
                         // A narrower block costs its extra lines.
                         let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&want, (x, y), block) };
                         let cost = at.2 + (1.0 - share) * 40.0 + (1.0 - small) * 200.0;
                         if best.as_ref().is_none_or(|b| cost < b.1 .2) {
                             free_there = taken.count(at.0, at.1, block.0, block.1) + if pointed { 0 } else { next.count(at.0, at.1, block.0, block.1) } == 0 && after(at.0, at.1) < 600.0 && (before.is_some() || off(paper.seen, (at.0, at.1), block) < 12.0);
                             wide = max;
+                            tighter = tight(size, step);
                             best = Some((written, (at.0, at.1, cost), small));
                         }
                     }
@@ -467,7 +474,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                 }
                 // Far from the one before counts as no room too.
                 crowded |= before.is_some_and(|l| !free_there || small + 0.02 < l.small || (px - x).abs() > 60.0 || py - y > 2.2 * hand::LINE * paper.size);
-                let b = [px, py, px + written.w, py + written.h];
+                let b = [px, py, px + written.w, py + written.h - tighter];
                 spots.push((px, py));
                 for mut s in written.strokes.into_iter().filter(|s| s.xy.len() >= 4) {
                     for q in s.xy.chunks_exact_mut(2) {
@@ -843,6 +850,29 @@ mod tests {
             }
             let batch = tx.commit();
             doc.apply(&batch);
+            // The same on the screen of a computer, with their line in the way and a circle before the text.
+            let tx = |t: &str, y: f64| Item::Text { text: t.into(), x: 92.0, y, fit: None, tint: None };
+            let items = [
+                Item::Around([202.0, 534.0, 220.0, 552.0], None),
+                tx("Imagina y fija, por ejemplo $y = 2$:\n$\\int (3x^2 + 2) dx = x^3 + 2x + cte$\nEsa constante no es un número: puede ser cualquier función de y, y a eso le llamamos $g(y)$.", 723.0),
+                tx("Deriva $F = x^3 + xy + g(y)$ en y, término a término:", 772.0),
+                tx("$x^3$ → 0, $xy$ → x, $g(y)$ → $g'(y)$", 790.0),
+                tx("Y eso debe ser $N = x + 4y$:", 808.0),
+                tx("$x + g'(y) = x + 4y$", 827.0),
+            ];
+            let mut bad = Vec::new();
+            for size in [10.0, 11.0, 12.0, 13.0, 13.5, 14.0, 14.5, 15.0, 16.0, 17.0, 18.0] {
+                let of = |from: usize, n: usize, there: &[Ghost]| compose_at(&Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size, pen: 2.0, seed: 5, draft: false, exact: false, from, base: 0, kept: (there, Vec::new()), seen: Some([0.0, 387.0, 794.0, 1123.0]), map: Some(&map) }, &items[..n]);
+                let mut there: Vec<Ghost> = Vec::new();
+                for n in 1..=items.len() {
+                    let new = of(n - 1, n, &there);
+                    if new.3 { there = of(0, n, &[]).0 } else { there.extend(new.0) }
+                }
+                let boxes: Vec<[f64; 4]> = (1..items.len()).map(|n| bounds(&there.iter().filter(|s| s.group == n).cloned().collect::<Vec<_>>())).collect();
+                bad.push((size, boxes.iter().all(|b| b[1] > 330.0 && b[3] < 1040.0), boxes.windows(2).all(|b| b[1][1] > b[0][3] - 13.0 && b[1][1] < b[0][3] + 30.0), boxes.iter().all(|b| b[3] < 740.0 || b[1] > 764.0 || b[0] > 332.0)));
+            }
+            bad.retain(|b| !(b.1 && b.2 && b.3));
+            assert!(bad.is_empty(), "in the page, in one piece, off their line: {bad:?}");
             for (y, size) in [430.0, 560.0, 700.0, 900.0].into_iter().flat_map(|y| [(y, 11.0), (y, 14.0)]) {
                 let items: Vec<Item> = all.iter().enumerate().map(|(i, t)| if let Item::Text { text, .. } = t { Item::Text { text: text.clone(), x: 228.0, y: y + 25.0 * i as f64, fit: None, tint: None } } else { t.clone() }).collect();
                 let of = |from: usize, n: usize, there: &[Ghost]| compose_at(&Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size, pen: 2.0, seed: 5, draft: false, exact: false, from, base: 0, kept: (there, Vec::new()), seen: Some([0.0, 420.0, 794.0, 1123.0]), map: Some(&map) }, &items[..n]);
