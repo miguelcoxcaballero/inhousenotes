@@ -3,7 +3,7 @@
 Updated 2026-12-25 14:45 UTC.
 
 ## Live
-- Web **6.24.0**. Android channel A: **2.0.14 / 46**, fully native. B: 1.0.16.
+- Web **6.24.1**. Android channel A: **2.0.14 / 46**, fully native. B: 1.0.16.
 - Evidence: Production checks 51746645481 (c488b309), Native Android 51741666434 and Native checks 51738842149 green; 96,000
   simulated histories clean (51733225994); 1,600 kills of the browser during saves without a lost stroke (51720517845).
   Scores: `scores/latest.md`.
@@ -19,6 +19,7 @@ Updated 2026-12-25 14:45 UTC.
 - 6.24.0 / 2.0.14: the header shows a photo per person, without rings, badges or link states, and a touch lists names and
   devices. The web looks for a release on the way back Home, once the exit export has ended. **Order of a release:** run
   `release.mjs` first and build the APK from that commit. 2.0.13 was built before it and called itself 6.22.0.
+  After removing or changing an `animation` of `index.html`, run `node native/tools/record-anim.mjs`; the APK build compares them.
 - 6.23.0 / 2.0.13: one model only; `agent/aurora.rs` draws the light behind the panel's buttons on a canvas, from the loudness
   in `ear.rs` (a recogniser gives none: it is made up). Not yet seen on a real tablet.
 - 6.22.0 / 2.0.12: `agent/ear.rs` finds what they say in the sound of the microphone (web: message 4; Android: 5, a byte in
