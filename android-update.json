@@ -1,10 +1,10 @@
 {
-  "version": "2.0.13",
-  "versionCode": 45,
+  "version": "2.0.14",
+  "versionCode": 46,
   "required": true,
-  "apkSizeBytes": 34069702,
-  "apkSha256": "8a34ecb86c6409b08e8f8adf23f7d9b3671cbe72c900dbe7493126b8ecb255d8",
-  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.13/inhouse-notes-release-v2.0.13.apk",
-  "publishedAppVersion": "6.23.0",
-  "releaseNotes": "Aurora dorada al hablar, un solo modelo y siempre escuchando"
+  "apkSizeBytes": 33983686,
+  "apkSha256": "8b8d2f775ff9cf72f9283e4fe23ebaab8434b3e8fea222b0abb499a9224374e0",
+  "apkUrl": "https://github.com/miguelcoxcaballero/inhousenotes/releases/download/android-v2.0.14/inhouse-notes-release-v2.0.14.apk",
+  "publishedAppVersion": "6.24.1",
+  "releaseNotes": "Personas conectadas m\u00e1s limpias; muestra la versi\u00f3n 6.24"
 }
