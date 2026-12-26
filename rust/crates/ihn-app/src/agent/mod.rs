@@ -218,6 +218,8 @@ pub struct State {
     newer: Option<(Id, [f64; 4], f64)>,
     /// They said it while the question before was being answered.
     after: bool,
+    /// The part of the page that they saw when it was asked.
+    screen: Option<(Id, [f64; 4])>,
     last: f64,
     armed: bool,
     /// Questions in a row about new writing that had no answer: they are taking notes.
@@ -730,6 +732,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         (y0, y1) = if y0 <= 0.0 { (0.0, h * 0.5) } else { (h * 0.5, h) };
     }
     app.st.agent.old = place(app, page, fresh, seen).map(|b| (page, b));
+    app.st.agent.screen = Some((page, seen));
     let rh = y1 - y0;
     let k = px.0 as f64 / w;
     let scale = (PICTURE / w.max(rh)).min(k);
@@ -800,6 +803,10 @@ fn look(app: &mut App, host: &mut dyn Host) {
         seen: boxed(seen),
         next: next.iter().map(|b| boxed(*b)).collect(),
         paper: printed(app, page, (w, h), to_x, to_y),
+        empty: s.map_or(Vec::new(), |s| {
+            let how = ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: 1.0, seed: 0, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), seen: None, map: map(app, page) };
+            ink::empty(&how, seen)
+        }).iter().map(|b| boxed(*b)).collect(),
         line: map(app, page).and_then(|m| ink::lined(m, size, (seen[0], (seen[1] + seen[3]) / 2.0), w)).map_or(hand::LINE * size, |r| r.2) * scale,
         letter: 0.97 * size * scale,
         tapped: app.st.agent.tapped,
@@ -1148,11 +1155,16 @@ fn map(app: &App, page: Id) -> Option<&ruling::Map> {
     })
 }
 
-type Composed = (Vec<Ghost>, Vec<live::Piece>, Vec<(f64, f64)>);
+type Composed = (Vec<Ghost>, Vec<live::Piece>, Vec<(f64, f64)>, bool);
 fn composed(app: &App, page: Id, (w, h): (f64, f64), items: &[Item], how: How, from: usize, kept: &[Ghost]) -> Composed {
     let Some(s) = session::get(app) else { return Composed::default() };
     let size = ink::letter(&s.doc, page) * if how.size > 0.0 { how.size } else { 1.0 };
-    ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: pen(app).1, seed: how.seed, draft: how.draft, exact: how.exact, from, base: app.st.agent.base, kept: (kept, app.st.agent.pieces.iter().filter(|_| !kept.is_empty()).map(|p| p.area).collect()), map: map(app, page) }, items)
+    let st = &app.st.agent;
+    // The words that stay of an answer before are whole boxes too: nothing goes between their lines.
+    let of = |g: usize| ink::bounds(&kept.iter().filter(|k| k.group == g).cloned().collect::<Vec<_>>());
+    let old = st.parts.iter().filter(|p| p.0 < st.base && p.1.starts_with('"') && kept.iter().any(|k| k.group == p.0)).map(|p| of(p.0));
+    let areas = st.pieces.iter().filter(|_| !kept.is_empty()).map(|p| p.area).chain(old).collect();
+    ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: pen(app).1, seed: how.seed, draft: how.draft, exact: how.exact, from, base: app.st.agent.base, kept: (kept, areas), seen: st.screen.filter(|s| s.0 == page && !how.draft && !how.exact).map(|s| s.1), map: map(app, page) }, items)
 }
 
 /// What they said while something else was being answered.
@@ -1414,7 +1426,17 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     let old = app.st.agent.origin;
     let mut kept = if on { std::mem::take(&mut app.st.agent.ghosts) } else { Vec::new() };
     kept.iter_mut().for_each(|g| shift(g, (-old.0, -old.1)));
-    let (mut ghosts, mut pieces, spots) = composed(app, page, paper, items, how, from, &kept);
+    let (mut ghosts, mut pieces, mut spots, crowded) = composed(app, page, paper, items, how, from, &kept);
+    let anew = crowded && from > 0;
+    if anew {
+        // It arrives bit by bit, and what came now has no room after the rest: all of it takes a better place.
+        let base = app.st.agent.base;
+        kept.retain(|g| g.group < base);
+        app.st.agent.pieces.retain(|p| p.group < base);
+        (ghosts, pieces, spots, _) = composed(app, page, paper, items, how, 0, &kept);
+        ghosts.iter_mut().filter(|g| g.group < base + from).for_each(|g| g.shown = g.xy.len() / 2);
+        drop_sheet(app, host);
+    }
     if on {
         let fresh = !ghosts.is_empty();
         kept.append(&mut ghosts);
@@ -1447,7 +1469,7 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     }
     let mut b = inner(&ghosts, &pieces);
     let was = app.st.agent.extent;
-    let fits = from > 0 && b[0] >= old.0 && b[1] >= old.1 && b[2] <= old.0 + was.0 && b[3] <= old.1 + was.1;
+    let fits = from > 0 && !anew && b[0] >= old.0 && b[1] >= old.1 && b[2] <= old.0 + was.0 && b[3] <= old.1 + was.1;
     // More may come: with some room around it the canvas need not grow with every word.
     if app.st.agent.asking.is_some() {
         b = [(b[0] - ROOM).max(0.0).min(b[0]), (b[1] - ROOM).max(0.0).min(b[1]), (b[2] + ROOM).min(paper.0).max(b[2]), (b[3] + ROOM).min(paper.1).max(b[3])];
@@ -2617,7 +2639,7 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
     (name == "state").then(|| {
         let b = if st.ghosts.is_empty() { [0.0; 4] } else { ink::bounds(&st.ghosts) };
         format!(
-            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"arrives\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"dots\":{},\"colors\":[{}],\"parts\":[{}],\"selected\":{},\"pieces\":[{}]}}",
+            "{{\"ghosts\":{},\"shown\":{},\"points\":{},\"color\":\"{}\",\"asking\":{},\"waits\":{},\"answers\":{},\"arrives\":{},\"box\":[{:.1},{:.1},{:.1},{:.1}],\"dots\":{},\"colors\":[{}],\"parts\":[{}],\"boxes\":[{}],\"selected\":{},\"pieces\":[{}]}}",
             st.ghosts.len(), st.ghosts.iter().map(|g| g.shown).sum::<usize>(), st.ghosts.iter().map(|g| g.p.len()).sum::<usize>(),
             st.color.as_ref().map_or(String::new(), Color::css), thinks(app), st.wait.is_some(), st.answers, arrives(app),
             b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1,
@@ -2627,7 +2649,11 @@ pub fn test_cmd(app: &mut App, host: &mut dyn Host, name: &str, args: &str) -> O
                     if !all.contains(&c) { all.push(c); }
                 }
                 all.join(",")
-            }, st.parts.iter().map(|p| json_str(&p.1)).collect::<Vec<_>>().join(","), selection::shown(app).map_or("null".into(), |s| format!("[{:.1},{:.1},{:.1},{:.1}]", s.1[0], s.1[1], s.1[2], s.1[3])),
+            }, st.parts.iter().map(|p| json_str(&p.1)).collect::<Vec<_>>().join(","), st.parts.iter().map(|p| {
+                let own: Vec<Ghost> = st.ghosts.iter().filter(|g| g.group == p.0).cloned().collect();
+                let b = if own.is_empty() { [0.0; 4] } else { ink::bounds(&own) };
+                format!("[{:.0},{:.0},{:.0},{:.0}]", b[0] + st.origin.0, b[1] + st.origin.1, b[2] + st.origin.0, b[3] + st.origin.1)
+            }).collect::<Vec<_>>().join(","), selection::shown(app).map_or("null".into(), |s| format!("[{:.1},{:.1},{:.1},{:.1}]", s.1[0], s.1[1], s.1[2], s.1[3])),
             st.pieces.iter().map(|p| {
                 let values: Vec<String> = match &p.kind { Kind::Live(l) => l.vars.iter().map(|v| num(v.value)).collect(), Kind::Cover(_) => Vec::new() };
                 format!("{{\"area\":[{:.1},{:.1},{:.1},{:.1}],\"values\":[{}],\"moving\":{}}}", p.area[0], p.area[1], p.area[2], p.area[3], values.join(","), p.left > 0.0)

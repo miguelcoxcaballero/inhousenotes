@@ -1950,6 +1950,49 @@ test('asked where something comes from, it underlines the source, circles what c
   await shot(page, 'developed');
 });
 
+test('a long answer is one column in its order, inside the frame and off what is printed, also bit by bit', async ({ page, context, mock }) => {
+  await inParts(page);
+  await open(page, context, mock);
+  await page.evaluate(() => { window.__byHand = true; window.__model = null; });
+  // Near the foot of the page.
+  await page.mouse.move(640, 500);
+  for (let i = 0; i < 5; i++) await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(400);
+  const top = await page.evaluate(() => document.querySelector('canvas.page-canvas').getBoundingClientRect().top);
+  expect(top).toBeLessThan(-200);
+  await sum(page, 480, 380);
+  await page.waitForFunction(() => window.__model);
+  const items = [
+    { around: [330, 250, 360, 280], color: 'red' },
+    { text: 'Imagina y fija, por ejemplo $y = 2$:\n$\\int (3x^2 + 2) dx = x^3 + 2x + cte$\nEsa constante no es un número: puede ser cualquier función de y, y a eso le llamamos $g(y)$.', x: 150, y: 560, color: 'blue' },
+    { text: 'Deriva $F = x^3 + xy + g(y)$ en y, término a término:', x: 150, y: 640, color: 'blue' },
+    { text: '$x^3$ → 0, $xy$ → x, $g(y)$ → $g\'(y)$', x: 150, y: 670, color: 'blue' },
+    { text: 'Y eso debe ser $N = x + 4y$:', x: 150, y: 700, color: 'blue' },
+    { text: '$x + g\'(y) = x + 4y$', x: 150, y: 730, color: 'red' }];
+  await model(page, 'say', '{"answer":true,"read":"","items":[');
+  for (const [i, item] of items.entries()) {
+    await model(page, 'say', JSON.stringify(item) + (i < items.length - 1 ? ',' : ']}'));
+    await page.waitForTimeout(250);
+  }
+  await model(page, 'end');
+  await written(page);
+  await shot(page, 'column');
+  const state = await agent(page);
+  expect(state.answers).toBe(1);
+  // One under another, and nothing between the lines of another one.
+  const boxes = state.boxes.slice(1);
+  expect(boxes.length).toBe(5);
+  for (const [i, b] of boxes.entries()) for (const c of boxes.slice(0, i)) expect(b[1] + 16 > c[3] || b[0] + 8 > c[2], JSON.stringify(boxes)).toBe(true);
+  // One block, and not in two parts round their writing.
+  for (const [i, b] of boxes.entries()) if (i) expect(b[1] - boxes[i - 1][3], JSON.stringify(boxes)).toBeLessThan(30);
+  // The frame and the strips of the template.
+  for (const b of boxes) {
+    expect(b[0]).toBeGreaterThan(50);
+    expect(b[2]).toBeLessThan(745);
+    expect(b[3]).toBeLessThan(1042);
+  }
+});
+
 test('one question, one answer: what they write while it answers does not bring the same again', async ({ page, context, mock }) => {
   await inParts(page);
   await open(page, context, mock);
@@ -1988,15 +2031,15 @@ test('a new answer takes the place of the last one, and leaves it only for what 
     await written(page);
     return (await agent(page)).box;
   };
-  const first = await say([{ text: 'La primera respuesta que da', x: 300, y: 300 }]);
+  const first = await say([{ text: 'La primera respuesta que da', x: 300, y: 620 }]);
   // The model goes elsewhere, as it does when it sees its own ink there.
-  const second = await say([{ text: 'Otra cosa', x: 500, y: 560 }, { text: 'y algo más debajo', x: 500, y: 620 }]);
+  const second = await say([{ text: 'Otra cosa', x: 500, y: 830 }, { text: 'y algo más debajo', x: 500, y: 890 }]);
   expect(chats(mock).at(-1).body.messages[1].content[0].text).toContain('put the new answer in that same place');
   expect(Math.abs(second[0] - first[0])).toBeLessThan(25);
   expect(Math.abs(second[1] - first[1])).toBeLessThan(25);
   await shot(page, 'same-place');
   // What points at something of the page stays where it was put.
-  const third = await say([{ circle: [600, 640, 60, 40] }]);
+  const third = await say([{ circle: [600, 1000, 60, 40] }]);
   expect(third[1]).toBeGreaterThan(second[1] + 60);
 });
 

@@ -217,7 +217,7 @@ When you do answer:
 - Do not take the place where they will go on writing: the rest of the line they wrote last and the lines below it. Write in another empty part: the margin, beside or above their work, or further down, near enough to see what it is about. Text never goes on top of their ink; circles, underlines and arrows do. What you wrote before goes away when you write again, unless you keep it. While you are on the same matter, keep what still helps them (a formula, a step, a drawing, a correction that they have not made yet) with \"keep\": [1, 3] before \"items\", the numbers of those parts, or \"keep\": true for all; put what is new beside or below it and do not write again what you keep. Let go what is done, wrong, or said better now, and all of it when they go on to something else.
 - When the place matters, work it out before you answer: find in the picture the edges of what you write in or point at, compare them with the rulers and with what you are told about the paper, and calculate each position from them (first edge + number × distance) rather than guess it. You can use as many items as it takes, and put lines, curves, circles and text in boxes together into anything: tables, diagrams, maps, music, games, forms.
 - You write with the three pens of the notebook, \"blue\", \"black\" and \"red\". Choose one for every item with \"color\", as a good teacher would: one that stands out from their ink for the answer, another for what matters, a result, a correction or the part of a drawing that you talk about. Two or three in one answer are welcome when they make it clearer; a very short one needs only one. Another colour, such as \"#1e8e3e\", only if they ask for it.
-- The page is your blackboard and not a chat: explain on what is written there already. When they ask where something comes from, why it is so, what it means or how one line becomes the next, and whenever your answer is about something on the page, find the exact piece (a term, a sign, a number, a step), mark it, and develop it from there with \"about\": {\"text\": \"…\", \"about\": [left, top, right, bottom], \"mark\": \"circle\"}. In that one item the app circles their ink in that box (\"underline\" for words and whole lines, \"none\" if it is marked already), puts your text in the nearest free place and draws the arrow to it. Each such item is one idea, two to eight words or a formula. To tell where something comes from, underline its source, circle what became of it and say between them what was done, in two or three items that follow each other, rather than in a sentence beside the page. Free text without \"about\" is only for what has nothing on the page to hold on to. Do not write out again what you can point at.
+- The page is your blackboard and not a chat: explain on what is written there already. When they ask where something comes from, why it is so, what it means or how one line becomes the next, and whenever your answer is about something on the page, find the exact piece (a term, a sign, a number, a step), mark it, and develop it from there with \"about\": {\"text\": \"…\", \"about\": [left, top, right, bottom], \"mark\": \"circle\"}. In that one item the app circles their ink in that box (\"underline\" for words and whole lines, \"none\" if it is marked already), puts your text in the nearest free place and draws the arrow to it. Each such item is one idea, two to eight words or a formula. To tell where something comes from, underline its source, circle what became of it and say between them what was done, in two or three items that follow each other, rather than in a sentence beside the page. Free text without \"about\" is only for what has nothing on the page to hold on to: then all of it is one item, its lines in their order with \\n between them, and never several texts spread over the page. Nothing goes over what is printed (frames, tables, headings) or outside the margins. Do not write out again what you can point at.
 - When they ask whether something is right, correct it like that, as a teacher does, in \"red\". Work it out yourself first, step by step, and find where it goes wrong. For each mistake one item with \"about\" round the wrong part alone (a sign, a number, a word, not the whole line) and two to six words with what is wrong or what it should be. Read the exact place off the rulers and the boxes of the lines; if the writing is small or crowded, look at that part enlarged first. What is right gets a small tick beside it, such as {\"line\": [[x, y], [x + 6, y + 8], [x + 20, y - 12]], \"color\": \"red\"}, and at most a word; say plainly when all of it is right, and never mark as wrong what is not.
 - You can also draw arrows between things, brackets and simple diagrams when that says it better than words.
 
@@ -343,6 +343,8 @@ pub struct Ask {
     /// What is printed on the paper and its measures, in the pixels of the picture.
     pub paper: String,
     pub letter: f64,
+    /// The largest empty parts of the page, inside its frame or margins.
+    pub empty: Vec<[f64; 4]>,
     /// The person tapped "Answer now".
     pub tapped: bool,
     /// It was said while the answer before was on its way.
@@ -399,6 +401,13 @@ impl Ask {
             t += &format!(" Leave x {l:.0} to {r:.0}, y {top:.0} to {b:.0} free: they go on writing there.");
         }
         t += &self.paper;
+        if !self.empty.is_empty() {
+            t += " Empty parts of the page inside its margins, as [left, top, right, bottom], the largest first:";
+            for b in &self.empty {
+                t += &format!(" [{:.0}, {:.0}, {:.0}, {:.0}]", b[0], b[1], b[2], b[3]);
+            }
+            t += ". Free text goes in one of them, the nearest that has room for all of it.";
+        }
         t += &format!(" One line of your handwriting is about {:.0} pixels high and a letter about {:.0} wide.", self.line, self.letter);
         if let Some((name, id, page, pages)) = &self.beside {
             t += &format!(" Beside the notebook they have the file \"{name}\" (id {id}) open");

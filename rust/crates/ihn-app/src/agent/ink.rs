@@ -130,24 +130,46 @@ impl Taken {
 }
 
 /// The nearest place to `(x, y)` where a `w` × `h` block covers nothing, or covers least: its corner and the cost.
+/// `area`: the part of the page to write in.
 /// `next`: where they go on writing, which is better than on ink and worse than any other place.
 /// `mark`: what it is about; the arrow from there should cross nothing either.
-fn place(taken: &Taken, next: &Taken, page: (f64, f64), (x, y): (f64, f64), (w, h): (f64, f64), mark: Option<(f64, f64)>, on: &dyn Fn(f64) -> f64) -> (f64, f64, f64) {
-    const EDGE: f64 = 10.0;
-    let clamp = |x: f64, y: f64| (x.min(page.0 - w - EDGE).max(EDGE), y.min(page.1 - h - EDGE).max(EDGE));
-    let (x0, y0) = clamp(x, y);
-    let mut best = (x0, y0, f64::INFINITY);
-    for dy in -20i32..=45 {
-        for dx in -45i32..=45 {
+/// `after`: what a place costs because of the text before.
+struct Want<'a> {
+    taken: &'a Taken,
+    next: &'a Taken,
+    area: [f64; 4],
+    mark: Option<(f64, f64)>,
+    seen: Option<[f64; 4]>,
+    on: &'a dyn Fn(f64) -> f64,
+    after: &'a dyn Fn(f64, f64) -> f64,
+}
+
+/// How much of a box is off the screen.
+fn off(seen: Option<[f64; 4]>, (x, y): (f64, f64), (w, h): (f64, f64)) -> f64 {
+    seen.map_or(0.0, |s| (s[0] - x).max(0.0).min(w) + (x + w - s[2]).max(0.0).min(w) + (s[1] - y).max(0.0).min(h) + (y + h - s[3]).max(0.0).min(h))
+}
+
+fn place(&Want { taken, next, area, mark, seen, on, after }: &Want, (x, y): (f64, f64), (w, h): (f64, f64)) -> (f64, f64, f64) {
+    let clamp = |x: f64, y: f64| (x.min(area[2] - w).max(area[0]), y.min(area[3] - h).max(area[1]));
+    // What is meant to stand elsewhere on the page does.
+    let seen = seen.filter(|s| (s[0]..s[2]).contains(&x) && (s[1]..s[3]).contains(&y));
+    let (x, y) = clamp(x, y);
+    let mut best = (x, on(y), f64::INFINITY);
+    let steps = |from: f64, to: f64| (from / CELL).floor() as i32..=(to / CELL).ceil().max(0.0) as i32;
+    for dy in steps(area[1] - y, area[3] - h - y) {
+        for dx in steps(area[0] - x, area[2] - w - x) {
             let (px, py) = clamp(x + dx as f64 * CELL, y + dy as f64 * CELL);
             let py = on(py);
+            if py + h > area[3] + 6.0 && dy != 0 {
+                continue;
+            }
             let (ox, oy) = (px - x, py - y);
             // Going up or left reads worse than going down or right.
             let far = ox.abs() * if ox < 0.0 { 1.3 } else { 1.0 } + oy.abs() * if oy < 0.0 { 1.8 } else { 1.0 };
             if far >= best.2 {
                 continue;
             }
-            let mut cost = far + taken.count(px, py, w, h) as f64 * 60.0 + next.count(px, py, w, h) as f64 * 15.0;
+            let mut cost = far + after(px, py) + off(seen, (px, py), (w, h)) * 3.0 + taken.count(px, py, w, h) as f64 * 60.0 + next.count(px, py, w, h) as f64 * 15.0;
             if let Some(m) = mark.filter(|_| cost < best.2) {
                 let (tx, ty) = (m.0.clamp(px, px + w), m.1.clamp(py, py + h));
                 let steps = ((tx - m.0).abs().max((ty - m.1).abs()) / CELL).ceil().clamp(1.0, 80.0);
@@ -174,6 +196,84 @@ pub fn lined(map: &Map, size: f64, (x, y): (f64, f64), w: f64) -> Option<(Rules,
     Some((r, size.min(step / 2.3), step))
 }
 
+impl Paper<'_> {
+    /// The part of the page to write in: inside its frame, or its margins.
+    fn area(&self) -> [f64; 4] {
+        let edge = if self.doc.is_some() { 20.0 } else { 10.0 };
+        self.map.and_then(|m| m.print().1).filter(|_| !self.draft).unwrap_or([edge, edge, self.w - edge, self.h - edge])
+    }
+
+    /// What is taken on it, and where they go on writing.
+    fn taken(&self) -> (Taken, Taken) {
+        let (mut taken, mut next) = (Taken::new(self.w, self.h), Taken::new(self.w, self.h));
+        if let Some((doc, page)) = self.doc {
+            for b in if self.draft { Vec::new() } else { self::next(doc, page, self.w, self.size) } {
+                next.area(b);
+            }
+            next.sum();
+            let list = doc.draw_list(page);
+            for r in list.strokes {
+                if let Some(Body::Stroke { xy, tool, .. }) = doc.live(r.id).map(|i| &i.body.v) {
+                    if *tool != Tool::LegacyEraseArea {
+                        taken.line(xy);
+                    }
+                }
+            }
+            for r in list.images {
+                taken.area(r.bounds);
+            }
+        }
+        if let Some(m) = self.map {
+            m.print().0.iter().for_each(|b| taken.area(*b));
+        }
+        (taken, next)
+    }
+}
+
+/// The largest empty parts of the page, those on the screen (`seen`) first, for the model to write in.
+pub fn empty(paper: &Paper, seen: [f64; 4]) -> Vec<[f64; 4]> {
+    let ([l, t, r, b], (mut taken, next)) = (paper.area(), paper.taken());
+    taken.cells.iter_mut().zip(&next.cells).for_each(|(a, b)| *a |= b);
+    let mut out = Vec::new();
+    for area in [[l.max(seen[0]), t.max(seen[1]), r.min(seen[2]), b.min(seen[3])], [l, t, r, b]] {
+        while out.len() < 3 {
+            let Some(b) = largest(&taken, area) else { break };
+            taken.area(b);
+            out.push(b);
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// The largest rectangle of `area` with nothing in it, if a few words go in.
+fn largest(taken: &Taken, area: [f64; 4]) -> Option<[f64; 4]> {
+    let (x0, y0) = ((area[0] / CELL).ceil().max(0.0) as usize, (area[1] / CELL).ceil().max(0.0) as usize);
+    let (x1, y1) = (((area[2] / CELL).floor().max(0.0) as usize).min(taken.w), ((area[3] / CELL).floor().max(0.0) as usize).min(taken.h));
+    let (mut high, mut best) = (vec![0usize; taken.w], (0, [0usize; 4]));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            high[x] = if taken.cells[y * taken.w + x] { 0 } else { high[x] + 1 };
+        }
+        for x in x0..x1 {
+            let mut low = high[x];
+            for from in (x0..=x).rev() {
+                low = low.min(high[from]);
+                if low < 4 {
+                    break;
+                }
+                let wide = x + 1 - from;
+                if wide >= 14 && wide * low > best.0 {
+                    best = (wide * low, [from, y + 1 - low, x + 1, y + 1]);
+                }
+            }
+        }
+    }
+    (best.0 > 0).then(|| best.1.map(|v| v as f64 * CELL))
+}
+
 /// Where an answer is written.
 pub struct Paper<'a> {
     /// The page of the notebook whose ink it keeps clear of.
@@ -193,6 +293,8 @@ pub struct Paper<'a> {
     /// The number of its first item among all that is there.
     pub base: usize,
     pub kept: (&'a [Ghost], Vec<[f64; 4]>),
+    /// The part of it on their screen, where an answer is best.
+    pub seen: Option<[f64; 4]>,
     /// What is printed on it.
     pub map: Option<&'a Map>,
 }
@@ -216,47 +318,65 @@ fn within(doc: &Doc, page: Id, r: [f64; 4]) -> Option<[f64; 4]> {
     all.or(near.1.filter(|b| b[2] - b[0] < 3.0 * (r[2] - r[0]) + 20.0 && b[3] - b[1] < 3.0 * (r[3] - r[1]) + 20.0))
 }
 
+/// What a text takes: its box, whose last bit is the air above the next line.
+fn under(b: [f64; 4]) -> [f64; 4] { [b[0], b[1], b[2], (b[3] - CELL - 6.0).max(b[1] + 1.0)] }
+
+/// A text of the answer that is there: where it was wanted, its box and how much smaller than usual it is.
+struct Last {
+    want: (f64, f64),
+    b: [f64; 4],
+    small: f64,
+    /// The width it had.
+    room: f64,
+}
+
 /// The strokes of an answer whose coordinates are page units, and its parts that react to touch.
 pub fn compose(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>) {
-    let (ghosts, pieces, _) = compose_at(paper, items);
+    let (ghosts, pieces, ..) = compose_at(paper, items);
     (ghosts, pieces)
 }
 
-/// Also tells the corner that each text was given.
-pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec<(f64, f64)>) {
+/// Also tells the corner that each text was given, and whether one found no room after the one before.
+pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec<(f64, f64)>, bool) {
+    let mut crowded = false;
     let mut spots = Vec::new();
-    let (mut taken, mut next) = (Taken::new(paper.w, paper.h), Taken::new(paper.w, paper.h));
-    if let Some((doc, page)) = paper.doc {
-        for b in if paper.draft { Vec::new() } else { self::next(doc, page, paper.w, paper.size) } {
-            next.area(b);
-        }
-        next.sum();
-        let list = doc.draw_list(page);
-        for r in list.strokes {
-            if let Some(Body::Stroke { xy, tool, .. }) = doc.live(r.id).map(|i| &i.body.v) {
-                if *tool != Tool::LegacyEraseArea {
-                    taken.line(xy);
-                }
-            }
-        }
-        for r in list.images {
-            taken.area(r.bounds);
-        }
-    }
-    paper.kept.0.iter().for_each(|g| taken.line(&g.xy));
+    let ((mut taken, next), area) = (paper.taken(), paper.area());
+    let words = |g: usize| g >= paper.base && matches!(items.get(g - paper.base), Some(Item::Text { .. }));
+    paper.kept.0.iter().filter(|g| !words(g.group)).for_each(|g| taken.line(&g.xy));
     paper.kept.1.iter().for_each(|b| taken.area(*b));
     let free = Taken::new(paper.w, paper.h);
     let mut out: Vec<Ghost> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     let limit = |v: f64, max: f64| v.clamp(2.0, (max - 2.0).max(2.0));
-    let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(..) | Item::Around(..) | Item::Under(..) | Item::Live(_)));
-    // The text before, where it was wanted and where it ended: what follows it stays below it, and what is said at the
-    // end of an arrow stays there.
-    let mut last: Option<(f64, f64, f64)> = None;
+    let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(..) | Item::Live(_)));
+    // A mark on their writing may have words that lead to it; those stand by themselves.
+    let mark = |i: usize| match items.get(i + 1) { Some(Item::Link(r, _)) => Some(((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)), _ => None };
+    let pointed = |i: usize| i > 0 && matches!(&items[i - 1], Item::Path { head: true, .. });
+    let label = |i: usize, text: &str| drawn && mark(i).is_none() && text.chars().count() < 14;
+    // The text before, where it was wanted and where it is: those of an answer are one column in their order, and
+    // nothing goes between their lines.
+    let mut last: Option<Last> = None;
+    for (i, item) in items.iter().enumerate().take(paper.from) {
+        let Item::Text { text, x, y, .. } = item else { continue };
+        let mut own = paper.kept.0.iter().filter(|g| g.group == paper.base + i).peekable();
+        let Some(pen) = own.peek().map(|g| g.width) else { continue };
+        let b = bounds(&own.cloned().collect::<Vec<_>>());
+        let small = pen / paper.pen;
+        // The strokes end at the feet of the letters or at what hangs below them; the box is the whole last line.
+        let size = paper.size * small;
+        let bottom = match paper.map.and_then(|m| m.rules([b[0], b[3] - 90.0, b[2].max(b[0] + 160.0), b[3] + 90.0], false)) {
+            Some(r) => { let near = r.near(b[3] - 2.0); near - if near > b[3] { r.step } else { 0.0 } + hand::DESCENT * size }
+            None => b[3] - 4.0 + 0.4 * size,
+        };
+        let b = [b[0] + 4.0, b[1] + 4.0, b[2] - 4.0, bottom.max(b[3] - 4.0)];
+        taken.area(under(b));
+        if mark(i).is_none() && !pointed(i) && !label(i, text) {
+            last = Some(Last { want: (*x, *y), b, small, room: f64::INFINITY });
+        }
+    }
     for (i, item) in items.iter().enumerate().skip(paper.from) {
         let group = paper.base + i;
         let seed = paper.seed.wrapping_add(i as u64 * 7919);
-        let pointed = i > 0 && matches!(&items[i - 1], Item::Path { head: true, .. });
         let piece = |kind: Kind, area: [f64; 4]| Piece { group, kind, area, size: paper.size, pen: paper.pen, seed, left: 0.0 };
         let color = both(match item {
             Item::Text { tint, .. } | Item::Path { tint, .. } | Item::Circle(_, tint) | Item::Around(_, tint) | Item::Under(_, tint) | Item::Link(_, tint) | Item::Cover { tint, .. } => *tint,
@@ -278,46 +398,92 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             }
             Item::Text { text, x, y, fit, .. } => {
                 taken.sum();
-                let (x0, y0) = (*x, y);
-                let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
-                let room = fit.map_or((paper.w - x - 14.0).max((paper.w - 28.0).min(170.0)), |f| f.w);
+                let (x0, y0) = (*x, *y);
                 let exact = paper.exact || fit.is_some();
-                // A label stands where the drawing is.
-                let mark = match items.get(i + 1) { Some(Item::Link(r, _)) => Some(((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)), _ => None };
-                let label = drawn && mark.is_none() && text.chars().count() < 14;
-                let y = if pointed || drawn { y } else { last.filter(|l| (l.0 - x).abs() < 60.0 && *y0 >= l.1).map_or(y, |l| y.max(l.2)) };
-                let rules = ruled(paper, (x, y), room).filter(|_| !label);
-                let (size, step) = rules.map_or((paper.size, 0.0), |r| (r.1, r.2));
-                let mut best: Option<(hand::Written, (f64, f64, f64))> = None;
-                for share in [1.0, 0.7, 0.45] {
-                    let max = room * share;
-                    if best.as_ref().is_some_and(|b| b.0.w <= max || b.1 .2 < 12.0) || (best.is_some() && max < 110.0) {
-                        continue;
+                let (mark, label, pointed) = (mark(i), label(i, text), pointed(i));
+                let alone = mark.is_some() || label || pointed;
+                // In a drawing a text can be meant to stand above the one before.
+                let before = last.as_ref().filter(|l| !alone && !exact && !(drawn && y0 < l.want.1 - 2.0));
+                let (mut x, mut y) = (limit(x0, paper.w), limit(y0, paper.h));
+                if let Some(l) = before {
+                    // The answer moves as a whole.
+                    (x, y) = (x + l.b[0] - l.want.0, y + l.b[1] - l.want.1);
+                    if (x - l.b[0]).abs() < 60.0 {
+                        x = l.b[0];
                     }
-                    let written = hand::write_on(text, size, max, seed, step);
-                    // It stands a hair over the rule.
-                    let on = |y: f64| rules.map_or(y, |r| r.0.near(y + written.base) - 0.8 - written.base);
-                    // A narrower block costs its extra lines.
-                    let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&taken, if pointed { &free } else { &next }, (paper.w, paper.h), (x, y), (written.w, written.h), mark, &on) };
-                    let cost = at.2 + (1.0 - share) * 40.0;
-                    if best.as_ref().is_none_or(|b| cost < b.1 .2) {
-                        best = Some((written, (at.0, at.1, cost)));
+                    if x < l.b[2] {
+                        y = y.max(l.b[3]);
                     }
                 }
-                let Some((written, (px, mut py, _))) = best else { continue };
-                if let Some(r) = rules.and_then(|_| paper.map?.rules([px - 10.0, py - 60.0, px + written.w.max(160.0), py + written.h + 90.0], false)) {
+                if !exact {
+                    (x, y) = (x.min(area[2] - 40.0).max(area[0]), y.min(area[3] - 10.0).max(area[1]));
+                }
+                let room = fit.map_or((area[2] - x).max((area[2] - area[0]).min(170.0)), |f| f.w).min(before.map_or(f64::INFINITY, |l| l.room));
+                let after = |px: f64, py: f64| before.map_or(0.0, |l| (px - x).abs() * 2.0 + if py < l.b[3] - 6.0 && px < l.b[2] + 8.0 { 600.0 } else { 0.0 });
+                let mut best: Option<(hand::Written, (f64, f64, f64), f64)> = None;
+                // What is still to come of the answer stands below the first of its texts.
+                let rest: Vec<&str> = if last.is_some() || alone || exact || drawn { Vec::new() } else {
+                    items.iter().enumerate().skip(i + 1).filter(|(j, _)| !matches!(items.get(j + 1), Some(Item::Link(..)))).filter_map(|(_, t)| if let Item::Text { text, fit: None, .. } = t { Some(text.as_str()) } else { None }).collect()
+                };
+                let (mut free_there, mut wide) = (false, room);
+                // Smaller only when there is no room, and then the rest of the answer too.
+                for small in [1.0, 0.85, 0.7] {
+                    if before.is_some_and(|l| small > l.small + 0.02) && small > 0.7 {
+                        continue;
+                    }
+                    if best.is_some() && (exact || label || free_there) {
+                        break;
+                    }
+                    let rules = paper.map.filter(|_| !label).and_then(|m| lined(m, paper.size * small, (x, y), room)).map(|(r, size, step)| {
+                        // Where there is little room the lines are as near to each other as they can be read.
+                        let near = (size * 1.75 / r.step).ceil().max(1.0) * r.step;
+                        (r, size, if small < 1.0 { step.min(near) } else { step })
+                    });
+                    let (size, step) = rules.map_or((paper.size * small, 0.0), |r| (r.1, r.2));
+                    for share in [1.0, 0.7, 0.45] {
+                        let max = room * share;
+                        if best.as_ref().is_some_and(|b| b.2 == small && b.0.w <= max || b.1 .2 < 12.0) || (share < 1.0 && max < 110.0) {
+                            continue;
+                        }
+                        let written = hand::write_on(text, size, max, seed, step);
+                        // It stands a hair over the rule.
+                        let on = |y: f64| rules.map_or(y, |r| r.0.near(y + written.base) - 0.8 - written.base);
+                        let want = Want { taken: &taken, next: if pointed { &free } else { &next }, area, mark, seen: paper.seen, on: &on, after: &after };
+                        let block = rest.iter().map(|t| hand::write_on(t, size, max, seed, step)).fold((written.w, written.h), |b, r| (b.0.max(r.w), b.1 + rules.map_or(r.h, |u| ihn_core::jsmath::round(r.h / u.0.step).max(1.0) * u.0.step)));
+                        // A narrower block costs its extra lines.
+                        let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&want, (x, y), block) };
+                        let cost = at.2 + (1.0 - share) * 40.0 + (1.0 - small) * 200.0;
+                        if best.as_ref().is_none_or(|b| cost < b.1 .2) {
+                            free_there = taken.count(at.0, at.1, block.0, block.1) + if pointed { 0 } else { next.count(at.0, at.1, block.0, block.1) } == 0 && after(at.0, at.1) < 600.0 && (before.is_some() || off(paper.seen, (at.0, at.1), block) < 12.0);
+                            wide = max;
+                            best = Some((written, (at.0, at.1, cost), small));
+                        }
+                    }
+                }
+                let Some((written, (px, mut py, _), small)) = best else { continue };
+                if let Some(r) = paper.map.filter(|_| !label).and_then(|m| m.rules([px - 10.0, py - 60.0, px + written.w.max(160.0), py + written.h + 90.0], false)) {
                     // Seen from where it went, which may be far from where it was looked at first.
                     py = r.near(py + written.base) - 0.8 - written.base;
                 }
-                last = Some((x0, *y0, py + written.h));
+                // Far from the one before counts as no room too.
+                crowded |= before.is_some_and(|l| !free_there || small + 0.02 < l.small || (px - x).abs() > 60.0 || py - y > 2.2 * hand::LINE * paper.size);
+                let b = [px, py, px + written.w, py + written.h];
                 spots.push((px, py));
-                for mut s in written.strokes {
+                for mut s in written.strokes.into_iter().filter(|s| s.xy.len() >= 4) {
                     for q in s.xy.chunks_exact_mut(2) {
                         q[0] += px;
                         q[1] += py;
                     }
-                    taken.line(&s.xy);
-                    push(s);
+                    if label {
+                        taken.line(&s.xy);
+                    }
+                    out.push(Ghost { group, xy: s.xy, p: s.p, width: paper.pen * small, color: color.clone(), shown: 0 });
+                }
+                if !label {
+                    taken.area(under(b));
+                }
+                if !alone {
+                    last = Some(Last { want: (x0, y0), b, small, room: wide });
                 }
             }
             Item::Path { points, smooth, head, .. } => {
@@ -327,12 +493,12 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             Item::Live(live) => {
                 let mut l: Live = live.clone();
                 let rows = l.size().1 - l.h;
-                let k = (l.w.min(paper.w - 24.0).max(170.0) / l.w).min((paper.h - 24.0 - rows) / l.h);
+                let k = (l.w.min(area[2] - area[0]).max(170.0) / l.w).min((paper.h - 24.0 - rows) / l.h);
                 (l.w, l.h) = (l.w * k, (l.h * k).max(90.0));
                 l.measure(paper.size);
                 taken.sum();
                 let (w, h) = l.size();
-                let at = place(&taken, &next, (paper.w, paper.h), (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h), None, &|y| y);
+                let at = place(&Want { taken: &taken, next: &next, area, mark: None, seen: paper.seen, on: &|y| y, after: &|_, _| 0.0 }, (limit(l.x, paper.w), limit(l.y, paper.h)), (w, h));
                 (l.x, l.y) = (at.0, at.1);
                 let area = [l.x, l.y, l.x + w, l.y + h];
                 taken.area(area);
@@ -342,11 +508,11 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             }
             Item::Cover { label, text, x, y, .. } => {
                 let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
-                let room = (paper.w - x - 14.0).max((paper.w - 28.0).min(200.0));
+                let room = (area[2] - x).max((area[2] - area[0]).min(200.0));
                 let (under, over) = (hand::write(text, paper.size, room - 12.0, seed), hand::write(label, paper.size, room - 24.0, seed ^ 11));
                 let (bw, bh) = (over.w + 18.0, over.h + 6.0);
                 taken.sum();
-                let at = place(&taken, &next, (paper.w, paper.h), (x, y), (under.w.max(bw), under.h.max(bh)), None, &|y| y);
+                let at = place(&Want { taken: &taken, next: &next, area, mark: None, seen: paper.seen, on: &|y| y, after: &|_, _| 0.0 }, (x, y), (under.w.max(bw), under.h.max(bh)));
                 let move_to = |written: hand::Written, dx: f64, dy: f64| -> Vec<Ghost> {
                     written.strokes.into_iter().filter(|s| s.xy.len() >= 4).map(|mut s| {
                         for q in s.xy.chunks_exact_mut(2) {
@@ -395,7 +561,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             Item::Circle([x, y, a, b], _) => push(hand::oval(limit(*x, paper.w), limit(*y, paper.h), a.min(paper.w / 2.0), b.min(paper.h / 2.0), seed)),
         }
     }
-    (out, pieces, spots)
+    (out, pieces, spots, crowded)
 }
 
 /// A line through the points, with a head at its end or not.
@@ -514,7 +680,7 @@ pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
 mod tests {
     use super::*;
 
-    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), map: None } }
+    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), seen: None, map: None } }
 
     #[test]
     fn a_text_with_a_box_goes_in_its_middle_and_nowhere_else() {
@@ -607,7 +773,7 @@ mod tests {
         let next = next(&doc, page, 794.0, 9.0);
         assert_eq!(next.len(), 2);
         assert!(next[0][0] > 195.0 && next[0][1] > 310.0 && next[0][3] < 360.0 && next[1][3] > 420.0, "{next:?}");
-        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), map: None };
+        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), seen: None, map: None };
         // Right after the line and just below it, where a model likes to write.
         for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
             let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y, fit: None, tint: None }]).0);
@@ -618,13 +784,92 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_one_column_inside_the_frame_and_off_the_print() {
+        use super::super::ruling::Map;
+        // The page of the notebook: dots, a frame, and a strip of boxes near its foot.
+        let (w, h, k, d) = (992usize, 1403usize, 1.25, 18.9);
+        let on = |v: f64, at: f64| (v - at + 0.8).rem_euclid(d) < 1.6;
+        let gray: Vec<u8> = (0..w * h).map(|i| ((i % w) as f64 / k, (i / w) as f64 / k)).map(|(x, y)| {
+            let edge = (56.0..738.0).contains(&x) && (30.0..1076.0).contains(&y) && !((58.0..736.0).contains(&x) && (32.0..1074.0).contains(&y));
+            let strip = (75.6..378.0).contains(&x) && (1036.0..1056.5).contains(&y) && (on(x, 75.6) || on(y, 1036.8));
+            if edge || strip { 215 } else if on(x, 75.6) && on(y, 1036.8) { 190 } else { 255 }
+        }).collect();
+        let mut map = Map::new(&gray, w, k);
+        map.study();
+        let text = |t: &str, x: f64, y: f64| Item::Text { text: t.into(), x, y, fit: None, tint: None };
+        let all = [
+            Item::Around([200.0, 700.0, 240.0, 720.0], None),
+            text("Imagina y fija, por ejemplo y = 2:\nla integral es un cubo más dos equis más cte\nEsa constante puede ser cualquier función de y, y a eso le llamamos g(y).", 95.0, 900.0),
+            text("Deriva F en y, término a término:", 95.0, 960.0),
+            text("el cubo da 0, la equis queda sola", 95.0, 990.0),
+            text("Y eso debe ser N = x + 4y;", 95.0, 1015.0),
+            text("g(y) = 2y", 95.0, 1040.0),
+        ];
+        // At once, and one by one as they arrive.
+        for parts in [false, true] {
+            let mut there: Vec<Ghost> = Vec::new();
+            for n in if parts { 1..=all.len() } else { all.len()..=all.len() } {
+                let of = |from: usize, there: &[Ghost]| compose_at(&Paper { doc: None, w: 794.0, h: 1123.0, size: 13.0, pen: 2.0, seed: 5, draft: false, exact: false, from, base: 0, kept: (there, Vec::new()), seen: None, map: Some(&map) }, &all[..n]);
+                let new = of(if parts { n - 1 } else { 0 }, &there);
+                if new.3 && parts {
+                    // As `write` does: all of it anew.
+                    there = of(0, &[]).0;
+                } else {
+                    there.extend(new.0);
+                }
+            }
+            let boxes: Vec<[f64; 4]> = (1..all.len()).map(|n| bounds(&there.iter().filter(|s| s.group == n).cloned().collect::<Vec<_>>())).collect();
+            for (i, b) in boxes.iter().enumerate() {
+                assert!(b[0] > 56.0 && b[1] > 30.0 && b[2] < 740.0 && b[3] < 1040.0, "{parts} {i} in the frame and above the strip: {boxes:?}");
+                for c in &boxes[..i] {
+                    // Below what came before, or in a column to its right.
+                    assert!(b[1] + 14.0 > c[3] || b[0] + 8.0 > c[2], "{parts} {i} in its turn: {boxes:?}");
+                }
+            }
+            assert!(boxes.iter().filter(|b| (b[0] - boxes[0][0]).abs() < 12.0).count() >= 4, "{parts}, one column: {boxes:?}");
+        }
+        // With their line in the middle of the screen: above or below it, whole, and seen.
+        {
+            use ihn_core::doc::{Author, Tx};
+            use ihn_core::id::{ActorId, IdGen};
+            use ihn_core::op::{Background, Template};
+            let mut doc = Doc::default();
+            let mut author = Author::new(IdGen::new(ActorId::tab(0x1000_0000, 0), 0), 0);
+            let mut tx = Tx::new(&doc, &mut author, 1_793_354_400_000);
+            let page = tx.page_new(None, Template::Default, (794, 1123), Background::Template);
+            for i in 0..6 {
+                let x = 236.0 + 16.0 * i as f64;
+                tx.add_stroke(page, Body::Stroke { tool: Tool::Pen, color: Color::Hex(0), width: 2.0, xy: vec![x, 740.0, x + 6.0, 766.0, x + 10.0, 740.0], p: None });
+            }
+            let batch = tx.commit();
+            doc.apply(&batch);
+            for (y, size) in [430.0, 560.0, 700.0, 900.0].into_iter().flat_map(|y| [(y, 11.0), (y, 14.0)]) {
+                let items: Vec<Item> = all.iter().enumerate().map(|(i, t)| if let Item::Text { text, .. } = t { Item::Text { text: text.clone(), x: 228.0, y: y + 25.0 * i as f64, fit: None, tint: None } } else { t.clone() }).collect();
+                let of = |from: usize, n: usize, there: &[Ghost]| compose_at(&Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size, pen: 2.0, seed: 5, draft: false, exact: false, from, base: 0, kept: (there, Vec::new()), seen: Some([0.0, 420.0, 794.0, 1123.0]), map: Some(&map) }, &items[..n]);
+                let mut there: Vec<Ghost> = Vec::new();
+                for n in 1..=items.len() {
+                    let new = of(n - 1, n, &there);
+                    if new.3 { there = of(0, n, &[]).0 } else { there.extend(new.0) }
+                }
+                let boxes: Vec<[f64; 4]> = (1..items.len()).map(|n| bounds(&there.iter().filter(|s| s.group == n).cloned().collect::<Vec<_>>())).collect();
+                assert!(boxes.iter().all(|b| b[1] > 410.0 && b[3] < 1040.0), "{y} {size}: {boxes:?}");
+                assert!(boxes.windows(2).all(|b| b[1][1] > b[0][3] - 14.0 && b[1][1] < b[0][3] + 30.0), "{y} {size}, in one piece: {boxes:?}");
+            }
+        }
+        // What the model is told is empty is so.
+        let paper = Paper { doc: None, w: 794.0, h: 1123.0, size: 13.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), seen: None, map: Some(&map) };
+        let free = empty(&paper, [0.0, 600.0, 794.0, 1123.0]);
+        assert!(free[0][0] >= 58.0 && free[0][1] >= 600.0 && free[0][2] <= 736.0 && free[0][3] <= 1037.0 && free[0][2] - free[0][0] > 600.0 && free[0][3] - free[0][1] > 380.0, "{free:?}");
+    }
+
+    #[test]
     fn a_text_stands_on_the_rules_of_the_paper() {
         // Dots every 18.9 units, from 5.
         let (w, h, k) = (992usize, 1403usize, 1.25);
         let on = |v: f64| { let d = (v - 5.0).rem_euclid(18.9); !(0.9..=18.0).contains(&d) };
         let gray: Vec<u8> = (0..w * h).map(|i| if on((i % w) as f64 / k) && on((i / w) as f64 / k) { 190 } else { 255 }).collect();
         let map = Map::new(&gray, w, k);
-        let paper = |exact: bool| Paper { doc: None, w: 794.0, h: 1123.0, size: 9.0, pen: 1.0, seed: 5, draft: exact, exact, from: 0, base: 0, kept: Default::default(), map: Some(&map) };
+        let paper = |exact: bool| Paper { doc: None, w: 794.0, h: 1123.0, size: 9.0, pen: 1.0, seed: 5, draft: exact, exact, from: 0, base: 0, kept: Default::default(), seen: None, map: Some(&map) };
         let text = "nueve vasos rosas en una mesa con vino moscovi en un arca";
         for (exact, y, fit) in [(false, 300.0, None), (true, 311.0, None), (true, 402.0, Some(Fit { w: 260.0, h: 90.0, step: 0.0 }))] {
             let ghosts = compose(&paper(exact), &[Item::Text { text: text.into(), x: 100.0, y, fit, tint: None }]).0;

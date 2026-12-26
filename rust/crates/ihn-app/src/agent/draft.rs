@@ -230,7 +230,7 @@ fn stamp(app: &mut App, host: &mut dyn Host, page: Id) {
     let mut ghosts: Vec<Ghost> = Vec::new();
     for (i, (text, x, y, fit, tint)) in s.texts.iter().enumerate() {
         if let Some(f) = fit {
-            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true, from: 0, base: 0, kept: Default::default(), map: None };
+            let paper = ink::Paper { doc: None, w, h, size: s.size, pen: width, seed: 0, draft: true, exact: true, from: 0, base: 0, kept: Default::default(), seen: None, map: None };
             let (strokes, width) = ink::fitted(&rules::dated(text, date), (*x, *y), f, &paper, u64::from_le_bytes(seed) ^ i as u64);
             ghosts.extend(strokes.into_iter().map(|t| Ghost { group: i, xy: t.xy, p: t.p, width, color: ink::both(*tint), shown: 0 }));
             continue;

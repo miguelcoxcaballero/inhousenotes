@@ -418,7 +418,7 @@ mod tests {
     fn a_circle_goes_round_the_ink_that_was_meant() {
         // A sign between two numbers, and a long line under them all.
         let (doc, page, _) = page(&[&[100.0, 100.0, 108.0, 116.0], &[120.0, 108.0, 130.0, 108.0], &[125.0, 103.0, 125.0, 113.0], &[142.0, 100.0, 150.0, 116.0], &[80.0, 124.0, 400.0, 124.0]]);
-        let paper = |doc| super::super::ink::Paper { doc, w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), map: None };
+        let paper = |doc| super::super::ink::Paper { doc, w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), seen: None, map: None };
         let round = |r: [f64; 4]| {
             let g = super::super::ink::compose(&paper(Some((&doc, page))), &[super::super::talk::Item::Around(r, Some(0xe81010))]).0;
             assert_eq!(g[0].color.as_ref().map(|c| c.0.clone()), Some(Color::Hex(0xe81010)));
