@@ -1864,9 +1864,38 @@ test('it chooses its colours, up to three pens in one answer, and a draft keeps 
   await type(page, 'sí');
   await page.press('#agent-say', 'Enter');
   await expect.poll(async () => (await agent(page)).ghosts).toBe(0);
-  const doc = JSON.stringify(await cmd(page, 'doc.v5open.doc')).toLowerCase();
-  expect(doc).toContain('e81010');
-  expect(doc).toContain('002fd9');
+  const inked = (r, g, b) => page.evaluate(([r, g, b]) => {
+    const c = document.querySelector('canvas.page-canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 30) n++;
+    return n;
+  }, [r, g, b]);
+  await expect.poll(() => inked(0xe8, 0x10, 0x10)).toBeGreaterThan(40);
+  expect(await inked(0, 0x2f, 0xd9)).toBeGreaterThan(40);
+});
+
+test('what still helps of its last answer stays with the next one', async ({ page, context, mock }) => {
+  await open(page, context, mock, { ...LINK, auto: false, quiet: true, mute: true });
+  await page.click('#btn-agent');
+  const say = async reply => {
+    const { answers } = await agent(page);
+    mock.ai.answer = () => JSON.stringify({ answer: true, ...reply });
+    await type(page, 'y ahora?');
+    await page.press('#agent-say', 'Enter');
+    await expect.poll(async () => (await agent(page)).answers).toBeGreaterThan(answers);
+    await written(page);
+    return agent(page);
+  };
+  await say({ items: [{ text: 'F = m a', x: 300, y: 480, color: 'black' }, { text: 'esto sobra', x: 300, y: 560, color: 'red' }] });
+  const two = await say({ keep: [1], items: [{ text: 'a = 2', x: 300, y: 480, color: 'blue' }] });
+  expect(chats(mock).at(-1).body.messages[1].content[0].text).toContain('Its parts: 1. "F = m a"; 2. "esto sobra";');
+  expect(two.colors).toEqual(['#a6a6a6', '#8097ec']);
+  await shot(page, 'kept');
+  // All of it, twice; then on to something else.
+  const three = await say({ keep: true, items: [{ text: 'fin', x: 300, y: 640, color: 'red' }] });
+  expect(chats(mock).at(-1).body.messages[1].content[0].text).toContain('Its parts: 1. "F = m a"; 2. "a = 2";');
+  expect(three.colors).toEqual(['#a6a6a6', '#8097ec', '#f48888']);
+  expect((await say({ keep: [], items: [{ text: 'otro tema', x: 300, y: 480, color: 'red' }] })).colors).toEqual(['#f48888']);
 });
 
 test('asked whether it is right, it corrects in red on their own writing: a circle, an arrow and a note', async ({ page, context, mock }) => {

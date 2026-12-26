@@ -221,6 +221,11 @@ pub struct State {
     /// Where the last answer was when it was asked again, and how far the new one is moved to stand there.
     old: Option<(Id, [f64; 4])>,
     by: (f64, f64),
+    /// The parts of the last answer that stay with the next one, and the number of the first part of the present one.
+    keep: Option<Vec<usize>>,
+    base: usize,
+    /// What each part on the page is, for the model.
+    parts: Vec<(usize, String)>,
     /// The answer on the page is only text that may stand anywhere.
     loose: bool,
     /// When a failure was last told.
@@ -797,6 +802,7 @@ fn look(app: &mut App, host: &mut dyn Host) {
         memory,
         last,
         shown: (!app.st.agent.ghosts.is_empty() && app.st.agent.page == page, app.st.agent.beside.as_ref().is_some_and(beside::Beside::noted)),
+        parts: if app.st.agent.page == page { parts(app).into_iter().map(|p| p.1).collect() } else { Vec::new() },
         old: app.st.agent.old.map(|o| boxed(o.1)),
         draft: draft::drafting(app),
         today,
@@ -924,6 +930,9 @@ fn arrived_items(app: &mut App, host: &mut dyn Host, from: usize) {
         app.st.agent.seed = u64::from_le_bytes(seed);
     }
     let how = How { seed: app.st.agent.seed, draft: false, exact: false, size: r.size };
+    if app.st.agent.asking.as_ref().is_some_and(|a| a.shown == 0) {
+        app.st.agent.keep = kept(app, &r.keep);
+    }
     let Some(a) = app.st.agent.asking.as_mut() else { return };
     a.shown = r.items.len();
     let (page, at, scale) = (a.page, (a.x, a.y), a.scale);
@@ -1061,7 +1070,7 @@ fn check(app: &mut App, host: &mut dyn Host, mut a: Asking, text: &str, page: Id
     ghosts.iter_mut().for_each(|g| shift(g, (-st.origin.0, -st.origin.1)));
     let mut places = String::new();
     for (i, item) in items.iter().enumerate() {
-        let of: Vec<Ghost> = ghosts.iter().filter(|g| g.group == i).cloned().collect();
+        let of: Vec<Ghost> = ghosts.iter().filter(|g| g.group == st.base + i).cloned().collect();
         if let (Item::Text { text, .. }, false) = (item, of.is_empty()) {
             let b = ink::bounds(&of);
             places += &format!(" {} takes x {:.0} to {:.0}, y {:.0} to {:.0}.", json_str(&text.chars().take(40).collect::<String>()), (b[0] - corner.0) * scale, (b[2] - corner.0) * scale, (b[1] - corner.1) * scale, (b[3] - corner.1) * scale);
@@ -1127,7 +1136,7 @@ type Composed = (Vec<Ghost>, Vec<live::Piece>, Vec<(f64, f64)>);
 fn composed(app: &App, page: Id, (w, h): (f64, f64), items: &[Item], how: How, from: usize, kept: &[Ghost]) -> Composed {
     let Some(s) = session::get(app) else { return Composed::default() };
     let size = ink::letter(&s.doc, page) * if how.size > 0.0 { how.size } else { 1.0 };
-    ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: pen(app).1, seed: how.seed, draft: how.draft, exact: how.exact, from, kept: (kept, app.st.agent.pieces.iter().filter(|_| from > 0).map(|p| p.area).collect()), map: map(app, page) }, items)
+    ink::compose_at(&ink::Paper { doc: Some((&s.doc, page)), w, h, size, pen: pen(app).1, seed: how.seed, draft: how.draft, exact: how.exact, from, base: app.st.agent.base, kept: (kept, app.st.agent.pieces.iter().filter(|_| !kept.is_empty()).map(|p| p.area).collect()), map: map(app, page) }, items)
 }
 
 /// What they said while something else was being answered.
@@ -1296,6 +1305,7 @@ fn finish(app: &mut App, host: &mut dyn Host, text: Result<String, String>) {
     host.random(&mut seed);
     let seed = if a.shown > 0 { app.st.agent.seed } else { u64::from_le_bytes(seed) };
     let how = How { seed, draft: write_it.is_some(), exact: false, size: reply.size };
+    app.st.agent.keep = if a.shown == 0 { kept(app, &reply.keep) } else { None };
     let Some(question) = write_it else {
         let items: Vec<Item> = reply.items.into_iter().map(|i| i.moved((a.x, a.y), a.scale)).collect();
         write(app, host, a.page, &items, how);
@@ -1348,8 +1358,19 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     // The same answer with more items goes on where it was.
     let st = &app.st.agent;
     let from = if !how.draft && st.page == page && st.how == how && !st.ghosts.is_empty() { st.items } else { 0 };
-    if from == 0 {
+    let keeps = from == 0 && stays(app, page, how);
+    let on = from > 0 || keeps;
+    if keeps {
+        // The canvas is drawn anew without what goes.
+        drop_sheet(app, host);
+        let st = &mut app.st.agent;
+        if !how.exact {
+            st.base = st.ghosts.iter().map(|g| g.group + 1).max().unwrap_or(0).max(st.base);
+        }
+        (st.old, st.by, st.held) = (None, (0.0, 0.0), None);
+    } else if from == 0 {
         clear(app, host);
+        app.st.agent.base = 0;
         let old = app.st.agent.old.take().filter(|o| o.0 == page && !how.draft && !how.exact);
         app.st.agent.by = old.filter(|_| loose(items)).map_or((0.0, 0.0), |o| back(o.1, items));
     }
@@ -1359,14 +1380,18 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
         moved = items.iter().cloned().map(|i| if loose(std::slice::from_ref(&i)) { i.moved(by, 1.0) } else { i }).collect();
         &moved
     };
-    app.st.agent.loose = !how.draft && loose(items);
+    let st = &mut app.st.agent;
+    st.loose = !how.draft && loose(items) && (from == 0 && !keeps || st.loose);
+    let there: Vec<usize> = st.ghosts.iter().map(|g| g.group).collect();
+    st.parts.retain(|p| p.0 < st.base + from && there.contains(&p.0));
+    st.parts.extend(items.iter().enumerate().skip(from).map(|(i, item)| (st.base + i, part_name(item))));
     let Some(paper) = app.st.editor_pages.rows.iter().find(|r| r.id == page).map(|r| (r.w, r.h)) else { return Vec::new() };
     let color = pen(app).0;
     let old = app.st.agent.origin;
-    let mut kept = if from > 0 { std::mem::take(&mut app.st.agent.ghosts) } else { Vec::new() };
+    let mut kept = if on { std::mem::take(&mut app.st.agent.ghosts) } else { Vec::new() };
     kept.iter_mut().for_each(|g| shift(g, (-old.0, -old.1)));
     let (mut ghosts, mut pieces, spots) = composed(app, page, paper, items, how, from, &kept);
-    if from > 0 {
+    if on {
         let fresh = !ghosts.is_empty();
         kept.append(&mut ghosts);
         ghosts = kept;
@@ -1383,6 +1408,9 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
                 shift(g, old);
             }
             (app.st.agent.ghosts, app.st.agent.pieces, app.st.agent.items) = (ghosts, pieces, items.len());
+            if keeps {
+                page_shown(app, host, page);
+            }
             show_state(app, host);
             return spots;
         }
@@ -1422,7 +1450,8 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     (st.page, st.origin, st.ghosts, st.how, st.items) = (page, (b[0], b[1]), ghosts, how, items.len());
     st.extent = (b[2] - b[0], b[3] - b[1]);
     if !still {
-        for p in pieces.iter_mut().filter(|p| p.group >= from) {
+        let first = st.base + from;
+        for p in pieces.iter_mut().filter(|p| p.group >= first) {
             p.left = if matches!(&p.kind, Kind::Live(l) if l.run.is_some()) { BY_ITSELF } else { 0.0 };
         }
     }
@@ -1440,6 +1469,48 @@ fn write(app: &mut App, host: &mut dyn Host, page: Id, items: &[Item], how: How)
     }
     show_state(app, host);
     spots
+}
+
+/// Whether parts of what is on `page` stay with the answer that is about to be written; what does not goes.
+fn stays(app: &mut App, page: Id, how: How) -> bool {
+    let st = &mut app.st.agent;
+    let keep = st.keep.take();
+    if how.draft || st.page != page || st.ghosts.is_empty() || matches!(st.wait, Some(draft::Wait::Draft { .. })) {
+        return false;
+    }
+    let base = st.base;
+    let ok = |g: usize| if how.exact { g < base } else { keep.as_ref().is_some_and(|k| k.contains(&g)) };
+    if !st.ghosts.iter().any(|g| ok(g.group)) {
+        return false;
+    }
+    st.ghosts.retain(|g| ok(g.group));
+    st.pieces.retain(|p| ok(p.group));
+    st.ghosts.iter_mut().for_each(|g| g.shown = g.p.len());
+    true
+}
+
+/// The parts on the page as the model was told them, each with its group.
+fn parts(app: &App) -> Vec<(usize, String)> {
+    let st = &app.st.agent;
+    st.parts.iter().filter(|p| st.ghosts.iter().any(|g| g.group == p.0)).cloned().collect()
+}
+
+/// The parts that it wants to keep, by the numbers that it was told.
+fn kept(app: &App, keep: &Option<Vec<usize>>) -> Option<Vec<usize>> {
+    let all = parts(app);
+    keep.as_ref().map(|k| if k.is_empty() { all.iter().map(|p| p.0).collect() } else { k.iter().filter_map(|n| Some(all.get(n.checked_sub(1)?)?.0)).collect() })
+}
+
+fn part_name(i: &Item) -> String {
+    let words = |t: &str| json_str(&t.chars().take(50).collect::<String>());
+    match i {
+        Item::Text { text, .. } => words(text),
+        Item::Cover { label, .. } => format!("the cover {}", words(label)),
+        Item::Live(_) => "a drawing to move".into(),
+        Item::Circle(..) | Item::Around(..) => "a circle".into(),
+        Item::Path { head: true, .. } => "an arrow".into(),
+        Item::Path { .. } => "a line".into(),
+    }
 }
 
 /// Room around an answer that is arriving, in units of the page.

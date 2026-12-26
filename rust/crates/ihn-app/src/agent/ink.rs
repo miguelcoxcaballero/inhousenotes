@@ -184,6 +184,8 @@ pub struct Paper<'a> {
     pub exact: bool,
     /// What is there already of the same answer: its first items, their strokes and the boxes of its parts.
     pub from: usize,
+    /// The number of its first item among all that is there.
+    pub base: usize,
     pub kept: (&'a [Ghost], Vec<[f64; 4]>),
     /// What is printed on it.
     pub map: Option<&'a Map>,
@@ -237,12 +239,18 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
     }
     paper.kept.0.iter().for_each(|g| taken.line(&g.xy));
     paper.kept.1.iter().for_each(|b| taken.area(*b));
+    let free = Taken::new(paper.w, paper.h);
     let mut out: Vec<Ghost> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     let limit = |v: f64, max: f64| v.clamp(2.0, (max - 2.0).max(2.0));
     let drawn = items.iter().any(|i| matches!(i, Item::Path { .. } | Item::Circle(..) | Item::Around(..) | Item::Live(_)));
-    for (group, item) in items.iter().enumerate().skip(paper.from) {
-        let seed = paper.seed.wrapping_add(group as u64 * 7919);
+    // The text before, where it was wanted and where it ended: what follows it stays below it, and what is said at the
+    // end of an arrow stays there.
+    let mut last: Option<(f64, f64, f64)> = None;
+    for (i, item) in items.iter().enumerate().skip(paper.from) {
+        let group = paper.base + i;
+        let seed = paper.seed.wrapping_add(i as u64 * 7919);
+        let pointed = i > 0 && matches!(&items[i - 1], Item::Path { head: true, .. });
         let piece = |kind: Kind, area: [f64; 4]| Piece { group, kind, area, size: paper.size, pen: paper.pen, seed, left: 0.0 };
         let color = both(match item {
             Item::Text { tint, .. } | Item::Path { tint, .. } | Item::Circle(_, tint) | Item::Around(_, tint) | Item::Cover { tint, .. } => *tint,
@@ -264,11 +272,13 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
             }
             Item::Text { text, x, y, fit, .. } => {
                 taken.sum();
+                let (x0, y0) = (*x, y);
                 let (x, y) = (limit(*x, paper.w), limit(*y, paper.h));
                 let room = fit.map_or((paper.w - x - 14.0).max((paper.w - 28.0).min(170.0)), |f| f.w);
                 let exact = paper.exact || fit.is_some();
                 // A label stands where the drawing is.
                 let label = drawn && text.chars().count() < 14;
+                let y = if pointed || drawn { y } else { last.filter(|l| (l.0 - x).abs() < 60.0 && *y0 >= l.1).map_or(y, |l| y.max(l.2)) };
                 let rules = ruled(paper, (x, y), room).filter(|_| !label);
                 let (size, step) = rules.map_or((paper.size, 0.0), |r| (r.1, r.2));
                 let mut best: Option<(hand::Written, (f64, f64, f64))> = None;
@@ -281,7 +291,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                     // It stands a hair over the rule.
                     let on = |y: f64| rules.map_or(y, |r| r.0.near(y + written.base) - 0.8 - written.base);
                     // A narrower block costs its extra lines.
-                    let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&taken, &next, (paper.w, paper.h), (x, y), (written.w, written.h), &on) };
+                    let at = if exact { (x.min(paper.w - written.w - 4.0).max(4.0), on(y.min(paper.h - written.h - 4.0).max(4.0)), 0.0) } else { place(&taken, if pointed { &free } else { &next }, (paper.w, paper.h), (x, y), (written.w, written.h), &on) };
                     let cost = at.2 + (1.0 - share) * 40.0;
                     if best.as_ref().is_none_or(|b| cost < b.1 .2) {
                         best = Some((written, (at.0, at.1, cost)));
@@ -292,6 +302,7 @@ pub fn compose_at(paper: &Paper, items: &[Item]) -> (Vec<Ghost>, Vec<Piece>, Vec
                     // Seen from where it went, which may be far from where it was looked at first.
                     py = r.near(py + written.base) - 0.8 - written.base;
                 }
+                last = Some((x0, *y0, py + written.h));
                 spots.push((px, py));
                 for mut s in written.strokes {
                     for q in s.xy.chunks_exact_mut(2) {
@@ -427,7 +438,7 @@ pub fn bounds(ghosts: &[Ghost]) -> [f64; 4] {
 mod tests {
     use super::*;
 
-    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, kept: Default::default(), map: None } }
+    fn paper(doc: &Doc) -> Paper<'_> { Paper { doc: Some((doc, Id(1))), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), map: None } }
 
     #[test]
     fn a_text_with_a_box_goes_in_its_middle_and_nowhere_else() {
@@ -494,7 +505,7 @@ mod tests {
         let next = next(&doc, page, 794.0, 9.0);
         assert_eq!(next.len(), 2);
         assert!(next[0][0] > 195.0 && next[0][1] > 310.0 && next[0][3] < 360.0 && next[1][3] > 420.0, "{next:?}");
-        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, kept: Default::default(), map: None };
+        let paper = Paper { doc: Some((&doc, page)), w: 794.0, h: 1123.0, size: 9.0, pen: 2.0, seed: 5, draft: false, exact: false, from: 0, base: 0, kept: Default::default(), map: None };
         // Right after the line and just below it, where a model likes to write.
         for (x, y) in [(215.0, 325.0), (80.0, 352.0), (120.0, 380.0)] {
             let b = bounds(&compose(&paper, &[Item::Text { text: "¿Y si divides los dos lados entre 3?".into(), x, y, fit: None, tint: None }]).0);
@@ -511,7 +522,7 @@ mod tests {
         let on = |v: f64| { let d = (v - 5.0).rem_euclid(18.9); !(0.9..=18.0).contains(&d) };
         let gray: Vec<u8> = (0..w * h).map(|i| if on((i % w) as f64 / k) && on((i / w) as f64 / k) { 190 } else { 255 }).collect();
         let map = Map::new(&gray, w, k);
-        let paper = |exact: bool| Paper { doc: None, w: 794.0, h: 1123.0, size: 9.0, pen: 1.0, seed: 5, draft: exact, exact, from: 0, kept: Default::default(), map: Some(&map) };
+        let paper = |exact: bool| Paper { doc: None, w: 794.0, h: 1123.0, size: 9.0, pen: 1.0, seed: 5, draft: exact, exact, from: 0, base: 0, kept: Default::default(), map: Some(&map) };
         let text = "nueve vasos rosas en una mesa con vino moscovi en un arca";
         for (exact, y, fit) in [(false, 300.0, None), (true, 311.0, None), (true, 402.0, Some(Fit { w: 260.0, h: 90.0, step: 0.0 }))] {
             let ghosts = compose(&paper(exact), &[Item::Text { text: text.into(), x: 100.0, y, fit, tint: None }]).0;

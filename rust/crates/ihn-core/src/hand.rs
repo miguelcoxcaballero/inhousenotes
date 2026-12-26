@@ -483,7 +483,7 @@ pub fn oval(cx: f64, cy: f64, rx: f64, ry: f64, seed: u64) -> Stroke {
     let wave = Wave::new(r);
     let pts: Vec<(f64, f64)> = (0..18).map(|i| {
         let grow = 0.985 + 0.0025 * i as f64 + 0.02 * wave.at(i as f64 / 3.6);
-        (cx - rx * grow * sin(6 + i), cy - ry * grow * sin(18 - i))
+        (cx - rx * grow * sin(2 + i), cy - ry * grow * sin(6 + i))
     }).collect();
     trace(&pts, true, seed ^ 0x51)
 }
@@ -529,6 +529,20 @@ fn bar(out: &mut Written, r: &mut Rng, k: f64, (from, to): (f64, f64), base: f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oval_goes_round() {
+        for seed in 0..40 {
+            let s = oval(100.0, 200.0, 40.0, 20.0, seed);
+            let (mut quarters, mut worst) = ([0; 4], 0.0f64);
+            for q in s.xy.chunks_exact(2) {
+                let (x, y) = ((q[0] - 100.0) / 40.0, (q[1] - 200.0) / 20.0);
+                quarters[(x > 0.0) as usize * 2 + (y > 0.0) as usize] += 1;
+                worst = worst.max(((x * x + y * y).sqrt() - 1.0).abs());
+            }
+            assert!(quarters.iter().all(|n| *n > 8) && worst < 0.16, "{seed}: {quarters:?} {worst}");
+        }
+    }
 
     #[test]
     fn every_glyph_is_drawn_and_no_two_letters_are_alike() {

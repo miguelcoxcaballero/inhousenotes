@@ -438,7 +438,7 @@ fn arrive(app: &mut App, host: &mut dyn Host) {
                 continue;
             }
             let p = &mut b.pages[i];
-            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false, exact: false, from: 0, kept: Default::default(), map: None }, &items).0;
+            p.ghosts = ink::compose(&Paper { doc: None, w: p.w, h: p.h, size: 10.5, pen: b.pen, seed: u64::from_le_bytes(seed), draft: false, exact: false, from: 0, base: 0, kept: Default::default(), map: None }, &items).0;
             if i == at && !p.ghosts.is_empty() {
                 top = Some(ink::bounds(&p.ghosts)[1] / p.w);
             }

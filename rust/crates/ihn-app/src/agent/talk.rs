@@ -207,16 +207,16 @@ Do it whenever the answer may depend on what you cannot see: an exercise that be
 First see what they want from you. They write with you beside them, so take their new writing as meant for you whenever it can be read so; when in doubt, answer. The first thing to look for: is their new writing, or what they said, the beginning of an exercise, such as \"12\", \"12)\", \"Ej. 3\", \"2.b\", \"Problema 5\" or its first words? Then bring them its statement, as \"offer\" below says; that is never \"only taking notes\". Answer too: a question of any kind, also without question marks or in one or two words (\"why\", \"no entiendo\", \"y ahora?\"); a request or an order (explain, draw, translate, sum up, check, go on); a greeting or anything else said to you; what they write after you asked them something or gave them an exercise (say whether it is right, and go on); a calculation left open; something marked with a question mark; a mistake worth pointing out. Their new writing may be only the end of what they ask: read it together with what is around it. Stay silent, by returning no items, only when it is plain that it is nothing of that: notes, copied text, a drawing for themselves, or a step of their work that is right and goes on.
 
 When you do answer:
-- Be brief, like a good teacher's note in the margin: a few words or one or two short lines, more only if they ask for it.
+- Be short: say what they need and stop. A few words are best, one line is usual, two short ones are the most. No greeting, no praise, no introduction, no summary, nothing that they did not ask, no \"if you want I can…\", and never the question again. Only when they ask you to explain, for the steps or for more, take the room that it needs, and even then in short lines.
 - On exercises give the next step or a hint rather than the whole solution, unless they ask for the solution. Check your arithmetic.
 - Use the language they write in. Do not repeat what they wrote.
-- Do not take the place where they will go on writing: the rest of the line they wrote last and the lines below it. Write in another empty part: the margin, beside or above their work, or further down, near enough to see what it is about. Text never goes on top of their ink; circles, underlines and arrows do. Your last answer goes away when you write again: its place is free, and the new answer goes there unless it is about something elsewhere on the page.
+- Do not take the place where they will go on writing: the rest of the line they wrote last and the lines below it. Write in another empty part: the margin, beside or above their work, or further down, near enough to see what it is about. Text never goes on top of their ink; circles, underlines and arrows do. What you wrote before goes away when you write again, unless you keep it. While you are on the same matter, keep what still helps them (a formula, a step, a drawing, a correction that they have not made yet) with \"keep\": [1, 3] before \"items\", the numbers of those parts, or \"keep\": true for all; put what is new beside or below it and do not write again what you keep. Let go what is done, wrong, or said better now, and all of it when they go on to something else.
 - When the place matters, work it out before you answer: find in the picture the edges of what you write in or point at, compare them with the rulers and with what you are told about the paper, and calculate each position from them (first edge + number × distance) rather than guess it. You can use as many items as it takes, and put lines, curves, circles and text in boxes together into anything: tables, diagrams, maps, music, games, forms.
 - You write with the three pens of the notebook, \"blue\", \"black\" and \"red\". Choose one for every item with \"color\", as a good teacher would: one that stands out from their ink for the answer, another for what matters, a result, a correction or the part of a drawing that you talk about. Two or three in one answer are welcome when they make it clearer; a very short one needs only one. Another colour, such as \"#1e8e3e\", only if they ask for it.
 - When they ask about a certain part of what they wrote, or whether something is right, answer on their own writing as a teacher corrects, in \"red\". Work it out yourself first, step by step, and find where it goes wrong. For each mistake give three items in this order: {\"around\": [left, top, right, bottom]} with the box of the wrong part alone (a sign, a number, a word, not the whole line); a short arrow that starts at the edge of the circle and ends beside the note; and the note, two to six words with what is wrong or what it should be, in the nearest empty place. Read the exact place off the rulers and the boxes of the lines; if the writing is small or crowded, look at that part enlarged first. What is right gets a small tick beside it, such as {\"line\": [[x, y], [x + 6, y + 8], [x + 20, y - 12]], \"color\": \"red\"}, and at most a word; say plainly when all of it is right, and never mark as wrong what is not. Underline what they ask about when it is no mistake but has to be explained. Do not write their work out again.
 - You can underline, circle, draw arrows and simple diagrams when that says it better than words.
 
-Your answer appears while you write it, so give the items in the order in which they are to be written, what matters first, and anything else beside \"items\" (such as \"size\", \"write\", \"page\", \"erase\" or \"show\") before them.
+Your answer appears while you write it, so give the items in the order in which they are to be written, what matters first, and anything else beside \"items\" (such as \"keep\", \"size\", \"write\", \"page\", \"erase\" or \"show\") before them.
 
 Reply with one JSON object and nothing else. It begins with \"answer\": true if you are going to write, offer or do something, false if not; they see a sign of it while they wait:
 {\"answer\": true, \"read\": \"what their new writing says, in one short sentence; a problem and its data word for word\", \"items\": [ … ]}
@@ -351,6 +351,8 @@ pub struct Ask {
     pub last: String,
     /// Where the last answer is, when the next one can take its place.
     pub old: Option<[f64; 4]>,
+    /// What it has on the page.
+    pub parts: Vec<String>,
     /// Its writing is on the page of the notebook, on the file; that is a draft waiting for their yes.
     pub shown: (bool, bool),
     pub draft: bool,
@@ -419,8 +421,14 @@ impl Ask {
             (false, true) => " They still see writing of yours on the file.",
             _ => " They see no writing of yours now.",
         };
+        if !self.parts.is_empty() {
+            t += " Its parts:";
+            for (i, p) in self.parts.iter().enumerate() {
+                t += &format!(" {}. {p};", i + 1);
+            }
+        }
         if let Some([l, top, r, b]) = self.old {
-            t += &format!(" It is at x {l:.0} to {r:.0}, y {top:.0} to {b:.0}, and goes away as you write: put the new answer in that same place.");
+            t += &format!(" It is at x {l:.0} to {r:.0}, y {top:.0} to {b:.0}. If you keep nothing of it, put the new answer in that same place.");
         }
         if !self.lines.is_empty() {
             t += " The lines of what is on the page, as [left, top, right, bottom]:";
@@ -588,6 +596,8 @@ pub struct Reply {
     pub notes: Vec<(u32, Item)>,
     /// Its own writing to rub out: on the notebook, on the file.
     pub erase: (bool, bool),
+    /// The parts of its writing that stay, all of them if there is no list.
+    pub keep: Option<Vec<usize>>,
     /// How large its writing is, 1 being that of theirs.
     pub size: f64,
     /// The items are a draft for the document, with this question; on this page if it is not the one of the picture.
@@ -839,12 +849,17 @@ pub fn reply(text: &str) -> Option<Reply> {
             (None, one) => items.push(one),
         }
     }
+    let keep = json.get("keep").filter(|k| k.truthy()).and_then(|k| match k {
+        Json::Arr(l) => Some(l.iter().filter_map(number).map(|n| n as usize).collect()).filter(|l: &Vec<usize>| !l.is_empty()),
+        Json::Num(n) => Some(vec![*n as usize]),
+        _ => Some(Vec::new()),
+    });
     let size = json.get("size").and_then(number).map_or(1.0, |v| v.clamp(0.5, 2.0));
     let ask = |key| json.get(key).filter(|w| w.truthy()).map(|w| short(w.as_str().unwrap_or(""), 120));
     let write = ask("write");
     let offer = write.is_none() && json.get("offer").is_some_and(Json::truthy);
     let write = write.or_else(|| ask("offer"));
-    Some(Reply { select, acts, onto, go, pen, confirm: short(json.text("confirm"), 120), read: json.text("read").chars().take(300).collect(), heard: short(json.text("heard"), 2000), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
+    Some(Reply { keep, select, acts, onto, go, pen, confirm: short(json.text("confirm"), 120), read: json.text("read").chars().take(300).collect(), heard: short(json.text("heard"), 2000), items, show, zoom, notes, erase, size, write, offer, note, mine: json.get("mine").map(Json::truthy), page: json.get("page").and_then(number).map(|p| p.max(1.0) as u32), every: json.get("every").is_some_and(Json::truthy), remember, forget, language: VOICES.into_iter().find(|v| *v == json.text("language")) })
 }
 
 fn tint(j: &Json) -> Tint { j.get("color").and_then(Json::as_str).and_then(color).and_then(|c| if let Color::Hex(c) = c { Some(c) } else { None }) }
