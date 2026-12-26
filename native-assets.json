@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "assets": {
     "/boot.js": {
-      "sha256": "5da74dadf20661333cf6b21a4ac2869a2869fc469a9847d87345dee6028bf195",
-      "size": 10948,
+      "sha256": "ff177b3c701d231a5631ea5255f2c54fa14fc2735f836ffb07dc578ef0740c0c",
+      "size": 11403,
       "mime": "application/javascript"
     },
     "/host/canvas.js": {
