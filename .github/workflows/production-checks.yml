@@ -248,6 +248,8 @@ jobs:
     if: ${{ !cancelled() && needs.full.outputs.states != '' }}
     strategy:
       fail-fast: false
+      # An account has 20 runners. Leave half of them to releases.
+      max-parallel: 10
       matrix:
         state: ${{ fromJSON(needs.full.outputs.states) }}
     runs-on: ubuntu-latest
