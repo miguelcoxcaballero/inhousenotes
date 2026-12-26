@@ -839,12 +839,15 @@ fn price(inner: &str) -> bool { inner.starts_with(|c: char| c.is_ascii_digit()) 
 /// environment without marks gets them, and a mark without its other half goes. What is left of `$` is money.
 pub fn settle(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains(['$', '\\']) {
-        return text.into();
+        return found(text);
     }
     let mut out = String::with_capacity(text.len() + 8);
     let mut at = 0;
     let add = |open: &str, inner: &str, close: &str, out: &mut String| {
-        let inner = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut inner = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !inner.contains(['\\', '{', '}']) {
+            inner = Loose::latex(&inner, true).unwrap_or(inner);
+        }
         if !inner.is_empty() {
             out.extend([open, &inner, close]);
         }
@@ -885,6 +888,198 @@ pub fn settle(text: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     out.into()
+}
+
+/// Text without any LaTeX, its formulas put in it: `x = (a + 1)/2` is written with a bar and `sqrt(x)` with its sign.
+/// Dates, units (`20 m/s`) and words (`y/o`) stay as they are.
+fn found(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['/', '^', '_', '√', '²', '³']) && !text.contains("sqrt") {
+        return text.into();
+    }
+    let (mut out, mut any) = (String::with_capacity(text.len() + 24), false);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let words: Vec<&str> = line.split(' ').collect();
+        let math: Vec<bool> = (0..words.len()).map(|i| mathy(&words, i)).collect();
+        let mut i = 0;
+        while i < words.len() {
+            let n = math[i..].iter().take_while(|m| **m).count();
+            let run = words[i..i + n.max(1)].join(" ");
+            let whole = run.trim_end_matches([',', '.', ';', ':', '?', '!']);
+            match if n > 0 { Loose::latex(whole, false) } else { None } {
+                Some(f) => {
+                    any = true;
+                    out.extend(["$", &f, "$", &run[whole.len()..]]);
+                }
+                None => out.push_str(&run),
+            }
+            i += n.max(1);
+            if i < words.len() {
+                out.push(' ');
+            }
+        }
+    }
+    if any { out.into() } else { text.into() }
+}
+
+const SIGNS_OF: &str = "=+-−–×÷*·/≈≠≤≥<>±→⇒";
+
+/// Whether the word is part of a formula: no longer names than `ab`, and a lone name only beside a sign.
+fn mathy(words: &[&str], i: usize) -> bool {
+    let w = words[i];
+    if w.is_empty() || !w.chars().all(|c| c.is_alphanumeric() || SIGNS_OF.contains(c) || "()[]|,.;:?!'^_√".contains(c)) {
+        return false;
+    }
+    if w.split(|c: char| !c.is_alphabetic()).any(|n| n.chars().count() > 2 && !listed(NAMES, n) && n != "sqrt" || n.contains(['á', 'é', 'í', 'ó', 'ú', 'ñ'])) {
+        return false;
+    }
+    let sign = |i: Option<usize>, last: bool| i.and_then(|i| words.get(i)).and_then(|w| if last { w.chars().last() } else { w.chars().next() }).is_some_and(|c| SIGNS_OF.contains(c));
+    !w.chars().all(char::is_alphabetic) || sign(i.checked_sub(1), true) || sign(Some(i + 1), false)
+}
+
+/// Reads a formula as it is typed without LaTeX.
+struct Loose {
+    s: Vec<char>,
+    at: usize,
+    /// Its fractions are fractions for certain.
+    sure: bool,
+    equal: bool,
+    /// It has something that plain text cannot show.
+    rich: bool,
+}
+
+impl Loose {
+    fn latex(t: &str, sure: bool) -> Option<String> {
+        let s: Vec<char> = t.chars().collect();
+        let sign = s.iter().skip(1).any(|c| "=+-−–×÷*·≈≠≤≥<>±".contains(*c));
+        let mut l = Loose { s, at: 0, sure: sure || sign, equal: sure || t.contains(['=', '≈', '<', '>', '≤', '≥']), rich: false };
+        let out = l.row(0);
+        (l.rich && l.at == l.s.len()).then(|| out.trim().to_string())
+    }
+    fn peek(&self) -> Option<char> { self.s.get(self.at).copied() }
+    fn spaces(&mut self) {
+        while self.peek() == Some(' ') {
+            self.at += 1;
+        }
+    }
+    /// Up to the bracket that closes it, or the end.
+    fn row(&mut self, depth: usize) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        while let Some(c) = self.peek() {
+            if matches!(c, ')' | ']') && depth > 0 {
+                break;
+            }
+            if c == ' ' {
+                self.at += 1;
+                continue;
+            }
+            if c == '/' {
+                let from = self.at;
+                self.at += 1;
+                self.spaces();
+                let under = self.atom(depth);
+                // A unit after its number, a word such as y/o, a date.
+                let names = |t: &str| t.chars().next().is_some_and(char::is_alphabetic) && !t.contains('(');
+                let number = |t: &str| t.starts_with(|c: char| c.is_ascii_digit());
+                let n = parts.len();
+                let over = parts.last().filter(|o| !SIGNS_OF.contains(o.as_str()));
+                match (over, under) {
+                    (Some(o), Some(u)) if if names(o) && names(&u) { self.equal && !(n > 1 && number(&parts[n - 2])) } else { self.sure || !(number(o) && number(&u)) } => {
+                        let f = format!("\\frac{{{}}}{{{}}}", open(o), open(&u));
+                        parts.pop();
+                        parts.push(f);
+                        self.rich = true;
+                    }
+                    _ => {
+                        self.at = from + 1;
+                        parts.push("/".into());
+                    }
+                }
+                continue;
+            }
+            match self.atom(depth) {
+                Some(a) => parts.push(a),
+                None => {
+                    self.at += 1;
+                    parts.push(if c == '*' && !parts.is_empty() { "\\cdot".into() } else { c.to_string() });
+                }
+            }
+        }
+        parts.join(" ")
+    }
+    /// A number with its letters, a function of something, a bracket or a root, each with its powers and indices.
+    fn atom(&mut self, depth: usize) -> Option<String> {
+        let c = self.peek()?;
+        let mut a = if matches!(c, '(' | '[') {
+            if depth > 12 {
+                return None;
+            }
+            self.at += 1;
+            let inner = self.row(depth + 1);
+            let end = self.peek().unwrap_or(if c == '(' { ')' } else { ']' });
+            self.at += (self.at < self.s.len()) as usize;
+            format!("{c}{inner}{end}")
+        } else if c == '√' {
+            self.at += 1;
+            self.root(depth)
+        } else if c.is_alphanumeric() && raised(c).is_none() {
+            let from = self.at;
+            let part = |s: &[char], i: usize| s.get(i).is_some_and(|c| c.is_alphanumeric() && raised(*c).is_none() || matches!(c, '.' | ',') && s.get(i + 1).is_some_and(char::is_ascii_digit) && s[i - 1].is_ascii_digit());
+            self.at += 1;
+            while part(&self.s, self.at) {
+                self.at += 1;
+            }
+            let word: String = self.s[from..self.at].iter().collect();
+            if word == "sqrt" {
+                self.spaces();
+                self.root(depth)
+            } else {
+                let name = if listed(NAMES, &word) { format!("\\{word} ") } else { word };
+                // f(x)
+                if self.peek() == Some('(') && name.chars().any(char::is_alphabetic) { format!("{name}{}", self.atom(depth)?) } else { name }
+            }
+        } else {
+            return None;
+        };
+        loop {
+            match self.peek() {
+                Some(m @ ('^' | '_')) => {
+                    self.at += 1;
+                    let minus = matches!(self.peek(), Some('-' | '−' | '+'));
+                    self.at += minus as usize;
+                    let Some(up) = self.atom(depth) else { self.at -= 1 + minus as usize; return Some(a).filter(|_| { self.at += 1; true }) };
+                    a += &format!("{m}{{{}{}}}", if minus { "-" } else { "" }, open(&up));
+                    self.rich = true;
+                }
+                Some(c) if raised(c).is_some() => {
+                    let mut up = String::new();
+                    while let Some(d) = self.peek().and_then(raised) {
+                        up.push(d);
+                        self.at += 1;
+                    }
+                    a += &format!("^{{{up}}}");
+                    self.rich = true;
+                }
+                _ => return Some(a),
+            }
+        }
+    }
+    fn root(&mut self, depth: usize) -> String {
+        self.rich = true;
+        format!("\\sqrt{{{}}}", self.atom(depth).map_or(String::new(), |a| open(&a).to_string()))
+    }
+}
+
+fn raised(c: char) -> Option<char> { "⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁻".chars().zip("0123456789n-".chars()).find(|p| p.0 == c).map(|p| p.1) }
+
+/// Without the brackets that only a line of text needs.
+fn open(t: &str) -> &str {
+    let Some(inner) = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')) else { return t };
+    let mut level = 0;
+    let whole = inner.chars().all(|c| { level += (c == '(') as i32 - (c == ')') as i32; level >= 0 });
+    if whole { inner } else { t }
 }
 
 /// Whether `text` holds a formula.
@@ -1045,6 +1240,35 @@ pub fn write(text: &str, size: f64, max_w: f64, seed: u64, step: f64) -> Written
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_formula_typed_as_text_is_written_as_one() {
+        for (from, to) in [
+            ("x = 3/4", "$x = \\frac{3}{4}$"),
+            ("x = (-b + sqrt(b^2 - 4ac))/(2a)", "$x = \\frac{- b + \\sqrt{b^{2} - 4ac}}{2a}$"),
+            ("Entonces x = (a + 1)/2, y ya está", "Entonces $x = \\frac{a + 1}{2}$, y ya está"),
+            ("v = d/t", "$v = \\frac{d}{t}$"),
+            ("E = mc²", "$E = mc^{2}$"),
+            ("√12 = 2√3", "$\\sqrt{12} = 2 \\sqrt{3}$"),
+            ("x^2 + y^2 = r^2", "$x^{2} + y^{2} = r^{2}$"),
+            ("f(x) = sin(x)/x", "$f(x) = \\frac{\\sin (x)}{x}$"),
+            ("e^(-x) y x_1 = 2", "$e^{- x}$ y $x_{1} = 2$"),
+            ("deriva x^3 y luego suma", "deriva $x^{3}$ y luego suma"),
+            ("10^-3", "$10^{-3}$"),
+            ("$x = 3/4$", "$x = \\frac{3}{4}$"),
+            ("$3/4$", "$\\frac{3}{4}$"),
+            ("a = 9,8 m/s²", "$a = 9,8 m / s^{2}$"),
+        ] {
+            assert_eq!(settle(from), to, "{from}");
+        }
+        for same in ["2x = 8", "v = 20 m/s", "80 km/h", "y/o", "él/ella", "26/12/2026", "24/12", "la 3/4 parte", "https://a.b/c_d", "a/", "/", "^", "x^", "sqrt", "tu_nombre", "3 + 4 = 7"] {
+            assert_eq!(settle(same), same);
+        }
+        // Whatever comes, it is written.
+        for odd in ["((((", "x = ((1/2", "^^2/_)", "√/√", "1//2 = 3", ")/2 = x^", "x = [1/2)"] {
+            super::super::write(odd, 9.0, 400.0, 1);
+        }
+    }
 
     #[test]
     fn no_mark_is_left_in_the_writing() {
